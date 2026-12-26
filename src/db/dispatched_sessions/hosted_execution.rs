@@ -364,9 +364,9 @@ pub async fn list_local_unplaced_pg(
     .bind(state)
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("list unplaced herdr rows: {error}"))?;
+    .map_err(|error| format!("list unplaced hosted rows: {error}"))?;
     let listed = rows.iter().map(observe_listed).collect::<Result<_, _>>();
-    listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
+    listed.map_err(|error| format!("decode unplaced hosted rows: {error}"))
 }
 
 fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {

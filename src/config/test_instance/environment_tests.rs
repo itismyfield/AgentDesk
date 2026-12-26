@@ -882,7 +882,7 @@ mod login_admission_tests {
     use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
     use crate::services::claude::hosted_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::session_host::hosted_turn_launch;
     use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     const NODE: &str = "test-node";
@@ -894,7 +894,7 @@ mod login_admission_tests {
 
     #[test]
     fn slot_and_metadata_refuse_new_bound_pending_before_host_or_input() {
-        const CASE: &str = "ADK_REVIEW_HERDR_CHILD";
+        const CASE: &str = "ADK_REVIEW_HOSTED_CHILD";
         let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::slot_and_metadata_refuse_new_bound_pending_before_host_or_input";
         if std::env::var_os(CASE).is_none() {
             let (_temp, root, _) = environment::login_fixture_for_tests();
@@ -922,7 +922,7 @@ mod login_admission_tests {
                 crate::services::claude::hosted_turn::child::of(turn, nonce)
             }
 
-            fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
+            fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
                 crate::services::discord::SESSION_OWNER_PORT
             }
             fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
@@ -992,11 +992,11 @@ mod login_admission_tests {
             .connect_lazy("postgres://unused@127.0.0.1:1/unused")
             .unwrap();
         runtime.block_on(pool.close());
-        let endpoint = HerdrLaunchEndpoint {
+        let endpoint = HostedLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),
             socket_addr: rig.socket().display().to_string(),
-            herdr_session: SESSION.into(),
+            session_name: SESSION.into(),
         };
         for slot in ["3", "2", "1", "unavailable"] {
             std::fs::write(home.join("active-slot"), slot).unwrap();
@@ -1111,9 +1111,9 @@ mod login_admission_tests {
     }
 
     #[test]
-    fn new_herdr_script_admits_only_the_still_active_declared_slot() {
-        const CASE: &str = "ADK_REVIEW_HERDR_SCRIPT_CHILD";
-        let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::new_herdr_script_admits_only_the_still_active_declared_slot";
+    fn new_hosted_script_admits_only_the_still_active_declared_slot() {
+        const CASE: &str = "ADK_REVIEW_HOSTED_SCRIPT_CHILD";
+        let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::new_hosted_script_admits_only_the_still_active_declared_slot";
         if std::env::var_os(CASE).is_none() {
             let (_temp, root, _) = environment::login_fixture_for_tests();
             let out = tests::command(&root)
@@ -1131,7 +1131,7 @@ mod login_admission_tests {
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
         let prepared = PreparedIncarnation::prepare_at(
             "claude",
-            &format!("{}-new-herdr", instance.tmux.prefix),
+            &format!("{}-new-hosted", instance.tmux.prefix),
             Some(1),
             None,
             false,
@@ -1142,7 +1142,7 @@ mod login_admission_tests {
             .unwrap()
             .unwrap();
         let auth = environment::provider_shell_environment(&overlay).unwrap();
-        let command = prepare_herdr_for_login_test(
+        let command = prepare_hosted_for_login_test(
             &prepared,
             root,
             "00000000-0000-4000-8000-000000000001",
@@ -1236,9 +1236,9 @@ fn keychain_tui_pre_exec_separates_login_home_and_data() {
 }
 
 #[test]
-fn keychain_herdr_overlay_is_scoped_and_global_data_is_refused() {
+fn keychain_hosted_overlay_is_scoped_and_global_data_is_refused() {
     const BAD: &str = "ADK_KEYCHAIN_GLOBAL_DATA_CHILD";
-    let name = "krx_config_unix_tests::environment_tests::keychain_herdr_overlay_is_scoped_and_global_data_is_refused";
+    let name = "krx_config_unix_tests::environment_tests::keychain_hosted_overlay_is_scoped_and_global_data_is_refused";
     if std::env::var_os(BAD).is_some() {
         assert!(initialize().is_err());
         return;

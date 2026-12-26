@@ -1,4 +1,4 @@
-pub mod herdr {
+pub mod hosted {
     pub mod contract;
     #[cfg(unix)]
     pub mod external_probe;
@@ -19,8 +19,8 @@ mod call_failure;
 pub mod event_stream;
 #[cfg(unix)]
 mod herdr_core;
-pub mod herdr_gate;
 pub mod host_decision;
+pub mod hosted_gate;
 pub mod hosted_run;
 #[cfg(unix)]
 pub mod hosted_turn_launch;
@@ -34,14 +34,14 @@ pub mod surface_policy;
 pub(crate) mod terminal_choice;
 pub mod thread_host;
 pub mod thread_launch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use recover::{
-    HerdrCurrentExecution, HerdrMarkerEvidence, compare_herdr_execution, recover_in_effect,
-};
 #[cfg(unix)]
 pub use recover::{
-    HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrMismatch, HerdrPaneEvidence,
-    HerdrPaneReading, HerdrUnknown, HostRecovery, NoHerdrEndpoint, recover,
+    HostRecovery, HostedEndpointId, HostedExecutionMatch, HostedExecutionReader, HostedMismatch,
+    HostedPaneEvidence, HostedPaneReading, HostedUnknown, NoHostedEndpoint, recover,
+};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use recover::{
+    HostedCurrentExecution, HostedMarkerEvidence, compare_hosted_execution, recover_in_effect,
 };
 pub mod registry;
 mod resolve;
@@ -56,18 +56,18 @@ pub mod terminal_switch;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;
-pub use herdr::contract::ServerWitness;
-pub use herdr::observe::RestoreUnverified;
-pub use herdr::pane_probe::START_SLACK;
-pub use herdr::policy;
+pub use hosted::contract::ServerWitness;
+pub use hosted::observe::RestoreUnverified;
+pub use hosted::pane_probe::START_SLACK;
+pub use hosted::policy;
 #[cfg(unix)]
-pub use herdr::provenance::{StartIdentity, boot_time};
+pub use hosted::provenance::{StartIdentity, boot_time};
 #[cfg(any(test, feature = "test-support"))]
-pub use herdr_gate::shut_execution_for_test;
-pub use herdr_gate::{
-    HerdrGateRefusal, Mutation as HerdrMutation, PaneProvider, PaneReading, TerminationFence,
+pub use hosted_gate::shut_execution_for_test;
+pub use hosted_gate::{
+    HostedGateRefusal, Mutation as HostedMutation, PaneProvider, PaneReading, TerminationFence,
 };
-pub use herdr_gate::{
+pub use hosted_gate::{
     close_execution_fence, execution_closing, execution_detached, restore_execution_fence,
     try_notice_fence,
 };

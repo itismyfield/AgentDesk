@@ -136,7 +136,7 @@ mod waiting_input_cancel {
     async fn http_cancel_matches_the_slash_command_on_both_hosts() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
-        for (herdr, base) in [(false, 7_849_710), (true, 7_849_720)] {
+        for (hosted, base) in [(false, 7_849_710), (true, 7_849_720)] {
             let (api, slash) = (busy_rig(base, None).await, busy_rig(base + 1, None).await);
 
             let (provider, listed) = api
@@ -150,7 +150,7 @@ mod waiting_input_cancel {
                 .map(|input| (input.message_id, input.source))
                 .collect();
             let expected = [synthetic, bot, user];
-            assert_eq!(listed, expected.map(|id| (id, "queued")), "herdr={herdr}");
+            assert_eq!(listed, expected.map(|id| (id, "queued")), "hosted={hosted}");
 
             let one = api.cancel(Some(bot)).await;
             assert_eq!(

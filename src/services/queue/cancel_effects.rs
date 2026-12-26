@@ -235,7 +235,7 @@ pub async fn purge_v2<F: std::future::Future<Output = ()>>(
 }
 
 #[cfg(unix)]
-pub(super) mod herdr {
+pub(super) mod hosted {
     use sqlx::PgPool;
 
     use super::{QueuePersistenceContext, SessionIdentity, TurnLifecycleTarget};
@@ -252,9 +252,9 @@ pub(super) mod herdr {
         Released, RetiredExclusion, checked_purge::CheckedPurge,
     };
 
-    pub(in crate::services::queue) const HERDR_TERMINATE: &str = "herdr-terminate";
+    pub(in crate::services::queue) const HOSTED_TERMINATE: &str = "hosted-terminate";
 
-    pub(in crate::services::queue) struct HerdrForceEffects {
+    pub(in crate::services::queue) struct HostedForceEffects {
         pub(in crate::services::queue) failed: Option<String>,
         pub(in crate::services::queue) disconnected: bool,
         pub(in crate::services::queue) purge: Option<QueuePurge>,
@@ -269,19 +269,19 @@ pub(super) mod herdr {
         pub(in crate::services::queue) queue_len_after: Option<usize>,
     }
 
-    impl Released for HerdrForceEffects {
+    impl Released for HostedForceEffects {
         fn released(self) -> BoxFuture<'static, Self> {
             futures::future::ready(self).boxed()
         }
     }
 
-    pub(in crate::services::queue) async fn herdr_force_effects(
+    pub(in crate::services::queue) async fn hosted_force_effects(
         exclusion: &RetiredExclusion,
         pool: PgPool,
         session_key: String,
-    ) -> HerdrForceEffects {
+    ) -> HostedForceEffects {
         let (failed, disconnected, purge, loss) =
-            herdr_force_steps(exclusion, &pool, &session_key).await;
+            hosted_force_steps(exclusion, &pool, &session_key).await;
         let turn_id = exclusion
             .settled_turn()
             .and_then(|token| token.turn_nonce());
@@ -297,7 +297,7 @@ pub(super) mod herdr {
                 termination_reason_code: Some("queue_api_cancel_turn"),
             })
             .into(),
-            lifecycle_path: HERDR_TERMINATE.into(),
+            lifecycle_path: HOSTED_TERMINATE.into(),
             tmux_killed: false,
             inflight_cleared: exclusion.settled_turn().is_some(),
             queue_depth: loss.as_ref().and_then(|loss| loss.queue_depth_after),
@@ -305,7 +305,7 @@ pub(super) mod herdr {
             termination_recorded: true,
             completed_at: chrono::Utc::now(),
         };
-        HerdrForceEffects {
+        HostedForceEffects {
             failed,
             disconnected,
             purge,
@@ -321,7 +321,7 @@ pub(super) mod herdr {
         Option<CancelQueueLoss>,
     );
 
-    async fn herdr_force_steps(
+    async fn hosted_force_steps(
         exclusion: &RetiredExclusion,
         pool: &PgPool,
         session_key: &str,

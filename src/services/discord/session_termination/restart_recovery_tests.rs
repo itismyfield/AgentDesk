@@ -2,7 +2,7 @@ use crate::config::TestRuntimeRootGuard;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
-use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
 use crate::services::discord::session_termination::restart_recovery::{
     expected_for_restart, recover_ended,
 };
@@ -14,11 +14,11 @@ use std::sync::Arc;
 
 const CHANNEL: u64 = 8_128_303;
 
-fn rig(name: &str, alive: bool) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
+fn rig(name: &str, alive: bool) -> Option<(hosted::P11TerminationRig, tokio::runtime::Runtime)> {
+    if !hosted::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
         return None;
     }
-    let rig = herdr::P11TerminationRig::boot(CHANNEL);
+    let rig = hosted::P11TerminationRig::boot(CHANNEL);
     if !alive {
         rig.end();
     }
@@ -32,14 +32,14 @@ fn rig(name: &str, alive: bool) -> Option<(herdr::P11TerminationRig, tokio::runt
 }
 
 async fn seeded(
-    rig: &herdr::P11TerminationRig,
+    rig: &hosted::P11TerminationRig,
     state: HostedState,
 ) -> (
     TestPostgresDb,
     PgPool,
     Arc<SharedData>,
     String,
-    herdr::LiveSwitches,
+    hosted::LiveSwitches,
 ) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -48,7 +48,7 @@ async fn seeded(
     let key = format!(
         "claude/{}/{}:AgentDesk-claude-restart-recovery",
         shared.token_hash,
-        herdr::NODE
+        hosted::NODE
     );
     let switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
     (db, pool, shared, key, switches)
@@ -89,8 +89,8 @@ fn ended(state: HostedState, name: &str) {
             .unwrap()
             .expect("ended predecessor must recover");
         assert_eq!(
-            herdr::row(&pool, &key).await,
-            Some((HostedState::Retired, herdr::EXECUTION.into()))
+            hosted::row(&pool, &key).await,
+            Some((HostedState::Retired, hosted::EXECUTION.into()))
         );
         assert!(
             exclusion
@@ -131,7 +131,7 @@ fn a_restart_retires_a_core_session_unasked_only_once_it_ended_pg() {
             let core = FakeCore::start(kind);
             let mut record = rig.record_as((&shared.token_hash, &key), bound, "claude");
             let _hosts = core.take_over_stored(&pool, &mut record, &[]).await;
-            let state = async || herdr::row(&pool, &key).await.unwrap().0;
+            let state = async || hosted::row(&pool, &key).await.unwrap().0;
 
             let running = recover(&pool, &shared, &key).await;
             assert!(matches!(running, Ok(None)), "{kind:?}");
@@ -168,8 +168,8 @@ fn unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg() {
         rig.core.world().down = true;
         assert!(recover(&pool, &shared, &key).await.is_err());
         assert_eq!(
-            herdr::row(&pool, &key).await,
-            Some((HostedState::Bound, herdr::EXECUTION.into()))
+            hosted::row(&pool, &key).await,
+            Some((HostedState::Bound, hosted::EXECUTION.into()))
         );
         assert!(rig.writes().is_empty());
         pool.close().await;
@@ -194,7 +194,7 @@ fn restart_recovery_rechecks_dispatch_under_fence_pg() {
             assert_eq!(changed.rows_affected(), 1);
         })));
         assert!(recover(&pool, &shared, &key).await.is_err());
-        assert_eq!(herdr::row(&pool, &key).await, Some((HostedState::Bound, herdr::EXECUTION.into())));
+        assert_eq!(hosted::row(&pool, &key).await, Some((HostedState::Bound, hosted::EXECUTION.into())));
         assert!(rig.writes().is_empty());
         pool.close().await;
         db.drop().await;

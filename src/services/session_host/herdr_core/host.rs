@@ -17,7 +17,7 @@ use crate::services::session_host::traits::{
     HostOscEventStream, InteractiveSessionHost, SessionProcesses,
 };
 
-use crate::services::session_host::herdr_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
+use crate::services::session_host::hosted_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
 const OPERATION_LABEL: &str = "adk_op";
 
 pub struct HerdrCoreHost {

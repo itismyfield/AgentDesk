@@ -149,7 +149,7 @@ impl Snapshot {
             ) =>
             {
                 name.filter(|_| ended_legacy)
-                    .map(|name| (name, Scope::HerdrHistorical))
+                    .map(|name| (name, Scope::HostedHistorical))
             }
             _ => None,
         };
@@ -178,7 +178,7 @@ impl Snapshot {
                     .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
             let mut unnamed = hold("current_unresolved");
             if session_free {
-                unnamed.result = Scope::HerdrFirstCreate;
+                unnamed.result = Scope::HostedFirstCreate;
             }
             return unnamed;
         };

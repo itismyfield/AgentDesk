@@ -69,7 +69,7 @@ pub(in crate::services::discord) async fn guard_child_close(
     };
     let owner = &record.owner;
     let channel = owner.channel_id.parse().map_err(|_| "unknown channel")?;
-    if adk_runtime::services::session_host::thread_host::herdr_parent(channel)?.is_some() {
+    if adk_runtime::services::session_host::thread_host::hosted_parent(channel)?.is_some() {
         check_child_clear(&owner.discord_token_hash, pool, row).await?;
     }
     Ok(())

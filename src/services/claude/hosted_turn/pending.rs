@@ -44,7 +44,7 @@ impl HostedTurn<'_> {
         &self,
         row: Option<&HostedObservation>,
         session_key: Option<&str>,
-    ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
+    ) -> Result<Option<crate::services::hosted_launch::ChildLaunchPlan>, String> {
         self.checked_child_plan(row, session_key, false)
     }
 
@@ -53,8 +53,8 @@ impl HostedTurn<'_> {
         row: Option<&HostedObservation>,
         session_key: Option<&str>,
         require_unsent: bool,
-    ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-        use crate::services::herdr_launch::{self, ChildLaunchPlan};
+    ) -> Result<Option<crate::services::hosted_launch::ChildLaunchPlan>, String> {
+        use crate::services::hosted_launch::{self, ChildLaunchPlan};
         let claude = &crate::services::provider::ProviderKind::Claude;
         self.endpoint.child_for_execution(
             &self.owner,
@@ -67,7 +67,7 @@ impl HostedTurn<'_> {
                         if record.state == HostedState::Retired
                             && took_no_input(record))
                             && (require_unsent
-                                || !herdr_launch::o_writer_ready(
+                                || !hosted_launch::o_writer_ready(
                                     self.channel_id,
                                     RuntimeHandoffKind::ClaudeTui,
                                 )) =>
@@ -84,7 +84,7 @@ impl HostedTurn<'_> {
                     read,
                     unsent,
                     crate::services::tui_o::cutover::claude_thread::launch_policy,
-                    herdr_launch::o_writer_ready,
+                    hosted_launch::o_writer_ready,
                 )
             },
         )
@@ -95,7 +95,7 @@ fn unsent_predecessor(
     turn: &HostedTurn<'_>,
     parent: u64,
     row: &HostedObservation,
-) -> Result<crate::services::herdr_launch::UnsentChild, String> {
+) -> Result<crate::services::hosted_launch::UnsentChild, String> {
     use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 
     let original = turn.child_original()?.ok_or("no child attempt identity")?;

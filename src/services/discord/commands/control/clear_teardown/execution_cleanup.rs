@@ -57,7 +57,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
             execution_nonce: nonce.into(),
         }
         .after_retire(move |exclusion| async move {
-            let response = finish_herdr(&finish_shared, &finish_row, &exclusion).await;
+            let response = finish_hosted(&finish_shared, &finish_row, &exclusion).await;
             let _ = answer.send(response);
             if response == Response::Ended {
                 TerminationResult::Retired
@@ -67,7 +67,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
         });
         let terminated = terminate_explicit_session(request, shared.clone(), pool).await;
         #[cfg(test)]
-        eprintln!("owner cleanup Herdr termination: {terminated:?}");
+        eprintln!("owner cleanup Hosted termination: {terminated:?}");
         if let Ok(response) = result.await {
             return response;
         }
@@ -84,7 +84,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
 }
 
 #[cfg(unix)]
-async fn finish_herdr(
+async fn finish_hosted(
     shared: &Arc<SharedData>,
     row: &Record,
     exclusion: &discord::session_termination::RetiredExclusion,

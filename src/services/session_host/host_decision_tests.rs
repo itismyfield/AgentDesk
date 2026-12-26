@@ -36,7 +36,7 @@ async fn a_legacy_key_in_hand_decides_without_a_token_pg() {
 
 #[tokio::test]
 async fn thread_launch_decision_table_pg() {
-    use super::super::thread_launch::HerdrLaunchKind;
+    use super::super::thread_launch::HostedLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
 
     #[derive(Debug, PartialEq, Eq)]
@@ -52,9 +52,9 @@ async fn thread_launch_decision_table_pg() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let (herdr_parent, nonherdr_parent) = (8_118_470, 8_118_480);
-    let _hosts = force_hosts(Some("test-node"), &[(herdr_parent, "test-node")]);
-    let endpoint = crate::config::session_hosts::core_endpoint(herdr_parent).unwrap();
+    let (hosted_parent, nonhosted_parent) = (8_118_470, 8_118_480);
+    let _hosts = force_hosts(Some("test-node"), &[(hosted_parent, "test-node")]);
+    let endpoint = crate::config::session_hosts::core_endpoint(hosted_parent).unwrap();
     let classify = |channel, decision| match decision {
         ThreadLaunch::Unconfigured => Unconfigured,
         ThreadLaunch::Hold(_) => Hold,
@@ -65,13 +65,13 @@ async fn thread_launch_decision_table_pg() {
             assert_eq!(selected.host, endpoint.host);
             assert_eq!(selected.key, endpoint.key);
             assert_eq!(
-                selected.herdr_session,
+                selected.session_name,
                 crate::domain::provider::naming::build_hosted_session_name(channel)
             );
             match kind {
-                HerdrLaunchKind::Fresh => Fresh,
-                HerdrLaunchKind::ChildFresh => ChildFresh,
-                HerdrLaunchKind::Bound => Bound,
+                HostedLaunchKind::Fresh => Fresh,
+                HostedLaunchKind::ChildFresh => ChildFresh,
+                HostedLaunchKind::Bound => Bound,
             }
         }
     };
@@ -79,7 +79,7 @@ async fn thread_launch_decision_table_pg() {
         ("NewThread", None, None, ChildFresh),
         ("FreshAfterKill", Some(None), None, ChildFresh),
         ("ResumeTmux", Some(Some("tmux-id")), None, ChildFresh),
-        ("NonHerdrParentThread", None, None, Unconfigured),
+        ("NonHostedParentThread", None, None, Unconfigured),
         (
             "RetiredNative",
             Some(Some("native-id")),
@@ -107,10 +107,10 @@ async fn thread_launch_decision_table_pg() {
     drop(unresolved);
     for (i, (entry, row_selector, state, want)) in cases.into_iter().enumerate() {
         let channel = 8_118_490 + i as u64;
-        let parent = if entry == "NonHerdrParentThread" {
-            nonherdr_parent
+        let parent = if entry == "NonHostedParentThread" {
+            nonhosted_parent
         } else {
-            herdr_parent
+            hosted_parent
         };
         let _relation = force_relation_for_test(channel, Relation::Child { parent });
         let name = format!("AgentDesk-claude-thread-launch-t{channel}");
@@ -172,17 +172,17 @@ async fn thread_launch_decision_table_pg() {
             "{entry}"
         );
         if entry == "Unread" {
-            let facts = ThreadLaunchFacts::new(herdr_parent).with_observation(Some(&key), &row);
+            let facts = ThreadLaunchFacts::new(hosted_parent).with_observation(Some(&key), &row);
             assert_eq!(
-                classify(herdr_parent, facts.judge(&provider)),
+                classify(hosted_parent, facts.judge(&provider)),
                 Fresh,
                 "own boot policy"
             );
             assert_eq!(
-                host_decision_for_key(Some(&pool), &key, Some(&provider), herdr_parent).await,
+                host_decision_for_key(Some(&pool), &key, Some(&provider), hosted_parent).await,
                 HostDecision::hosted(endpoint.clone()),
             );
-            assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, herdr_parent).await);
+            assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, hosted_parent).await);
         }
     }
     db.drop().await;
@@ -265,8 +265,8 @@ async fn set_up_launch_execution(
 }
 
 #[tokio::test]
-async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
-    use super::super::thread_launch::HerdrLaunchKind;
+async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_hosted_pg() {
+    use super::super::thread_launch::HostedLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::{list_local_unplaced_pg, test_support};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -274,7 +274,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     let (parent, child, other) = (8118510, 8118511, 8118512);
     let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
     let _child = force_relation_for_test(child, Relation::Child { parent });
-    let _nonherdr_parent = force_relation_for_test(other, Relation::Child { parent: 8118513 });
+    let _nonhosted_parent = force_relation_for_test(other, Relation::Child { parent: 8118513 });
     let provider = ProviderKind::Codex;
     let key = "codex/discord_0123456789abcdef/test-node:AgentDesk-codex-child";
     let owner = turn_host::expected_owner(&provider, child, Some(key)).unwrap();
@@ -308,7 +308,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     assert!(matches!(
         fresh,
         ThreadLaunch::Hosted {
-            kind: HerdrLaunchKind::ChildFresh,
+            kind: HostedLaunchKind::ChildFresh,
             ..
         }
     ));
@@ -317,7 +317,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     assert!(matches!(
         decide().await,
         ThreadLaunch::Hosted {
-            kind: HerdrLaunchKind::ChildFresh,
+            kind: HostedLaunchKind::ChildFresh,
             ..
         }
     ));
@@ -340,7 +340,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
         matches!(
             resume,
             ThreadLaunch::Hosted {
-                kind: HerdrLaunchKind::Fresh,
+                kind: HostedLaunchKind::Fresh,
                 ..
             }
         ),

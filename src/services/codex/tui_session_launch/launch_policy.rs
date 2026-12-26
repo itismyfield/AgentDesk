@@ -68,14 +68,14 @@ fn exact_codex_resume_id(id: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn validate_herdr_launch_args(
+fn validate_hosted_launch_args(
     prepared: &PreparedIncarnation,
     options: &CodexLaunchOptions,
     args: &[String],
 ) -> Result<(), String> {
     let context = &prepared.context;
     let Some(start) = context.resume_start.as_ref() else {
-        return crate::services::codex::validate_herdr_fresh_argv(
+        return crate::services::codex::validate_hosted_fresh_argv(
             &context.launch_mode,
             options.resume_session_id.as_deref(),
             args,
@@ -137,27 +137,27 @@ fn validate_hosted_resume_argv(args: &[String], session: &str) -> Result<(), Str
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn prepare_codex_herdr_launch_for_test(
+pub fn prepare_codex_hosted_launch_for_test(
     prepared: &PreparedIncarnation,
-    launchable: &CodexHerdrLaunchable,
+    launchable: &CodexHostedLaunchable,
     launch_options: &CodexLaunchOptions,
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     home: &std::path::Path,
-) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    prepare_codex_herdr_launch(prepared, launchable, launch_options, auth_overlay, home)
+) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
+    prepare_codex_hosted_launch(prepared, launchable, launch_options, auth_overlay, home)
 }
 
 #[cfg(unix)]
-pub fn prepare_codex_herdr_launch(
+pub fn prepare_codex_hosted_launch(
     prepared: &PreparedIncarnation,
-    launchable: &CodexHerdrLaunchable,
+    launchable: &CodexHostedLaunchable,
     launch_options: &CodexLaunchOptions,
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     home: &std::path::Path,
-) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    use crate::services::herdr_launch::HerdrLaunchCommand;
+) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
+    use crate::services::hosted_launch::HostedLaunchCommand;
     crate::config::test_instance::environment::validate_provider_home("codex", home)?;
-    validate_herdr_launch_args(prepared, launch_options, &[])?;
+    validate_hosted_launch_args(prepared, launch_options, &[])?;
     let logical = prepared.context.tmux_session.as_str();
     let (codex_bin, exec_path) = (
         &launchable.codex_bin,
@@ -182,13 +182,13 @@ pub fn prepare_codex_herdr_launch(
     overrides.push(r#"tui.terminal_title=["activity","project-name"]"#.into());
     append_codex_config_overrides(&mut args, overrides);
     insert_codex_resume_option_before_other_options(&mut args, "--dangerously-bypass-hook-trust");
-    validate_herdr_launch_args(prepared, launch_options, &args)?;
+    validate_hosted_launch_args(prepared, launch_options, &args)?;
     let script = render_codex_tui_launch_script(&env_lines, codex_bin, &args);
     let path = session_temp_path(logical, "sh");
     std::fs::write(&path, script)
-        .map_err(|error| format!("Failed to write Codex Herdr launch script: {error}"))?;
+        .map_err(|error| format!("Failed to write Codex Hosted launch script: {error}"))?;
     let cwd = launch_options.cwd.as_deref().map(PathBuf::from);
-    Ok(HerdrLaunchCommand {
+    Ok(HostedLaunchCommand {
         cwd: cwd.ok_or("codex hosted launch: no working directory")?,
         command: format!("bash {}", shell_escape(&path)),
     }
@@ -196,7 +196,7 @@ pub fn prepare_codex_herdr_launch(
 }
 
 #[cfg(unix)]
-pub fn validate_herdr_fresh_argv(
+pub fn validate_hosted_fresh_argv(
     mode: &str,
     resume: Option<&str>,
     args: &[String],

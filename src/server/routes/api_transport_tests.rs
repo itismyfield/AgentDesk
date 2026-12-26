@@ -1109,7 +1109,7 @@ mod pg_less_contracts {
         let mut summary = json!({
             "schema_version": 1, "run_id": "run-1", "head": head, "lease_key": "lease-1",
             "started_at": 100.5, "completed_at": 167.5, "result": "PARTIAL",
-            "reason": "codex/herdr: capability missing",
+            "reason": "codex/hosted: capability missing",
             "occurrences": [{
                 "scenario": "E-50", "status": "PASS", "elapsed_s": 64.5, "tokens": null,
                 "driver_report_path": "/Users/x/report.json",
@@ -1122,7 +1122,7 @@ mod pg_less_contracts {
             "data": "ok", "data_reason": null, "enabled": true,
             "run": {
                 "run_id": "run-1", "head": head, "started_at": 100.5, "completed_at": 167.5,
-                "result": "PARTIAL", "reason": "codex/herdr: capability missing",
+                "result": "PARTIAL", "reason": "codex/hosted: capability missing",
                 "scenarios": [{
                     "scenario": "E-50", "status": "PASS", "answers": null,
                     "elapsed_s": 64.5, "tokens": null,

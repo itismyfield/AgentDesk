@@ -7,15 +7,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrSubmission {
+pub enum HostedSubmission {
     Unsubmitted,
     Submitted,
     Unknown,
 }
 
-pub struct HerdrInterruptState {
+pub struct HostedInterruptState {
     pub owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    pub submission: Mutex<super::hosted_before_start::HerdrInputState>,
+    pub submission: Mutex<super::hosted_before_start::HostedInputState>,
     pub user_stop: AtomicBool,
     pub stop_sent: std::sync::OnceLock<std::time::Instant>,
     pub unanswered_stop: std::sync::OnceLock<(u64, u64)>,
@@ -44,7 +44,7 @@ pub struct HostedTurnStart {
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-impl HerdrInterruptState {
+impl HostedInterruptState {
     pub fn record_turn_start(&self, start: HostedTurnStart) -> bool {
         match self.turn_start.set(start) {
             Ok(()) => true,
@@ -242,7 +242,7 @@ fn file_identity(_: &std::fs::Metadata) -> Option<(u64, u64)> {
 
 impl CancelToken {
     pub(crate) fn codex_prior_at(&self, file: &File, offset: u64) -> Option<String> {
-        let interrupt = self.herdr_interrupt_state()?;
+        let interrupt = self.hosted_interrupt_state()?;
         let start = interrupt.turn_start.get()?;
         let identity = file_identity(&file.metadata().ok()?)?;
         if start.offset == offset && start.file == Some(identity) {
@@ -257,22 +257,22 @@ impl CancelToken {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn prepare_herdr_interrupt(
+    pub fn prepare_hosted_interrupt(
         &self,
         provider: ProviderKind,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ) -> Arc<HerdrInterruptState> {
-        let state = self.try_prepare_herdr_interrupt(provider, owner);
-        state.expect("a test turn takes its Herdr stop state")
+    ) -> Arc<HostedInterruptState> {
+        let state = self.try_prepare_hosted_interrupt(provider, owner);
+        state.expect("a test turn takes its Hosted stop state")
     }
 
-    pub fn try_prepare_herdr_interrupt(
+    pub fn try_prepare_hosted_interrupt(
         &self,
         provider: ProviderKind,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ) -> Option<Arc<HerdrInterruptState>> {
+    ) -> Option<Arc<HostedInterruptState>> {
         let mut slot = self
-            .herdr_interrupt
+            .hosted_interrupt
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some(state) = slot.as_ref() {
@@ -282,9 +282,9 @@ impl CancelToken {
         if cancelled {
             return None;
         }
-        let state = Arc::new(HerdrInterruptState {
+        let state = Arc::new(HostedInterruptState {
             owner: owner.clone(),
-            submission: Mutex::new(super::hosted_before_start::HerdrInputState::default()),
+            submission: Mutex::new(super::hosted_before_start::HostedInputState::default()),
             user_stop: AtomicBool::new(false),
             stop_sent: std::sync::OnceLock::new(),
             unanswered_stop: std::sync::OnceLock::new(),
@@ -296,8 +296,8 @@ impl CancelToken {
         Some(state)
     }
 
-    pub fn herdr_interrupt_state(&self) -> Option<Arc<HerdrInterruptState>> {
-        self.herdr_interrupt
+    pub fn hosted_interrupt_state(&self) -> Option<Arc<HostedInterruptState>> {
+        self.hosted_interrupt
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -309,7 +309,7 @@ pub enum StopCancel {
     NotCurrent,
     AlreadyStopping(Arc<CancelToken>),
     Published(Arc<CancelToken>),
-    Herdr(Arc<CancelToken>),
+    Hosted(Arc<CancelToken>),
 }
 
 impl StopCancel {
@@ -318,10 +318,10 @@ impl StopCancel {
             return Self::NotCurrent;
         };
         let native_admission = token.native_stop.admit();
-        let settled = herdr_stop_settlement_available();
+        let settled = hosted_stop_settlement_available();
         let slot = settled.then(|| {
             token
-                .herdr_interrupt
+                .hosted_interrupt
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
         });
@@ -329,7 +329,7 @@ impl StopCancel {
             return Self::AlreadyStopping(token.clone());
         }
         if slot.as_ref().is_some_and(|slot| slot.is_some()) {
-            return Self::Herdr(token.clone());
+            return Self::Hosted(token.clone());
         }
         #[cfg(test)]
         run_decide_hook();
@@ -360,9 +360,9 @@ fn run_publish_hook() {
     });
 }
 
-pub fn herdr_stop_settlement_available() -> bool {
+pub fn hosted_stop_settlement_available() -> bool {
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    if !HERDR_SETTLEMENT_OVERRIDE.with(|value| value.get()) {
+    if !HOSTED_SETTLEMENT_OVERRIDE.with(|value| value.get()) {
         return false;
     }
     cfg!(unix)
@@ -370,18 +370,18 @@ pub fn herdr_stop_settlement_available() -> bool {
 
 pub fn session_cancel_enabled() -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(enabled) = HERDR_CANCEL_OVERRIDE.with(|value| value.get()) {
-        return enabled && herdr_stop_settlement_available();
+    if let Some(enabled) = HOSTED_CANCEL_OVERRIDE.with(|value| value.get()) {
+        return enabled && hosted_stop_settlement_available();
     }
     let enabled = cfg!(unix)
         && crate::config_live_reload::current()
             .is_some_and(|config| config.runtime.session_cancel_enabled != Some(false));
-    if enabled && !herdr_stop_settlement_available() {
+    if enabled && !hosted_stop_settlement_available() {
         static LOGGED: AtomicBool = AtomicBool::new(false);
         if !LOGGED.swap(true, Ordering::Relaxed) {
             tracing::warn!(
-                event = "herdr_stop_settlement_unavailable",
-                "herdr stop settlement not available; Escape disabled"
+                event = "hosted_stop_settlement_unavailable",
+                "hosted stop settlement not available; Escape disabled"
             );
         }
         return false;
@@ -391,9 +391,9 @@ pub fn session_cancel_enabled() -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub static HERDR_CANCEL_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub static HOSTED_CANCEL_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     #[cfg(unix)]
-    pub static HERDR_SETTLEMENT_OVERRIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub static HOSTED_SETTLEMENT_OVERRIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
 use crate::services::discord::session_termination::http_force::terminate_for_http;
 use crate::services::discord::session_termination::{
     OperatorTerminate, TerminationResult, probe_after_capture, probe_after_close,
@@ -26,7 +26,7 @@ use crate::services::turn_orchestrator::Intervention;
 
 const CHANNEL: u64 = 123_456_789_006_772_101;
 const OTHER: u64 = 6_772_109;
-const AUTH: &str = "e07-herdr-force";
+const AUTH: &str = "e07-hosted-force";
 const DISPATCH: &str = "dispatch-e07";
 const SUCCESSOR: &str = "dispatch-e07-successor";
 const JSON: (&str, &str) = ("content-type", "application/json");
@@ -40,14 +40,14 @@ impl crate::services::discord::session_termination::http_force::Released for Noo
     }
 }
 
-fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
+fn rig_child(name: &str) -> Option<(hosted::P11TerminationRig, tokio::runtime::Runtime)> {
     rig_child_with(name, false)
 }
 
 fn rig_child_with(
     name: &str,
     provider_alive: bool,
-) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
+) -> Option<(hosted::P11TerminationRig, tokio::runtime::Runtime)> {
     test_rig(module_path!(), CHANNEL, name, provider_alive)
 }
 
@@ -56,11 +56,11 @@ pub(super) fn test_rig(
     channel: u64,
     name: &str,
     provider_alive: bool,
-) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{module}::{name}"), channel) {
+) -> Option<(hosted::P11TerminationRig, tokio::runtime::Runtime)> {
+    if !hosted::in_child(&format!("{module}::{name}"), channel) {
         return None;
     }
-    let rig = herdr::P11TerminationRig::boot(channel);
+    let rig = hosted::P11TerminationRig::boot(channel);
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -98,29 +98,29 @@ struct Node {
     shared: Arc<SharedData>,
     registry: Arc<HealthRegistry>,
     key: String,
-    _switches: herdr::LiveSwitches,
+    _switches: hosted::LiveSwitches,
 }
 
 impl Node {
     async fn bind(
-        rig: &herdr::P11TerminationRig,
-        state: herdr::HostedState,
+        rig: &hosted::P11TerminationRig,
+        state: hosted::HostedState,
         dispatch: Option<&str>,
     ) -> Self {
         Self::bind_execution(rig, Some(state), dispatch).await
     }
 
     async fn bind_execution(
-        rig: &herdr::P11TerminationRig,
-        state: Option<herdr::HostedState>,
+        rig: &hosted::P11TerminationRig,
+        state: Option<hosted::HostedState>,
         dispatch: Option<&str>,
     ) -> Self {
         Self::bind_for(rig, state, dispatch, &ProviderKind::Claude).await
     }
 
     async fn bind_for(
-        rig: &herdr::P11TerminationRig,
-        state: Option<herdr::HostedState>,
+        rig: &hosted::P11TerminationRig,
+        state: Option<hosted::HostedState>,
         dispatch: Option<&str>,
         provider: &ProviderKind,
     ) -> Self {
@@ -128,8 +128,8 @@ impl Node {
     }
 
     async fn bind_booted(
-        rig: &herdr::P11TerminationRig,
-        state: Option<herdr::HostedState>,
+        rig: &hosted::P11TerminationRig,
+        state: Option<hosted::HostedState>,
         dispatch: Option<&str>,
         provider: &ProviderKind,
         generation: u64,
@@ -138,7 +138,7 @@ impl Node {
         let context = format!(
             "runtime/binding_contexts/{}/{}.json",
             provider.as_str(),
-            herdr::EXECUTION
+            hosted::EXECUTION
         );
         let _ = std::fs::remove_file(root.join(context));
         let _ = std::fs::remove_dir_all(runtime_store::discord_pending_queue_root().unwrap());
@@ -168,7 +168,7 @@ impl Node {
                     "{}/{}/{}:{logical}",
                     provider.as_str(),
                     shared.token_hash,
-                    herdr::NODE
+                    hosted::NODE
                 );
                 let switches = if *provider == ProviderKind::Claude {
                     rig.bind(&pool, &shared.token_hash, &key, state).await
@@ -180,7 +180,7 @@ impl Node {
                         schema: 1,
                         provider: provider.as_str().into(),
                         created_at: chrono::Utc::now(),
-                        execution_nonce: herdr::EXECUTION.into(),
+                        execution_nonce: hosted::EXECUTION.into(),
                         tmux_session: logical,
                         channel_id: Some(CHANNEL),
                         owner_runtime_root:
@@ -248,7 +248,7 @@ impl Node {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH.into());
         let (pool, registry) = (Some(self.pool.clone()), Some(self.registry.clone()));
-        crate::server::routes::cancel_route_test_app(config, pool, registry, herdr::NODE)
+        crate::server::routes::cancel_route_test_app(config, pool, registry, hosted::NODE)
     }
 
     async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -346,7 +346,7 @@ impl Node {
         .unwrap_or_else(|error| panic!("{text} queued: {error}"));
     }
 
-    async fn effects(&self, rig: &herdr::P11TerminationRig) -> Effects {
+    async fn effects(&self, rig: &hosted::P11TerminationRig) -> Effects {
         let session = sqlx::query_as(
             "SELECT status, active_dispatch_id FROM sessions WHERE session_key = $1",
         )
@@ -378,8 +378,8 @@ impl Node {
             dispatches: dispatches.fetch_all(&self.pool).await.unwrap(),
             dead_lettered: dead.fetch_all(&self.pool).await.unwrap(),
             queued,
-            row: herdr::row(&self.pool, &self.key).await,
-            held: herdr::held(),
+            row: hosted::row(&self.pool, &self.key).await,
+            held: hosted::held(),
             writes: rig.writes(),
         }
     }
@@ -396,7 +396,7 @@ struct Effects {
     dispatches: Vec<(String, String)>,
     dead_lettered: Vec<Option<String>>,
     queued: Vec<String>,
-    row: Option<(herdr::HostedState, String)>,
+    row: Option<(hosted::HostedState, String)>,
     held: bool,
     writes: Vec<(String, String)>,
 }
@@ -420,8 +420,8 @@ fn dead(ids: &[u64]) -> Vec<Option<String>> {
     ids.iter().map(|id| Some(id.to_string())).collect()
 }
 
-fn retired() -> Option<(herdr::HostedState, String)> {
-    Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
+fn retired() -> Option<(hosted::HostedState, String)> {
+    Some((hosted::HostedState::Retired, hosted::EXECUTION.to_string()))
 }
 
 fn active(dispatch: Option<&str>) -> (String, Option<String>) {
@@ -473,7 +473,7 @@ fn e07_force_retires_then_applies_effects_once_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         let marker = json!({"session_key": node.key, "status": "turn_active", "provider": "claude",
             "channel_id": CHANNEL.to_string(), "turn_start_nonce": "turn-a", "dispatched_origin": true});
@@ -500,7 +500,7 @@ fn e07_force_retires_then_applies_effects_once_pg() {
         let claims: Value = keys.iter().map(|k| (k.to_string(), reply[k].clone())).collect();
         assert_eq!(
             claims,
-            json!({"ok": true, "tmux_killed": false, "lifecycle_path": "herdr-terminate",
+            json!({"ok": true, "tmux_killed": false, "lifecycle_path": "hosted-terminate",
                 "queued_remaining": 0, "queue_purged": 1, "queue_dead_lettered_message_ids": [61],
                 "queue_unpreserved_message_ids": [],
                 "turn_status": "cancelled", "session_key": node.key,
@@ -520,9 +520,9 @@ fn e07_force_retires_then_applies_effects_once_pg() {
 }
 
 impl Node {
-    async fn bind_again(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
+    async fn bind_again(previous: Self, rig: &hosted::P11TerminationRig) -> Self {
         previous.finish().await;
-        Self::bind(rig, herdr::HostedState::Bound, None).await
+        Self::bind(rig, hosted::HostedState::Bound, None).await
     }
 }
 
@@ -544,17 +544,17 @@ fn force_terminal_failure_matrix_pg() {
         let conflict = |name: &str, detail: &str| (StatusCode::CONFLICT, result(name, detail));
         let failed = |detail: &str| (StatusCode::INTERNAL_SERVER_ERROR, result("indeterminate", detail));
 
-        let node = Node::bind(&rig, herdr::HostedState::Retired, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Retired, None).await;
         test_queue::queue_original(&node.shared, channel()).await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
         node.finish().await;
 
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, Some(DISPATCH)).await;
         node.start_with_waiting_input().await;
         refused_case(&node, conflict("refused", "captured turn runs another dispatch"), 0).await;
         node.finish().await;
 
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,owner_node}', '\"other-node\"'), '{location,execution_node}', '\"other-node\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         node.start_with_waiting_input().await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
@@ -571,7 +571,7 @@ fn force_terminal_failure_matrix_pg() {
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
             Box::pin(async move {
-                herdr::clear_endpoints_here();
+                hosted::clear_endpoints_here();
                 probe_flag.store(true, Ordering::SeqCst);
             })
         }));
@@ -619,7 +619,7 @@ fn force_terminal_failure_matrix_pg() {
         assert!(after.dead_lettered.is_empty());
 
         node.finish().await;
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         test_queue::queue_original(&node.shared, channel()).await;
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
@@ -629,7 +629,7 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(after.dead_lettered, dead(&[61]));
         node.finish().await;
 
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         let claims = (&reply["ok"], &reply["queue_purged"], &reply["queue_loss_recorded"]);
@@ -638,9 +638,9 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(node.effects(&rig).await.session, disconnected());
         node.finish().await;
 
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node._switches.set_terminate(Some(false));
-        let request = OperatorTerminate { session_key: node.key.clone(), execution_nonce: herdr::EXECUTION.into() };
+        let request = OperatorTerminate { session_key: node.key.clone(), execution_nonce: hosted::EXECUTION.into() };
         let calls = Arc::new(AtomicUsize::new(0));
         let postlude_calls = calls.clone();
         let (result, applied) = terminate_for_http(node.registry.as_ref(), node.pool.clone(), (request, e08::identity::unbound(&rig, &node)), "test", move |_| {
@@ -659,13 +659,13 @@ fn force_duplicate_abort_restart_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start_with_waiting_input().await;
         let mut hold = rig.hold_next_write();
         let request = node.spawn_cancel();
         tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
             .await
-            .expect("the close reached Herdr")
+            .expect("the close reached Hosted")
             .unwrap();
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
@@ -688,7 +688,7 @@ fn force_duplicate_abort_restart_pg() {
         drop(hold);
         node.finish().await;
 
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start_with_waiting_input().await;
         let overlap = Arc::new(tokio::sync::Barrier::new(2));
         let first_overlap = overlap.clone();
@@ -724,7 +724,7 @@ fn force_o_and_legacy_output_continuity_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;
         let other = ChannelId::new(OTHER);
         test_queue::queue_original(&node.shared, other).await;
@@ -741,8 +741,8 @@ fn force_o_and_legacy_output_continuity_pg() {
             .try_lock_owned();
         assert!(free.is_ok(), "another channel's transition is free");
         drop(free);
-        let hosted = [(OTHER, herdr::NODE)];
-        let hosts = crate::config::session_hosts::force_for_test(Some(herdr::NODE), &hosted);
+        let hosted = [(OTHER, hosted::NODE)];
+        let hosts = crate::config::session_hosts::force_for_test(Some(hosted::NODE), &hosted);
         let taken = test_queue::take_queued(&node.shared, other).await;
         drop(hosts);
         assert_eq!(taken.as_deref(), Some(test_queue::ORIGINAL));
@@ -760,10 +760,10 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
         "{}::e07_root_replaced_retired_is_not_http_success_pg",
         module_path!()
     );
-    if !herdr::in_child(&path, CHANNEL) {
+    if !hosted::in_child(&path, CHANNEL) {
         return;
     }
-    let rig = herdr::P11TerminationRig::boot(CHANNEL);
+    let rig = hosted::P11TerminationRig::boot(CHANNEL);
     let install = rig.thread_installer();
     install();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -783,7 +783,7 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
             .await;
         let key = crate::services::discord::adk_session::build_adk_session_key;
         let key = key(&shared, channel(), &provider, None).await.unwrap();
-        let switches = rig.bind(&pool, &shared.token_hash, &key, herdr::HostedState::Bound).await;
+        let switches = rig.bind(&pool, &shared.token_hash, &key, hosted::HostedState::Bound).await;
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1")
             .bind(&key).bind(root).execute(&pool).await.unwrap();
@@ -799,8 +799,8 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel(), "/clear");
         clear.await.expect("a clear always commits");
-        assert_eq!(herdr::row(&pool, &key).await, retired(), "the recovery retired it");
-        assert!(!herdr::held());
+        assert_eq!(hosted::row(&pool, &key).await, retired(), "the recovery retired it");
+        assert!(!hosted::held());
 
         sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = $2, last_heartbeat = NOW() WHERE session_key = $1")
             .bind(&key).bind(DISPATCH).execute(&pool).await.unwrap();

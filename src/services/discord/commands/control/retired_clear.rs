@@ -66,10 +66,10 @@ pub(super) async fn clear(
     let reason = original_execution(shared, channel).await.err();
     discard_waiting(shared, provider, channel, report).await;
     if via_parent.is_some() {
-        use super::clear_teardown::{HerdrEnd, end_herdr};
+        use super::clear_teardown::{HostedEnd, end_hosted};
         if reason.is_some() || guard.is_none() {
             report.end_unconfirmed = true;
-        } else if end_herdr(
+        } else if end_hosted(
             shared,
             provider,
             (channel.get(), row.session_key()),
@@ -78,7 +78,7 @@ pub(super) async fn clear(
             Some(&row),
         )
         .await
-            == HerdrEnd::Ended
+            == HostedEnd::Ended
         {
             commit_conversation_reset(shared, channel, previous, report).await;
         }
@@ -106,7 +106,7 @@ pub(super) async fn clear(
             _ => false,
         };
         if same {
-            super::clear_teardown::record_herdr_clear(channel.get(), record);
+            super::clear_teardown::record_hosted_clear(channel.get(), record);
             let cleared = hosted_execution::http_force::clear_retired_selector_pg(
                 pool,
                 row.session_id(),
@@ -232,7 +232,7 @@ async fn discard_waiting(
                 );
             }
             report.absorb(&cleared);
-            tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
+            tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "hosted_clear_waiting_discard");
         }
         Err(_) => {
             report.discarded = None;

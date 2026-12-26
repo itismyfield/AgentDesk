@@ -320,19 +320,19 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
     db.drop().await;
 }
 
-const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_092_000_000;
+const HOSTED_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_092_000_000;
 
 #[test]
-fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+fn a_hosted_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
+    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
     let path = concat!(
         module_path!(),
-        "::a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg"
+        "::a_hosted_clear_ends_a_never_attached_pending_with_recorded_evidence_pg"
     );
-    if !herdr::in_child(path, HERDR_NEVER_ATTACHED_CHANNEL) {
+    if !hosted::in_child(path, HOSTED_NEVER_ATTACHED_CHANNEL) {
         return;
     }
-    let rig = herdr::P11TerminationRig::boot(HERDR_NEVER_ATTACHED_CHANNEL);
+    let rig = hosted::P11TerminationRig::boot(HOSTED_NEVER_ATTACHED_CHANNEL);
     let install = rig.thread_installer();
     install();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -345,7 +345,7 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let channel = ChannelId::new(HERDR_NEVER_ATTACHED_CHANNEL);
+        let channel = ChannelId::new(HOSTED_NEVER_ATTACHED_CHANNEL);
         let provider = ProviderKind::Claude;
         map_channel(&shared, channel, "p11-clear").await;
         let key = super::super::super::adk_session::build_adk_session_key;
@@ -355,14 +355,14 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
         let switches = rig
             .bind_never_attached(&pool, &shared.token_hash, &key)
             .await;
-        let pending = (herdr::HostedState::Pending, herdr::EXECUTION.to_string());
+        let pending = (hosted::HostedState::Pending, hosted::EXECUTION.to_string());
 
         switches.set_terminate(None);
         seed_backlog(&shared, &provider, channel).await;
         let reply = clear(&shared, &provider, channel).await;
         assert!(reply.contains(END_UNCONFIRMED), "{reply}");
         assert!(rig.writes().is_empty(), "no pane is closed");
-        assert_eq!(herdr::row(&pool, &key).await, Some(pending));
+        assert_eq!(hosted::row(&pool, &key).await, Some(pending));
         assert_eq!(
             queue_len(&shared, channel).await,
             0,
@@ -373,15 +373,15 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
         let reply = clear(&shared, &provider, channel).await;
         assert_eq!(reply, SESSION_CLEARED_RESPONSE);
         assert_eq!(rig.writes().len(), 1, "one close reaches the pane");
-        let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
-        assert_eq!(herdr::row(&pool, &key).await, Some(retired));
+        let retired = (hosted::HostedState::Retired, hosted::EXECUTION.to_string());
+        assert_eq!(hosted::row(&pool, &key).await, Some(retired));
         pool.close().await;
         db.drop().await;
     });
 }
 
 #[tokio::test]
-async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() {
+async fn a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::db::session_transcripts::{
         PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
@@ -392,11 +392,11 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, parent) = (ProviderKind::Claude, 1_479_671_304_900_000_030);
-    let herdr = SessionFixture::start();
+    let hosted = SessionFixture::start();
     let _hosts = crate::config::session_hosts::force_at_for_test(
         Some("test-node"),
         &[(parent, "test-node")],
-        herdr.socket(),
+        hosted.socket(),
         None,
     );
     for n in [1, 2, 3] {
@@ -462,7 +462,7 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         }
         assert!(take_requested_intents_for_test().is_empty(), "{n}");
         assert!(
-            !herdr
+            !hosted
                 .core
                 .world()
                 .calls

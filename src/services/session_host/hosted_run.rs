@@ -3,7 +3,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::HerdrMutation;
+use super::HostedMutation;
 use super::model::{
     HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation, InterruptOutcome,
     LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest, SubmitAck,
@@ -95,13 +95,13 @@ impl HostedRun for CoreExecution {
     }
 
     fn cancel_wait(&self) -> Duration {
-        super::herdr_gate::CORE_MUTATION_WAIT
+        super::hosted_gate::CORE_MUTATION_WAIT
     }
 
     fn pin_cancel(&self, wait: Duration) -> bool {
         let mut pinned = self.cancel_pin.lock();
         *pinned = None;
-        *pinned = self.permit(HerdrMutation::Cancel(wait)).ok();
+        *pinned = self.permit(HostedMutation::Cancel(wait)).ok();
         pinned.is_some()
     }
 

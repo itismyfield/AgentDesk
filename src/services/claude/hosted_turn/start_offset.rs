@@ -28,7 +28,7 @@ pub(super) fn wait(
         return Ok(None);
     }
     let submitted_at = token
-        .herdr_interrupt_state()
+        .hosted_interrupt_state()
         .and_then(|state| state.turn_start.get().and_then(|start| start.submitted_at));
     let Some(submitted_at) = submitted_at else {
         return Ok(Some(fallback));

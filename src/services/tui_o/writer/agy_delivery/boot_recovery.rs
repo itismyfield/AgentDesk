@@ -467,7 +467,7 @@ pub async fn close_orphaned<O>(
 where
     O: Future<Output = Result<bool, String>> + Send,
 {
-    use crate::services::herdr_launch::unplaced::launch_in_flight;
+    use crate::services::hosted_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
     let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
     for turn in turns
@@ -559,7 +559,7 @@ where
         _ => false,
     };
     if !orphaned
-        || crate::services::herdr_launch::unplaced::launch_in_flight(
+        || crate::services::hosted_launch::unplaced::launch_in_flight(
             &turn.execution.simple().to_string(),
         )
         || mailbox_active(channel).await?
@@ -626,7 +626,7 @@ where
             uuid::Uuid::parse_str(&record.execution_nonce).ok() == Some(*execution)
                 && uuid::Uuid::parse_str(&turn_nonce).ok() == Some(lease.key.nonce)
         })
-        || crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce)
+        || crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce)
         || mailbox_active(channel).await?
     {
         return Ok(());
@@ -782,7 +782,7 @@ async fn unadmitted(
     if record.source_ref.initial_source.is_none() {
         return no_local_launch(root, turn.execution).map_err(|error| error.to_string());
     }
-    if crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce) {
+    if crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce) {
         return Ok(false);
     }
     let (record, key) = (record.clone(), turn.lease.key);
@@ -804,7 +804,7 @@ async fn unadmitted(
 
 fn no_local_launch(root: &Path, execution: uuid::Uuid) -> std::io::Result<bool> {
     let nonce = execution.simple().to_string();
-    if execution.is_nil() || crate::services::herdr_launch::unplaced::launch_in_flight(&nonce) {
+    if execution.is_nil() || crate::services::hosted_launch::unplaced::launch_in_flight(&nonce) {
         return Ok(false);
     }
     let mut dir = root.to_owned();

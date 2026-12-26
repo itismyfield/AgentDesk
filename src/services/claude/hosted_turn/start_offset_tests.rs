@@ -44,7 +44,7 @@ fn token(
         owner_node: "node".into(),
         runtime_root: path.parent().unwrap().display().to_string(),
     };
-    let state = token.prepare_herdr_interrupt(super::super::ProviderKind::Claude, &owner);
+    let state = token.prepare_hosted_interrupt(super::super::ProviderKind::Claude, &owner);
     assert!(state.record_turn_start(HostedTurnStart::at_end_of("nonce", path, at)));
     token
 }

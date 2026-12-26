@@ -1,7 +1,7 @@
 use super::CancelToken;
 use super::cancel_token_claude_interrupt::{
-    HerdrInterruptState, HerdrSubmission, HostedTurnStart, OwnStart,
-    herdr_stop_settlement_available,
+    HostedInterruptState, HostedSubmission, HostedTurnStart, OwnStart,
+    hosted_stop_settlement_available,
 };
 use crate::services::claude_tui::host_input::{InputRun as HostRun, StopCause};
 use std::sync::atomic::Ordering;
@@ -16,8 +16,8 @@ pub enum InputPhase {
     Closed,
 }
 
-pub struct HerdrInputState {
-    pub submission: HerdrSubmission,
+pub struct HostedInputState {
+    pub submission: HostedSubmission,
     #[cfg(any(test, feature = "test-support"))]
     pub phase: InputPhase,
     #[cfg(not(any(test, feature = "test-support")))]
@@ -25,10 +25,10 @@ pub struct HerdrInputState {
     pub execution: Option<String>,
 }
 
-impl Default for HerdrInputState {
+impl Default for HostedInputState {
     fn default() -> Self {
         Self {
-            submission: HerdrSubmission::Unsubmitted,
+            submission: HostedSubmission::Unsubmitted,
             phase: InputPhase::BeforeInput,
             execution: None,
         }
@@ -40,16 +40,16 @@ pub enum InputRun<T> {
     Closed,
 }
 
-impl HerdrInterruptState {
-    pub(crate) fn close_before_start(&self, input: &mut HerdrInputState) -> bool {
-        if !herdr_stop_settlement_available() {
+impl HostedInterruptState {
+    pub(crate) fn close_before_start(&self, input: &mut HostedInputState) -> bool {
+        if !hosted_stop_settlement_available() {
             return false;
         }
         if input.phase == InputPhase::Closed {
-            return input.submission == HerdrSubmission::Unsubmitted;
+            return input.submission == HostedSubmission::Unsubmitted;
         }
         if !self.user_stop.load(Ordering::Acquire)
-            || input.submission != HerdrSubmission::Unsubmitted
+            || input.submission != HostedSubmission::Unsubmitted
             || !matches!(
                 input.phase,
                 InputPhase::BeforeInput
@@ -70,7 +70,7 @@ impl HerdrInterruptState {
         true
     }
 
-    pub fn prepare_input(&self, input: &mut HerdrInputState) -> bool {
+    pub fn prepare_input(&self, input: &mut HostedInputState) -> bool {
         if self.close_before_start(input) {
             return false;
         }
@@ -83,8 +83,8 @@ impl HerdrInterruptState {
 
     pub fn finish_input(
         &self,
-        input: &mut HerdrInputState,
-        submission: HerdrSubmission,
+        input: &mut HostedInputState,
+        submission: HostedSubmission,
         untouched: bool,
     ) {
         input.submission = submission;
@@ -97,10 +97,10 @@ impl HerdrInterruptState {
 }
 
 pub fn finish_execution(token: Option<&CancelToken>) {
-    if !herdr_stop_settlement_available() {
+    if !hosted_stop_settlement_available() {
         return;
     }
-    let Some(state) = token.and_then(CancelToken::herdr_interrupt_state) else {
+    let Some(state) = token.and_then(CancelToken::hosted_interrupt_state) else {
         return;
     };
     let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
@@ -123,10 +123,10 @@ pub(crate) fn observed_execution(
 }
 
 pub fn prelaunch_closed(token: Option<&CancelToken>) -> Result<bool, String> {
-    if !herdr_stop_settlement_available() {
+    if !hosted_stop_settlement_available() {
         return Ok(false);
     }
-    let Some(state) = token.and_then(CancelToken::herdr_interrupt_state) else {
+    let Some(state) = token.and_then(CancelToken::hosted_interrupt_state) else {
         return Ok(false);
     };
     let mut input = state
@@ -137,8 +137,8 @@ pub fn prelaunch_closed(token: Option<&CancelToken>) -> Result<bool, String> {
 }
 
 #[cfg(unix)]
-fn ended_untouched_locked(input: &HerdrInputState) -> bool {
-    input.submission == HerdrSubmission::Unsubmitted
+fn ended_untouched_locked(input: &HostedInputState) -> bool {
+    input.submission == HostedSubmission::Unsubmitted
         && matches!(
             input.phase,
             InputPhase::FinishedNoAttempt | InputPhase::FinishedUntouched
@@ -148,7 +148,7 @@ fn ended_untouched_locked(input: &HerdrInputState) -> bool {
 #[cfg(unix)]
 pub fn awaits_unsent_rewind(token: &CancelToken) -> bool {
     token.is_completion_cleanup()
-        || token.herdr_interrupt_state().is_some_and(|state| {
+        || token.hosted_interrupt_state().is_some_and(|state| {
             let input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
             input.phase == InputPhase::BeforeInput || ended_untouched_locked(&input)
         })
@@ -156,14 +156,14 @@ pub fn awaits_unsent_rewind(token: &CancelToken) -> bool {
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub fn ended_untouched(token: &CancelToken) -> bool {
-    token.herdr_interrupt_state().is_some_and(|state| {
+    token.hosted_interrupt_state().is_some_and(|state| {
         ended_untouched_locked(&state.submission.lock().unwrap_or_else(|e| e.into_inner()))
     })
 }
 
 #[cfg(unix)]
 pub fn ended_untouched_without_stop(token: &CancelToken) -> bool {
-    let Some(state) = token.herdr_interrupt_state() else {
+    let Some(state) = token.hosted_interrupt_state() else {
         return token.is_completion_cleanup() && !token.native_stop.first_key().may_have_written();
     };
     let input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
@@ -176,11 +176,11 @@ fn observed_input<T>(
     start: impl FnOnce() -> Option<HostedTurnStart>,
     closed: impl FnOnce(),
     write: impl FnOnce() -> T,
-    observe: impl FnOnce(&T) -> (HerdrSubmission, bool),
+    observe: impl FnOnce(&T) -> (HostedSubmission, bool),
 ) -> Result<InputRun<T>, String> {
     let state = cancel
-        .filter(|_| herdr_stop_settlement_available())
-        .and_then(CancelToken::herdr_interrupt_state);
+        .filter(|_| hosted_stop_settlement_available())
+        .and_then(CancelToken::hosted_interrupt_state);
     let Some(state) = state else {
         return Ok(InputRun::Ran(write()));
     };
@@ -220,12 +220,12 @@ pub fn claude_observed_input(
         write,
         |run| {
             let submission = match run {
-                HostRun::Applied => HerdrSubmission::Submitted,
+                HostRun::Applied => HostedSubmission::Submitted,
                 HostRun::Indeterminate {
                     confirmed: 1,
                     cause: StopCause::Send(_),
-                } => HerdrSubmission::Unknown,
-                _ => HerdrSubmission::Unsubmitted,
+                } => HostedSubmission::Unknown,
+                _ => HostedSubmission::Unsubmitted,
             };
             (
                 submission,
@@ -252,9 +252,9 @@ pub(crate) fn codex_observed_input(
         write,
         |run| {
             let submission = match &run.run {
-                HostRun::Applied => HerdrSubmission::Submitted,
-                HostRun::Indeterminate { .. } if run.enter_attempted => HerdrSubmission::Unknown,
-                _ => HerdrSubmission::Unsubmitted,
+                HostRun::Applied => HostedSubmission::Submitted,
+                HostRun::Indeterminate { .. } if run.enter_attempted => HostedSubmission::Unknown,
+                _ => HostedSubmission::Unsubmitted,
             };
             (submission, run.composer_untouched())
         },
@@ -267,9 +267,11 @@ pub(crate) fn prepare_interrupt(
     cancel: Option<&CancelToken>,
     cancelled: &str,
 ) -> Result<(), String> {
-    if herdr_stop_settlement_available()
+    if hosted_stop_settlement_available()
         && let Some(token) = cancel
-        && token.try_prepare_herdr_interrupt(provider, owner).is_none()
+        && token
+            .try_prepare_hosted_interrupt(provider, owner)
+            .is_none()
     {
         return Err(match token.cancelled.load(Ordering::Acquire) {
             true => cancelled.to_string(),

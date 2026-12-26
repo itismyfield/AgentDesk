@@ -3,7 +3,7 @@ use crate::services::session_host::agentdesk_temp_dir;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::time::Duration;
 
-use crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState;
+use crate::services::provider::cancel_token_claude_interrupt::HostedInterruptState;
 
 pub const QUIET: Duration = Duration::from_secs(10);
 
@@ -92,7 +92,7 @@ fn prompt_text(content: &serde_json::Value) -> Option<String> {
     }
 }
 
-pub fn settles(state: &HerdrInterruptState, transcript: &str, start: u64, read_to: u64) -> bool {
+pub fn settles(state: &HostedInterruptState, transcript: &str, start: u64, read_to: u64) -> bool {
     let sent = state.stop_sent.get();
     if !sent.is_some_and(|sent| sent.elapsed() >= QUIET) {
         return false;
@@ -327,8 +327,8 @@ mod tests {
         let logical = "unanswered-stop-next-input";
         std::fs::write(session_temp_path(logical, "host_kind"), "herdr_core").unwrap();
         let (_hosts, target) = bound_target(&rig, logical);
-        let _admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
+        let _admission = crate::services::hosted_admission::force_for_test(
+            crate::services::hosted_admission::Admission::new(
                 true,
                 Some(root.path().join("no-stop")),
             ),
@@ -460,8 +460,8 @@ mod tests {
         let logical = "unanswered-stop-put-back";
         std::fs::write(session_temp_path(logical, "host_kind"), "herdr_core").unwrap();
         let (_hosts, target) = bound_target(&rig, logical);
-        let _admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
+        let _admission = crate::services::hosted_admission::force_for_test(
+            crate::services::hosted_admission::Admission::new(
                 true,
                 Some(root.path().join("no-stop")),
             ),

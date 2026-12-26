@@ -703,7 +703,7 @@ mod retry {
                 std::fs::write(&transcript, &row).unwrap();
                 let meta = std::fs::metadata(&transcript).unwrap();
                 let source = NativeSource {
-                    target: json!({"host":"herdr","owner":"fixture-pane","root":root,"execution_nonce":"fixture-run"}),
+                    target: json!({"host":"herdr_core","owner":"fixture-pane","root":root,"execution_nonce":"fixture-run"}),
                     provider: self.shared.provider.as_str().into(),
                     session_id: "fixture-session".into(),
                     transcript,

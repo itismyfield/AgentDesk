@@ -87,8 +87,8 @@ fn assert_purged(reply: &Value, ids: &[u64], row: &str) {
     );
 }
 
-async fn running(rig: &herdr::P11TerminationRig, _metadata: bool) -> Node {
-    let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
+async fn running(rig: &hosted::P11TerminationRig, _metadata: bool) -> Node {
+    let node = Node::bind(rig, hosted::HostedState::Bound, None).await;
     node.start(51, "turn-a").await;
     test_queue::queue_original(&node.shared, channel()).await;
     node

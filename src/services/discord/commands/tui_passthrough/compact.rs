@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{COMPACT, ProviderKind, SharedData, herdr_settings};
+use super::{COMPACT, ProviderKind, SharedData, hosted_settings};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
@@ -51,7 +51,7 @@ pub(super) async fn prepare(
             endpoint_key,
             execution_node,
         } => {
-            let (record, owned_logical, native) = herdr_settings::target_at(
+            let (record, owned_logical, native) = hosted_settings::target_at(
                 shared,
                 provider,
                 channel,
@@ -107,7 +107,7 @@ pub(super) async fn notice(
     channel: ChannelId,
     logical: &str,
 ) -> String {
-    let _order = herdr_settings::Command::begin(shared, channel).await;
+    let _order = hosted_settings::Command::begin(shared, channel).await;
     let name = COMPACT;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,

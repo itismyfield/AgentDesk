@@ -31,7 +31,8 @@ pub(crate) fn ignore_retired<'de, D: serde::Deserializer<'de>>(input: D) -> Resu
     <serde::de::IgnoredAny as serde::Deserialize>::deserialize(input)?;
     static NOTICE: std::sync::Once = std::sync::Once::new();
     if tracing::enabled!(tracing::Level::WARN) {
-        NOTICE.call_once(|| tracing::warn!("Ignoring retired Herdr settings. Select hc or rex."));
+        NOTICE
+            .call_once(|| tracing::warn!("Ignoring retired terminal settings. Select hc or rex."));
     }
     Ok(())
 }
@@ -340,7 +341,7 @@ pub fn force_selected_for_test(selection: migration::HostsBootSelection) -> Forc
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) -> ForcedSessionHosts {
-    force_at_for_test(local_node, channels, "/adk/herdr/agentdesk.sock", None)
+    force_at_for_test(local_node, channels, "/adk/hosted/agentdesk.sock", None)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -355,7 +356,7 @@ pub fn force_at_for_test(
         key: key.map_or_else(|| format!("{execution_node}-endpoint"), str::to_owned),
         execution_node: execution_node.to_owned(),
         socket_path: socket.as_ref().into(),
-        herdr_session: "agentdesk".into(),
+        session_name: "agentdesk".into(),
     };
     let channels: BTreeMap<u64, ChannelEndpoint> = channels
         .iter()
@@ -367,9 +368,9 @@ pub fn force_at_for_test(
             execution_node: endpoint.execution_node.clone(),
             socket_path: endpoint.socket_path.clone(),
         };
-        let herdr = &mut config.herdr_core;
-        herdr.endpoints.insert(endpoint.key.clone(), written);
-        herdr
+        let hosted = &mut config.herdr_core;
+        hosted.endpoints.insert(endpoint.key.clone(), written);
+        hosted
             .channels
             .insert(channel.to_string(), endpoint.key.clone());
     }

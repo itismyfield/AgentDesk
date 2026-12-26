@@ -10,15 +10,15 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ActiveTurnKind;
 pub(crate) use inject_hook::start_without_gateway;
 
-pub(crate) struct HerdrReadyChannel {
+pub(crate) struct HostedReadyChannel {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
-    _admission: crate::services::herdr_admission::ForcedAdmission,
+    _admission: crate::services::hosted_admission::ForcedAdmission,
     _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
-    _writer: crate::services::herdr_launch::WriterAcceptsGuard,
+    _writer: crate::services::hosted_launch::WriterAcceptsGuard,
     _intake: crate::services::tui_o::cutover::intake_route::test_probe::ProbeGuard,
 }
 
-impl HerdrReadyChannel {
+impl HostedReadyChannel {
     pub(crate) fn claude(channel: u64) -> Self {
         Self::new(&[channel], RuntimeHandoffKind::ClaudeTui)
     }
@@ -32,10 +32,10 @@ impl HerdrReadyChannel {
     }
 
     fn new(channels: &[u64], kind: RuntimeHandoffKind) -> Self {
-        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::hosted_admission::{Admission, force_for_test};
         use crate::services::session_host::session_fixture_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
-        let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, channels);
+        let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, channels);
         for &channel in channels {
             let mut seeded = match store.open_channel(&era, channel).unwrap() {
                 Some(seeded) => seeded,
@@ -64,7 +64,7 @@ impl HerdrReadyChannel {
             _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &hosts),
             _admission: force_for_test(Admission::new(true, Some(stop))),
             _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
-            _writer: crate::services::herdr_launch::force_writer_accepts(Some(true)),
+            _writer: crate::services::hosted_launch::force_writer_accepts(Some(true)),
             _intake: crate::services::tui_o::cutover::intake_route::test_probe::answer_with(
                 move |id| channels.contains(&id),
             ),
@@ -158,7 +158,7 @@ pub(crate) async fn claim_kinded(
 }
 
 pub(crate) struct BusyChannel {
-    _herdr: Option<HerdrReadyChannel>,
+    _hosted: Option<HostedReadyChannel>,
     _gateway: crate::services::discord::health::test_support::ReadyGatewayForTests,
     _active: Arc<CancelToken>,
 }
@@ -169,9 +169,9 @@ pub(crate) async fn hold_busy_channel(shared: &SharedData, channel: u64) -> Busy
     let gateway = gateway_ready_for_tests(shared, &[channel]).await;
     map_channel(shared, ChannelId::new(channel), "busy").await;
     BusyChannel {
-        _herdr: match &shared.provider {
-            ProviderKind::Claude => Some(HerdrReadyChannel::claude(channel)),
-            ProviderKind::Codex => Some(HerdrReadyChannel::codex(channel)),
+        _hosted: match &shared.provider {
+            ProviderKind::Claude => Some(HostedReadyChannel::claude(channel)),
+            ProviderKind::Codex => Some(HostedReadyChannel::codex(channel)),
             _ => {
                 start_without_gateway(channel);
                 None

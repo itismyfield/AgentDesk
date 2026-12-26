@@ -2,7 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedState, test_support,
 };
-use crate::services::herdr_admission::{Admission, force_for_test};
+use crate::services::hosted_admission::{Admission, force_for_test};
 use crate::services::session_host::{
     HostKind,
     registry::{CoreExecution, session_core_rig_tests::FakeCore},

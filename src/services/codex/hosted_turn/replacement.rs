@@ -267,7 +267,7 @@ pub(super) fn retire<T: Seat>(
         at.execution_node == endpoint.execution_node
             && at.endpoint_config_key == endpoint.config_key
             && at.socket_addr == endpoint.socket_addr
-            && at.named_session == endpoint.herdr_session
+            && at.named_session == endpoint.session_name
     }) {
         return Err("codex hosted replacement: endpoint changed".into());
     }

@@ -16,7 +16,7 @@ pub(crate) mod session_locator_fixture_test_support;
 use adk_discord::services::discord::thread_api;
 pub(crate) mod commands;
 #[cfg(unix)]
-pub(crate) use commands::stop::run_herdr_agent_stop;
+pub(crate) use commands::stop::run_hosted_agent_stop;
 pub(crate) mod chat_cards;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;

@@ -2,7 +2,7 @@ use super::{Arc, CancelToken, ProviderKind, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::discord::session_termination::{ExecutionEnd, execution_end};
 use crate::services::provider::cancel_token_claude_interrupt::{
-    HerdrInterruptState, HerdrSubmission, HostedTurnStart,
+    HostedInterruptState, HostedSubmission, HostedTurnStart,
 };
 use crate::services::session_host::registry::retired_ended;
 
@@ -12,7 +12,7 @@ pub(in crate::services::discord) async fn confirmed(
     channel: u64,
     token: &Arc<CancelToken>,
 ) -> Option<()> {
-    let state = token.herdr_interrupt_state()?;
+    let state = token.hosted_interrupt_state()?;
     let owner = &state.owner;
     if owner.provider != provider.as_str()
         || owner.channel_id != channel.to_string()
@@ -26,7 +26,7 @@ pub(in crate::services::discord) async fn confirmed(
         let input = state.submission.lock().ok()?;
         (
             input.execution.clone(),
-            input.submission == HerdrSubmission::Submitted,
+            input.submission == HostedSubmission::Submitted,
         )
     };
     let start_nonce = state
@@ -85,12 +85,12 @@ fn observed_own_terminal(
     channel: u64,
     logical: &str,
     provider: &ProviderKind,
-    state: &HerdrInterruptState,
+    state: &HostedInterruptState,
     actor: &Arc<CancelToken>,
 ) -> Option<()> {
     let start = state.turn_start.get()?;
     crate::services::session_host::with_tmux_source_authority(logical, |_| {
-        if !crate::services::discord::turn_stop::herdr_marked(logical) {
+        if !crate::services::discord::turn_stop::hosted_marked(logical) {
             return None;
         }
         let source = canonical_source(channel, logical, provider, start)?;

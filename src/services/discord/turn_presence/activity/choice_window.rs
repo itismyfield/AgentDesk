@@ -66,6 +66,6 @@ pub async fn admitted_execution(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<HostedExecution> {
-    let (run, _) = unbound::herdr_bound::read_admitted(shared, provider, channel).await?;
+    let (run, _) = unbound::hosted_bound::read_admitted(shared, provider, channel).await?;
     Some(*run.record)
 }

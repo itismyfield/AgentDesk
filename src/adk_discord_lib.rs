@@ -117,8 +117,8 @@ pub mod services {
     pub(crate) use adk_runtime::services::codex_tui;
     pub(crate) use adk_runtime::services::git;
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) use adk_runtime::services::herdr_admission;
-    pub(crate) use adk_runtime::services::herdr_launch;
+    pub(crate) use adk_runtime::services::hosted_admission;
+    pub(crate) use adk_runtime::services::hosted_launch;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
 
@@ -187,14 +187,14 @@ pub mod services {
         pub mod global_active_counter_tests;
         pub mod global_stop;
         pub mod grant_fence;
-        #[cfg(unix)]
-        #[cfg(test)]
-        #[path = "execution_identity/herdr_observation_tests.rs"]
-        mod herdr_observation_tests;
         pub mod host_defer_gate;
         pub mod host_key_derivation;
         pub mod host_liveness;
         pub mod host_teardown_gate;
+        #[cfg(unix)]
+        #[cfg(test)]
+        #[path = "execution_identity/hosted_observation_tests.rs"]
+        mod hosted_observation_tests;
         pub mod http;
         pub mod id_bridge;
         #[cfg(test)]

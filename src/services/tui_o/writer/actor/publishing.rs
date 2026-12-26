@@ -326,8 +326,8 @@ where
             break;
         }
         let channel = actor.writer.channel();
-        let herdr = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
-        if herdr
+        let hosted = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
+        if hosted
             || crate::services::tui_o::turn_mode::transcript_turns(channel)
             || crate::services::tui_o::cutover::thread_child(channel)
         {

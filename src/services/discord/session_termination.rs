@@ -287,7 +287,7 @@ pub async fn retire_confirmed(
     };
     match outcome {
         Ok(HostedCasOutcome::Written) => {
-            crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+            crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &record.owner.logical_key,
                 Some(&record.execution_nonce),
             );
@@ -1268,8 +1268,9 @@ async fn terminate_unowned_idle(
     }
     let mut retired = record.clone();
     retired.state = HostedState::Retired;
-    if let Err(why) = crate::services::herdr_launch::runtime_marker::clear_retired(&retired).await {
-        tracing::warn!(nonce = %retired.execution_nonce, %why, "herdr terminate: retired runtime hint kept");
+    if let Err(why) = crate::services::hosted_launch::runtime_marker::clear_retired(&retired).await
+    {
+        tracing::warn!(nonce = %retired.execution_nonce, %why, "hosted terminate: retired runtime hint kept");
     }
     drop(transitions);
     Ok(())
@@ -1325,15 +1326,15 @@ impl Logged {
         if self.idle && *result == TerminationResult::Retired {
             tracing::info!(target: "agentdesk::session_termination", %session_key, %execution_nonce,
                 %reason, result = %"terminated", %detail, elapsed_ms,
-                "herdr terminate finished");
+                "hosted terminate finished");
         } else if *result == TerminationResult::Retired {
             tracing::info!(target: "agentdesk::session_termination", %session_key, %execution_nonce,
                 %reason, result = name, %detail, elapsed_ms,
-                "herdr terminate finished");
+                "hosted terminate finished");
         } else {
             tracing::warn!(target: "agentdesk::session_termination", %session_key, %execution_nonce,
                 %reason, result = name, %detail, elapsed_ms,
-                "herdr terminate finished");
+                "hosted terminate finished");
         }
     }
 }

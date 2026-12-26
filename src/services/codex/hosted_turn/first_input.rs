@@ -80,7 +80,7 @@ fn restore_pending(
     if let Some(scope) = clear_epoch::current() {
         scope.check_epoch()?;
     }
-    let order = dedupe::herdr_listing_order(&owner.logical_key);
+    let order = dedupe::hosted_listing_order(&owner.logical_key);
     let order_guard = order.lock().unwrap_or_else(|p| p.into_inner());
     let restored = with_tmux_source_authority(&owner.logical_key, |authority| {
         let HostedLookup::Found(found) = pending else {
@@ -97,7 +97,7 @@ fn restore_pending(
         {
             return Err("hosted turn: Pending execution changed before input".into());
         }
-        if !dedupe::restore_herdr_execution_under_source_authority(authority, nonce) {
+        if !dedupe::restore_hosted_execution_under_source_authority(authority, nonce) {
             return Err("hosted turn: another execution is registered before input".into());
         }
         Ok(())
@@ -141,7 +141,7 @@ fn write<T: CodexSeat>(
         }
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
-    crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
+    crate::services::tui_prompt_dedupe::register_codex_hosted_placeholder(logical, channel);
     let at = (logical, channel, nonce);
     if !write_guarded(at, cancel, epoch, &target, &plan, None)? {
         return Ok(None);
@@ -195,7 +195,7 @@ pub(super) fn observe<T: CodexSeat>(
     crate::services::turn_host::seed_child(&context, turn.channel_id, &turn.endpoint);
     #[cfg(unix)]
     if created && let Some(_permit) = clear_end_effect() {
-        crate::services::codex_tui::execution_end::herdr::observe_successor(
+        crate::services::codex_tui::execution_end::hosted::observe_successor(
             turn.channel_id,
             &turn.owner,
             &turn.endpoint,

@@ -458,7 +458,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let runs = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(tokio::sync::Notify::new());
     let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done.clone());
-    let _ready = crate::services::discord::health::HerdrReadyChannel::claude(channel.get());
+    let _ready = crate::services::discord::health::HostedReadyChannel::claude(channel.get());
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
     let token = &fx.shared.http.cached_bot_token;
     token.set("fixture".into()).unwrap();

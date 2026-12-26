@@ -21,7 +21,7 @@ mod never_started_tests;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::session_termination_test_app as app;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
 
 const CHANNEL: u64 = 5_340_211;
 const PANE: &str = "t0";
@@ -32,7 +32,7 @@ struct Node {
     shared: Arc<SharedData>,
     registry: Arc<HealthRegistry>,
     key: String,
-    _switches: herdr::LiveSwitches,
+    _switches: hosted::LiveSwitches,
 }
 
 #[derive(Clone, Copy)]
@@ -44,19 +44,25 @@ enum Stored {
 }
 
 impl Node {
-    async fn store(rig: &herdr::P11TerminationRig, stored: Stored) -> Self {
+    async fn store(rig: &hosted::P11TerminationRig, stored: Stored) -> Self {
         Self::store_for(rig, stored, "claude").await
     }
 
-    async fn store_for(rig: &herdr::P11TerminationRig, stored: Stored, provider: &str) -> Self {
+    async fn store_for(rig: &hosted::P11TerminationRig, stored: Stored, provider: &str) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
             crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let hash = &shared.token_hash;
-        let key = format!("{provider}/{hash}/{}:AgentDesk-{provider}-act", herdr::NODE);
+        let key = format!(
+            "{provider}/{hash}/{}:AgentDesk-{provider}-act",
+            hosted::NODE
+        );
         let _switches = match stored {
-            Stored::Bound => rig.bind(&pool, hash, &key, herdr::HostedState::Bound).await,
+            Stored::Bound => {
+                rig.bind(&pool, hash, &key, hosted::HostedState::Bound)
+                    .await
+            }
             Stored::NeverAttached => rig.bind_never_attached(&pool, hash, &key).await,
             Stored::WithoutEvidence => rig.bind_without_evidence(&pool, hash, &key).await,
             Stored::Legacy => rig.bind_legacy(&pool, hash, &key).await,
@@ -84,18 +90,18 @@ impl Node {
         session_host::session_temp_path(logical, "host_kind").into()
     }
 
-    async fn row(&self) -> Option<(herdr::HostedState, String)> {
-        herdr::row(&self.pool, &self.key).await
+    async fn row(&self) -> Option<(hosted::HostedState, String)> {
+        hosted::row(&self.pool, &self.key).await
     }
 
-    fn bound(&self) -> Option<(herdr::HostedState, String)> {
-        Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string()))
+    fn bound(&self) -> Option<(hosted::HostedState, String)> {
+        Some((hosted::HostedState::Bound, hosted::EXECUTION.to_string()))
     }
 
-    async fn assert_untouched(&self, rig: &herdr::P11TerminationRig) {
+    async fn assert_untouched(&self, rig: &hosted::P11TerminationRig) {
         assert_eq!(closes(rig), 0);
         assert_eq!(self.row().await, self.bound());
-        assert!(herdr::held());
+        assert!(hosted::held());
     }
 
     async fn finish(self) {
@@ -104,11 +110,15 @@ impl Node {
     }
 }
 
-fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
+fn rig_child(name: &str) -> Option<(hosted::P11TerminationRig, tokio::runtime::Runtime)> {
     super::http_force_tests::test_rig(module_path!(), CHANNEL, name, false)
 }
 
-fn with_node(name: &str, stored: Stored, body: impl AsyncFnOnce(&herdr::P11TerminationRig, &Node)) {
+fn with_node(
+    name: &str,
+    stored: Stored,
+    body: impl AsyncFnOnce(&hosted::P11TerminationRig, &Node),
+) {
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
@@ -120,7 +130,7 @@ fn with_node(name: &str, stored: Stored, body: impl AsyncFnOnce(&herdr::P11Termi
     });
 }
 
-fn closes(rig: &herdr::P11TerminationRig) -> usize {
+fn closes(rig: &hosted::P11TerminationRig) -> usize {
     let writes = rig.writes();
     assert!(
         writes
@@ -150,12 +160,12 @@ fn act_route_wrong_nonce_zero_effect_pg() {
             assert_eq!(reply["result"], "refused", "{reply}");
             assert_eq!(reply["detail"], detail, "{reply}");
             node.assert_untouched(rig).await;
-            assert!(!session_host::execution_closing(herdr::EXECUTION));
+            assert!(!session_host::execution_closing(hosted::EXECUTION));
             assert_eq!(results_of(results.take(), key, nonce), ["refused"]);
         }
         let managed = rig.record_as(
             (&node.shared.token_hash, &node.key),
-            herdr::HostedState::Bound,
+            hosted::HostedState::Bound,
             "claude",
         );
         let transcript = crate::config::runtime_root().unwrap().join("adopted.jsonl");
@@ -167,7 +177,7 @@ fn act_route_wrong_nonce_zero_effect_pg() {
             .execute(&node.pool)
             .await
             .unwrap();
-        for (status, reply) in [node.terminate(herdr::EXECUTION).await] {
+        for (status, reply) in [node.terminate(hosted::EXECUTION).await] {
             assert_eq!(status, StatusCode::CONFLICT, "{reply}");
             assert_eq!(reply["detail"], session_host::EXTERNAL_OWNED, "{reply}");
         }
@@ -185,9 +195,9 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
     let name = "act_route_endpoint_lost_after_close_is_indeterminate_pg";
     with_node(name, Stored::Bound, async |rig, node| {
         probe_after_close(Box::new(|| {
-            Box::pin(async { herdr::clear_endpoints_here() })
+            Box::pin(async { hosted::clear_endpoints_here() })
         }));
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
+        let (status, reply) = node.terminate(hosted::EXECUTION).await;
         assert_eq!(
             (status, &reply["result"]),
             (StatusCode::INTERNAL_SERVER_ERROR, &json!("indeterminate"))
@@ -195,7 +205,7 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
         assert_eq!(reply["detail"], "no local endpoint after the close");
         assert_eq!(closes(rig), 1);
         assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
+        assert!(hosted::held());
     });
 }
 
@@ -203,15 +213,15 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
 fn act_route_never_attached_pending_with_reprobed_evidence_retires_pg() {
     let name = "act_route_never_attached_pending_with_reprobed_evidence_retires_pg";
     with_node(name, Stored::NeverAttached, async |rig, node| {
-        assert!(!herdr::held(), "no attach took its hold");
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
+        assert!(!hosted::held(), "no attach took its hold");
+        let (status, reply) = node.terminate(hosted::EXECUTION).await;
         assert_eq!(
             (status, &reply["result"]),
             (StatusCode::OK, &json!("retired")),
             "{reply}"
         );
         assert_eq!(closes(rig), 1);
-        let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
+        let retired = (hosted::HostedState::Retired, hosted::EXECUTION.to_string());
         assert_eq!(node.row().await, Some(retired));
     });
 }
@@ -222,15 +232,15 @@ fn act_route_pending_without_launch_evidence_is_refused_for_it_pg() {
     with_node(name, Stored::WithoutEvidence, async |rig, node| {
         let channel = ChannelId::new(CHANNEL);
         test_queue::queue_original(&node.shared, channel).await;
-        let pending = Some((herdr::HostedState::Pending, herdr::EXECUTION.to_string()));
+        let pending = Some((hosted::HostedState::Pending, hosted::EXECUTION.to_string()));
         switch(false);
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
+        let (status, reply) = node.terminate(hosted::EXECUTION).await;
         assert_eq!(
             (status, &reply["result"]),
             (StatusCode::CONFLICT, &json!("disabled"))
         );
         switch(true);
-        let (status, reply) = node.terminate(herdr::EXECUTION).await;
+        let (status, reply) = node.terminate(hosted::EXECUTION).await;
         let refused = (
             StatusCode::CONFLICT,
             &json!("refused"),
@@ -287,9 +297,9 @@ fn clear_fence_race(name: &str, race: ClearFenceRace) {
                     return;
                 }
                 let advanced = if matches!(race, ClearFenceRace::SiblingRetired) {
-                    retire_pg(&pool, &row, &execution.owner, herdr::EXECUTION).await
+                    retire_pg(&pool, &row, &execution.owner, hosted::EXECUTION).await
                 } else {
-                    bind_pg(&pool, &row, &execution.owner, herdr::EXECUTION).await
+                    bind_pg(&pool, &row, &execution.owner, hosted::EXECUTION).await
                 };
                 assert_eq!(advanced.unwrap(), HostedCasOutcome::Written);
                 if matches!(race, ClearFenceRace::ChangedAgain) {
@@ -297,7 +307,7 @@ fn clear_fence_race(name: &str, race: ClearFenceRace) {
                         Box::pin(async move {
                             let row = load(&pool, &key).await.unwrap();
                             assert_eq!(
-                                retire_pg(&pool, &row, &execution.owner, herdr::EXECUTION)
+                                retire_pg(&pool, &row, &execution.owner, hosted::EXECUTION)
                                     .await
                                     .unwrap(),
                                 HostedCasOutcome::Written
@@ -312,7 +322,7 @@ fn clear_fence_race(name: &str, race: ClearFenceRace) {
         let observed = postludes.clone();
         let request = OperatorTerminate {
             session_key: node.key.clone(),
-            execution_nonce: herdr::EXECUTION.into(),
+            execution_nonce: hosted::EXECUTION.into(),
         }
         .after_retire(move |_| async move {
             observed.fetch_add(1, Ordering::Relaxed);
@@ -324,22 +334,22 @@ fn clear_fence_race(name: &str, race: ClearFenceRace) {
         let (state, close_count, postlude_count) = match race {
             ClearFenceRace::Bind => {
                 assert_eq!(result, TerminationResult::Retired);
-                (herdr::HostedState::Retired, 1, 1)
+                (hosted::HostedState::Retired, 1, 1)
             }
             ClearFenceRace::SiblingRetired => {
                 assert_eq!(result, TerminationResult::Retired);
-                (herdr::HostedState::Retired, 0, 1)
+                (hosted::HostedState::Retired, 0, 1)
             }
             ClearFenceRace::ChangedEvidence | ClearFenceRace::ChangedAgain => {
                 assert_eq!(result.outcome().0, "refused", "{result:?}");
                 let state = match race {
-                    ClearFenceRace::ChangedEvidence => herdr::HostedState::Pending,
-                    _ => herdr::HostedState::Retired,
+                    ClearFenceRace::ChangedEvidence => hosted::HostedState::Pending,
+                    _ => hosted::HostedState::Retired,
                 };
                 (state, 0, 0)
             }
         };
-        assert_eq!(node.row().await, Some((state, herdr::EXECUTION.into())));
+        assert_eq!(node.row().await, Some((state, hosted::EXECUTION.into())));
         assert_eq!(closes(rig), close_count);
         assert_eq!(postludes.load(Ordering::Relaxed), postlude_count);
     });
@@ -386,7 +396,7 @@ fn clear_retires_a_live_turn_without_inflight_pg() {
         test_turn::start(&node.shared, channel, 51, "clear-active").await;
         let request = OperatorTerminate {
             session_key: node.key.clone(),
-            execution_nonce: herdr::EXECUTION.into(),
+            execution_nonce: hosted::EXECUTION.into(),
         }
         .after_retire(|_| async { TerminationResult::Retired })
         .for_clear();
@@ -405,7 +415,7 @@ fn idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg() {
         module_path!(),
         "::idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg"
     ));
-    if herdr::is_child() {
+    if hosted::is_child() {
         let records = results.take();
         let refusals: Vec<_> = records
             .iter()
@@ -440,7 +450,7 @@ fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
         sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours', active_turn_nonce = 'finished-turn' WHERE session_key = $1")
             .bind(&node.key).execute(&node.pool).await.unwrap();
         let policy = HostedIdlePolicy {
-            local_execution_enabled: |record| record.owner.owner_node == herdr::NODE,
+            local_execution_enabled: |record| record.owner.owner_node == hosted::NODE,
             minimum_idle_minutes: || 360,
         };
         let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy)
@@ -449,7 +459,7 @@ fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
         rig.end();
         let request = OperatorTerminate {
             session_key: node.key.clone(),
-            execution_nonce: herdr::EXECUTION.into(),
+            execution_nonce: hosted::EXECUTION.into(),
         }
         .for_idle_cleanup(guard, node.pool.clone());
         let result =
@@ -489,7 +499,7 @@ mod session_core_tests {
                 let core = FakeCore::start(kind);
                 let mut record = rig.record_as(
                     (&node.shared.token_hash, &node.key),
-                    herdr::HostedState::Bound,
+                    hosted::HostedState::Bound,
                     "claude",
                 );
                 let _hosts = core.take_over_stored(&node.pool, &mut record, &[]).await;
@@ -510,7 +520,7 @@ mod session_core_tests {
     }
 
     async fn assert_retired(node: &Node, core: &FakeCore) {
-        let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
+        let retired = (hosted::HostedState::Retired, hosted::EXECUTION.to_string());
         assert_eq!(node.row().await, Some(retired), "{:?}", core.kind());
         assert!(!live(core), "{:?}", core.kind());
     }
@@ -520,17 +530,17 @@ mod session_core_tests {
         let name = "an_operator_ends_a_core_session_only_once_its_core_answers_pg";
         on_each_core(name, async |node, core, record| {
             core.reachable(false);
-            let (status, reply) = node.terminate(herdr::EXECUTION).await;
+            let (status, reply) = node.terminate(hosted::EXECUTION).await;
             assert_eq!(status, StatusCode::CONFLICT, "{reply}");
             assert_eq!(reply["detail"], "session host did not answer", "{reply}");
             core.reachable(true);
             assert_eq!((node.row().await, live(core)), (node.bound(), true));
-            assert!(herdr::held() && takes_input(record), "{:?}", core.kind());
+            assert!(hosted::held() && takes_input(record), "{:?}", core.kind());
 
-            let (status, reply) = node.terminate(herdr::EXECUTION).await;
+            let (status, reply) = node.terminate(hosted::EXECUTION).await;
             assert_eq!(status, StatusCode::OK, "{reply}");
             assert_retired(node, core).await;
-            assert!(!herdr::held() && !takes_input(record), "{:?}", core.kind());
+            assert!(!hosted::held() && !takes_input(record), "{:?}", core.kind());
         });
     }
 
@@ -542,7 +552,7 @@ mod session_core_tests {
             test_turn::start(&node.shared, channel, 51, "core-clear").await;
             let request = OperatorTerminate {
                 session_key: node.key.clone(),
-                execution_nonce: herdr::EXECUTION.into(),
+                execution_nonce: hosted::EXECUTION.into(),
             };
             let request = request
                 .after_retire(|_| async { TerminationResult::Retired })
@@ -562,10 +572,10 @@ mod session_core_tests {
             let aged = "UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours'";
             sqlx::query(aged).execute(&node.pool).await.unwrap();
             let policy = HostedIdlePolicy {
-                local_execution_enabled: |record| record.owner.owner_node == herdr::NODE,
+                local_execution_enabled: |record| record.owner.owner_node == hosted::NODE,
                 minimum_idle_minutes: || 360,
             };
-            std::fs::write(node.marker(), "herdr").unwrap();
+            std::fs::write(node.marker(), core.kind().as_str()).unwrap();
             let confirmed = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy);
             assert!(confirmed.await.is_err(), "{:?}", core.kind());
             assert_eq!((node.row().await, live(core)), (node.bound(), true));

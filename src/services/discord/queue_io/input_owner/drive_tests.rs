@@ -74,7 +74,7 @@ fn prepared(channel: u64, text: &str) -> PreparedPayload {
         frame: text.into(),
         sources: vec![],
         attempt: json!({"nonce":nonce,"provider":"claude",
-            "target":{"host":"herdr","owner":format!("drive-{channel}"),"root":"/drive",
+            "target":{"host":"herdr_core","owner":format!("drive-{channel}"),"root":"/drive",
                 "execution_nonce":nonce},
             "source":{"kind":"pre_source","expected_session_id":null,
                 "expected_transcript":null,"binding_watermark":null}}),

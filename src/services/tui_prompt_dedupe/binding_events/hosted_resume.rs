@@ -1,17 +1,17 @@
 use super::*;
 
 pub(crate) fn hosted_resume_launch(tmux_session: &str) -> Option<String> {
-    herdr_launch(tmux_session, "resume")
+    hosted_launch(tmux_session, "resume")
 }
 
-pub(crate) fn herdr_launch(tmux_session: &str, mode: &str) -> Option<String> {
+pub(crate) fn hosted_launch(tmux_session: &str, mode: &str) -> Option<String> {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux_session) else {
         return None;
     };
     if launch_mode("claude", &nonce).as_deref() != Some(mode) {
         return None;
     }
-    let listed = crate::services::tui_prompt_dedupe::herdr_listed_execution(tmux_session);
+    let listed = crate::services::tui_prompt_dedupe::hosted_listed_execution(tmux_session);
     (listed.as_deref() == Some(nonce.as_str())).then_some(nonce)
 }
 

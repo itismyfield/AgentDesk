@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::claude_tui::owner_input::Lineage;
-use crate::services::herdr_launch::{ChildLaunchPlan, check_child};
+use crate::services::hosted_launch::{ChildLaunchPlan, check_child};
 
 pub(crate) type Child = (ChildLaunchPlan, Option<(u64, u64)>);
 
@@ -9,7 +9,7 @@ impl HostedTurn<'_> {
         &self,
         plan: Option<ChildLaunchPlan>,
     ) -> Result<Option<Child>, String> {
-        let parent = crate::services::session_host::thread_host::herdr_parent;
+        let parent = crate::services::session_host::thread_host::hosted_parent;
         match plan {
             Some(plan) => Ok(Some((plan, self.child_original()?))),
             None if parent(self.channel_id)?.is_some() => {

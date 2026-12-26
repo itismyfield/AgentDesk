@@ -182,20 +182,20 @@ async fn assert_cleared(
 }
 
 #[tokio::test]
-async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
+async fn a_text_clear_of_an_unsettled_hosted_channel_runs_and_warns_pg() {
     let rig = Rig::start().await;
     let channel = rig.channel(1_479_671_304_007_000_000, Stored::Hosted).await;
     let id = channel.id.get();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(id, NODE)]);
     let stop = std::env::temp_dir().join(format!("adk-text-clear-{}", uuid::Uuid::new_v4()));
-    let open = crate::services::herdr_admission::Admission::new(true, Some(stop));
-    let _admission = crate::services::herdr_admission::force_for_test(open);
+    let open = crate::services::hosted_admission::Admission::new(true, Some(stop));
+    let _admission = crate::services::hosted_admission::force_for_test(open);
     let runtime_root = crate::config::runtime_root().expect("a runtime root");
-    let (store, era) = crate::services::herdr_launch::o_store_for_test(&runtime_root, &[id]);
+    let (store, era) = crate::services::hosted_launch::o_store_for_test(&runtime_root, &[id]);
     let mut seeded = store.open_channel(&era, id).unwrap().unwrap();
     seeded.set_binding_checkpoint(3).unwrap();
     let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(id, ClaudeTui)]);
-    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+    let _writer = crate::services::hosted_launch::force_writer_accepts(Some(true));
     let _unsettled = crate::services::tui_o::writer::host::force_unsettled_for_test(Some(59));
 
     let cleared = rig.text_clear(&channel).await;

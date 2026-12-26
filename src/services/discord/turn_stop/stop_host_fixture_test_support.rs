@@ -21,21 +21,21 @@ pub const SERVERS: [Server; 3] = [Server::Live, Server::Missing, Server::NoSocke
 #[derive(Clone, Copy, Debug)]
 pub enum Mark {
     Absent,
-    Herdr,
+    Hosted,
     Process,
     Zellij,
     Unreadable,
 }
 
-pub const NOT_TMUX: [Mark; 4] = [Mark::Herdr, Mark::Process, Mark::Zellij, Mark::Unreadable];
+pub const NOT_TMUX: [Mark; 4] = [Mark::Hosted, Mark::Process, Mark::Zellij, Mark::Unreadable];
 
 pub fn preserve_stop_cases(server: Server) -> impl Iterator<Item = (Mark, bool)> {
     let refused: &[(Mark, bool)] = match server {
-        Server::Live => &[(Mark::Herdr, true), (Mark::Process, false)],
+        Server::Live => &[(Mark::Hosted, true), (Mark::Process, false)],
         Server::Missing => &[(Mark::Zellij, true), (Mark::Unreadable, false)],
         Server::NoSocket => &[
             (Mark::Process, true),
-            (Mark::Herdr, false),
+            (Mark::Hosted, false),
             (Mark::Zellij, false),
             (Mark::Unreadable, true),
         ],
@@ -53,7 +53,7 @@ pub fn mark(name: &str, mark: Mark) {
     let _ = std::fs::remove_dir(&path);
     match mark {
         Mark::Absent => {}
-        Mark::Herdr => std::fs::write(&path, "herdr_core").unwrap(),
+        Mark::Hosted => std::fs::write(&path, "herdr_core").unwrap(),
         Mark::Process => std::fs::write(&path, "process").unwrap(),
         Mark::Zellij => std::fs::write(&path, "zellij").unwrap(),
         Mark::Unreadable => std::fs::create_dir(&path).unwrap(),

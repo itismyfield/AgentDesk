@@ -520,7 +520,7 @@ async fn refused_start_keeps(
 #[tokio::test]
 async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+    use crate::services::hosted_launch::{force_writer_accepts, o_store_for_test};
     let test = "services::discord::admin_host_guard::tests::intake_refuses_a_configured_turn_before_its_runtime_recreate_pg";
     if !api_child(test) {
         return;
@@ -633,8 +633,8 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         Some("test-node"),
         &[(thread.get(), "test-node")],
     );
-    let stopped = crate::services::herdr_admission::Admission::new(false, None);
-    let _off = crate::services::herdr_admission::force_for_test(stopped);
+    let stopped = crate::services::hosted_admission::Admission::new(false, None);
+    let _off = crate::services::hosted_admission::force_for_test(stopped);
     tmux.take_calls();
 
     let intake = crate::services::discord::execute_intake_turn_core;

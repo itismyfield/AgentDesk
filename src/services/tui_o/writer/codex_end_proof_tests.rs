@@ -228,25 +228,25 @@ fn codex_hop(
 }
 
 #[tokio::test(start_paused = true)]
-async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
-    exercise_herdr_codex_clear(None, false).await;
+async fn hosted_codex_clear_drains_and_retires_only_its_old_cursor() {
+    exercise_hosted_codex_clear(None, false).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn herdr_codex_clear_retries_exact_evidence_and_drains_only_its_old_cursor() {
+async fn hosted_codex_clear_retries_exact_evidence_and_drains_only_its_old_cursor() {
     use crate::services::tui_o::store::fault::Step;
 
     for step in [Step::Write, Step::ReplaceDirSync] {
-        exercise_herdr_codex_clear(Some(step), false).await;
+        exercise_hosted_codex_clear(Some(step), false).await;
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_second_herdr_codex_clear_revokes_its_predecessors_unused_ticket() {
-    exercise_herdr_codex_clear(None, true).await;
+async fn a_second_hosted_codex_clear_revokes_its_predecessors_unused_ticket() {
+    exercise_hosted_codex_clear(None, true).await;
 }
 
-async fn exercise_herdr_codex_clear(
+async fn exercise_hosted_codex_clear(
     fault_step: Option<crate::services::tui_o::store::fault::Step>,
     revoke: bool,
 ) {
@@ -257,8 +257,8 @@ async fn exercise_herdr_codex_clear(
         adoption_retry::DurableKind, observation_ingress::IngressOutcome,
     };
     use crate::services::codex::hosted_turn::restart_intent::live_source;
-    use crate::services::codex_tui::execution_end::{attempt, herdr};
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::codex_tui::execution_end::{attempt, hosted};
+    use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::tui_o::store::fault::{self, Step};
     use crate::services::tui_o::writer::binding::BindingLog;
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -266,8 +266,8 @@ async fn exercise_herdr_codex_clear(
     };
     use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget, HookSignal};
     use crate::services::tui_prompt_dedupe::{
-        install_herdr_execution, observe_codex_herdr_hook, register_codex_herdr_placeholder,
-        release_herdr_execution,
+        install_hosted_execution, observe_codex_hosted_hook, register_codex_hosted_placeholder,
+        release_hosted_execution,
     };
     use std::io::Write;
 
@@ -315,28 +315,28 @@ async fn exercise_herdr_codex_clear(
         initial_source: None,
         baseline_event_seq: None,
     };
-    let endpoint = HerdrLaunchEndpoint {
+    let endpoint = HostedLaunchEndpoint {
         execution_node: owner.owner_node.clone(),
         config_key: "test-endpoint".into(),
-        socket_addr: "/fixture/herdr.sock".into(),
-        herdr_session: "test-session".into(),
+        socket_addr: "/fixture/hosted.sock".into(),
+        session_name: "test-session".into(),
     };
     let mut execution =
         HostedExecution::pending(owner.clone(), old.execution_nonce.clone(), source_ref);
     execution.state = HostedState::Bound;
     execution.location = Some(HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: endpoint.execution_node.clone(),
         endpoint_config_key: endpoint.config_key.clone(),
         socket_addr: endpoint.socket_addr.clone(),
-        named_session: endpoint.herdr_session.clone(),
+        named_session: endpoint.session_name.clone(),
         pane_id: "pane-test".into(),
     });
     let prepare_hook = |context: &BindingContext| {
-        install_herdr_execution(&context.tmux_session, &context.execution_nonce);
+        install_hosted_execution(&context.tmux_session, &context.execution_nonce);
         let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         std::fs::write(marker, &context.execution_nonce).unwrap();
-        register_codex_herdr_placeholder(&context.tmux_session, CHANNEL);
+        register_codex_hosted_placeholder(&context.tmux_session, CHANNEL);
         HookBindingEnvelope {
             context: CapturedContext::Captured(context.clone().into()),
             observed: Default::default(),
@@ -350,7 +350,7 @@ async fn exercise_herdr_codex_clear(
             received_at: Utc::now(),
             published_at: None,
         };
-        observe_codex_herdr_hook(session, &hook, Some(envelope)).unwrap()
+        observe_codex_hosted_hook(session, &hook, Some(envelope)).unwrap()
     };
     let resolve = |envelope: &HookBindingEnvelope, source: &SourceId| {
         let temporarily_unavailable = source.path.with_extension("waiting");
@@ -377,7 +377,7 @@ async fn exercise_herdr_codex_clear(
         binding_events::codex::settled::read(CHANNEL, &old.tmux_session)
             .unwrap()
             .is_none(),
-        "a bare Herdr pair does not grant verified tmux authority"
+        "a bare Hosted pair does not grant verified tmux authority"
     );
     std::fs::OpenOptions::new()
         .append(true)
@@ -404,11 +404,11 @@ async fn exercise_herdr_codex_clear(
     assert!(live_source(CHANNEL, &wrong_execution).is_err());
     assert_eq!(
         live_source(CHANNEL, &execution)
-            .expect("resolved Herdr cursor")
+            .expect("resolved Hosted cursor")
             .1,
         fixture.old
     );
-    release_herdr_execution(&old.tmux_session, &old.execution_nonce);
+    release_hosted_execution(&old.tmux_session, &old.execution_nonce);
     let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&old.tmux_session);
     std::fs::OpenOptions::new()
         .append(true)
@@ -419,7 +419,7 @@ async fn exercise_herdr_codex_clear(
     let streaming = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
     streaming.finish_spawn();
     let fault = fail();
-    let clear = herdr::record_clear(CHANNEL, &execution);
+    let clear = hosted::record_clear(CHANNEL, &execution);
     drop(fault);
     drop(streaming);
     let mut successor = execution.clone();
@@ -436,9 +436,9 @@ async fn exercise_herdr_codex_clear(
         let before_retry = codex_end::read(&root, CHANNEL).unwrap();
         pressure_registry();
         wrong_execution.state = HostedState::Retired;
-        herdr::clear_retired(CHANNEL, &wrong_execution).unwrap();
+        hosted::clear_retired(CHANNEL, &wrong_execution).unwrap();
         assert_eq!(codex_end::read(&root, CHANNEL).unwrap(), before_retry);
-        herdr::clear_retired(CHANNEL, &execution).unwrap();
+        hosted::clear_retired(CHANNEL, &execution).unwrap();
         if let Some(previous) = before_retry.first() {
             assert_eq!(
                 codex_end::read(&root, CHANNEL).unwrap()[0].end_id,
@@ -449,13 +449,13 @@ async fn exercise_herdr_codex_clear(
         clear.unwrap();
     }
     if revoke {
-        herdr::clear_retired(CHANNEL, &execution).unwrap();
+        hosted::clear_retired(CHANNEL, &execution).unwrap();
     }
     let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
     let successor_hook = prepare_hook(&fixture.new_context);
     resolve(&successor_hook, &fixture.new);
     let fault = fail();
-    herdr::observe_successor(
+    hosted::observe_successor(
         CHANNEL,
         &owner,
         &endpoint,
@@ -467,20 +467,20 @@ async fn exercise_herdr_codex_clear(
     if fault_step.is_some() {
         pressure_registry();
         if fault_step == Some(Step::Write) {
-            herdr::retry_successor(CHANNEL, &owner, &old.execution_nonce);
+            hosted::retry_successor(CHANNEL, &owner, &old.execution_nonce);
             assert!(
                 codex_end::read(&root, CHANNEL).unwrap()[0]
                     .successor
                     .is_none()
             );
         }
-        herdr::retry_successor(CHANNEL, &owner, &successor.execution_nonce);
+        hosted::retry_successor(CHANNEL, &owner, &successor.execution_nonce);
     }
     let ends = codex_end::read_durable(&root, CHANNEL).unwrap();
     assert_eq!(ends.len(), 1);
     if revoke {
         assert!(ends[0].successor.is_none());
-        release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+        release_hosted_execution(&successor.owner.logical_key, &successor.execution_nonce);
         let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&owner.logical_key);
         return;
     }
@@ -530,7 +530,7 @@ async fn exercise_herdr_codex_clear(
         live_source(CHANNEL, &successor).is_err(),
         "pending successor must block the still-live cursor"
     );
-    release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+    release_hosted_execution(&successor.owner.logical_key, &successor.execution_nonce);
     let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(
         &successor.owner.logical_key,
     );

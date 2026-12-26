@@ -49,7 +49,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
     };
     let marker = match session_host::read_host_kind_marker(name) {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
-        HostKindMarker::Known(session_host::HostKind::Herdr) => {
+        HostKindMarker::Known(session_host::HostKind::Retired) => {
             return LocalTrace {
                 marker: HostKindMarker::Absent,
                 runtime: runtime
@@ -347,7 +347,7 @@ impl Snapshot {
         let effective = files.effective_registration(channel, registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
-        let key = herdr_bound::canonical_key(shared, provider, &channel_text);
+        let key = hosted_bound::canonical_key(shared, provider, &channel_text);
         let canonical = load_hosted_execution_pg(pool, key).await;
         let nameless_session_free = files
             .candidates
@@ -539,10 +539,16 @@ impl Snapshot {
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
-            && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &route.endpoint)
-                .is_some()
+            && hosted_bound::admitted_at(
+                &shared,
+                &self.provider,
+                self.channel,
+                row,
+                &route.endpoint,
+            )
+            .is_some()
         {
-            return Err("herdr_admitted");
+            return Err("hosted_admitted");
         }
         if crate::config::runtime_root() != self.runtime_root {
             return Err("runtime_root");
@@ -689,11 +695,11 @@ pub struct Stamp {
 
 pub struct Quiet {
     wake: Option<Subscription>,
-    herdr: Mutex<HashMap<u64, HerdrStamp>>,
+    hosted: Mutex<HashMap<u64, HostedStamp>>,
     entries: Mutex<HashMap<u64, QuietStamp>>,
 }
 
-struct HerdrStamp {
+struct HostedStamp {
     at: Instant,
     generation: u64,
     found: HostedObservation,
@@ -708,16 +714,16 @@ struct QuietStamp {
 }
 
 impl Quiet {
-    pub(in crate::services::discord::turn_presence::activity) async fn admitted_herdr(
+    pub(in crate::services::discord::turn_presence::activity) async fn admitted_hosted(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         now: Instant,
-    ) -> Option<herdr_bound::Admitted> {
+    ) -> Option<hosted_bound::Admitted> {
         let id = channel.get();
         let pool = shared.pg_pool.as_ref()?;
-        let old = lock(&self.herdr).remove(&id);
+        let old = lock(&self.hosted).remove(&id);
         if let Some(mut stamp) = old
             && let Some(wake) = &self.wake
         {
@@ -729,31 +735,31 @@ impl Quiet {
             };
             if let Some((at, generation)) = sample
                 && let Some(record) =
-                    herdr_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
+                    hosted_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
-                let admitted = herdr_bound::Admitted {
+                let admitted = hosted_bound::Admitted {
                     record: Box::new(record.clone()),
                     route: stamp.route.clone(),
                 };
                 (stamp.at, stamp.generation) = (at, generation);
-                lock(&self.herdr).insert(id, stamp);
+                lock(&self.hosted).insert(id, stamp);
                 return Some(admitted);
             }
         }
         let generation = self.generation();
-        let (admitted, found) = herdr_bound::read_admitted(shared, provider, channel).await?;
+        let (admitted, found) = hosted_bound::read_admitted(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
         {
-            let stamp = HerdrStamp {
+            let stamp = HostedStamp {
                 at: now,
                 generation,
                 found,
                 route: admitted.route.clone(),
                 digest: (keys, index),
             };
-            lock(&self.herdr).insert(id, stamp);
+            lock(&self.hosted).insert(id, stamp);
         }
         Some(admitted)
     }
@@ -761,7 +767,7 @@ impl Quiet {
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
         Self {
             wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
-            herdr: Mutex::default(),
+            hosted: Mutex::default(),
             entries: Mutex::default(),
         }
     }
@@ -781,7 +787,7 @@ impl Quiet {
         let due = lock(&self.entries)
             .values()
             .map(|entry| entry.read_at + FALLBACK)
-            .chain(lock(&self.herdr).values().map(|entry| entry.at + FALLBACK))
+            .chain(lock(&self.hosted).values().map(|entry| entry.at + FALLBACK))
             .min();
         if let (Some(wake), Some(due)) = (&mut wake, due) {
             let deadline = if due > now { due.min(next) } else { next };

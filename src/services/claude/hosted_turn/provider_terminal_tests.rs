@@ -25,17 +25,17 @@ fn session_start_cancellation_is_not_a_launch_timeout() {
     }
 }
 
-fn herdr_token() -> Arc<CancelToken> {
+fn hosted_token() -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: "hash".into(),
         channel_id: "1".into(),
-        logical_key: "AgentDesk-claude-herdr-terminal".into(),
+        logical_key: "AgentDesk-claude-hosted-terminal".into(),
         owner_node: "node".into(),
         runtime_root: "/tmp".into(),
     };
-    token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+    token.prepare_hosted_interrupt(ProviderKind::Claude, &owner);
     token
 }
 
@@ -61,9 +61,9 @@ fn record_end(lines: &[&str]) -> u64 {
 }
 
 #[test]
-fn a_herdr_claude_turn_ends_only_on_its_own_transcript_terminal() {
+fn a_hosted_claude_turn_ends_only_on_its_own_transcript_terminal() {
     let dir = tempfile::tempdir().unwrap();
-    let token = herdr_token();
+    let token = hosted_token();
     let path = dir.path().join("interrupted.jsonl");
     let next = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"next turn"}]}}"#;
     let turn = [PROMPT, ASSISTANT, INTERRUPT];
@@ -119,7 +119,7 @@ fn read_and_replay(
         })
         .collect();
     let stamped: Vec<&str> = stamped.iter().map(String::as_str).collect();
-    let (_, terminal) = read(path, &stamped, &herdr_token());
+    let (_, terminal) = read(path, &stamped, &hosted_token());
     let mut file = std::fs::File::open(path).unwrap();
     let len = file.metadata().unwrap().len();
     let replayed = replay_hosted_turn(&mut file, input, len);
@@ -127,7 +127,7 @@ fn read_and_replay(
 }
 
 #[test]
-fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
+fn a_compact_summary_neither_starts_nor_splits_a_hosted_claude_turn() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let prompt = json!({"type": "user", "message": {"role": "user", "content": "실제 입력"}});
@@ -187,7 +187,7 @@ fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
 }
 
 #[test]
-fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
+fn a_task_notification_turn_never_settles_a_hosted_claude_input() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let parse = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
@@ -269,7 +269,7 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
 }
 
 #[test]
-fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
+fn a_task_notification_answer_never_completes_an_unanswered_hosted_input() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let parse = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
@@ -338,10 +338,10 @@ fn claude_replay_requires_the_sampled_extent() {
 }
 
 #[test]
-fn herdr_claude_transcript_only_completion_preserves_text_and_terminal_boundary() {
+fn hosted_claude_transcript_only_completion_preserves_text_and_terminal_boundary() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("transcript-only.jsonl");
-    let token = herdr_token();
+    let token = hosted_token();
     let turn = [PROMPT, ASSISTANT, RESULT];
     let later =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"outside turn"}]}}"#;
@@ -379,9 +379,9 @@ fn native_reader_never_replays_previous_terminal_or_text_on_fresh_or_reused_sour
         .with_timezone(&chrono::Utc);
     for reused in [false, true] {
         std::fs::write(&path, &previous).unwrap();
-        let token = herdr_token();
+        let token = hosted_token();
         if reused {
-            let state = token.herdr_interrupt_state().unwrap();
+            let state = token.hosted_interrupt_state().unwrap();
             assert!(state.record_turn_start(HostedTurnStart::at_end_of(
                 "new-owner",
                 &path,

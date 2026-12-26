@@ -275,7 +275,7 @@ const OWN_ROW: &str =
 const RAW_TAIL: &str =
     r#"{"type":"system","subtype":"turn_duration","sessionId":"native","probe":"A"}"#;
 
-pub(super) async fn bound_herdr_session(
+pub(super) async fn bound_session_name(
     shared: &SharedData,
     channel: u64,
     target: &serde_json::Value,
@@ -284,7 +284,7 @@ pub(super) async fn bound_herdr_session(
 
     if let Some(pool) = shared.pg_pool.as_ref() {
         let provider = shared.provider.as_str();
-        test_support::insert_herdr_target(pool, provider, &shared.token_hash, channel, target)
+        test_support::insert_hosted_target(pool, provider, &shared.token_hash, channel, target)
             .await;
     }
 }
@@ -879,7 +879,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
             .unwrap();
     }
     if row_ended_first {
-        use crate::services::{herdr_launch::retire::Scope, session_host::registry::retire};
+        use crate::services::{hosted_launch::retire::Scope, session_host::registry::retire};
         let ended = hosted_row(&shared, &pool, channel).await;
         retire(&pool, &ended, Scope::Missing).await.unwrap();
     }
@@ -947,7 +947,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     db.drop().await;
     let exits: Vec<_> = log
         .lines()
-        .filter(|line| line.contains("herdr_provider_exit"))
+        .filter(|line| line.contains("hosted_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
     let status = exits[0].contains("exit_code=37");
@@ -955,9 +955,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     if !row_ended_first {
         for field in [
             if core.is_some() {
-                "herdr_event=\"session_ended\""
+                "hosted_event=\"session_ended\""
             } else {
-                "herdr_event=\"pane_missing\""
+                "hosted_event=\"pane_missing\""
             },
             "provider_pid=",
             "provider_start=",
@@ -983,7 +983,7 @@ fn exit_provider(
     let context =
         crate::services::tui_prompt_dedupe::binding_context::context_path(provider, nonce).unwrap();
     fs::create_dir_all(context.parent().unwrap()).unwrap();
-    let launch = crate::services::herdr_launch::HerdrLaunchCommand {
+    let launch = crate::services::hosted_launch::HostedLaunchCommand {
         cwd: cwd.to_path_buf(),
         command: "bash -c 'exit 37'".into(),
     }
@@ -1052,7 +1052,7 @@ impl crate::services::codex::hosted_turn::CodexHostedPorts for NextCodexLaunch {
         Err("no bound".into())
     }
 
-    fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
+    fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
         crate::services::discord::SESSION_OWNER_PORT
     }
 
@@ -1108,8 +1108,8 @@ fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
     crate::services::tmux_common::spawn_markers::stamp_spawn_markers(logical, Some(&prepared))
         .unwrap();
     let nonce = prepared.context.execution_nonce.clone();
-    dedupe::install_herdr_execution(logical, &nonce);
-    dedupe::register_codex_herdr_placeholder(logical, channel);
+    dedupe::install_hosted_execution(logical, &nonce);
+    dedupe::register_codex_hosted_placeholder(logical, channel);
     let hook = HookSignal {
         event: "session_start".into(),
         source: Some("startup".into()),
@@ -1121,8 +1121,8 @@ fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
         context: CapturedContext::Captured(prepared.context.into()),
         observed: Default::default(),
     };
-    assert!(dedupe::observe_codex_herdr_hook(&native, &hook, Some(&envelope)).is_some());
-    dedupe::release_herdr_execution(logical, &nonce);
+    assert!(dedupe::observe_codex_hosted_hook(&native, &hook, Some(&envelope)).is_some());
+    dedupe::release_hosted_execution(logical, &nonce);
     let _ = dedupe::clear_tmux_runtime_binding(logical);
     (nonce, native, rollout)
 }
@@ -1245,11 +1245,11 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
             pool: &pool,
             owner: record.owner.clone(),
             channel_id: channel,
-            endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+            endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
                 execution_node: at.execution_node.clone(),
                 config_key: at.endpoint_config_key.clone(),
                 socket_addr: at.socket_addr.clone(),
-                herdr_session: at.named_session.clone(),
+                session_name: at.named_session.clone(),
             },
             row: Some(&row.record),
             prompt: "next message",
@@ -2397,7 +2397,7 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
         let channel = 9054400 + index as u64;
         let message = ((now_ms - age_ms - 1_420_070_400_000) as u64) << 22 | 19;
         let target = effect_target(&root);
-        bound_herdr_session(&shared, channel, &target).await;
+        bound_session_name(&shared, channel, &target).await;
         let (f, id, owner) = effect_fixture_at(
             &shared,
             &root.join(format!("runtime/withdraw-{channel}.json")),
@@ -2445,7 +2445,7 @@ async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
     let channel = 84_680_047;
     let frames = root.join("runtime/moved.json");
     let target = effect_target(&root);
-    bound_herdr_session(&shared, channel, &target).await;
+    bound_session_name(&shared, channel, &target).await;
     let (f, ended, owner) = effect_fixture(&shared, &frames, channel, false, target).await;
     let row = |id: &str, text: &str| {
         format!(
@@ -2561,7 +2561,7 @@ async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
     let channel = 84_680_049;
     let frames = root.join("runtime/stopped.json");
     let target = effect_target(&root);
-    bound_herdr_session(&shared, channel, &target).await;
+    bound_session_name(&shared, channel, &target).await;
     let (f, stopped, owner) = effect_fixture(&shared, &frames, channel, true, target).await;
     b2b_active(&f, &shared).await;
     let mut source = f.ticket.source.clone().unwrap();
@@ -2684,7 +2684,7 @@ async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_
     let current = held_source(&root, effect_target(&root));
     let mut previous = current.clone();
     previous.target["execution_nonce"] = "previous-execution".into();
-    bound_herdr_session(&shared, channel, &current.target).await;
+    bound_session_name(&shared, channel, &current.target).await;
     let first = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
     let foreign = restarted_hold(&shared, channel, ("a-foreign", first), &previous).await;
     let keyed = restarted_hold(&shared, channel, ("b-keyed", first + 1), &previous).await;

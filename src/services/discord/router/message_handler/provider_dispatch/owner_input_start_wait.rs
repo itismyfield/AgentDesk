@@ -100,7 +100,7 @@ pub(super) async fn recover_dead(
     )
     .await;
     if dead_bound::record(&host)
-        .is_some_and(crate::services::herdr_launch::retire::recovered_missing)
+        .is_some_and(crate::services::hosted_launch::retire::recovered_missing)
     {
         recovery.mark();
     }
@@ -158,15 +158,15 @@ pub(super) mod tests {
     use crate::services::discord::recovery_engine::host_reconcile::{
         HostReconcile, reconcile_hosted,
     };
-    use crate::services::session_host::session_fixture_tests as herdr;
-    use crate::services::session_host::{self, HerdrExecutionMatch};
+    use crate::services::session_host::session_fixture_tests as hosted;
+    use crate::services::session_host::{self, HostedExecutionMatch};
 
     pub(crate) struct Orphan {
         channel: u64,
         nonce: String,
         owner: String,
         token: String,
-        rig: herdr::SessionFixture,
+        rig: hosted::SessionFixture,
         pool: sqlx::PgPool,
     }
 
@@ -174,7 +174,7 @@ pub(super) mod tests {
         pub(crate) async fn install_bound(
             shared: &Shared,
             channel: ChannelId,
-            rig: herdr::SessionFixture,
+            rig: hosted::SessionFixture,
         ) -> Self {
             let channel = channel.get();
             let orphan = Self {
@@ -223,7 +223,7 @@ pub(super) mod tests {
         pub(crate) async fn execution_ended(&self) -> bool {
             session_host::registry::prove(&self.bound_row().await)
                 .await
-                .expect("exact earlier Herdr endpoint")
+                .expect("exact earlier Hosted endpoint")
                 .ended
         }
 
@@ -237,17 +237,17 @@ pub(super) mod tests {
             let mut owner = rows::test_support::owner(&self.channel.to_string());
             owner.discord_token_hash.clone_from(&self.token);
             owner.logical_key.clone_from(&self.owner);
-            owner.owner_node = herdr::NODE.into();
+            owner.owner_node = hosted::NODE.into();
             owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
             let mut record = rows::test_support::record(&owner, &self.nonce, HostedState::Bound);
             record.expected = Some(self.rig.expected(&self.nonce));
             record.location = Some(rows::HostedLocation {
                 host: "herdr_core".into(),
-                execution_node: herdr::NODE.into(),
-                endpoint_config_key: herdr::KEY.into(),
+                execution_node: hosted::NODE.into(),
+                endpoint_config_key: hosted::KEY.into(),
                 socket_addr: self.rig.socket().display().to_string(),
-                named_session: herdr::SESSION.into(),
-                pane_id: herdr::PANE.into(),
+                named_session: hosted::SESSION.into(),
+                pane_id: hosted::PANE.into(),
             });
             rows::test_support::wire(&record)
         }
@@ -274,7 +274,7 @@ pub(super) mod tests {
             let reader = session_host::registry::reader_of(&record).unwrap();
             assert_eq!(
                 reconcile_hosted(&self.lookup().await, reader.as_ref()),
-                HostReconcile::Herdr(HerdrExecutionMatch::Match)
+                HostReconcile::Hosted(HostedExecutionMatch::Match)
             );
         }
 
@@ -302,7 +302,7 @@ pub(super) mod tests {
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let rig = herdr::SessionFixture::start();
+        let rig = hosted::SessionFixture::start();
         let registry = rig.register();
         let orphan = Orphan::install_bound(&shared, ChannelId::new(69383471), rig).await;
         let target = orphan.bound_source_target().await;

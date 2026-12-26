@@ -604,7 +604,7 @@ mod native_redesign_red {
         }
         json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
             "attempt":{"nonce":format!("attempt-{channel}-{message}-{execution}"),"provider":"claude",
-                "target":{"host":"herdr","owner":"fixture-pane","execution_nonce":execution},
+                "target":{"host":"herdr_core","owner":"fixture-pane","execution_nonce":execution},
                 "source":{"kind":"existing","session_id":"native","transcript":transcript,
                     "file":file_id(&transcript),"offset":0}},
             "original":{"author_id":7},"payload":{"frame":FRAME}})
@@ -662,7 +662,7 @@ mod native_redesign_red {
         )
         .unwrap();
         let source = R3Source {
-            target: json!({"host":"herdr","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            target: json!({"host":"herdr_core","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
             provider: "claude".into(),
             session_id: "native".into(),
             file: file_id(&transcript),
@@ -670,7 +670,7 @@ mod native_redesign_red {
             offset: 0,
             binding_watermark: None,
         };
-        super::terminal::bound_herdr_session(shared, channel, &source.target).await;
+        super::terminal::bound_session_name(shared, channel, &source.target).await;
         let (id, key) =
             r3_reserve(shared, channel, "independent-native", &source, true, true).await;
         r3_owners(shared)
@@ -1743,7 +1743,7 @@ mod native_redesign_red {
         .concat();
         std::fs::write(&transcript, &old).unwrap();
         let mut source = R3Source {
-            target: json!({"host":"herdr","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            target: json!({"host":"herdr_core","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
             provider: "claude".into(),
             session_id: "native".into(),
             file: file_id(&transcript),
@@ -1751,7 +1751,7 @@ mod native_redesign_red {
             offset: 0,
             binding_watermark: None,
         };
-        super::terminal::bound_herdr_session(&shared, channel, &source.target).await;
+        super::terminal::bound_session_name(&shared, channel, &source.target).await;
         let mut attempts = Vec::new();
         for (message, text, offset, primary) in [
             (channel + 1, FRAME, 0, false),
@@ -1857,7 +1857,7 @@ mod native_redesign_red {
         let digest = hex::encode(Sha256::digest(prefix.as_bytes()));
         let file = file_id(&transcript);
         let first = R3Source {
-            target: json!({"host":"herdr","root":"/r3","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            target: json!({"host":"herdr_core","root":"/r3","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
             provider: "claude".into(),
             session_id: "native".into(),
             transcript: transcript.clone(),
@@ -1866,7 +1866,7 @@ mod native_redesign_red {
             binding_watermark: None,
         };
         let mut overlap = first.clone();
-        overlap.target = json!({"host":"herdr","root":"/r3","owner":"successor-pane","execution_nonce":"incarnation-2"});
+        overlap.target = json!({"host":"herdr_core","root":"/r3","owner":"successor-pane","execution_nonce":"incarnation-2"});
         let successor = R3Source {
             offset: end,
             ..overlap.clone()
@@ -1876,8 +1876,8 @@ mod native_redesign_red {
             ino: file[1],
         };
 
-        super::terminal::bound_herdr_session(&shared, a, &first.target).await;
-        super::terminal::bound_herdr_session(&shared, b, &successor.target).await;
+        super::terminal::bound_session_name(&shared, a, &first.target).await;
+        super::terminal::bound_session_name(&shared, b, &successor.target).await;
         let (left, left_key) = r3_reserve(&shared, a, "predecessor", &first, true, true).await;
         r3_owners(&shared)
             .bind_source_for_tests(a, &left, first.clone(), 1)

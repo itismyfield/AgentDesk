@@ -77,8 +77,8 @@ impl Server {
             .env("TERM", "xterm-256color")
             .env("LANG", "en_US.UTF-8")
             .env("HOME", self.root.join("home"))
-            .env("HERDR_CONFIG_PATH", self.root.join("config.toml"))
-            .env("HERDR_SOCKET_PATH", self.root.join("herdr.sock"));
+            .env("HOSTED_CONFIG_PATH", self.root.join("config.toml"))
+            .env("HOSTED_SOCKET_PATH", self.root.join("hosted.sock"));
         for (key, dir) in [
             ("XDG_CONFIG_HOME", "config"),
             ("XDG_STATE_HOME", "state"),
@@ -119,9 +119,9 @@ impl Server {
         for dir in ["home", "config", "state", "data", "cache", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let bin = root.join("herdr");
-        std::fs::copy("/opt/homebrew/Cellar/herdr/0.9.5/bin/herdr", &bin)
-            .expect("isolated herdr 0.9.5");
+        let bin = root.join("herdr_core");
+        std::fs::copy("/opt/homebrew/Cellar/hosted/0.9.5/bin/hosted", &bin)
+            .expect("isolated hosted 0.9.5");
         std::fs::write(root.join("config.toml"),"onboarding=false\n[update]\nversion_check=false\nmanifest_check=false\n[terminal]\ndefault_shell='/bin/sh'\nshell_mode='non_login'\n").unwrap();
         std::fs::write(root.join("terminal.py"), TERMINAL).unwrap();
         let mut s = Self {
@@ -159,7 +159,8 @@ impl Server {
         self.child = Some(child);
         await_within(
             async {
-                while std::os::unix::net::UnixStream::connect(self.root.join("herdr.sock")).is_err()
+                while std::os::unix::net::UnixStream::connect(self.root.join("hosted.sock"))
+                    .is_err()
                 {
                     tokio::task::yield_now().await;
                 }
@@ -300,7 +301,7 @@ fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
         tmux_session: "fixture-pane".into(),
         channel_id: Some(channel),
         owner_runtime_root: session_host::current_tmux_owner_marker(),
-        host: Some("herdr".into()),
+        host: Some("herdr_core".into()),
         expected_native_session_id: Some(source.session_id.clone()),
         launch_mode: if cause == BindingCause::Startup {
             "fresh"
@@ -327,8 +328,8 @@ fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
         cause: CauseSource::Launch,
         hook: None,
     };
-    crate::services::tui_prompt_dedupe::install_herdr_execution("fixture-pane", nonce);
-    crate::services::tui_prompt_dedupe::admit_herdr_execution("fixture-pane", nonce);
+    crate::services::tui_prompt_dedupe::install_hosted_execution("fixture-pane", nonce);
+    crate::services::tui_prompt_dedupe::admit_hosted_execution("fixture-pane", nonce);
     history::record_verified(&proposal, source).unwrap();
     let rows = history::records_strict(channel).unwrap().unwrap();
     let last = rows.last().unwrap();
@@ -426,7 +427,7 @@ fn payload(source: &SourceId, nonce: &str, id: u64) -> PreparedPayload {
     PreparedPayload {
         frame: format!("input-{id}"),
         sources: vec![id.to_string()],
-        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":execution_nonce(nonce)},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
+        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr_core","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":execution_nonce(nonce)},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
     }
 }
 
@@ -535,11 +536,11 @@ impl Writer {
 }
 
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_strict_resume_and_event_wake_pg() {
+async fn native_8148_activation_isolated_hosted_strict_resume_and_event_wake_pg() {
     isolated("strict").await;
 }
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_current_remove_event_fifo_pg() {
+async fn native_8148_activation_isolated_hosted_current_remove_event_fifo_pg() {
     isolated("absorb").await;
 }
 
@@ -558,7 +559,7 @@ async fn isolated(kind: &str) {
         .current_generation = 1;
     activate(&shared, runtime.path());
     let channel = ChannelId::new(if absorption { 81489934 } else { 81489931 });
-    let mut server = Server::start(runtime.path().join("herdr")).await;
+    let mut server = Server::start(runtime.path().join("herdr_core")).await;
     let path = server.root.join("projects/project/fixture-native.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let prefix = b"{\"sessionId\":\"fixture-native\"}\n";
@@ -692,7 +693,7 @@ async fn isolated(kind: &str) {
                     let producer = primary(&shared, key, actor).await;
                     let endpoint = Server {
                         root: root.clone(),
-                        bin: root.join("herdr"),
+                        bin: root.join("herdr_core"),
                         child: None,
                         pids: Vec::new(),
                         epoch: 1,
@@ -922,7 +923,7 @@ async fn isolated(kind: &str) {
         channel, None,
     );
     let nonce = if kind == "strict" { "N2" } else { "N1" };
-    crate::services::tui_prompt_dedupe::release_herdr_execution(
+    crate::services::tui_prompt_dedupe::release_hosted_execution(
         "fixture-pane",
         execution_nonce(nonce),
     );

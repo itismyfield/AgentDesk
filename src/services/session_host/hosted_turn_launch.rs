@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::thread_host::{end_switch, herdr_parent, switch_resume, switching};
+use super::thread_host::{end_switch, hosted_parent, switch_resume, switching};
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
@@ -16,9 +16,9 @@ use super::{
 };
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
+    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
     HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState, ProcessStamp,
-    record_launch_evidence_pg,
+    RETIRED_HOST, record_launch_evidence_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::retry_wait::RetryCause;
@@ -45,11 +45,11 @@ use crate::services::codex::hosted_turn::{
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
-use crate::services::herdr_launch::RecordedRelay;
-use crate::services::herdr_launch::{
-    ChildLaunchPlan, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchError, HerdrLaunchOutcome,
-    Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope, retire_own_pending,
-    retire_unsent, unplaced::launch_in_flight,
+use crate::services::hosted_launch::RecordedRelay;
+use crate::services::hosted_launch::{
+    ChildLaunchPlan, HostedLaunchEndpoint, HostedLaunchError, HostedLaunchOutcome,
+    HostedLaunchRequest, Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope,
+    retire_own_pending, retire_unsent, unplaced::launch_in_flight,
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
@@ -164,7 +164,7 @@ pub(crate) struct Place<'a> {
     channel: u64,
     owner: &'a HostedOwner,
     kind: HostKind,
-    endpoint: &'a HerdrLaunchEndpoint,
+    endpoint: &'a HostedLaunchEndpoint,
     runtime: Handle,
 }
 
@@ -178,7 +178,7 @@ impl<'a> Place<'a> {
     fn new(
         pool: &'a PgPool,
         (channel, owner): (u64, &'a HostedOwner),
-        (kind, endpoint): (HostKind, &'a HerdrLaunchEndpoint),
+        (kind, endpoint): (HostKind, &'a HostedLaunchEndpoint),
     ) -> Result<Self, String> {
         Ok(Self {
             relay: None,
@@ -195,7 +195,7 @@ impl<'a> Place<'a> {
     pub(crate) fn recorded(
         pool: &'a PgPool,
         at: (u64, &'a HostedOwner),
-        endpoint: (HostKind, &'a HerdrLaunchEndpoint),
+        endpoint: (HostKind, &'a HostedLaunchEndpoint),
         relay: RecordedRelay,
         gate: (&'a OwnershipGate, u64),
     ) -> Result<Self, String> {
@@ -225,7 +225,7 @@ impl<'a> Place<'a> {
             execution_node: self.endpoint.execution_node.clone(),
             endpoint_config_key: self.endpoint.config_key.clone(),
             socket_addr: self.endpoint.socket_addr.clone(),
-            named_session: self.endpoint.herdr_session.clone(),
+            named_session: self.endpoint.session_name.clone(),
             pane_id: handle,
         }
     }
@@ -257,7 +257,7 @@ impl<'a> Place<'a> {
             )),
             (None, launch) if !launch.as_ref().is_some_and(here) => Err(format!(
                 "only {} can tell what the last launch left",
-                launch.as_ref().map_or(HERDR_HOST, |launch| &launch.host)
+                launch.as_ref().map_or(RETIRED_HOST, |launch| &launch.host)
             )),
             _ => Ok(()),
         }
@@ -321,12 +321,12 @@ impl<'a> Place<'a> {
     fn create(
         &self,
         (host, core): (&dyn InteractiveSessionHost, HostedLaunch),
-        launch: HerdrLaunch,
+        launch: HostedLaunchRequest,
         prepare: Prepare<'_>,
         resume: Option<ResumePreparation>,
-    ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+    ) -> Result<HostedLaunchOutcome, HostedLaunchError> {
         let parent =
-            herdr_parent(self.channel).map_err(|why| HerdrLaunchError::NotSent(why.into()))?;
+            hosted_parent(self.channel).map_err(|why| HostedLaunchError::NotSent(why.into()))?;
         let labels = [
             ("adk_provider", Some(self.owner.provider.clone())),
             ("adk_channel", Some(self.owner.channel_id.clone())),
@@ -351,7 +351,7 @@ impl<'a> Place<'a> {
             labels: &labels,
         };
         let proceed = self.runtime.block_on(async {
-            use super::{herdr::external_probe::available, thread_host::registration};
+            use super::{hosted::external_probe::available, thread_host::registration};
             use crate::db::dispatched_sessions::hosted_execution::external::detached;
             !detached(self.pool, &self.owner.channel_id)
                 .await
@@ -362,7 +362,7 @@ impl<'a> Place<'a> {
         let create = || {
             if let Some(relay) = &self.relay {
                 let witness =
-                    super::herdr::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
+                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
                         .map_err(|e| format!("{e:?}"))?;
                 relay.admit(CreateView {
                     endpoint: self.endpoint,
@@ -381,7 +381,7 @@ impl<'a> Place<'a> {
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
-            Ok(HerdrLaunchOutcome::Indeterminate {
+            Ok(HostedLaunchOutcome::Indeterminate {
                 execution_nonce: nonce.clone(),
                 detail,
             })
@@ -390,14 +390,14 @@ impl<'a> Place<'a> {
             Made::Runs(handle, process) => (handle, process),
             Made::Nothing(why) => {
                 let owner = (self.owner, SessionIdentityKind::DiscordChannel);
-                let error = HerdrLaunchError::NotSent(why);
+                let error = HostedLaunchError::NotSent(why);
                 let retired = retire_unsent(self.pool, owner, &nonce, error);
                 return Err(self.runtime.block_on(retired));
             }
             Made::Unknown(why) => return unclear(why),
         };
         #[cfg(any(test, feature = "test-support"))]
-        crate::services::herdr_launch::clear_epoch::test_support::before_projection(self.owner);
+        crate::services::hosted_launch::clear_epoch::test_support::before_projection(self.owner);
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };
@@ -418,7 +418,7 @@ impl<'a> Place<'a> {
                 location.pane_id
             ));
         }
-        Ok(HerdrLaunchOutcome::Launched {
+        Ok(HostedLaunchOutcome::Launched {
             execution_nonce: nonce,
             location,
         })
@@ -426,7 +426,7 @@ impl<'a> Place<'a> {
 
     pub(crate) fn settle_pending(&self, record: &HostedExecution) -> Result<(), String> {
         self.validate_target(record)?;
-        if !crate::services::herdr_launch::relay_inactive(record).map_err(|e| e.to_string())?
+        if !crate::services::hosted_launch::relay_inactive(record).map_err(|e| e.to_string())?
             || self.earlier(record)?.is_some()
         {
             return Err("agy recorded execution still holds its channel".into());

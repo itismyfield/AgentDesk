@@ -152,7 +152,7 @@ impl Drop for Wakes {
 
 const GREETING: &str = "안녕하세요. 세션 재시작 완료.";
 
-async fn ended(node: &Node, rig: &herdr::P11TerminationRig, closes: usize, greeting: bool) {
+async fn ended(node: &Node, rig: &hosted::P11TerminationRig, closes: usize, greeting: bool) {
     let effects = node.effects(rig).await;
     assert_eq!(effects.row, retired());
     assert_eq!(effects.session, disconnected());
@@ -210,7 +210,7 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         node.start(51, "restart-common-turn").await;
@@ -224,7 +224,7 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
         probe_before_postlude(Box::new(move || {
             Box::pin(async move {
                 assert_eq!(
-                    herdr::row(&pool, &key).await,
+                    hosted::row(&pool, &key).await,
                     retired(),
                     "retirement precedes disconnect"
                 );
@@ -272,7 +272,7 @@ fn terminal_child(
     name: &str,
     parent: Option<u64>,
 ) -> Option<(
-    herdr::P11TerminationRig,
+    hosted::P11TerminationRig,
     Cores,
     tokio::runtime::Runtime,
     crate::config::TestRuntimeRootGuard,
@@ -287,7 +287,7 @@ fn terminal_child(
     };
     relate();
     let configured = parent.unwrap_or(CHANNEL).to_string();
-    let at = (herdr::NODE, &*configured, &ProviderKind::Claude);
+    let at = (hosted::NODE, &*configured, &ProviderKind::Claude);
     let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -302,18 +302,18 @@ fn terminal_child(
 }
 
 async fn terminal_node(
-    rig: &herdr::P11TerminationRig,
+    rig: &hosted::P11TerminationRig,
     [hc, rex]: &Cores,
     parent: Option<u64>,
 ) -> (Node, impl Drop) {
-    let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
+    let node = Node::bind(rig, hosted::HostedState::Bound, None).await;
     seed_selector(&node).await;
     let row = (&*node.shared.token_hash, &*node.key);
-    let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+    let mut record = rig.record_as(row, hosted::HostedState::Bound, "claude");
     let hosts = hc.take_over_stored(&node.pool, &mut record, &[rex]).await;
     if let Some(parent) = parent {
         let parent = parent.to_string();
-        hc.thread_installer((herdr::NODE, &parent, &ProviderKind::Claude), &[rex])();
+        hc.thread_installer((hosted::NODE, &parent, &ProviderKind::Claude), &[rex])();
     }
     install_owner(&node).await;
     node.start(51, "terminal-turn").await;
@@ -327,7 +327,7 @@ async fn clear_drops_the_moved_conversation(node: &Node) {
             original: None,
             operation: "terminal-switch".into(),
             native_session: SELECTOR.into(),
-            retired_nonce: herdr::EXECUTION.into(),
+            retired_nonce: hosted::EXECUTION.into(),
             required: true,
         }),
     };
@@ -392,7 +392,7 @@ fn clear_in_a_thread_after_terminal_drops_the_moved_conversation_pg() {
         let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
         assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
         assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
-        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
         clear_drops_the_moved_conversation(&node).await;
         node.finish().await;
     });
@@ -504,7 +504,7 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
                 "다음 입력부터 rex에서 이어 가요."
             ]
         );
-        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
         assert!(items(&node).await.is_empty(), "no greeting is queued");
         assert!(rex.world().sessions.is_empty());
 
@@ -542,7 +542,7 @@ fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         let wakes = Wakes::observe(&node.shared);
@@ -550,7 +550,7 @@ fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
         let (resume, released) = tokio::sync::oneshot::channel();
         let (pool, key) = (node.pool.clone(), node.key.clone());
         probe_before_postlude(Box::new(move || Box::pin(async move {
-            assert_eq!(herdr::row(&pool, &key).await, retired(), "this barrier follows the real close and retirement");
+            assert_eq!(hosted::row(&pool, &key).await, retired(), "this barrier follows the real close and retirement");
             arrived.send(()).unwrap();
             tokio::time::timeout(WAIT, released).await.expect("the retired postlude is released").unwrap();
         })));
@@ -594,7 +594,7 @@ fn restart_common_full_queue_still_terminates_and_preserves_waiting_originals_pg
 
         let generation = runtime_store::allocate_process_generation();
         assert_ne!(generation, 0);
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         let wakes = Wakes::observe(&node.shared);
@@ -786,7 +786,7 @@ async fn crashed_after_commit_owning(node: &Node, id: u64, dispatch: Option<&str
     let mailbox = node.shared.mailbox(channel());
     let mut seed = Seed::of(&mailbox, &operation(node, id)).await.unwrap();
     let against = Target {
-        nonce: Some(herdr::EXECUTION),
+        nonce: Some(hosted::EXECUTION),
         dispatch,
     };
     let admitted = seed.admit(&mailbox, ("!restart", "restart-fixture"), against);
@@ -820,7 +820,7 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         waiting(&node).await;
@@ -889,7 +889,7 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         waiting(&node).await;
@@ -933,8 +933,8 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
             Ok(SeedStatus::Gone)
         );
         assert_eq!(
-            herdr::row(&node.pool, &node.key).await,
-            Some((herdr::HostedState::Bound, herdr::EXECUTION.into())),
+            hosted::row(&node.pool, &node.key).await,
+            Some((hosted::HostedState::Bound, hosted::EXECUTION.into())),
             "the old session is kept"
         );
         assert_eq!(
@@ -957,7 +957,7 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
         install_owner(&node).await;
@@ -984,8 +984,8 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
         assert!(items(&node).await.is_empty());
         assert!(rig.writes().is_empty(), "the permit sends no close");
         assert_eq!(
-            herdr::row(&node.pool, &node.key).await,
-            Some((herdr::HostedState::Bound, herdr::EXECUTION.into()))
+            hosted::row(&node.pool, &node.key).await,
+            Some((hosted::HostedState::Bound, hosted::EXECUTION.into()))
         );
         node.finish().await;
     });
@@ -1059,7 +1059,7 @@ async fn owner_pass(node: &Node) {
     .await;
 }
 
-async fn no_successor(node: &Node, rig: &herdr::P11TerminationRig) {
+async fn no_successor(node: &Node, rig: &hosted::P11TerminationRig) {
     let live: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sessions WHERE discord_token_hash=$1 AND channel_id=$2 AND hosted_execution->>'state' IN ('pending', 'bound')",
     ).bind(&node.shared.token_hash).bind(CHANNEL.to_string()).fetch_one(&node.pool).await.unwrap();
@@ -1080,13 +1080,13 @@ async fn no_successor(node: &Node, rig: &herdr::P11TerminationRig) {
 }
 
 async fn clear_before_seed(
-    rig: &herdr::P11TerminationRig,
+    rig: &hosted::P11TerminationRig,
     vacant: bool,
     fault: Option<crate::services::discord::runtime_store::durable_probe::Step>,
 ) {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
     let _tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
-    let node = Node::bind(rig, herdr::HostedState::Retired, None).await;
+    let node = Node::bind(rig, hosted::HostedState::Retired, None).await;
     seed_selector(&node).await;
     node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
     if vacant {
@@ -1280,7 +1280,7 @@ fn restart_common_retired_clear_before_seed_admission_leaves_no_successor_pg() {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    crate::services::platform::shell::with_hostname_for_test(herdr::NODE, || {
+    crate::services::platform::shell::with_hostname_for_test(hosted::NODE, || {
         runtime.block_on(clear_before_seed(&rig, false, None));
     });
 }
@@ -1294,7 +1294,7 @@ fn restart_common_clear_keeps_the_gate_until_seed_withdrawal_is_confirmed_pg() {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    crate::services::platform::shell::with_hostname_for_test(herdr::NODE, || {
+    crate::services::platform::shell::with_hostname_for_test(hosted::NODE, || {
         for fault in [Step::CreateTemp, Step::ParentSync] {
             runtime.block_on(clear_before_seed(&rig, false, Some(fault)));
         }
@@ -1310,7 +1310,7 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Retired, Some(DISPATCH)).await;
+        let node = Node::bind(&rig, hosted::HostedState::Retired, Some(DISPATCH)).await;
         seed_selector(&node).await;
         rig.end();
         install_owner(&node).await;
@@ -1356,7 +1356,7 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
         install_owner(&node).await;
         let mailbox = node.shared.mailbox(channel());
@@ -1379,26 +1379,26 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
         assert_eq!(prior_of(&node, 900_812_819).await, Ok(SeedStatus::Retained));
         assert!(rig.writes().is_empty());
         assert_eq!(
-            herdr::row(&node.pool, &node.key).await,
-            Some((herdr::HostedState::Bound, herdr::EXECUTION.into()))
+            hosted::row(&node.pool, &node.key).await,
+            Some((hosted::HostedState::Bound, hosted::EXECUTION.into()))
         );
         node.finish().await;
     });
 }
 
 #[test]
-fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
+fn restart_seed_reaches_the_hosted_launch_through_the_headless_start_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
-    use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+    use crate::services::hosted_admission::{Admission, force_for_test as force_admission};
+    use crate::services::hosted_launch::{force_writer_accepts, o_store_for_test};
     let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg",
+        "restart_channel_tests::restart_seed_reaches_the_hosted_launch_through_the_headless_start_pg",
     ) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
         rig.end();
@@ -1435,8 +1435,8 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         );
         wake_drive_for_test(&node.shared, channel());
         let successor = async || {
-            let row = herdr::row(&node.pool, &node.key).await;
-            row.filter(|(_, nonce)| nonce != herdr::EXECUTION)
+            let row = hosted::row(&node.pool, &node.key).await;
+            row.filter(|(_, nonce)| nonce != hosted::EXECUTION)
         };
         until("the greeting's turn installs its successor or ends visibly", async || {
             successor().await.is_some() || prior_of(&node, 900_812_822).await == Ok(SeedStatus::Retained)
@@ -1444,8 +1444,8 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         .await;
         let launched = successor().await;
         assert!(
-            matches!(&launched, Some((herdr::HostedState::Pending | herdr::HostedState::Bound, _))),
-            "the greeting reached the Herdr launch: row {launched:?}, retained {:?}",
+            matches!(&launched, Some((hosted::HostedState::Pending | hosted::HostedState::Bound, _))),
+            "the greeting reached the Hosted launch: row {launched:?}, retained {:?}",
             retained(&node).await
         );
         node.finish().await;
@@ -1453,10 +1453,10 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
 }
 
 #[test]
-fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
+fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
     use crate::services::session_resume::{ResumePreviousOptions, perform_resume_rebind};
     let Some((rig, runtime)) = rig_child(
-        "restart_channel_tests::resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg",
+        "restart_channel_tests::resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg",
     ) else {
         return;
     };
@@ -1502,7 +1502,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::MetadataExt;
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         assert!(node.shared.core.lock().await.sessions.is_empty());
         let mock = discord_mock::DiscordMockState::new();
         mock.add_thread(CHANNEL, parent.get());
@@ -1518,7 +1518,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         ).await;
         assert!(matches!(blocked, Err(crate::services::session_resume::ResumeRebindError::ActiveTurn)));
         assert_eq!(node.effects(&rig).await.closes(), 0);
-        let held = crate::services::claude::hosted_turn::release_hold(herdr::EXECUTION);
+        let held = crate::services::claude::hosted_turn::release_hold(hosted::EXECUTION);
         assert!(matches!(held, crate::services::claude::hosted_turn::HoldRelease::Released));
         install_owner(&node).await;
         let current = root.path().join("lane-20261214-102001");
@@ -1536,11 +1536,11 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         let HostedRecord::Known(record) = observed.record else {panic!("known fixture row")};
         let logical = &record.owner.logical_key;
         let projects = home.join("projects");
-        let context = binding_context::context_path("claude", herdr::EXECUTION).unwrap();
+        let context = binding_context::context_path("claude", hosted::EXECUTION).unwrap();
         std::fs::create_dir_all(context.parent().unwrap()).unwrap();
         let now = chrono::Utc::now();
         std::fs::write(&context, serde_json::to_vec(&binding_context::BindingContext {
-            schema: 1, provider: "claude".into(), created_at: now, execution_nonce: herdr::EXECUTION.into(),
+            schema: 1, provider: "claude".into(), created_at: now, execution_nonce: hosted::EXECUTION.into(),
             tmux_session: logical.clone(), channel_id: Some(CHANNEL), owner_runtime_root: record.owner.runtime_root.clone(),
             host: Some(record.owner.owner_node.clone()), expected_native_session_id: Some(SELECTOR.into()), launch_mode: "fresh".into(),
             provider_root: Some(projects.clone()), first_prompt_digest: None, source_policy: None, resume_start: None,
@@ -1570,7 +1570,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             std::fs::write(spool.join(format!("{seq}.json")),serde_json::to_vec(&cursor).unwrap()).unwrap();
             log.push_str(&format!("{}\n", serde_json::to_string(&events::BindingEvent {
                 seq, channel_id: CHANNEL, provider: "claude".into(), tmux_session: logical.clone(),
-                execution_nonce: Some(herdr::EXECUTION.into()), old: None,
+                execution_nonce: Some(hosted::EXECUTION.into()), old: None,
                 new: events::BindingTarget::Source(source),
                 cause: events::BindingCause::Resume, parent_hint: None,
                 evidence: events::BindingEvidence {hook_event: Some("session-start".into()), received_at: now},
@@ -1579,7 +1579,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         }
         std::fs::write(bindings.join(format!("{CHANNEL}.log")),log).unwrap();
         sqlx::query("INSERT INTO hosted_resume_attempt_auth VALUES ($1, $2, $3, $4, $5)")
-            .bind(row_id).bind(herdr::EXECUTION).bind(SELECTOR).bind(profile)
+            .bind(row_id).bind(hosted::EXECUTION).bind(SELECTOR).bind(profile)
             .bind(projects.to_str().unwrap()).execute(&node.pool).await.unwrap();
         sqlx::query("UPDATE sessions SET cwd=$2, claude_session_id=$3, raw_provider_session_id=$3 WHERE id=$1")
             .bind(row_id).bind(current.to_str().unwrap()).bind(SELECTOR).execute(&node.pool).await.unwrap();
@@ -1723,9 +1723,9 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     runtime.block_on(async {
         let provider = ProviderKind::Antigravity;
-        let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
-        crate::services::claude::hosted_turn::release_hold(herdr::EXECUTION);
-        let state = herdr::HostedState::Bound;
+        let node = Node::bind_for(&rig, Some(hosted::HostedState::Bound), None, &provider).await;
+        crate::services::claude::hosted_turn::release_hold(hosted::EXECUTION);
+        let state = hosted::HostedState::Bound;
         let mut record = rig.record_as((&node.shared.token_hash, &node.key), state, provider.as_str());
         let own = root.path().join("own");
         let rotated = root.path().join("rotated");
@@ -1740,7 +1740,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
                 endpoint: crate::services::turn_host::recorded_endpoint(CHANNEL, CHANNEL).unwrap(),
                 owner: record.owner.clone(),
                 identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
-                execution_nonce: herdr::EXECUTION.parse().unwrap(),
+                execution_nonce: hosted::EXECUTION.parse().unwrap(),
                 witness: crate::services::session_host::ServerWitness::for_test(1),
             },
             &agent,
@@ -1788,7 +1788,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         };
         let (own, conversation) = (own.to_str().unwrap(), "7c9e6679-7425-40de-944b-e07fc1f90ae7");
         if unhosted {
-            record.state = herdr::HostedState::Retired;
+            record.state = hosted::HostedState::Retired;
             (record.location, record.expected) = (None, None);
         }
         sqlx::query("UPDATE sessions SET cwd = $2, hosted_execution = $3 WHERE session_key = $1")
@@ -1916,7 +1916,7 @@ fn restart_closes_a_rowless_active_hosted_turn_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         test_turn::start(&node.shared, channel(), 51, "restart-no-row").await;
@@ -2003,7 +2003,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
     let root = guard.path().canonicalize().unwrap();
     runtime.block_on(async {
         let provider = ProviderKind::Codex;
-        let state = herdr::HostedState::Bound;
+        let state = hosted::HostedState::Bound;
         let node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
         install_owner(&node).await;
         let shared = &node.shared;
@@ -2050,7 +2050,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         assert_eq!(report.discarded_count(), Some(0));
         assert_eq!(
             rig.writes(),
-            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
+            [(hosted::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
         );
         assert_join_not_replayed(&node, original).await;
         node.finish().await;
@@ -2084,7 +2084,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
     let root = guard.path().canonicalize().unwrap();
     runtime.block_on(async {
         let provider = ProviderKind::Codex;
-        let state = herdr::HostedState::Bound;
+        let state = hosted::HostedState::Bound;
         let mut node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
         let stored = StoredRuntime::at(&root);
         stored.attach(&node.shared);
@@ -2170,7 +2170,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_join_not_replayed(&node, original).await;
         assert_eq!(
             rig.writes(),
-            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
+            [(hosted::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
         );
         node.finish().await;
     });
@@ -2188,8 +2188,8 @@ async fn steer_inputs(
         .record_test_reactions(Arc::new(serenity::Http::new("")));
     let stored = StoredRuntime::at(root);
     stored.attach(&node.shared);
-    let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
-        "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+    let target = json!({"host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
+        "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
     if seed_markers {
         assert!(
             crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
@@ -2369,7 +2369,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
     let guard = crate::config::TestRuntimeRootGuard::new();
     let root = guard.path().canonicalize().unwrap();
     runtime.block_on(async {
-        let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
+        let node = Node::bind_for(&rig, Some(hosted::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
         let _stored = steer_inputs(&node, &root, "earlier", true).await;
         let (prior, marker) = if provider == ProviderKind::Codex {
@@ -2569,12 +2569,12 @@ fn recover_terminal(test: &str, recovery: Recovery) {
     });
 }
 
-async fn rex_node(rig: &herdr::P11TerminationRig, [hc, rex]: &Cores) -> (Node, impl Drop) {
-    let bound = Some(herdr::HostedState::Bound);
+async fn rex_node(rig: &hosted::P11TerminationRig, [hc, rex]: &Cores) -> (Node, impl Drop) {
+    let bound = Some(hosted::HostedState::Bound);
     let node = Node::bind_booted(rig, bound, None, &ProviderKind::Claude, 1).await;
     seed_selector(&node).await;
     let row = (&*node.shared.token_hash, &*node.key);
-    let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+    let mut record = rig.record_as(row, hosted::HostedState::Bound, "claude");
     let hosts = rex.take_over_stored(&node.pool, &mut record, &[hc]).await;
     begin_switch(CHANNEL, HostKind::Rex, None);
     end_switch(CHANNEL, true);
@@ -2601,7 +2601,7 @@ async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
     ];
     assert!(told.ends_with(&moved.map(String::from)), "{told:?}");
     assert_eq!(switching(CHANNEL), Some(HostKind::HerdrCore));
-    assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+    assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
     assert!(!rex.world().sessions[0].live);
     assert!(test_turn::active(&node.shared, channel()).await.is_none());
     end_switch(CHANNEL, false);
@@ -2632,8 +2632,8 @@ fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
         let root = root.path().canonicalize().unwrap();
         let stored = StoredRuntime::at(&root);
         stored.attach(&node.shared);
-        let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
-            "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+        let target = json!({"host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
+            "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
         let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
         if during_close {
             let shared = node.shared.clone();
@@ -2710,7 +2710,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         store
             .settlement()
             .attempts()
-            .filter_map(|(id, _)| store.restart_group(id, herdr::EXECUTION))
+            .filter_map(|(id, _)| store.restart_group(id, hosted::EXECUTION))
             .filter(|(_, pending)| *pending)
             .flat_map(|(attr, _)| attr.originals())
             .collect()
@@ -2732,7 +2732,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         let transcript = root.join("adopted.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let mut external = test_support::externally_owned(&managed, &transcript, SELECTOR);
-        external.state = herdr::HostedState::Retired;
+        external.state = hosted::HostedState::Retired;
         sqlx::query(
             "UPDATE sessions SET hosted_execution=$2, status='disconnected' WHERE session_key=$1",
         )
@@ -2755,7 +2755,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             "return-fault",
         ] {
             let home = tempfile::tempdir().unwrap();
-            let output = herdr::child_command(
+            let output = hosted::child_command(
                 concat!(
                     module_path!(),
                     "::global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg"
@@ -2798,7 +2798,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         } else {
             ProviderKind::Claude
         };
-        let bound = Some(herdr::HostedState::Bound);
+        let bound = Some(hosted::HostedState::Bound);
         let mut node = Node::bind_booted(&rig, bound, None, &provider, 1).await;
         node.sql(
             "UPDATE sessions SET claude_session_id=CASE WHEN provider='claude' THEN $2 ELSE NULL END, raw_provider_session_id=$2 WHERE session_key=$1",
@@ -2808,15 +2808,15 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         assert_eq!(conversation.1.as_deref(), Some(SELECTOR));
         node.sql(
             "UPDATE sessions SET instance_id=$2 WHERE session_key=$1",
-            Some(herdr::NODE),
+            Some(hosted::NODE),
         ).await;
         install_owner(&node).await;
         let stored = StoredRuntime::at(&root);
         stored.attach(&node.shared);
         let target = json!({
-            "host":"herdr", "root":crate::config::runtime_root().unwrap(),
+            "host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
             "owner":node.key.rsplit_once(':').unwrap().1,
-            "execution_nonce":herdr::EXECUTION
+            "execution_nonce":hosted::EXECUTION
         });
         let probes = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
@@ -2875,7 +2875,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             reconcile(&node, port).await;
             assert_eq!(probes.load(Ordering::SeqCst), 1);
             assert_eq!(cancels.load(Ordering::SeqCst), 0);
-            assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+            assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
             assert!(rig.pane_gone());
             assert_eq!(node.effects(&rig).await.closes(), 1);
             assert_eq!(selectors(&node).await, conversation);
@@ -2980,7 +2980,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         assert_eq!(probes.load(Ordering::SeqCst), 1);
         assert_eq!(cancels.load(Ordering::SeqCst), 0);
         assert!(node.shared.restart.input_grants.stopped());
-        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
         assert_eq!(selectors(&node).await, conversation);
         if case == "return-fault" {
             assert_eq!(node.effects(&rig).await.closes(), 1);

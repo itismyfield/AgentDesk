@@ -5,7 +5,7 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::domain::host_observation::hosts_sessions;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
-pub const HERDR_HOST: &str = "herdr";
+pub const RETIRED_HOST: &str = "herdr";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,7 +43,7 @@ impl HostedLocation {
             && self.execution_node == endpoint.execution_node
             && self.endpoint_config_key == endpoint.key
             && self.socket_addr == endpoint.socket_path.to_string_lossy()
-            && self.named_session == endpoint.herdr_session
+            && self.named_session == endpoint.session_name
     }
 }
 
@@ -179,8 +179,8 @@ impl HostedExecution {
         let at = self.location.as_ref().map(|at| at.host.as_str());
         let launch = self.launch.as_ref().map(|launch| launch.host.as_str());
         self.external().is_none()
-            && at.or(launch) == Some(HERDR_HOST)
-            && launch.or(at) == Some(HERDR_HOST)
+            && at.or(launch) == Some(RETIRED_HOST)
+            && launch.or(at) == Some(RETIRED_HOST)
     }
 
     pub fn bound_as(&self, current: &Self) -> bool {

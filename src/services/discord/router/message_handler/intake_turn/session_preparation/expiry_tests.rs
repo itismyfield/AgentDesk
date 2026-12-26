@@ -30,16 +30,16 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
         HostedObservation, HostedState, test_support,
     };
     use crate::services::turn_host::{
-        HerdrRefusal, HostedTurnPlan, TurnHost, permits_cold_dispatch,
+        HostedRefusal, HostedTurnPlan, TurnHost, permits_cold_dispatch,
     };
     let plan = |row| {
         TurnHost::Hosted(Box::new(HostedTurnPlan {
-            host: crate::services::session_host::HostKind::Herdr,
-            endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+            host: crate::services::session_host::HostKind::HerdrCore,
+            endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
                 execution_node: "fixture-node".into(),
                 config_key: "fixture".into(),
-                socket_addr: "/tmp/fixture-herdr.sock".into(),
-                herdr_session: "fixture".into(),
+                socket_addr: "/tmp/fixture-hosted.sock".into(),
+                session_name: "fixture".into(),
             },
             row,
             bootstrap: false,
@@ -63,13 +63,13 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     )))));
     assert!(!permits_cold_dispatch(&plan(Some(unknown))));
     assert!(!permits_cold_dispatch(&TurnHost::Refused(
-        HerdrRefusal::HostUnconfigured
+        HostedRefusal::HostUnconfigured
     )));
 }
 
 #[cfg(unix)]
 #[test]
-fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
+fn expired_live_hosted_cannot_close_or_retire_without_terminate_opt_in() {
     use crate::services::termination_audit::host_terminate::CloseAuthority;
     assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
     assert!(CloseAuthority::expiry_switch_permits_for_test(None));

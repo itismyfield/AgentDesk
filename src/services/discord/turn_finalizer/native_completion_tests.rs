@@ -103,7 +103,7 @@ mod work_dispatch {
         &fixture.root.join(format!("refusal-{case}.json")),
         channel,
         !observe,
-        json!({"host":"herdr","owner":"fixture-pane","root":runtime,"execution_nonce":"incarnation-1"}),
+        json!({"host":"herdr_core","owner":"fixture-pane","root":runtime,"execution_nonce":"incarnation-1"}),
     ).await;
         if observe {
             f.ticket.owning_episode = Some(crate::domain::human_input::native_source::Episode {
@@ -390,11 +390,11 @@ mod work_dispatch {
     const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
 
     pub(super) fn queued_t2_clear_children(path: &str, variants: std::ops::Range<u64>) {
-        use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+        use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
         let mut failures = Vec::new();
         for variant in variants {
             let home = tempfile::tempdir().unwrap();
-            let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
+            let output = hosted::child_command(path, T2_CHANNEL + variant, home.path())
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -414,17 +414,17 @@ mod work_dispatch {
     }
 
     pub(super) fn queued_t2_clear_child() -> bool {
-        use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+        use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
         use crate::services::tui_o::cutover::test_override::CHANNELS_ENV;
 
-        if !herdr::is_child() {
+        if !hosted::is_child() {
             return false;
         }
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
         assert!((T2_CHANNEL..T2_CHANNEL + 18).contains(&channel));
-        let rig = herdr::P11TerminationRig::boot(channel);
+        let rig = hosted::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
         tokio::runtime::Builder::new_multi_thread()
@@ -446,13 +446,13 @@ mod work_dispatch {
     }
 
     async fn restarted_unresolved_clear(
-        rig: &crate::services::discord::krx_session_host_test_host::herdr_termination_rig::P11TerminationRig,
+        rig: &crate::services::discord::krx_session_host_test_host::hosted_termination_rig::P11TerminationRig,
         channel: u64,
     ) {
         use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
         use crate::services::discord::{
             commands::clear_channel_session_state, host_teardown_gate::test_support::channel_key,
-            krx_session_host_test_host::herdr_termination_rig as herdr,
+            krx_session_host_test_host::hosted_termination_rig as hosted,
         };
         use crate::services::turn_orchestrator::persisted_holds_input;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -479,9 +479,9 @@ mod work_dispatch {
                 &shared.token_hash,
                 &locator,
                 if idle_primary || matches!(variant, 6 | 12) {
-                    herdr::HostedState::Retired
+                    hosted::HostedState::Retired
                 } else {
-                    herdr::HostedState::Bound
+                    hosted::HostedState::Bound
                 },
             )
             .await
@@ -507,7 +507,7 @@ mod work_dispatch {
             );
             crate::domain::human_input::native_source::Source {
                 target: json!({
-                    "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
+                    "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
                 }),
                 provider: "claude".into(),
                 session_id: "native".into(),
@@ -639,19 +639,19 @@ mod work_dispatch {
                 };
                 use crate::services::session_host::{HostKind, thread_host};
                 let mut note = TerminalMove {
-                    host: HostKind::Herdr.as_str().into(),
+                    host: HostKind::HerdrCore.as_str().into(),
                     resume: Some(EffortResume {
                         original: None,
                         operation: "terminal-switch".into(),
                         native_session: "native".into(),
-                        retired_nonce: herdr::EXECUTION.into(),
+                        retired_nonce: hosted::EXECUTION.into(),
                         required: true,
                     }),
                 };
                 begin_terminal_move(&fixture.pool, channel, &note)
                     .await
                     .unwrap();
-                thread_host::begin_switch(channel, HostKind::Herdr, note.resume.take());
+                thread_host::begin_switch(channel, HostKind::HerdrCore, note.resume.take());
                 clear_idle(&shared).await;
                 assert_eq!(
                     terminal_moves(&fixture.pool).await.unwrap(),
@@ -864,7 +864,7 @@ mod work_dispatch {
                             config,
                             Some(fixture.pool.clone()),
                             Some(registry),
-                            herdr::NODE,
+                            hosted::NODE,
                         );
                         let (_, _rest) =
                             crate::services::discord::shared_state::test_rest::recording_mock(
@@ -1097,7 +1097,7 @@ mod work_dispatch {
         assert!(report.confirmed(), "{report:?}");
         assert_eq!(
             rig.writes(),
-            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)]
+            [(hosted::SINGLE_PANE_TERMINATION.to_owned(), pane)]
         );
         let owner = shared
             .restart
@@ -1145,7 +1145,7 @@ mod work_dispatch {
     }
 
     async fn queued_t2_clear(
-        rig: &crate::services::discord::krx_session_host_test_host::herdr_termination_rig::P11TerminationRig,
+        rig: &crate::services::discord::krx_session_host_test_host::hosted_termination_rig::P11TerminationRig,
         channel: u64,
         executed: bool,
         joined_case: bool,
@@ -1156,7 +1156,7 @@ mod work_dispatch {
         use crate::services::discord::{
             commands::clear_channel_session_state,
             host_teardown_gate::test_support::channel_key,
-            krx_session_host_test_host::herdr_termination_rig as herdr,
+            krx_session_host_test_host::hosted_termination_rig as hosted,
             queue_dispatch::persistence_context,
             turn_finalizer::{
                 cleanup::{begin_reaction_cleanup_recording, take_reaction_cleanup_records},
@@ -1183,18 +1183,18 @@ mod work_dispatch {
         let locator = channel_key(&shared, logical);
         let selected = "native";
         let record = rig.record(&shared.token_hash, &locator);
-        let launch = herdr::claude_launch(&record, selected);
+        let launch = hosted::claude_launch(&record, selected);
         let _switches = rig
             .bind_as(
                 &fixture.pool,
                 (&shared.token_hash, &locator),
-                herdr::HostedState::Bound,
+                hosted::HostedState::Bound,
                 "claude",
                 &launch.path,
             )
             .await;
         let pane = record.location.clone().unwrap().pane_id;
-        let exact_close = [(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)];
+        let exact_close = [(hosted::SINGLE_PANE_TERMINATION.to_owned(), pane)];
         sqlx::query(
             "UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2,
              claude_session_id_recorded_at = NOW() WHERE session_key = $1",
@@ -1212,7 +1212,7 @@ mod work_dispatch {
         );
         let source = Source {
             target: json!({
-                "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
+                "host": "herdr_core", "root": runtime, "owner": logical, "execution_nonce": hosted::EXECUTION,
             }),
             provider: "claude".into(),
             session_id: selected.into(),
@@ -1419,7 +1419,7 @@ mod work_dispatch {
                 "AGENTDESK_INSTANCE_ID",
                 std::ffi::OsStr::new(&record.owner.owner_node),
             );
-            herdr::bind_claude_source(&record, selected, &source.transcript);
+            hosted::bind_claude_source(&record, selected, &source.transcript);
             host
         });
         let end_check = (!executed).then(|| rig.pause_end_check());
@@ -1493,7 +1493,7 @@ mod work_dispatch {
             );
             latch.rollback().await.unwrap();
         }
-        if let Some(herdr::EndCheckPause { arrived, release }) = end_check {
+        if let Some(hosted::EndCheckPause { arrived, release }) = end_check {
             await_within(arrived, WAIT_CAP).await.unwrap();
             let state = owner.lock().await;
             let progress = state.settlement().clear_fence().unwrap();
@@ -1515,7 +1515,7 @@ mod work_dispatch {
                 "a cleared session must not look like direct input"
             );
             assert_eq!(ends[0].basis, "confirmed_clear");
-            assert_eq!(ends[0].execution_nonce, herdr::EXECUTION);
+            assert_eq!(ends[0].execution_nonce, hosted::EXECUTION);
             assert_eq!(ends[0].source.path, source.transcript);
         }
         if !executed && !joined_case {
@@ -1552,10 +1552,10 @@ mod work_dispatch {
         assert_eq!(report.discarded_count(), Some(1));
         assert_eq!(rig.writes(), exact_close);
         assert_eq!(
-            herdr::row(&fixture.pool, &locator).await,
-            Some((herdr::HostedState::Retired, herdr::EXECUTION.into())),
+            hosted::row(&fixture.pool, &locator).await,
+            Some((hosted::HostedState::Retired, hosted::EXECUTION.into())),
         );
-        assert!(!herdr::held());
+        assert!(!hosted::held());
         assert!(mailbox.snapshot().await.cancel_token.is_none());
         assert!(queued(shared.clone()).await.is_empty());
         assert!(
@@ -1580,7 +1580,7 @@ mod work_dispatch {
             let permit = state.clear_permit().unwrap();
             let exact = progress.host_result().unwrap().clone();
             assert!(matches!(&exact, owner::ClearHostResult::ExactEnd(end)
-            if end.locator == locator && end.execution.execution_nonce == herdr::EXECUTION));
+            if end.locator == locator && end.execution.execution_nonce == hosted::EXECUTION));
             let request = progress.fence().request;
             let owner::ClearHostResult::ExactEnd(mut other) = exact.clone() else {
                 unreachable!();
@@ -1717,7 +1717,7 @@ impl CompletionFixture {
         super::terminal::EffectOwner,
         ExecutionContext,
     ) {
-        let target = json!({"host":"herdr","owner":"fixture-pane","root":self.root,"execution_nonce":"incarnation-1"});
+        let target = json!({"host":"herdr_core","owner":"fixture-pane","root":self.root,"execution_nonce":"incarnation-1"});
         let mut run = b2b_context(channel, channel + 1);
         fill(&mut run);
         let (fixture, id, owner) = super::terminal::effect_fixture_with_context(
@@ -2123,9 +2123,9 @@ enum ClaudeResultBatch {
 async fn native_claude_tool_offsets_persist_pg() {
     use ClaudeResultBatch::Original;
     check_native_claude_tool_offsets(&[
-        (855601, "herdr", None, true, Original),
+        (855601, "herdr_core", None, true, Original),
         (855602, "tmux", Some(855600), true, Original),
-        (855603, "herdr", None, false, Original),
+        (855603, "herdr_core", None, false, Original),
     ])
     .await;
 }
@@ -2134,16 +2134,16 @@ async fn native_claude_tool_offsets_persist_pg() {
 async fn native_claude_result_uuid_survives_reordering_pg() {
     use ClaudeResultBatch::*;
     check_native_claude_tool_offsets(&[
-        (855604, "herdr", None, true, Reordered),
-        (855605, "herdr", None, true, Original),
-        (855606, "herdr", None, true, SharedUuid),
-        (855607, "herdr", None, true, MissingUuid),
-        (855608, "herdr", None, true, SingleWithoutUuid),
-        (855609, "herdr", None, true, DuplicateResult),
-        (855610, "herdr", None, true, MismatchedSource),
-        (855611, "herdr", None, true, OrdinaryReordered),
-        (855612, "herdr", None, true, OrdinarySharedUuid),
-        (855613, "herdr", None, true, PastLimitClaimsChild),
+        (855604, "herdr_core", None, true, Reordered),
+        (855605, "herdr_core", None, true, Original),
+        (855606, "herdr_core", None, true, SharedUuid),
+        (855607, "herdr_core", None, true, MissingUuid),
+        (855608, "herdr_core", None, true, SingleWithoutUuid),
+        (855609, "herdr_core", None, true, DuplicateResult),
+        (855610, "herdr_core", None, true, MismatchedSource),
+        (855611, "herdr_core", None, true, OrdinaryReordered),
+        (855612, "herdr_core", None, true, OrdinarySharedUuid),
+        (855613, "herdr_core", None, true, PastLimitClaimsChild),
     ])
     .await;
 }
@@ -2843,7 +2843,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                     let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
                     (millis as u64) << 22
                 } else { channel_id + 1 };
-                let target = json!({"host":"herdr","owner":"fixture-pane","root":fixture.root,"execution_nonce":"incarnation-1"});
+                let target = json!({"host":"herdr_core","owner":"fixture-pane","root":fixture.root,"execution_nonce":"incarnation-1"});
                 let key = format!("fixture-host:{case}");
                 let mut context = b2b_context(channel_id, message);
                 context.session_key = Some(key.clone());

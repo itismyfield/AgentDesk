@@ -4,7 +4,7 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::services::discord::turn_finalizer::active_supply::restart_ended;
-use crate::services::herdr_launch::clear_epoch::Epoch;
+use crate::services::hosted_launch::clear_epoch::Epoch;
 use crate::services::session_host::operation_policy::terminate_enabled;
 use crate::services::session_host::registry;
 use futures::future::BoxFuture;

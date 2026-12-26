@@ -28,7 +28,7 @@ fn hosts_health(config: &crate::config::Config) -> serde_json::Value {
             let channels: Vec<String> = channel_endpoints.keys().map(u64::to_string).collect();
             let admission = match channels.is_empty() {
                 true => "not_evaluated".to_string(),
-                false => match crate::services::herdr_admission::check() {
+                false => match crate::services::hosted_admission::check() {
                     Ok(()) => "open".to_string(),
                     Err(cause) => format!("stopped({})", cause.as_str()),
                 },
@@ -114,7 +114,7 @@ mod tests {
     use serde_json::json;
 
     use crate::config::session_hosts::force_for_test;
-    use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
+    use crate::services::hosted_admission::{Admission, force_for_test as force_admission};
 
     fn hosts(config: &crate::config::Config) -> serde_json::Value {
         let mut health = json!({});
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(hosts(&live).get("reconnect"), None);
         let holds = crate::config::runtime_root()
             .unwrap()
-            .join("runtime/herdr_input_holds");
+            .join("runtime/hosted_input_holds");
         std::fs::create_dir_all(&holds).unwrap();
         std::fs::write(holds.join("n1"), "2026-10-05T07:00:00+00:00").unwrap();
 

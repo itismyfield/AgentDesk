@@ -221,12 +221,12 @@ impl QueueCancelPort for HealthRegistry {
         })
     }
 
-    fn run_herdr_cancel<'a>(
+    fn run_hosted_cancel<'a>(
         &'a self,
         provider: &'a ProviderKind,
         channel: u64,
     ) -> BoxFuture<'a, Option<serde_json::Value>> {
-        Box::pin(stop::run_herdr_cancel(self, provider, channel))
+        Box::pin(stop::run_hosted_cancel(self, provider, channel))
     }
 }
 
@@ -281,7 +281,7 @@ impl ResumeRuntimePort for HealthRegistry {
         request: super::health_port::HostedResumeRequest,
         transition: tokio::sync::OwnedMutexGuard<()>,
     ) -> super::health_port::HostedResumeFuture<'_> {
-        Box::pin(crate::services::discord::commands::resume_herdr(
+        Box::pin(crate::services::discord::commands::resume_hosted(
             shared.clone(),
             request,
             transition,

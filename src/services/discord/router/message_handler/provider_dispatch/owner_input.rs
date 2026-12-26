@@ -8,7 +8,7 @@ use crate::services::claude::hosted_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
-use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
+use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_hosted_frame;
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::queue_io::decision_drain;
 use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
@@ -490,7 +490,7 @@ async fn hand_running(
         crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel, key.as_deref())
             .await;
     let live = match &host {
-        TurnHost::Hosted(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
+        TurnHost::Hosted(_) => busy_source::bound_codex_hosted(&provider, &host, &session),
         _ => return Err(unobserved()),
     };
     submit_busy_front(
@@ -671,7 +671,7 @@ async fn paste_busy(
 }
 
 enum StartRefusal {
-    Host(crate::services::turn_host::HerdrRefusal),
+    Host(crate::services::turn_host::HostedRefusal),
     MissingWorkspace,
 }
 
@@ -708,7 +708,7 @@ impl OwnerTurn {
     }
     pub(in crate::services::discord) fn refused(
         &self,
-        refusal: crate::services::turn_host::HerdrRefusal,
+        refusal: crate::services::turn_host::HostedRefusal,
     ) {
         *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(StartRefusal::Host(refusal));
     }
@@ -1029,7 +1029,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
     let typed = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut writer = match typed {
-        Some(StartRefusal::Host(crate::services::turn_host::HerdrRefusal::OWriterNotReady)) => {
+        Some(StartRefusal::Host(crate::services::turn_host::HostedRefusal::OWriterNotReady)) => {
             writer_probe(
                 Some(&shared),
                 &shared.provider,
@@ -1085,7 +1085,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             hold_start(&holder, channel, &held).await;
             Err(Failure::veto(NoKey::new(
                 Cause::BootstrapWaiting,
-                "herdr_bootstrap_waits",
+                "hosted_bootstrap_waits",
             )))
         }
         (Ok(settlement), _) => settlement,
@@ -1154,16 +1154,16 @@ fn writer_probe(
             let look = if canary {
                 held_look(pool.as_ref(), &provider, channel, key.as_deref()).await
             } else {
-                use crate::services::turn_host::{HerdrRefusal, intake_refusal_before_turn};
+                use crate::services::turn_host::{HostedRefusal, intake_refusal_before_turn};
                 match intake_refusal_before_turn(pool.as_ref(), &provider, channel, || async {
                     key
                 })
                 .await
                 {
-                    Some(HerdrRefusal::OWriterNotReady) => HeldLook::Wait,
+                    Some(HostedRefusal::OWriterNotReady) => HeldLook::Wait,
                     Some(
-                        HerdrRefusal::HostedRowUnreadable { .. }
-                        | HerdrRefusal::AdmissionStopped { .. },
+                        HostedRefusal::HostedRowUnreadable { .. }
+                        | HostedRefusal::AdmissionStopped { .. },
                     ) => HeldLook::Unread,
                     None if matches!(
                         intake_route::for_input_placement(provider.as_str(), channel).await,
@@ -1407,7 +1407,7 @@ fn take_owned(
         }
         return Some(Taken::Launch(Launch { guard, attempted }));
     }
-    let idle = matches!(route, target::Route::HerdrIdle);
+    let idle = matches!(route, target::Route::HostedIdle);
     let until_done = match (idle, registration.until_done.take()) {
         (true, None) => {
             return Some(Taken::Done(Err(Failure::veto(NoKey::new(
@@ -1421,7 +1421,7 @@ fn take_owned(
         matches!(route, target::Route::ClaudeBusy).then(|| turn.cancel.native_stop.first_key());
     let busy = matches!(
         route,
-        target::Route::ClaudeBusy | target::Route::CodexHerdrBusy
+        target::Route::ClaudeBusy | target::Route::CodexHostedBusy
     );
     if busy {
         crate::logging::intake_timing::note_busy();
@@ -1468,7 +1468,7 @@ fn take_owned(
 fn handed_over(route: target::Route, provider: &str) -> Option<scope::Lineage> {
     match (route, provider) {
         (target::Route::Cold, "claude" | "codex") => Some(scope::Lineage::Created),
-        (target::Route::HerdrIdle, "claude" | "codex") => Some(scope::Lineage::Existing),
+        (target::Route::HostedIdle, "claude" | "codex") => Some(scope::Lineage::Existing),
         _ => None,
     }
 }
@@ -1485,7 +1485,7 @@ fn created(
                 return Err(Failure::before_key(format!("lineage_refused: {lineage:?}")));
             }
             let frame = if r.attempt["provider"] == "codex" {
-                codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
+                codex_hosted_frame(&frame).map_err(Failure::invalid_prompt)?
             } else {
                 frame
             };
@@ -1545,7 +1545,7 @@ fn run(
             }
             .leaf(),
         ),
-        target::Route::CodexHerdrBusy => {
+        target::Route::CodexHostedBusy => {
             use crate::services::codex_tui::busy_inject::{TurnVerdict, read_turn};
             let target_turn = match read_turn(&r.transcript) {
                 Some(TurnVerdict::KnownModelTurn(turn)) => turn,
@@ -1582,7 +1582,7 @@ fn run(
             (frame, leaf)
         }
         target::Route::Cold => return Err(Failure::before_key("cold_launch_unowned")),
-        target::Route::HerdrIdle => return Err(Failure::before_key("idle_unowned")),
+        target::Route::HostedIdle => return Err(Failure::before_key("idle_unowned")),
         target::Route::Held(cause) => return Err(Failure::veto(target::held(cause))),
     };
     let prepared = PreparedPayload {

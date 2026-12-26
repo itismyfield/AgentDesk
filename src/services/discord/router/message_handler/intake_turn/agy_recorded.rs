@@ -1949,7 +1949,7 @@ mod tests {
             (24, true, false, HostedState::Retired),
             (25, true, true, HostedState::Pending),
         ] {
-            use crate::services::herdr_launch::unplaced::QUIET;
+            use crate::services::hosted_launch::unplaced::QUIET;
             use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
             let incarnation = PreparedIncarnation::prepare(
                 &owner.provider,
@@ -2020,7 +2020,7 @@ mod tests {
                     .endpoint_config_key
                     .clone_from(&endpoint.config_key);
                 location.socket_addr.clone_from(&endpoint.socket_addr);
-                location.named_session.clone_from(&endpoint.herdr_session);
+                location.named_session.clone_from(&endpoint.session_name);
                 pending.location = Some(location);
             }
             if expected == HostedState::Pending && !placed {
@@ -3310,7 +3310,7 @@ mod tests {
                     result = &mut clear => panic!("clear returned before settlement: {:?}", result.unwrap()),
                     () = tokio::time::sleep(adk_test_support::test_support::wait::WAIT_CAP) => panic!("clear did not start"),
                     () = async {
-                        while crate::services::herdr_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
+                        while crate::services::hosted_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
                             tokio::task::yield_now().await;
                         }
                     } => {}
@@ -3360,7 +3360,7 @@ mod tests {
                     result = &mut finish => panic!("writer escaped held settlement: {result:?}"),
                     result = &mut clear => panic!("clear returned before deadline: {:?}", result.unwrap()),
                     () = async {
-                        while crate::services::herdr_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
+                        while crate::services::hosted_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
                             tokio::task::yield_now().await;
                         }
                     } => {}
@@ -4187,11 +4187,11 @@ mod tests {
             &root.join("ar"),
             RecordedStdio {
                 logical_channel: placed,
-                endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
                     execution_node: owner.owner_node.clone(),
-                    config_key: "herdr.default".into(),
-                    socket_addr: root.join("absent-herdr.sock").display().to_string(),
-                    herdr_session: "agentdesk".into(),
+                    config_key: "hosted.default".into(),
+                    socket_addr: root.join("absent-hosted.sock").display().to_string(),
+                    session_name: "agentdesk".into(),
                 },
                 owner,
                 identity: SessionIdentityKind::DiscordChannel,

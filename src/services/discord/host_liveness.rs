@@ -11,7 +11,7 @@ pub const fn terminal_evidence_allows_mailbox_release(
 }
 
 pub fn tui_structurally_idle(_: &ProviderKind, token: &Arc<CancelToken>) -> Option<bool> {
-    if token.herdr_interrupt_state().is_some() || token.tmux_session_name().is_some() {
+    if token.hosted_interrupt_state().is_some() || token.tmux_session_name().is_some() {
         return None;
     }
     let captured = token.captured_child_process()?;

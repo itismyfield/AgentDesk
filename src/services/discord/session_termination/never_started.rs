@@ -7,7 +7,7 @@ use super::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::services::discord::queue_io::input_owner::drive::Front;
-use crate::services::session_host::{self, HerdrGateRefusal, TerminationFence};
+use crate::services::session_host::{self, HostedGateRefusal, TerminationFence};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
 pub struct NeverStartedTerminate {
@@ -58,7 +58,7 @@ impl NeverStartedTerminate {
         shared: &Arc<SharedData>,
         channel: ChannelId,
         record: &HostedExecution,
-        shut: impl FnOnce() -> Result<TerminationFence, HerdrGateRefusal> + Send,
+        shut: impl FnOnce() -> Result<TerminationFence, HostedGateRefusal> + Send,
     ) -> Result<TerminationFence, TerminationResult> {
         use TerminationResult::Refused;
         self.qualify(shared, channel).await?;

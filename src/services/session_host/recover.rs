@@ -1,11 +1,11 @@
-use super::herdr::contract::ServerWitness;
+use super::hosted::contract::ServerWitness;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, ProcessStamp,
 };
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HerdrEndpointId {
+pub struct HostedEndpointId {
     pub host: String,
     pub execution_node: String,
     pub endpoint_config_key: String,
@@ -13,7 +13,7 @@ pub struct HerdrEndpointId {
     pub named_session: String,
 }
 
-impl HerdrEndpointId {
+impl HostedEndpointId {
     pub fn of(location: &HostedLocation) -> Self {
         Self {
             host: location.host.clone(),
@@ -26,7 +26,7 @@ impl HerdrEndpointId {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HerdrPaneEvidence {
+pub struct HostedPaneEvidence {
     pub binding_nonce: Option<String>,
     pub root: Option<ProcessStamp>,
     pub provider_process: Option<ProcessStamp>,
@@ -34,17 +34,17 @@ pub struct HerdrPaneEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HerdrPaneReading {
+pub enum HostedPaneReading {
     Missing,
     Unreadable(String),
-    Present(HerdrPaneEvidence),
+    Present(HostedPaneEvidence),
     ProviderExited(ProcessStamp),
 }
 
-pub trait HerdrExecutionReader {
-    fn endpoint(&self) -> Option<&HerdrEndpointId>;
-    fn read_pane(&self, pane_id: &str) -> HerdrPaneReading;
-    fn read_pane_with_peer(&self, pane_id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+pub trait HostedExecutionReader {
+    fn endpoint(&self) -> Option<&HostedEndpointId>;
+    fn read_pane(&self, pane_id: &str) -> HostedPaneReading;
+    fn read_pane_with_peer(&self, pane_id: &str) -> (HostedPaneReading, Option<ServerWitness>) {
         (self.read_pane(pane_id), None)
     }
     fn reconnect_scope_matches(&self) -> bool {
@@ -55,36 +55,36 @@ pub trait HerdrExecutionReader {
     }
 }
 
-pub struct NoHerdrEndpoint;
+pub struct NoHostedEndpoint;
 
-impl HerdrExecutionReader for NoHerdrEndpoint {
-    fn endpoint(&self) -> Option<&HerdrEndpointId> {
+impl HostedExecutionReader for NoHostedEndpoint {
+    fn endpoint(&self) -> Option<&HostedEndpointId> {
         None
     }
 
-    fn read_pane(&self, _pane_id: &str) -> HerdrPaneReading {
-        HerdrPaneReading::Unreadable("no herdr endpoint".to_string())
+    fn read_pane(&self, _pane_id: &str) -> HostedPaneReading {
+        HostedPaneReading::Unreadable("no hosted endpoint".to_string())
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HerdrMarkerEvidence {
+pub enum HostedMarkerEvidence {
     Recorded,
     OtherHost,
     Lost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HerdrCurrentExecution {
+pub struct HostedCurrentExecution {
     pub location: HostedLocation,
     pub binding_nonce: Option<String>,
     pub root: Option<ProcessStamp>,
     pub provider_process: Option<ProcessStamp>,
-    pub marker: HerdrMarkerEvidence,
+    pub marker: HostedMarkerEvidence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HerdrUnknown {
+pub enum HostedUnknown {
     NoStoredEvidence,
     EndpointChanged,
     MarkerLost,
@@ -93,7 +93,7 @@ pub enum HerdrUnknown {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HerdrMismatch {
+pub enum HostedMismatch {
     OtherPane,
     OtherHostMarker,
     OtherNonce,
@@ -103,23 +103,23 @@ pub enum HerdrMismatch {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HerdrExecutionMatch {
+pub enum HostedExecutionMatch {
     Match,
-    Mismatch(HerdrMismatch),
-    Unknown(HerdrUnknown),
+    Mismatch(HostedMismatch),
+    Unknown(HostedUnknown),
 }
 
 fn stamp(stored: &ProcessStamp, current: Option<&ProcessStamp>) -> Option<bool> {
     current.map(|current| current == stored)
 }
 
-pub fn compare_herdr_execution(
+pub fn compare_hosted_execution(
     stored: &HostedExecution,
-    current: &HerdrCurrentExecution,
-) -> HerdrExecutionMatch {
-    use HerdrExecutionMatch::{Match, Mismatch, Unknown};
+    current: &HostedCurrentExecution,
+) -> HostedExecutionMatch {
+    use HostedExecutionMatch::{Match, Mismatch, Unknown};
     let (Some(location), Some(expected)) = (&stored.location, &stored.expected) else {
-        return Unknown(HerdrUnknown::NoStoredEvidence);
+        return Unknown(HostedUnknown::NoStoredEvidence);
     };
     let now = &current.location;
     let same_endpoint = (&location.host, &location.execution_node)
@@ -128,13 +128,13 @@ pub fn compare_herdr_execution(
             == (&now.endpoint_config_key, &now.socket_addr)
         && location.named_session == now.named_session;
     if !same_endpoint {
-        return Unknown(HerdrUnknown::EndpointChanged);
+        return Unknown(HostedUnknown::EndpointChanged);
     }
     if location.pane_id != now.pane_id {
-        return Mismatch(HerdrMismatch::OtherPane);
+        return Mismatch(HostedMismatch::OtherPane);
     }
-    if current.marker == HerdrMarkerEvidence::OtherHost {
-        return Mismatch(HerdrMismatch::OtherHostMarker);
+    if current.marker == HostedMarkerEvidence::OtherHost {
+        return Mismatch(HostedMismatch::OtherHostMarker);
     }
     let checks = [
         (
@@ -142,22 +142,22 @@ pub fn compare_herdr_execution(
                 .binding_nonce
                 .as_deref()
                 .map(|nonce| nonce == stored.execution_nonce),
-            HerdrMismatch::OtherNonce,
+            HostedMismatch::OtherNonce,
         ),
         (
             stamp(&expected.root, current.root.as_ref()),
-            HerdrMismatch::RootReplaced,
+            HostedMismatch::RootReplaced,
         ),
         (
             stamp(
                 &expected.provider_process,
                 current.provider_process.as_ref(),
             ),
-            HerdrMismatch::ProviderReplaced,
+            HostedMismatch::ProviderReplaced,
         ),
     ];
-    let trusted = |kind: &HerdrMismatch| {
-        current.marker == HerdrMarkerEvidence::Recorded || *kind != HerdrMismatch::OtherNonce
+    let trusted = |kind: &HostedMismatch| {
+        current.marker == HostedMarkerEvidence::Recorded || *kind != HostedMismatch::OtherNonce
     };
     let replaced = checks
         .iter()
@@ -165,11 +165,11 @@ pub fn compare_herdr_execution(
     if let Some((_, mismatch)) = replaced {
         return Mismatch(*mismatch);
     }
-    if current.marker == HerdrMarkerEvidence::Lost {
-        return Unknown(HerdrUnknown::MarkerLost);
+    if current.marker == HostedMarkerEvidence::Lost {
+        return Unknown(HostedUnknown::MarkerLost);
     }
     if checks.iter().any(|(same, _)| same.is_none()) {
-        return Unknown(HerdrUnknown::NotObserved);
+        return Unknown(HostedUnknown::NotObserved);
     }
     Match
 }
@@ -178,8 +178,8 @@ pub fn compare_herdr_execution(
 pub enum HostRecovery {
     SameExecution,
     Gone,
-    Withheld(HerdrMismatch),
-    Unknown(HerdrUnknown),
+    Withheld(HostedMismatch),
+    Unknown(HostedUnknown),
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -190,7 +190,7 @@ pub fn recover_in_effect() -> bool {
     IN_PORT.get()
 }
 
-pub fn recover(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
+pub fn recover(record: &HostedExecution, witness: &dyn HostedExecutionReader) -> HostRecovery {
     #[cfg(any(test, feature = "test-support"))]
     let entered = IN_PORT.replace(true);
     let recovery = read_stored(record, witness);
@@ -200,51 +200,51 @@ pub fn recover(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> 
     recovery
 }
 
-fn read_stored(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
-    use HerdrUnknown::{EndpointChanged, NoStoredEvidence, ProbeFailed};
+fn read_stored(record: &HostedExecution, witness: &dyn HostedExecutionReader) -> HostRecovery {
+    use HostedUnknown::{EndpointChanged, NoStoredEvidence, ProbeFailed};
     let (Some(stored), Some(_)) = (&record.location, &record.expected) else {
         return HostRecovery::Unknown(NoStoredEvidence);
     };
     match witness.endpoint() {
         None => return HostRecovery::Unknown(ProbeFailed),
-        Some(endpoint) if *endpoint != HerdrEndpointId::of(stored) => {
+        Some(endpoint) if *endpoint != HostedEndpointId::of(stored) => {
             return HostRecovery::Unknown(EndpointChanged);
         }
         Some(_) => {}
     }
     let (evidence, exited) = match witness.read_pane(&stored.pane_id) {
-        HerdrPaneReading::Missing => return HostRecovery::Gone,
-        HerdrPaneReading::Unreadable(_) => return HostRecovery::Unknown(ProbeFailed),
-        HerdrPaneReading::Present(evidence) => (evidence, false),
-        HerdrPaneReading::ProviderExited(root) => (
-            HerdrPaneEvidence {
+        HostedPaneReading::Missing => return HostRecovery::Gone,
+        HostedPaneReading::Unreadable(_) => return HostRecovery::Unknown(ProbeFailed),
+        HostedPaneReading::Present(evidence) => (evidence, false),
+        HostedPaneReading::ProviderExited(root) => (
+            HostedPaneEvidence {
                 root: Some(root),
                 ..Default::default()
             },
             true,
         ),
     };
-    let current = HerdrCurrentExecution {
+    let current = HostedCurrentExecution {
         location: stored.clone(),
         binding_nonce: evidence.binding_nonce,
         root: evidence.root,
         provider_process: evidence.provider_process,
         marker: marker_evidence(&record.owner.logical_key, &stored.host),
     };
-    match compare_herdr_execution(record, &current) {
-        HerdrExecutionMatch::Match => HostRecovery::SameExecution,
-        HerdrExecutionMatch::Mismatch(why) => HostRecovery::Withheld(why),
-        HerdrExecutionMatch::Unknown(HerdrUnknown::NotObserved) if exited => {
-            HostRecovery::Withheld(HerdrMismatch::ProviderExited)
+    match compare_hosted_execution(record, &current) {
+        HostedExecutionMatch::Match => HostRecovery::SameExecution,
+        HostedExecutionMatch::Mismatch(why) => HostRecovery::Withheld(why),
+        HostedExecutionMatch::Unknown(HostedUnknown::NotObserved) if exited => {
+            HostRecovery::Withheld(HostedMismatch::ProviderExited)
         }
-        HerdrExecutionMatch::Unknown(why) => HostRecovery::Unknown(why),
+        HostedExecutionMatch::Unknown(why) => HostRecovery::Unknown(why),
     }
 }
 
-fn marker_evidence(logical_key: &str, host: &str) -> HerdrMarkerEvidence {
+fn marker_evidence(logical_key: &str, host: &str) -> HostedMarkerEvidence {
     match read_host_kind_marker(logical_key) {
-        HostKindMarker::Known(kind) if kind.as_str() == host => HerdrMarkerEvidence::Recorded,
-        HostKindMarker::Known(_) => HerdrMarkerEvidence::OtherHost,
-        _ => HerdrMarkerEvidence::Lost,
+        HostKindMarker::Known(kind) if kind.as_str() == host => HostedMarkerEvidence::Recorded,
+        HostKindMarker::Known(_) => HostedMarkerEvidence::OtherHost,
+        _ => HostedMarkerEvidence::Lost,
     }
 }

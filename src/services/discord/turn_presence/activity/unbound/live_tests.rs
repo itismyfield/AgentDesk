@@ -381,10 +381,10 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         assert_eq!(answer, observed(Activity::Idle, "no_session"));
         assert_eq!(stamp.notice.hold_leaf, None);
         let snapshot = stamp.snapshot.as_ref().unwrap();
-        assert_eq!(snapshot.scope(&rig.shared).result, Scope::HerdrFirstCreate);
+        assert_eq!(snapshot.scope(&rig.shared).result, Scope::HostedFirstCreate);
         assert_eq!(
             snapshot.verdict(&rig.shared),
-            Verdict::Absent(Absence::HerdrFirstCreate)
+            Verdict::Absent(Absence::HostedFirstCreate)
         );
         assert!(stamp.publish(&watch, || ()).await.is_some());
         let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), child);

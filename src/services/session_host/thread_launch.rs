@@ -10,12 +10,12 @@ use crate::services::turn_host::{expected_owner, is_live_thread_endpoint};
 #[cfg(unix)]
 use crate::{
     db::dispatched_sessions::hosted_execution::HostedOwner,
-    services::herdr_launch::{ChildLaunchPlan, HerdrLaunchEndpoint},
+    services::hosted_launch::{ChildLaunchPlan, HostedLaunchEndpoint},
     services::turn_host::launch_endpoint,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrLaunchKind {
+pub enum HostedLaunchKind {
     Fresh,
     ChildFresh,
     Bound,
@@ -24,7 +24,7 @@ pub enum HerdrLaunchKind {
 #[derive(Debug)]
 pub struct HostedTurnPlan {
     pub host: HostKind,
-    pub endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint,
+    pub endpoint: crate::services::hosted_launch::HostedLaunchEndpoint,
     pub row: Option<HostedObservation>,
     pub bootstrap: bool,
 }
@@ -33,7 +33,7 @@ pub struct HostedTurnPlan {
 pub enum ThreadLaunch {
     Hosted {
         endpoint: ChannelEndpoint,
-        kind: HerdrLaunchKind,
+        kind: HostedLaunchKind,
     },
     Unconfigured,
     Hold(HoldReason),
@@ -100,9 +100,9 @@ impl<'a> ThreadLaunchFacts<'a> {
             } => {
                 let kind =
                     if provider.is_some_and(|provider| self.matches_bound(provider, endpoint)) {
-                        HerdrLaunchKind::Bound
+                        HostedLaunchKind::Bound
                     } else {
-                        HerdrLaunchKind::Fresh
+                        HostedLaunchKind::Fresh
                     };
                 Ok(hosted(endpoint, kind))
             }
@@ -130,7 +130,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(HostedRecord::Known(record)) => {
                 if record.state == HostedState::Bound {
                     return if self.matches_bound(provider, endpoint) {
-                        hosted(endpoint, HerdrLaunchKind::Bound)
+                        hosted(endpoint, HostedLaunchKind::Bound)
                     } else {
                         hold("hosted row is not this thread's pane")
                     };
@@ -146,13 +146,13 @@ impl<'a> ThreadLaunchFacts<'a> {
                     return hold("hosted row is not this thread's execution");
                 }
                 if record.state == HostedState::Pending {
-                    return hosted(endpoint, HerdrLaunchKind::Fresh);
+                    return hosted(endpoint, HostedLaunchKind::Fresh);
                 }
             }
         }
         match provider {
             ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity => {
-                hosted(endpoint, HerdrLaunchKind::ChildFresh)
+                hosted(endpoint, HostedLaunchKind::ChildFresh)
             }
             ProviderKind::Unsupported(_) => hold("unsupported thread provider"),
         }
@@ -168,10 +168,12 @@ impl<'a> ThreadLaunchFacts<'a> {
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
     let at = record.location.as_ref().map(|at| &at.host);
     let host = at.or(record.launch.as_ref().map(|launch| &launch.host));
-    host.map_or(Some(HostKind::Herdr), |host| HostKind::from_persisted(host))
+    host.map_or(Some(HostKind::Retired), |host| {
+        HostKind::from_persisted(host)
+    })
 }
 
-fn hosted(endpoint: &ChannelEndpoint, kind: HerdrLaunchKind) -> ThreadLaunch {
+fn hosted(endpoint: &ChannelEndpoint, kind: HostedLaunchKind) -> ThreadLaunch {
     ThreadLaunch::Hosted {
         endpoint: endpoint.clone(),
         kind,
@@ -206,7 +208,7 @@ impl HostedTurnPlan {
 }
 
 #[cfg(unix)]
-impl HerdrLaunchEndpoint {
+impl HostedLaunchEndpoint {
     pub fn codex_child(
         &self,
         owner: &HostedOwner,
@@ -215,7 +217,7 @@ impl HerdrLaunchEndpoint {
     ) -> Result<Option<ChildLaunchPlan>, String> {
         let thread = (&ProviderKind::Codex, channel, key);
         self.child_for_execution(owner, thread, row, |parent, read| {
-            let ready = crate::services::herdr_launch::o_writer_ready;
+            let ready = crate::services::hosted_launch::o_writer_ready;
             ChildLaunchPlan::issue(owner, self, parent, read, None, |_| None, ready)
         })
     }
@@ -251,7 +253,7 @@ impl HerdrLaunchEndpoint {
             || !matches!(
                 facts.judge(provider),
                 ThreadLaunch::Hosted {
-                    kind: HerdrLaunchKind::ChildFresh,
+                    kind: HostedLaunchKind::ChildFresh,
                     ..
                 }
             )

@@ -2,7 +2,7 @@ use std::sync::{Arc, mpsc::Sender};
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_host::{HerdrRefusal, HostedTurnPlan, TurnHost};
+use crate::services::turn_host::{HostedRefusal, HostedTurnPlan, TurnHost};
 
 #[cfg(unix)]
 mod owner_input;
@@ -196,7 +196,7 @@ pub(super) fn cold_dispatch_is_current(
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
     let plan = match turn.host {
         TurnHost::NonTerminal => {
-            return Err(HerdrRefusal::HostUnconfigured.to_string());
+            return Err(HostedRefusal::HostUnconfigured.to_string());
         }
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         TurnHost::Hosted(plan) => plan,
@@ -213,7 +213,7 @@ fn hosted_turn(
     if plan.switched_on(turn.provider) {
         return hosted::execute(turn, plan, sender);
     }
-    let refusal = HerdrRefusal::ExecutorNotWired;
+    let refusal = HostedRefusal::ExecutorNotWired;
     tracing::warn!(endpoint = %plan.endpoint.config_key, bootstrap = plan.bootstrap, "{refusal}");
     Err(refusal.to_string())
 }
@@ -239,13 +239,13 @@ mod hosted {
     use crate::services::discord::commands::effort_restart::intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
-    use crate::services::discord::tui_prompt_relay::herdr_source::{
-        HerdrSourceAttach, attach_launched_codex_herdr_source, attach_launched_herdr_source,
+    use crate::services::discord::tui_prompt_relay::hosted_source::{
+        HostedSourceAttach, attach_launched_codex_hosted_source, attach_launched_hosted_source,
     };
-    use crate::services::herdr_launch::OwnerPort;
+    use crate::services::hosted_launch::OwnerPort;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
-        HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
+        HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading,
         hosted_turn_launch,
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -395,7 +395,7 @@ mod hosted {
             confirmed: Confirmed<'_>,
         ) -> Result<bool, String> {
             let reader = GateReader::of(record, confirmed)?;
-            let attached = Handle::current().block_on(attach_launched_codex_herdr_source(
+            let attached = Handle::current().block_on(attach_launched_codex_hosted_source(
                 self.pool,
                 owner,
                 self.channel_id,
@@ -404,7 +404,7 @@ mod hosted {
                 &reader,
             ));
             match attached {
-                HerdrSourceAttach::Published { bound, .. } => Ok(bound),
+                HostedSourceAttach::Published { bound, .. } => Ok(bound),
                 other => Err(format!("hosted turn: codex source not attached: {other:?}")),
             }
         }
@@ -425,7 +425,7 @@ mod hosted {
         ) -> Result<String, String> {
             let shared = self.shared.ok_or("no Codex restart owner")?;
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
-            Handle::current().block_on(intent::record_herdr(shared, channel, record, native, None))
+            Handle::current().block_on(intent::record_hosted(shared, channel, record, native, None))
         }
 
         fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
@@ -469,7 +469,7 @@ mod hosted {
 
         fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
             let reader = GateReader::of(request.record, request.confirmed)?;
-            let attached = Handle::current().block_on(attach_launched_herdr_source(
+            let attached = Handle::current().block_on(attach_launched_hosted_source(
                 self.pool,
                 request.owner,
                 self.channel_id,
@@ -479,7 +479,7 @@ mod hosted {
                 &reader,
             ));
             match attached {
-                HerdrSourceAttach::Published { bound, .. } => Ok(bound),
+                HostedSourceAttach::Published { bound, .. } => Ok(bound),
                 other => Err(format!("hosted turn: source not attached: {other:?}")),
             }
         }
@@ -544,9 +544,9 @@ mod hosted {
     }
 
     struct GateReader<'a> {
-        endpoint: HerdrEndpointId,
+        endpoint: HostedEndpointId,
         pane: &'a str,
-        evidence: HerdrPaneEvidence,
+        evidence: HostedPaneEvidence,
         confirmed: Confirmed<'a>,
     }
 
@@ -555,14 +555,14 @@ mod hosted {
             let (Some(location), Some(expected)) = (&record.location, &record.expected) else {
                 return Err("hosted turn: the execution has no launch evidence".into());
             };
-            let evidence = HerdrPaneEvidence {
+            let evidence = HostedPaneEvidence {
                 binding_nonce: Some(expected.binding_nonce.clone()),
                 root: Some(expected.root.clone()),
                 provider_process: Some(expected.provider_process.clone()),
                 agent_session_id: None,
             };
             Ok(Self {
-                endpoint: HerdrEndpointId::of(location),
+                endpoint: HostedEndpointId::of(location),
                 pane: &location.pane_id,
                 evidence,
                 confirmed,
@@ -570,16 +570,16 @@ mod hosted {
         }
     }
 
-    impl HerdrExecutionReader for GateReader<'_> {
-        fn endpoint(&self) -> Option<&HerdrEndpointId> {
+    impl HostedExecutionReader for GateReader<'_> {
+        fn endpoint(&self) -> Option<&HostedEndpointId> {
             Some(&self.endpoint)
         }
 
-        fn read_pane(&self, pane_id: &str) -> HerdrPaneReading {
+        fn read_pane(&self, pane_id: &str) -> HostedPaneReading {
             if pane_id == self.pane && (self.confirmed)() {
-                return HerdrPaneReading::Present(self.evidence.clone());
+                return HostedPaneReading::Present(self.evidence.clone());
             }
-            HerdrPaneReading::Unreadable("the pane gate did not confirm the execution".into())
+            HostedPaneReading::Unreadable("the pane gate did not confirm the execution".into())
         }
     }
 }

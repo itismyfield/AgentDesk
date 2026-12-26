@@ -64,7 +64,7 @@ impl SessionHostsConfig {
                 key: key.clone(),
                 execution_node: core.execution_node.trim().to_owned(),
                 socket_path: core.socket_path.clone(),
-                herdr_session: String::new(),
+                session_name: String::new(),
             })
         })
     }
@@ -76,7 +76,7 @@ pub struct ChannelEndpoint {
     pub key: String,
     pub execution_node: String,
     pub socket_path: PathBuf,
-    pub herdr_session: String,
+    pub session_name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

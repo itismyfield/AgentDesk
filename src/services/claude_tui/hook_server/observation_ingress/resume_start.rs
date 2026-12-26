@@ -2,7 +2,7 @@ use super::NotDurableReason;
 use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
 use crate::services::tui_prompt_dedupe::binding_events::{
-    CauseSource, Committed, HookSignal, Proposal, herdr_launch, record_source, start_log_read,
+    CauseSource, Committed, HookSignal, Proposal, hosted_launch, record_source, start_log_read,
 };
 
 pub(super) fn record(
@@ -26,7 +26,7 @@ pub(super) fn record(
     let own = context.provider == "claude"
         && context.launch_mode == mode
         && context.expected_native_session_id.as_deref() == Some(payload_session)
-        && herdr_launch(&context.tmux_session, mode).as_deref()
+        && hosted_launch(&context.tmux_session, mode).as_deref()
             == Some(context.execution_nonce.as_str());
     if !own {
         return Ok(());

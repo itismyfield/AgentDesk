@@ -1,4 +1,4 @@
-use super::codex_stop_delivery::{HerdrDelivery, admit_herdr_command, interrupt_herdr};
+use super::codex_stop_delivery::{HostedDelivery, admit_hosted_command, interrupt_hosted};
 use super::codex_stop_delivery_hook_test_support::{
     AFTER_CODEX_PIN, AFTER_IDENTITY, AFTER_SEND, BEFORE_LATE_STOP,
 };
@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::SharedData;
 use crate::services::provider::cancel_token_claude_interrupt::{
-    HERDR_CANCEL_OVERRIDE, HerdrSubmission, HostedTurnStart,
+    HOSTED_CANCEL_OVERRIDE, HostedSubmission, HostedTurnStart,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::session_fixture_tests::{
@@ -24,13 +24,13 @@ use std::sync::{Arc, Mutex};
 pub struct Switch;
 impl Switch {
     pub fn on() -> Self {
-        HERDR_CANCEL_OVERRIDE.set(Some(true));
+        HOSTED_CANCEL_OVERRIDE.set(Some(true));
         Self
     }
 }
 impl Drop for Switch {
     fn drop(&mut self) {
-        HERDR_CANCEL_OVERRIDE.set(None);
+        HOSTED_CANCEL_OVERRIDE.set(None);
         *AFTER_IDENTITY.lock().unwrap() = None;
         *AFTER_SEND.lock().unwrap() = None;
         *AFTER_CODEX_PIN.lock().unwrap() = None;
@@ -118,7 +118,7 @@ impl Case {
         };
         sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)")
             .bind(format!("{}/{}/{NODE}:{logical}", provider.as_str(), shared.token_hash)).bind(provider.as_str()).bind(&shared.token_hash).bind(channel.to_string()).bind(json!(record)).execute(pool).await.unwrap();
-        mark(&logical, Mark::Herdr);
+        mark(&logical, Mark::Hosted);
         let path = if provider == ProviderKind::Claude {
             let project = root.join(&logical);
             std::fs::create_dir(&project).unwrap();
@@ -216,8 +216,8 @@ impl Case {
             },
         );
         let token = Arc::new(CancelToken::new());
-        let observation = token.prepare_herdr_interrupt(provider.clone(), &owner);
-        observation.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
+        let observation = token.prepare_hosted_interrupt(provider.clone(), &owner);
+        observation.submission.lock().unwrap().submission = HostedSubmission::Submitted;
         if provider == ProviderKind::Codex {
             assert!(observation.record_turn_start(HostedTurnStart {
                 execution_nonce: record.execution_nonce.clone(),
@@ -286,8 +286,8 @@ impl Case {
             Some(id),
         );
     }
-    pub async fn delivery(&self, reason: &str) -> HerdrDelivery {
-        match admit_herdr_command(
+    pub async fn delivery(&self, reason: &str) -> HostedDelivery {
+        match admit_hosted_command(
             &self.token,
             Some(&self.token),
             &self.provider,
@@ -296,14 +296,14 @@ impl Case {
             reason,
         ) {
             Ok(()) => {
-                interrupt_herdr(
+                interrupt_hosted(
                     self.shared.pg_pool.as_ref().unwrap(),
                     &self.token,
                     &self.provider,
                 )
                 .await
             }
-            Err(reason) => HerdrDelivery::NotSent(reason),
+            Err(reason) => HostedDelivery::NotSent(reason),
         }
     }
     pub fn escapes(&self) -> usize {

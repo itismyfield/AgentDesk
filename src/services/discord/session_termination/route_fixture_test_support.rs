@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use tracing_subscriber::layer::SubscriberExt;
 
-const CHILD_ENV: &str = "ADK_HERDR_TERMINATE_ROUTE_CHILD";
+const CHILD_ENV: &str = "ADK_HOSTED_TERMINATE_ROUTE_CHILD";
 pub const LOOPBACK: &str = "127.0.0.1:40000";
 pub const JSON: (&str, &str) = ("content-type", "application/json");
 
@@ -61,7 +61,7 @@ pub async fn post(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (StatusCode, Value) {
-    post_to(app, "/herdr/terminate", peer, headers, body).await
+    post_to(app, "/hosted/terminate", peer, headers, body).await
 }
 
 pub async fn post_to(

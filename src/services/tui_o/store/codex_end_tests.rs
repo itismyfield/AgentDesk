@@ -138,7 +138,7 @@ fn successor(end: &CodexEnd) -> SuccessorSeal {
 fn codex_child_clear_seals_only_a_successor_under_the_same_parent() {
     let root = tempfile::tempdir().unwrap();
     let mut end = record(7, 1);
-    end.basis = EndBasis::HerdrClear;
+    end.basis = EndBasis::HostedClear;
     end.context.source_policy = Some("codex_thread_writer:8".into());
     append(root.path(), &end).unwrap();
     let next = successor(&end);

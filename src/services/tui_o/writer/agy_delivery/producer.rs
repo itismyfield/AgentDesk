@@ -28,8 +28,8 @@ use crate::services::agy_acp::{
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::discord::runtime_store::usage_footer;
-use crate::services::herdr_launch::{
-    self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, unplaced,
+use crate::services::hosted_launch::{
+    self, HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest, unplaced,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
@@ -213,7 +213,7 @@ async fn retire(
     current: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<HostedObservation, String> {
-    registry::retire(pool, current, herdr_launch::retire::Scope::Ended)
+    registry::retire(pool, current, hosted_launch::retire::Scope::Ended)
         .await
         .map_err(problem)?;
     retired_row(pool, record).await
@@ -221,7 +221,7 @@ async fn retire(
 
 async fn retired_row(pool: &PgPool, record: &HostedExecution) -> Result<HostedObservation, String> {
     let (owner, nonce) = (&record.owner, &record.execution_nonce);
-    crate::services::tui_prompt_dedupe::withhold_herdr_execution(&owner.logical_key, Some(nonce));
+    crate::services::tui_prompt_dedupe::withhold_hosted_execution(&owner.logical_key, Some(nonce));
     match load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel)).await {
         HostedLookup::Found(row)
             if matches!(&row.record, HostedRecord::Known(next)
@@ -376,7 +376,7 @@ pub async fn prepare_recorded(
         let core = registry::core_host(target.host, &target.socket_path)?
             .ok_or("no local session core")?;
         core.answers().map_err(problem)?;
-        crate::services::session_host::herdr::transport::socket_witness(&target.socket_path)
+        crate::services::session_host::hosted::transport::socket_witness(&target.socket_path)
             .map_err(problem)
     })
     .await
@@ -587,7 +587,7 @@ pub(super) async fn launch_bound(
             )?;
             let start = place.starter(None, None)?;
             start(
-                HerdrLaunch {
+                HostedLaunchRequest {
                     child: None,
                     endpoint: Some(endpoint.clone()),
                     owner: owner.clone(),
@@ -598,7 +598,7 @@ pub(super) async fn launch_bound(
                     provider_root: None,
                 },
                 Box::new(|_, _| {
-                    Ok(HerdrLaunchCommand {
+                    Ok(HostedLaunchCommand {
                         cwd: relay.cwd().to_owned(),
                         command: relay.command().to_owned(),
                     })
@@ -611,7 +611,7 @@ pub(super) async fn launch_bound(
         .map_err(problem)?
     };
     let bind = async {
-        let HerdrLaunchOutcome::Launched {
+        let HostedLaunchOutcome::Launched {
             execution_nonce,
             location,
         } = create.await?

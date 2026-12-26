@@ -64,7 +64,7 @@ impl Fixture {
             "claude"
         };
         let source = Source {
-            target: json!({"host":"herdr","owner":"fixture","execution_nonce":"birth-1"}),
+            target: json!({"host":"herdr_core","owner":"fixture","execution_nonce":"birth-1"}),
             provider: provider.into(),
             session_id: "parent".into(),
             transcript: self.binding.source.path.clone(),

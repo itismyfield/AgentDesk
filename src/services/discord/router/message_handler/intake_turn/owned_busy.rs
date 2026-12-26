@@ -265,7 +265,7 @@ impl OwnerTurn {
         )
         .await;
         if dead_bound::record(&host)
-            .is_some_and(crate::services::herdr_launch::retire::recovered_missing)
+            .is_some_and(crate::services::hosted_launch::retire::recovered_missing)
         {
             owner.recovery.mark();
         }

@@ -306,7 +306,7 @@ pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce:
         && let Ok(Some(owner)) = owners.existing(channel.get()).await
     {
         let store = owner.lock().await;
-        let active = active_herdr(&store, shared.provider.as_str(), false, true);
+        let active = active_hosted(&store, shared.provider.as_str(), false, true);
         let inputs = store.settlement().attempts();
         let mut episodes =
             inputs.filter_map(|(_, a)| a.attribution.as_ref()?.owning_episode.as_ref());
@@ -317,7 +317,7 @@ pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce:
     token.is_some()
 }
 
-fn active_herdr(
+fn active_hosted(
     state: &ChannelStore,
     provider: &str,
     keyed: bool,
@@ -366,7 +366,7 @@ async fn recover_channel(
     }
     let provider = shared.provider.as_str();
     let mut candidates = settlement.held_recovery_candidates(provider);
-    let active = active_herdr(&state, provider, clear.is_none(), observed.is_some());
+    let active = active_hosted(&state, provider, clear.is_none(), observed.is_some());
     if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
@@ -1089,7 +1089,7 @@ impl Port {
         };
         let (active, revision) = {
             let state = owner.lock().await;
-            let active = active_herdr(&state, self.shared.provider.as_str(), true, true);
+            let active = active_hosted(&state, self.shared.provider.as_str(), true, true);
             (active, state.settlement().revision())
         };
         if active.is_empty() {

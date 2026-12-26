@@ -564,7 +564,7 @@ pub async fn expire_before_resume(
         };
         let (vacated, row) = match &host {
             None => (
-                turn.vacate_herdr(
+                turn.vacate_hosted(
                     recorded.as_ref(),
                     recorded_agy_endpoint(channel).as_ref(),
                     target.transition,
@@ -574,7 +574,7 @@ pub async fn expire_before_resume(
             ),
             Some(TurnHost::NonTerminal) => (turn.require_expired().await, None),
             Some(TurnHost::Hosted(plan)) => (
-                turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
+                turn.vacate_hosted(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                     .await,
                 plan.row.as_ref(),
             ),
@@ -793,10 +793,10 @@ impl ExpiryTurn {
     }
 
     #[cfg(unix)]
-    async fn vacate_herdr(
+    async fn vacate_hosted(
         &self,
         row: Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
-        endpoint: Option<&crate::services::herdr_launch::HerdrLaunchEndpoint>,
+        endpoint: Option<&crate::services::hosted_launch::HostedLaunchEndpoint>,
         lease: &tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
@@ -857,7 +857,7 @@ impl ExpiryTurn {
         if at.execution_node != endpoint.execution_node
             || at.endpoint_config_key != endpoint.config_key
             || at.socket_addr != endpoint.socket_addr
-            || at.named_session != endpoint.herdr_session
+            || at.named_session != endpoint.session_name
         {
             return Err("expired_session_endpoint_changed");
         }
@@ -884,14 +884,14 @@ impl ExpiryTurn {
             if retired.hold != crate::services::claude::hosted_turn::HoldRelease::Released {
                 return Err("expired_session_retirement_held");
             }
-            crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+            crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &self.logical,
                 Some(&record.execution_nonce),
             );
             return Ok(());
         }
 
-        self.close_live_herdr(pool, row, record, lease).await
+        self.close_live_hosted(pool, row, record, lease).await
     }
 
     #[cfg(unix)]
@@ -929,7 +929,7 @@ impl ExpiryTurn {
     }
 
     #[cfg(unix)]
-    async fn close_live_herdr(
+    async fn close_live_hosted(
         &self,
         pool: &sqlx::PgPool,
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
@@ -983,7 +983,7 @@ impl ExpiryTurn {
 #[cfg(unix)]
 fn recorded_agy_endpoint(
     channel: ChannelId,
-) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint> {
+) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint> {
     let target = crate::services::tui_o::cutover::boot_snapshot()?.agy_target(channel.get())?;
     crate::services::turn_host::recorded_endpoint(channel.get(), target.logical_channel())
 }

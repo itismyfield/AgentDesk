@@ -50,13 +50,13 @@ impl Forwarding {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let seam = loopback_seam::allow_loopback_for_test(address);
-        let owner = axum::Router::new().nest("/api", node.app_on(herdr::NODE));
+        let owner = axum::Router::new().nest("/api", node.app_on(hosted::NODE));
         let capabilities = json!({"agentdesk_api": {"base_url": format!("http://{address}"),
             "session_forwarding": true, "cancel_forwarding_v1": true}});
         let owner = if old {
             let advertise = "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $2, NOW())";
             sqlx::query(advertise)
-                .bind(herdr::NODE)
+                .bind(hosted::NODE)
                 .bind(capabilities)
                 .execute(&node.pool)
                 .await
@@ -64,7 +64,7 @@ impl Forwarding {
             owner
         } else {
             let boot =
-                Authority::register_for_test(&node.pool, herdr::NODE, false, capabilities).await;
+                Authority::register_for_test(&node.pool, hosted::NODE, false, capabilities).await;
             owner.layer(axum::Extension(boot))
         };
         let issuer = Authority::register_for_test(&node.pool, ORIGIN, true, json!({})).await;
@@ -80,7 +80,7 @@ impl Forwarding {
         let server = tokio::spawn(serving.run(listener));
         node.sql(
             "UPDATE sessions SET instance_id = $2, active_turn_nonce = 'turn-a' WHERE session_key = $1",
-            Some(herdr::NODE),
+            Some(hosted::NODE),
         )
         .await;
         let mut config = crate::config::Config::default();
@@ -90,7 +90,7 @@ impl Forwarding {
             allow_private_forwarding: true,
             allow_insecure_http_forwarding: true,
         };
-        config.cluster.nodes.insert(herdr::NODE.into(), trusted);
+        config.cluster.nodes.insert(hosted::NODE.into(), trusted);
         let (pool, registry) = (Some(node.pool.clone()), Some(node.registry.clone()));
         let origin = crate::server::routes::cancel_route_test_app(config, pool, registry, ORIGIN);
         Self {
@@ -130,7 +130,7 @@ impl Forwarding {
         }
         let header = |name: &str| request.headers.get(name).map(String::as_str);
         assert_eq!(header("x-agentdesk-forwarded-by"), Some(ORIGIN));
-        assert_eq!(header("x-agentdesk-session-owner"), Some(herdr::NODE));
+        assert_eq!(header("x-agentdesk-session-owner"), Some(hosted::NODE));
         let bearer = format!("Bearer {AUTH}");
         assert_eq!(header("authorization"), Some(bearer.as_str()));
         request
@@ -334,7 +334,7 @@ async fn owner_root(node: &Node) -> String {
 }
 
 const E08_ROWS: [&str; 6] = [
-    "cli-keeps-herdr",
+    "cli-keeps-hosted",
     "forward-retires",
     "identity-after-owner-selection",
     "identity-before-owner-read",
@@ -351,7 +351,7 @@ fn e08_non_owner_real_forward_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let mut rows_ran = 0;
-        let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
+        let mut node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
         let old = Forwarding::start(&node, PLAIN, true).await;
         node.start(51, "turn-a").await;
         let before = node.killed(&rig).await;
@@ -392,10 +392,10 @@ fn e08_non_owner_real_forward_once_pg() {
                     let edit = Some((&node, OWNER_MOVE));
                     probe_before_selection(forwarding.inside_owner(selection.clone(), edit));
                 }
-                "receiver-fence-owner-moved" | "cli-keeps-herdr" => {}
+                "receiver-fence-owner-moved" | "cli-keeps-hosted" => {}
                 _ => probe_before_postlude(forwarding.inside_owner(effects.clone(), None)),
             }
-            let (status, reply) = if name == "cli-keeps-herdr" {
+            let (status, reply) = if name == "cli-keeps-hosted" {
                 cli_kill(forwarding.origin.clone(), &node.key, "127.0.0.1:1234").await
             } else {
                 forwarding.post(&path(&node.key), body.clone()).await
@@ -416,7 +416,7 @@ fn e08_non_owner_real_forward_once_pg() {
                 );
             };
             match name {
-                "cli-keeps-herdr" => {
+                "cli-keeps-hosted" => {
                     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
                     assert_eq!(after, untouched);
                     runs(&node, "turn-a").await;
@@ -457,9 +457,9 @@ fn e08_non_owner_real_forward_once_pg() {
                         selection.load(Ordering::SeqCst),
                         "the owner's selection was reached"
                     );
-                    let row = Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string()));
+                    let row = Some((hosted::HostedState::Bound, hosted::EXECUTION.to_string()));
                     assert_eq!(after, Killed { row, ..untouched });
-                    assert_eq!(recorded_root(&node, herdr::EXECUTION).await, MOVED_ROOT);
+                    assert_eq!(recorded_root(&node, hosted::EXECUTION).await, MOVED_ROOT);
                     runs(&node, "turn-a").await;
                 }
                 "receiver-fence-owner-moved" => {
@@ -511,7 +511,7 @@ fn e08_non_owner_real_forward_once_pg() {
                     ..PLAIN
                 },
                 "owner-restarted" => Wire {
-                    restart: Some(herdr::NODE),
+                    restart: Some(hosted::NODE),
                     ..PLAIN
                 },
                 "owner-moved" => Wire {

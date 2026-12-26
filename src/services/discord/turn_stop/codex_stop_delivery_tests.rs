@@ -1,7 +1,7 @@
 use crate::services::discord::SharedData;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_stop::codex_stop_delivery::{
-    HerdrDelivery, HerdrNotSent, HerdrStop, interrupt_herdr,
+    HostedDelivery, HostedNotSent, HostedStop, interrupt_hosted,
 };
 use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::{
     AFTER_SEND, TestBindingRoot,
@@ -11,7 +11,7 @@ use crate::services::discord::turn_stop::judged_stop::CommandStop;
 use crate::services::discord::turn_stop::stop_host::StopTarget;
 use crate::services::discord::turn_stop::stop_host::tests::Fixture;
 use crate::services::provider::ProviderKind;
-use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
+use crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE;
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
@@ -20,16 +20,16 @@ use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
-fn herdr_delivery_sends_once_for_both_providers() {
+fn hosted_delivery_sends_once_for_both_providers() {
     with_cases(|case, fx, runtime| {
         use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::{
-            after_herdr_intent, before_late_stop,
+            after_hosted_intent, before_late_stop,
         };
         use futures::FutureExt as _;
 
-        assert!(after_herdr_intent().now_or_never().is_some());
+        assert!(after_hosted_intent().now_or_never().is_some());
         assert!(before_late_stop().now_or_never().is_some());
-        let state = case.token.herdr_interrupt_state().unwrap();
+        let state = case.token.hosted_interrupt_state().unwrap();
         if matches!(case.provider, ProviderKind::Claude) {
             use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
             let start = HostedTurnStart {
@@ -44,13 +44,13 @@ fn herdr_delivery_sends_once_for_both_providers() {
         }
         assert_eq!(
             runtime.block_on(case.delivery("/stop")),
-            HerdrDelivery::Sent
+            HostedDelivery::Sent
         );
         assert_eq!(
             state.stop_sent.get().is_some(),
             matches!(case.provider, ProviderKind::Claude)
         );
-        let next = runtime.block_on(interrupt_herdr(
+        let next = runtime.block_on(interrupt_hosted(
             case.shared.pg_pool.as_ref().unwrap(),
             &case.token,
             &case.provider,
@@ -60,7 +60,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
             1,
             "consumed claim must prevent another Escape"
         );
-        assert_eq!(next, HerdrDelivery::NotSent(HerdrNotSent::Duplicate));
+        assert_eq!(next, HostedDelivery::NotSent(HostedNotSent::Duplicate));
         assert_eq!(case.escapes(), 1);
         assert!(!StopTarget::for_token(&ProviderKind::Codex, &case.token).reaches_legacy_host());
         assert!(!case.token.cancelled.load(Ordering::SeqCst));
@@ -77,34 +77,34 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
             let pool = case.shared.pg_pool.as_ref().unwrap();
             let _hosts = runtime.block_on(core.take_over_stored(pool, &mut record, &[]));
             let ended = match case.provider {
-                ProviderKind::Codex => HerdrNotSent::Idle,
-                _ => HerdrNotSent::Gate,
+                ProviderKind::Codex => HostedNotSent::Idle,
+                _ => HostedNotSent::Gate,
             };
             core.world().sessions[0].live = false;
             assert_eq!(
                 runtime.block_on(case.delivery("/stop")),
-                HerdrDelivery::NotSent(ended),
+                HostedDelivery::NotSent(ended),
                 "{kind:?}"
             );
             core.world().sessions[0].live = true;
             if case.provider == ProviderKind::Codex {
                 core.world().sessions[0].report("blocked");
                 assert_eq!(
-                    runtime.block_on(interrupt_herdr(pool, &case.token, &case.provider)),
-                    HerdrDelivery::NotSent(HerdrNotSent::Unobserved),
+                    runtime.block_on(interrupt_hosted(pool, &case.token, &case.provider)),
+                    HostedDelivery::NotSent(HostedNotSent::Unobserved),
                     "{kind:?}"
                 );
                 core.world().sessions[0].report("working");
             }
             for expected in [
-                HerdrDelivery::Sent,
-                HerdrDelivery::NotSent(HerdrNotSent::Duplicate),
+                HostedDelivery::Sent,
+                HostedDelivery::NotSent(HostedNotSent::Duplicate),
             ] {
-                let stop = interrupt_herdr(pool, &case.token, &case.provider);
+                let stop = interrupt_hosted(pool, &case.token, &case.provider);
                 assert_eq!(runtime.block_on(stop), expected, "{kind:?}");
             }
             assert_eq!(core.world().sessions[0].keys.len(), 1, "{kind:?}");
-            assert_eq!(case.escapes(), 0, "Herdr took a key of {kind:?}");
+            assert_eq!(case.escapes(), 0, "Hosted took a key of {kind:?}");
         });
     }
 }
@@ -140,7 +140,7 @@ fn composer_timeout_refuses_without_a_late_write() {
 fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
+        .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
         .build()
         .unwrap();
     let fx = Fixture::new();
@@ -176,7 +176,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
 #[test]
 fn a_codex_stop_after_compact_ends_only_the_new_turn() {
     use crate::services::codex::hosted_turn::capture_codex_start;
-    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HerdrSubmission};
+    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HostedSubmission};
     use crate::services::turn_orchestrator::TokenFinish;
     use poise::serenity_prelude::{MessageId, UserId};
 
@@ -209,8 +209,8 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
             assert_eq!(start.prior_turn.as_deref(), Some("compact"));
             let offset = start.offset;
             let token = std::sync::Arc::new(CancelToken::new());
-            let state = token.prepare_herdr_interrupt(case.provider.clone(), &case.owner);
-            state.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
+            let state = token.prepare_hosted_interrupt(case.provider.clone(), &case.owner);
+            state.submission.lock().unwrap().submission = HostedSubmission::Submitted;
             assert!(state.record_turn_start(start));
             assert!(
                 runtime.block_on(crate::services::discord::mailbox_try_start_turn(
@@ -231,32 +231,32 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
                 assert_eq!(case.escapes(), usize::from(ended == "compact"));
                 assert_eq!(
                     delivery,
-                    HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Pending))
+                    HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Pending))
                 );
                 assert_eq!(
                     user_stop(case, runtime, "/stop"),
-                    HerdrStop::AlreadyRequested
+                    HostedStop::AlreadyRequested
                 );
                 assert_eq!(case.escapes(), usize::from(ended == "compact"));
                 return;
             }
             let delivery = user_stop(case, runtime, "/stop");
             if ended == "compact" {
-                assert_eq!(delivery, HerdrStop::Requested(HerdrDelivery::Sent));
+                assert_eq!(delivery, HostedStop::Requested(HostedDelivery::Sent));
                 assert_eq!(case.escapes(), 1);
                 assert_eq!(
-                    runtime.block_on(interrupt_herdr(
+                    runtime.block_on(interrupt_hosted(
                         case.shared.pg_pool.as_ref().unwrap(),
                         &token,
                         &case.provider,
                     )),
-                    HerdrDelivery::NotSent(HerdrNotSent::Duplicate)
+                    HostedDelivery::NotSent(HostedNotSent::Duplicate)
                 );
                 assert_eq!(case.escapes(), 1);
             } else {
                 assert_eq!(
                     delivery,
-                    HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Identity))
+                    HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Identity))
                 );
                 assert_eq!(case.escapes(), 0);
             }
@@ -285,29 +285,29 @@ fn tail_to_the_end(
     tail.unwrap().unwrap();
 }
 
-fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HerdrStop {
+fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HostedStop {
     use crate::services::discord::turn_stop::judged_stop::begin_user_stop;
     let stop = begin_user_stop(&case.shared, &case.provider, case.channel, reason);
     match runtime.block_on(stop) {
-        CommandStop::Herdr(stop) => stop,
+        CommandStop::Hosted(stop) => stop,
         CommandStop::HostRefused => panic!("host refused"),
-        _ => panic!("a Herdr turn took another stop path"),
+        _ => panic!("a Hosted turn took another stop path"),
     }
 }
 
 #[test]
-fn herdr_writer_unwinding_after_its_escape_keeps_the_claim_spent() {
+fn hosted_writer_unwinding_after_its_escape_keeps_the_claim_spent() {
     with_cases(|case, _fx, runtime| {
         *AFTER_SEND.lock().unwrap() = Some(Box::new(|| panic!("writer unwinds after its Escape")));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Indeterminate)
+            HostedStop::Requested(HostedDelivery::Indeterminate)
         );
         assert_eq!(case.escapes(), 1);
         let pool = case.shared.pg_pool.as_ref().unwrap();
         assert_eq!(
-            runtime.block_on(interrupt_herdr(pool, &case.token, &case.provider)),
-            HerdrDelivery::NotSent(HerdrNotSent::Duplicate),
+            runtime.block_on(interrupt_hosted(pool, &case.token, &case.provider)),
+            HostedDelivery::NotSent(HostedNotSent::Duplicate),
             "an uncertain Escape is never sent again"
         );
         assert_eq!(case.escapes(), 1);
@@ -323,10 +323,10 @@ fn a_codex_stop_never_takes_a_later_native_turn_for_its_own() {
         case.next_codex_turn()();
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Identity))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Identity))
         );
         assert_eq!(case.escapes(), 0);
-        let intent = case.token.herdr_interrupt_state().unwrap();
+        let intent = case.token.hosted_interrupt_state().unwrap();
         assert!(intent.user_stop.load(Ordering::SeqCst), "the intent stays");
     });
 }
@@ -352,7 +352,7 @@ fn codex_stop_hook_matches_only_this_execution_and_turn() {
         );
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
+            HostedStop::Requested(HostedDelivery::Sent)
         );
         assert_eq!(case.escapes(), 1);
     });
@@ -376,7 +376,7 @@ fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
         );
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
         );
         assert_eq!(case.escapes(), 0);
     });
@@ -390,7 +390,7 @@ fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
         }));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
         );
         assert_eq!(case.escapes(), 0);
     });
@@ -408,7 +408,7 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
         case.append_claude_row(json!({"timestamp":at + chrono::Duration::seconds(1),"type":"response_item","payload":{"type":"function_call"}}));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
+            HostedStop::Requested(HostedDelivery::Sent)
         );
         assert_eq!(case.escapes(), 1);
     });
@@ -421,7 +421,7 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
         case.append_claude_row(json!({"timestamp":at + chrono::Duration::seconds(1),"type":"event_msg","payload":{"type":"agent_message","turn_id":"turn-foreign"}}));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+            HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
         );
         assert_eq!(case.escapes(), 0);
     });
@@ -436,7 +436,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                 return;
             }
             let at = chrono::Utc::now();
-            let state = case.token.herdr_interrupt_state().unwrap();
+            let state = case.token.hosted_interrupt_state().unwrap();
             let before = std::fs::metadata(&case.path).unwrap().len();
             let line = json!({"timestamp":at + chrono::Duration::seconds(1),"type":"response_item","payload":{"type":"function_call"}});
             if mode == 2 {
@@ -452,7 +452,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
             state.own_start_observed_for_test(before, "turn-a");
             assert_eq!(
                 user_stop(case, runtime, "!stop"),
-                HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
+                HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Unobserved))
             );
             assert_eq!(case.escapes(), 0);
             match mode {
@@ -473,7 +473,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                     let _root = TestBindingRoot::enter(Some(&root));
                     install();
                     token
-                        .herdr_interrupt_state()
+                        .hosted_interrupt_state()
                         .unwrap()
                         .own_start_observed_for_test(progress, "turn-a");
                 })
@@ -483,7 +483,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
             assert_eq!(case.escapes(), usize::from(mode != 1));
             assert_eq!(
                 user_stop(case, runtime, "!stop"),
-                HerdrStop::AlreadyRequested
+                HostedStop::AlreadyRequested
             );
             assert_eq!(case.escapes(), usize::from(mode != 1));
         });
@@ -584,7 +584,7 @@ async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str)
                 "sources": [{"message_id": 7, "queued_generation": 1}]},
             "attempt": {"nonce": "running", "provider": case.provider.as_str(),
                 "source": {"kind": "pre_source"},
-                "target": {"host": "herdr", "owner": case.record.owner.logical_key,
+                "target": {"host": "herdr_core", "owner": case.record.owner.logical_key,
                     "root": case.record.location.as_ref().unwrap().socket_addr,
                     "execution_nonce": case.record.execution_nonce}},
         },
@@ -617,7 +617,7 @@ async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str)
 fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
     use crate::services::discord::health::HealthRegistry;
-    use crate::services::discord::run_herdr_agent_stop;
+    use crate::services::discord::run_hosted_agent_stop;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -705,19 +705,19 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                 let find = crate::services::agents::turn::find_agent_turn_session_pg;
                 if surface == "unrecorded" {
                     let expected = find(&pool, &agent).await.unwrap().unwrap();
-                    let expected = expected.herdr_stop.unwrap();
-                    let answer = run_herdr_agent_stop(&registry, &expected).await.unwrap();
+                    let expected = expected.hosted_stop.unwrap();
+                    let answer = run_hosted_agent_stop(&registry, &expected).await.unwrap();
                     assert_eq!(answer["outcome"], "host_refused", "{answer}");
                 }
                 if surface == "stale" {
                     let expected = find(&pool, &agent).await.unwrap().unwrap();
-                    let expected = expected.herdr_stop.unwrap();
+                    let expected = expected.hosted_stop.unwrap();
                     let mut other_execution = expected.clone();
                     other_execution.execution.execution_nonce = "other".into();
                     let mut other_turn = expected;
                     other_turn.turn_nonce = Some("other".into());
                     for expected in [other_execution, other_turn] {
-                        let answer = run_herdr_agent_stop(&registry, &expected).await.unwrap();
+                        let answer = run_hosted_agent_stop(&registry, &expected).await.unwrap();
                         assert_eq!(answer["outcome"], "host_refused", "{answer}");
                     }
                 } else {

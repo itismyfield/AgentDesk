@@ -139,7 +139,7 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         ino: meta.ino(),
         offset: meta.len(),
     });
-    let launchable = crate::services::codex::CodexHerdrLaunchable::for_tests("/usr/bin/true");
+    let launchable = crate::services::codex::CodexHostedLaunchable::for_tests("/usr/bin/true");
     let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
         crate::services::provider::ProviderKind::Codex,
     );
@@ -152,11 +152,11 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         pool: &pool,
         owner,
         channel_id: 8_128_002,
-        endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+        endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
             execution_node: "test".into(),
             config_key: "test".into(),
-            socket_addr: "/test/herdr.sock".into(),
-            herdr_session: "test".into(),
+            socket_addr: "/test/hosted.sock".into(),
+            session_name: "test".into(),
         },
         row: None,
         prompt: "continue",

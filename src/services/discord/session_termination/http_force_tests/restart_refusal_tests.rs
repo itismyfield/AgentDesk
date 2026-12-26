@@ -78,8 +78,8 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                     assert_eq!(known.owner.owner_node, "foreign-restart-owner");
                     assert_eq!(known.location.as_ref().unwrap().execution_node,
                         known.owner.owner_node);
-                    assert_eq!(crate::config::session_hosts::local_node().as_deref(), Some(herdr::NODE));
-                    assert_ne!(known.owner.owner_node, herdr::NODE);
+                    assert_eq!(crate::config::session_hosts::local_node().as_deref(), Some(hosted::NODE));
+                    assert_ne!(known.owner.owner_node, hosted::NODE);
                 }
                 _ => panic!("{case}: fixture has the wrong HostedRecord class: {:?}", found.record),
             }
@@ -113,7 +113,7 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
             let before_bytes = std::fs::read(&queue_path).unwrap();
             let before_writes = rig.writes();
             assert!(before_writes.is_empty(), "{case}: fixture starts without physical writes");
-            let before_held = herdr::held();
+            let before_held = hosted::held();
             let data = crate::services::discord::Data {
                 shared: node.shared.clone(), token: "restart-refusal-fixture".into(),
                 provider: ProviderKind::Claude,
@@ -148,7 +148,7 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
             let after_active = test_turn::active(&node.shared, channel()).await.unwrap();
             assert!(Arc::ptr_eq(&active, &after_active), "{case}: the active actor is preserved");
             assert!(!active.cancelled.load(Ordering::SeqCst), "{case}: the active turn was not cancelled");
-            assert_eq!(herdr::held(), before_held, "{case}: the input hold is unchanged");
+            assert_eq!(hosted::held(), before_held, "{case}: the input hold is unchanged");
             assert_eq!(rig.writes(), before_writes, "{case}: no physical input or close");
             wake_probe::set_owner_wake_for_tests(channel(), previous_wake);
             node.finish().await;

@@ -13,7 +13,7 @@ use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
 };
 use futures::FutureExt;
-use herdr::HostedState::{Pending, Retired};
+use hosted::HostedState::{Pending, Retired};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Mutex;
 
@@ -26,7 +26,7 @@ fn channel() -> ChannelId {
 fn with_waited(
     name: &str,
     stored: Stored,
-    body: impl AsyncFnOnce(&herdr::P11TerminationRig, &Node, &FrontClaim),
+    body: impl AsyncFnOnce(&hosted::P11TerminationRig, &Node, &FrontClaim),
 ) {
     let path = format!("never_started_tests::{name}");
     with_node(&path, stored, async move |rig, node| {
@@ -57,7 +57,7 @@ async fn waited(node: &Node) {
         schema: 1,
         provider: "claude".into(),
         created_at: chrono::Utc::now(),
-        execution_nonce: herdr::EXECUTION.into(),
+        execution_nonce: hosted::EXECUTION.into(),
         tmux_session: node.key.rsplit_once(':').unwrap().1.into(),
         channel_id: Some(CHANNEL),
         owner_runtime_root: "/root".into(),
@@ -69,14 +69,14 @@ async fn waited(node: &Node) {
         source_policy: None,
         resume_start: None,
     };
-    let own = binding_context::context_path("claude", herdr::EXECUTION).unwrap();
+    let own = binding_context::context_path("claude", hosted::EXECUTION).unwrap();
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
     queue_original(node).await;
     consume_wait(
         node,
         RetryWaitCause::PendingUnstarted {
-            nonce: herdr::EXECUTION.into(),
+            nonce: hosted::EXECUTION.into(),
         },
         30_000,
     )
@@ -127,7 +127,7 @@ async fn kept(node: &Node, claim: &FrontClaim) -> (bool, bool) {
     read.await.unwrap()
 }
 
-async fn state(node: &Node) -> Option<herdr::HostedState> {
+async fn state(node: &Node) -> Option<hosted::HostedState> {
     node.row().await.map(|(state, _)| state)
 }
 
@@ -141,7 +141,7 @@ fn log_start(logical: &str) -> std::path::PathBuf {
         channel_id: CHANNEL,
         provider: "claude".into(),
         tmux_session: logical.into(),
-        execution_nonce: Some(herdr::EXECUTION.into()),
+        execution_nonce: Some(hosted::EXECUTION.into()),
         old: None,
         new: events::BindingTarget::Pending {
             payload_session_id: session,
@@ -169,11 +169,11 @@ fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
         let logged = log_start(node.key.rsplit_once(':').unwrap().1);
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!execution_closing(herdr::EXECUTION));
+        assert!(!execution_closing(hosted::EXECUTION));
         std::fs::remove_file(logged).unwrap();
         events::forget_channel_for_tests(CHANNEL);
         probe_after_fence(Box::new(|| {
-            Box::pin(async { assert!(execution_closing(herdr::EXECUTION)) })
+            Box::pin(async { assert!(execution_closing(hosted::EXECUTION)) })
         }));
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (0, Some(Retired)));

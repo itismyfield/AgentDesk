@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{ChannelId, RetiredExclusion, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::services::herdr_launch::runtime_marker;
+use crate::services::hosted_launch::runtime_marker;
 
 pub(super) struct RetiredWake {
     shared: Arc<SharedData>,
@@ -25,7 +25,7 @@ impl RetiredWake {
                 Err(why) => tracing::warn!(
                     nonce = %retired.execution_nonce,
                     %why,
-                    "herdr terminate: retired runtime hint kept"
+                    "hosted terminate: retired runtime hint kept"
                 ),
             }
         }

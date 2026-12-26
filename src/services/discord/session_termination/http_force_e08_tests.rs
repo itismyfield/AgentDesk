@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::cluster::node_registry::force_kill::{Authority, CLI_MEDIA, FORWARD_MEDIA};
 use crate::services::discord::session_transition::SessionTransitionLease;
-use crate::services::dispatched_sessions::herdr_probe_tests::{
+use crate::services::dispatched_sessions::hosted_probe_tests::{
     SettlementWindowProbe, probe_before_released, probe_before_selection,
 };
 
@@ -12,7 +12,7 @@ const SELECTOR: &str = "claude-e08";
 struct Killed {
     session: (String, Option<String>, Option<String>),
     queued: Vec<String>,
-    row: Option<(herdr::HostedState, String)>,
+    row: Option<(hosted::HostedState, String)>,
     held: bool,
     writes: Vec<(String, String)>,
 }
@@ -67,8 +67,8 @@ async fn cli_kill(app: axum::Router, key: &str, peer: &str) -> (StatusCode, Valu
 
 impl Node {
     async fn bind_e08(
-        rig: &herdr::P11TerminationRig,
-        state: impl Into<Option<herdr::HostedState>>,
+        rig: &hosted::P11TerminationRig,
+        state: impl Into<Option<hosted::HostedState>>,
     ) -> Self {
         let node = Self::bind_execution(rig, state.into(), None).await;
         let channel = CHANNEL.to_string();
@@ -93,7 +93,7 @@ impl Node {
         })
     }
 
-    async fn killed(&self, rig: &herdr::P11TerminationRig) -> Killed {
+    async fn killed(&self, rig: &hosted::P11TerminationRig) -> Killed {
         let session = sqlx::query_as(
             "SELECT status, active_dispatch_id, claude_session_id FROM sessions WHERE session_key = $1",
         )
@@ -105,8 +105,8 @@ impl Node {
         Killed {
             session: session.fetch_one(&self.pool).await.unwrap(),
             queued,
-            row: herdr::row(&self.pool, &self.key).await,
-            held: herdr::held(),
+            row: hosted::row(&self.pool, &self.key).await,
+            held: hosted::held(),
             writes: rig.writes(),
         }
     }
@@ -131,9 +131,9 @@ impl Node {
         crate::server::routes::cancel_route_test_app(config, pool, registry, holder)
     }
 
-    async fn again_e08(previous: Self, rig: &herdr::P11TerminationRig) -> Self {
+    async fn again_e08(previous: Self, rig: &hosted::P11TerminationRig) -> Self {
         previous.finish().await;
-        Self::bind_e08(rig, herdr::HostedState::Bound).await
+        Self::bind_e08(rig, hosted::HostedState::Bound).await
     }
 }
 
@@ -145,7 +145,7 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
+        let node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
         node.sql("UPDATE sessions SET status = 'idle', last_heartbeat = NULL WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
         let marker = json!({"session_key": node.key, "status": "turn_active", "provider": "claude",
             "channel_id": CHANNEL.to_string(), "agent_id": AGENT,
@@ -155,7 +155,7 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(node.killed(&rig).await.session, kept("turn_active", None));
         node.start_with_waiting_input().await;
         let untouched = node.killed(&rig).await;
-        let boot = Authority::register_for_test(&node.pool, herdr::NODE, true, json!({})).await;
+        let boot = Authority::register_for_test(&node.pool, hosted::NODE, true, json!({})).await;
         let app = node.app().layer(axum::Extension(boot));
         let (status, reply) = cli_kill(app.clone(), &node.key, "192.0.2.1:1234").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
@@ -191,7 +191,7 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(
             reply,
             json!({"ok": true, "tmux_killed": false, "inflight_cleared": true,
-                "lifecycle_path": "herdr-terminate", "queued_remaining": 1, "queue_preserved": true,
+                "lifecycle_path": "hosted-terminate", "queued_remaining": 1, "queue_preserved": true,
                 "termination": result("retired", "retired")})
         );
         let after = node.killed(&rig).await;
@@ -223,7 +223,7 @@ fn e08_force_kill_failure_matrix_pg() {
         let conflict = |name: &str, detail: &str| (StatusCode::CONFLICT, result(name, detail));
         let failed = |detail: &str| (StatusCode::INTERNAL_SERVER_ERROR, result("indeterminate", detail));
 
-        let node = Node::bind_e08(&rig, herdr::HostedState::Retired).await;
+        let node = Node::bind_e08(&rig, hosted::HostedState::Retired).await;
         test_queue::queue_original(&node.shared, channel()).await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
 
@@ -239,7 +239,7 @@ fn e08_force_kill_failure_matrix_pg() {
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
             Box::pin(async move {
-                herdr::clear_endpoints_here();
+                hosted::clear_endpoints_here();
                 probe_flag.store(true, Ordering::SeqCst);
             })
         }));
@@ -321,13 +321,13 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
+        let node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
         node.start(51, "turn-a").await;
         let mut hold = rig.hold_next_write();
         let request = node.spawn_kill();
         tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
             .await
-            .expect("the close reached Herdr")
+            .expect("the close reached Hosted")
             .unwrap();
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());

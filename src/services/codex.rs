@@ -10,12 +10,12 @@ mod startup_update_tests;
 pub mod tui_session_launch;
 use tui_session_launch::launch_policy::codex_tui_option_args;
 #[cfg(unix)]
-pub use tui_session_launch::validate_herdr_fresh_argv;
+pub use tui_session_launch::validate_hosted_fresh_argv;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use tui_session_launch::{
-    CodexHerdrLaunchable,
+    CodexHostedLaunchable,
     launch_policy::{
-        codex_tui_option_args_for_test, prepare_codex_herdr_launch_for_test,
+        codex_tui_option_args_for_test, prepare_codex_hosted_launch_for_test,
         resolve_codex_binary_for_test,
     },
 };

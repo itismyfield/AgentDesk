@@ -697,38 +697,40 @@ fn a_legacy_command_alias_is_kept_until_its_mapping_is_ready() {
 }
 
 #[test]
-fn a_tmux_pane_switch_never_looks_up_the_herdr_hold() {
-    use crate::services::tui_prompt_dedupe::{HERDR_HOLD_LOOKUPS, with_empty_herdr_hook_registry};
+fn a_tmux_pane_switch_never_looks_up_the_hosted_hold() {
+    use crate::services::tui_prompt_dedupe::{
+        HOSTED_HOLD_LOOKUPS, with_empty_hosted_hook_registry,
+    };
     let ingress = Ingress::new();
-    let (channel, tmux) = (7_430, "ingress-herdr-off");
+    let (channel, tmux) = (7_430, "ingress-hosted-off");
     let (a, b) = (uuid(), uuid());
     ingress.pane(tmux, channel, &a);
     ingress.transcript(&b);
     let switch = ingress.payload(&b, None);
-    let status = with_empty_herdr_hook_registry(|| {
+    let status = with_empty_hosted_hook_registry(|| {
         ingress.claude_hook("UserPromptSubmit", &a, &switch, Some(&uuid()))
     });
     assert_eq!(status, 202);
     let bound = runtime_binding_for_tmux_session(tmux).unwrap().session_id;
     assert_eq!(bound.as_deref(), Some(b.as_str()));
-    assert_eq!(HERDR_HOLD_LOOKUPS.with(std::cell::Cell::get), 0);
+    assert_eq!(HOSTED_HOLD_LOOKUPS.with(std::cell::Cell::get), 0);
 }
 
 #[test]
-fn a_herdr_hold_follows_only_the_execution_it_names() {
+fn a_hosted_hold_follows_only_the_execution_it_names() {
     use crate::services::tui_prompt_dedupe::{
-        admit_herdr_execution, herdr_claim_admission, herdr_execution_listed, herdr_listing,
-        install_herdr_execution, release_herdr_execution, withhold_herdr_execution,
+        admit_hosted_execution, hosted_claim_admission, hosted_execution_listed, hosted_listing,
+        install_hosted_execution, release_hosted_execution, withhold_hosted_execution,
     };
     use crate::test_support::wait::{WAIT_CAP, join_within};
     let ingress = Ingress::new();
-    let logical = format!("ingress-herdr-hold-{}", uuid());
+    let logical = format!("ingress-hosted-hold-{}", uuid());
     let (channel, tmux) = (7_431, logical.as_str());
     let claim_on_another_thread = || {
         let logical = logical.clone();
         let worker = std::thread::spawn(move || {
-            let listed = herdr_execution_listed(&logical);
-            let admission = herdr_claim_admission(&logical, false).map(|guard| guard.map(drop));
+            let listed = hosted_execution_listed(&logical);
+            let admission = hosted_claim_admission(&logical, false).map(|guard| guard.map(drop));
             (listed, admission)
         });
         join_within(worker, WAIT_CAP)
@@ -741,47 +743,47 @@ fn a_herdr_hold_follows_only_the_execution_it_names() {
         let payload = ingress.payload(next, None);
         ingress.claude_hook("UserPromptSubmit", &a, &payload, Some(id))
     };
-    withhold_herdr_execution(tmux, None);
+    withhold_hosted_execution(tmux, None);
     assert_eq!(switch(&b, &uuid()), 202);
     assert_eq!(bound().as_deref(), Some(b.as_str()));
     clear_claude_session_rotation(tmux);
 
-    install_herdr_execution(tmux, "n1");
-    install_herdr_execution(tmux, "n2");
+    install_hosted_execution(tmux, "n1");
+    install_hosted_execution(tmux, "n2");
     assert_eq!(claim_on_another_thread(), (true, Err(())));
-    admit_herdr_execution(tmux, "n2");
+    admit_hosted_execution(tmux, "n2");
     assert_eq!(claim_on_another_thread(), (true, Ok(Some(()))));
-    release_herdr_execution(tmux, "n1");
-    assert_eq!(herdr_listing(tmux), Some(("n2".to_owned(), true)));
-    withhold_herdr_execution(tmux, Some("n1"));
+    release_hosted_execution(tmux, "n1");
+    assert_eq!(hosted_listing(tmux), Some(("n2".to_owned(), true)));
+    withhold_hosted_execution(tmux, Some("n1"));
     assert_eq!(switch(&c, &uuid()), 202);
     assert_eq!(bound().as_deref(), Some(c.as_str()));
     clear_claude_session_rotation(tmux);
 
-    withhold_herdr_execution(tmux, Some("n2"));
-    admit_herdr_execution(tmux, "n1");
+    withhold_hosted_execution(tmux, Some("n2"));
+    admit_hosted_execution(tmux, "n1");
     let (id, lines) = (uuid(), events(channel).len());
     assert_eq!(switch(&d, &id), 425);
-    withhold_herdr_execution(tmux, None);
+    withhold_hosted_execution(tmux, None);
     assert_eq!(switch(&d, &id), 425);
     assert_eq!((bound(), events(channel).len()), (Some(c.clone()), lines));
-    admit_herdr_execution(tmux, "n2");
+    admit_hosted_execution(tmux, "n2");
     assert_eq!(switch(&d, &id), 202);
     assert_eq!(bound().as_deref(), Some(d.as_str()));
-    release_herdr_execution(tmux, "n2");
+    release_hosted_execution(tmux, "n2");
 }
 
 #[test]
-fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
-    use crate::services::tui_prompt_dedupe::{AFTER_CHECK, admit_herdr_execution};
+fn a_hosted_refusal_waits_for_a_hook_already_past_its_check() {
+    use crate::services::tui_prompt_dedupe::{AFTER_CHECK, admit_hosted_execution};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
     let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let ingress = Ingress::new();
-    let (channel, tmux) = (7_432, "ingress-herdr-race");
+    let (channel, tmux) = (7_432, "ingress-hosted-race");
     let (a, b, c) = (uuid(), uuid(), uuid());
     ingress.pane(tmux, channel, &a);
-    admit_herdr_execution(tmux, "n1");
+    admit_hosted_execution(tmux, "n1");
     let (returned, early) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -791,7 +793,7 @@ fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
     AFTER_CHECK.with_borrow_mut(|after| {
         *after = Some(Box::new(move || {
             let worker = std::thread::spawn(move || {
-                crate::services::tui_prompt_dedupe::withhold_herdr_execution(tmux, Some("n1"));
+                crate::services::tui_prompt_dedupe::withhold_hosted_execution(tmux, Some("n1"));
                 done.store(true, SeqCst);
             });
             std::thread::sleep(Duration::from_millis(300));

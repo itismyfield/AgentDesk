@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
 use crate::services::provider::hosted_before_start::InputPhase;
 #[test]
 fn coldstop_claude_closed_never_begins_input_or_mutation() {
@@ -15,7 +15,7 @@ fn coldstop_claude_closed_never_begins_input_or_mutation() {
     };
     for kind in ["fresh", "pending", "bound"] {
         let token = CancelToken::new();
-        let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+        let state = token.prepare_hosted_interrupt(ProviderKind::Claude, &owner);
         state
             .user_stop
             .store(true, std::sync::atomic::Ordering::Release);
@@ -53,7 +53,7 @@ fn coldstop_claude_closed_never_begins_input_or_mutation() {
         ),
     ] {
         let token = CancelToken::new();
-        let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+        let state = token.prepare_hosted_interrupt(ProviderKind::Claude, &owner);
         observed_input(
             Some(&token),
             || HostedTurnStart::at_end_of("nonce", Path::new("missing"), None),
@@ -69,9 +69,9 @@ fn coldstop_claude_closed_never_begins_input_or_mutation() {
             }
         );
     }
-    HERDR_SETTLEMENT_OVERRIDE.set(false);
+    HOSTED_SETTLEMENT_OVERRIDE.set(false);
     let token = CancelToken::new();
-    let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+    let state = token.prepare_hosted_interrupt(ProviderKind::Claude, &owner);
     state
         .user_stop
         .store(true, std::sync::atomic::Ordering::Release);
@@ -84,5 +84,5 @@ fn coldstop_claude_closed_never_begins_input_or_mutation() {
         .unwrap(),
         HostedInputRun::Ran(InputRun::Applied)
     ));
-    HERDR_SETTLEMENT_OVERRIDE.set(true);
+    HOSTED_SETTLEMENT_OVERRIDE.set(true);
 }

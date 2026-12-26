@@ -19,7 +19,7 @@ use crate::services::claude_tui::source_verify::{
 };
 pub use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{Fingerprint, file_identity, stat};
-pub(crate) use hosted_resume::herdr_launch;
+pub(crate) use hosted_resume::hosted_launch;
 use hosted_resume::resumes_under_new_execution;
 pub use hosted_resume::{latest_logged_read, start_log_read};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";

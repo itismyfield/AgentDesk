@@ -323,7 +323,7 @@ fn boot_entries_select_approved_hosts_pg() {
             });
         }
         if scenario == "unreadable" {
-            use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
+            use crate::services::turn_host::{HostedRefusal, TurnHost, for_turn};
             let mut tmux = 0;
             let result = for_turn(
                 Some(&pool),
@@ -338,8 +338,8 @@ fn boot_entries_select_approved_hosts_pg() {
             assert!(
                 matches!(
                     result,
-                    TurnHost::Refused(HerdrRefusal::AdmissionStopped {
-                        cause: crate::services::herdr_admission::StopCause::ApprovalSnapshot
+                    TurnHost::Refused(HostedRefusal::AdmissionStopped {
+                        cause: crate::services::hosted_admission::StopCause::ApprovalSnapshot
                     })
                 ),
                 "{result:?}"
@@ -375,7 +375,7 @@ fn boot_entries_select_approved_hosts_pg() {
             ));
             assert!(matches!(
                 for_observation(Some(&pool), &Codex, 42, vacant).await,
-                TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostUnconfigured)
+                TurnHost::Refused(crate::services::turn_host::HostedRefusal::HostUnconfigured)
             ));
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
@@ -557,7 +557,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         key: "core".into(),
         execution_node: "remote-node".into(),
         socket_path: Default::default(),
-        herdr_session: String::new(),
+        session_name: String::new(),
     };
     let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;
     let placed: Vec<_> = placed.unwrap().iter().map(|row| row.channel).collect();

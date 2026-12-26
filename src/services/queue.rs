@@ -289,18 +289,18 @@ impl QueueService {
             };
             #[cfg(unix)]
             if force {
-                let forced = http_force::herdr_force(health_registry, pool, channel_id, selected);
+                let forced = http_force::hosted_force(health_registry, pool, channel_id, selected);
                 if let Some(answer) = forced.await {
                     return answer;
                 }
             }
-            let herdr =
-                herdr_live_turn_stop(force, health_registry, &target, session_key.as_deref());
-            if let Some(stopped) = herdr.await {
+            let hosted =
+                hosted_live_turn_stop(force, health_registry, &target, session_key.as_deref());
+            if let Some(stopped) = hosted.await {
                 return Ok(stopped);
             }
             if !force && needs_judged_holder {
-                return Err(conflict("no matching Herdr holder turn")
+                return Err(conflict("no matching Hosted holder turn")
                     .with_context("session_key", session_key.as_deref()));
             }
             let queue_capture =
@@ -511,7 +511,7 @@ impl QueueService {
     }
 }
 
-async fn herdr_live_turn_stop<R: QueueCancelPort>(
+async fn hosted_live_turn_stop<R: QueueCancelPort>(
     force: bool,
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
@@ -522,7 +522,7 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
     }
     let (registry, provider) = (health_registry?, target.provider.as_ref()?);
     let channel = target.channel_id?.get();
-    let mut answer = registry.run_herdr_cancel(provider, channel).await?;
+    let mut answer = registry.run_hosted_cancel(provider, channel).await?;
     let stopping = matches!(
         answer["intent"].as_str(),
         Some("recorded" | "already_recorded")
@@ -531,7 +531,7 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
         channel_id = channel,
         provider = provider.as_str(),
         %answer,
-        "[queue-api] cancel took the Herdr holder stop"
+        "[queue-api] cancel took the Hosted holder stop"
     );
     let fields = json!({
         "ok": stopping,

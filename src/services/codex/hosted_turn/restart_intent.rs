@@ -194,7 +194,7 @@ fn after_retirement(
 pub fn operator_codex_root(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Option<std::path::PathBuf> {
-    super::codex_herdr_home(overlay).map(|home| home.join("sessions"))
+    super::codex_hosted_home(overlay).map(|home| home.join("sessions"))
 }
 
 pub(super) fn operator_resume(
@@ -214,7 +214,7 @@ pub(super) fn operator_resume(
     {
         return Err("Codex operator resume target does not match the launch".into());
     }
-    crate::services::herdr_launch::operator_codex_start(target)
+    crate::services::hosted_launch::operator_codex_start(target)
 }
 
 pub fn moved_conversation(
@@ -262,7 +262,7 @@ pub fn live_source(
     execution: &HostedExecution,
 ) -> Result<(OStore, SourceId), String> {
     let source =
-        crate::services::codex_tui::execution_end::herdr::bound_source(channel, execution)?.source;
+        crate::services::codex_tui::execution_end::hosted::bound_source(channel, execution)?.source;
     let runtime = crate::config::runtime_root().ok_or("no runtime root")?;
     let store = OStore::existing(&runtime).ok_or("no O store")?;
     let cursors = store
@@ -322,7 +322,7 @@ impl Previous {
 }
 
 fn previous(turn: &CodexHostedTurn<'_>, provider_root: &Path) -> Option<Previous> {
-    use crate::services::codex_tui::execution_end::{herdr::bound_source, identity};
+    use crate::services::codex_tui::execution_end::{hosted::bound_source, identity};
     use crate::services::session_host::current_tmux_owner_marker;
     use crate::services::tui_prompt_dedupe::binding_context::stable_host_identity;
 
@@ -356,7 +356,7 @@ fn previous(turn: &CodexHostedTurn<'_>, provider_root: &Path) -> Option<Previous
                 context.launch_mode.as_str(),
                 context.expected_native_session_id.as_deref(),
             ) {
-                ("fresh", None) if context.codex_herdr_source() => (),
+                ("fresh", None) if context.codex_hosted_source() => (),
                 ("resume", Some(id)) if id == source.session_id => (),
                 _ => return None,
             }

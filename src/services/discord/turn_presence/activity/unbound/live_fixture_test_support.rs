@@ -120,11 +120,13 @@ impl Rig {
         let mut execution = record(&owner, nonce, HostedState::Bound);
         execution.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
         execution.location = Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: endpoint.execution_node.clone(),
             endpoint_config_key: endpoint.key,
             socket_addr: endpoint.socket_path.display().to_string(),
-            named_session: endpoint.herdr_session,
+            named_session: crate::domain::provider::naming::build_hosted_session_name(
+                self.channel.get(),
+            ),
             pane_id: "p-1".into(),
         });
         let key =
@@ -143,7 +145,7 @@ impl Rig {
             .execute(self.pool())
             .await
             .unwrap();
-        crate::services::tui_prompt_dedupe::admit_herdr_execution(name, nonce);
+        crate::services::tui_prompt_dedupe::admit_hosted_execution(name, nonce);
     }
     async fn seed_retired(&self) {
         use crate::db::dispatched_sessions::hosted_execution::{
@@ -162,11 +164,13 @@ impl Rig {
         let endpoint = boot.core_endpoint(self.channel.get()).unwrap();
         let mut execution = record(&owner, "retired", HostedState::Retired);
         execution.location = Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: endpoint.execution_node.clone(),
             endpoint_config_key: endpoint.key.clone(),
             socket_addr: endpoint.socket_path.display().to_string(),
-            named_session: endpoint.herdr_session.clone(),
+            named_session: crate::domain::provider::naming::build_hosted_session_name(
+                self.channel.get(),
+            ),
             pane_id: "p-1".into(),
         });
         let key = adk_session::build_namespaced_session_key(

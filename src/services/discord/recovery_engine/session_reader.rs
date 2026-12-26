@@ -5,8 +5,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, atomic::Ordering};
 use sqlx::PgPool;
 use tokio::{runtime::Handle, sync::OwnedMutexGuard};
 
-use super::herdr_attach::HerdrSourceAttach;
 use super::host_reconcile::{HostReconcile, reconnect_batches};
+use super::hosted_attach::HostedSourceAttach;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -20,13 +20,13 @@ use crate::services::discord::{
     ChannelId, SharedData,
     session_transition::{SessionTransitionHost, SessionTransitionLease},
 };
-use crate::services::herdr_launch::retire::Scope;
+use crate::services::hosted_launch::retire::Scope;
 use crate::services::session_host::{
-    HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrPaneReading, HerdrUnknown,
-    NoHerdrEndpoint, ServerWitness, registry,
+    HostedEndpointId, HostedExecutionMatch, HostedExecutionReader, HostedPaneReading,
+    HostedUnknown, NoHostedEndpoint, ServerWitness, registry,
     thread_host::{self, PolicyHost, ReattachRoute},
 };
-use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
+use crate::services::tui_prompt_dedupe::{admitted_hosted_source_at, hosted_listing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reconnect {
@@ -42,19 +42,19 @@ pub enum Reconnect {
 }
 
 impl Reconnect {
-    fn of(attach: &HerdrSourceAttach, channel: u64) -> Self {
-        use HerdrExecutionMatch::Unknown;
+    fn of(attach: &HostedSourceAttach, channel: u64) -> Self {
+        use HostedExecutionMatch::Unknown;
         match attach {
-            HerdrSourceAttach::Published { bound: true, .. } => Self::Published,
-            HerdrSourceAttach::AwaitingClear => Self::AwaitingOwnClear,
-            HerdrSourceAttach::Refused(HostReconcile::Herdr(Unknown(
-                HerdrUnknown::ProbeFailed | HerdrUnknown::NotObserved | HerdrUnknown::MarkerLost,
+            HostedSourceAttach::Published { bound: true, .. } => Self::Published,
+            HostedSourceAttach::AwaitingClear => Self::AwaitingOwnClear,
+            HostedSourceAttach::Refused(HostReconcile::Hosted(Unknown(
+                HostedUnknown::ProbeFailed | HostedUnknown::NotObserved | HostedUnknown::MarkerLost,
             )))
-            | HerdrSourceAttach::Refused(HostReconcile::Unresolved(_)) => Self::Unknown,
-            HerdrSourceAttach::OutsideScope if route_unknown(channel) => Self::Unknown,
-            HerdrSourceAttach::OutsideScope => Self::OutsideScope,
-            HerdrSourceAttach::Refused(_) | HerdrSourceAttach::NoBaseline => Self::Refused,
-            HerdrSourceAttach::SourceUnproven => Self::SourceUnproven,
+            | HostedSourceAttach::Refused(HostReconcile::Unresolved(_)) => Self::Unknown,
+            HostedSourceAttach::OutsideScope if route_unknown(channel) => Self::Unknown,
+            HostedSourceAttach::OutsideScope => Self::OutsideScope,
+            HostedSourceAttach::Refused(_) | HostedSourceAttach::NoBaseline => Self::Refused,
+            HostedSourceAttach::SourceUnproven => Self::SourceUnproven,
             _ => Self::Withheld,
         }
     }
@@ -154,7 +154,7 @@ pub fn reconnect_restarted_sessions_forced(shared: &Arc<SharedData>, provider: &
     reconnect_pass(shared, provider, &pass_store(), true);
 }
 
-fn has_herdr_execution(channel: u64, provider: &ProviderKind) -> bool {
+fn has_hosted_execution(channel: u64, provider: &ProviderKind) -> bool {
     thread_host::execution_for(channel, provider)
         .endpoint()
         .is_some()
@@ -185,7 +185,7 @@ fn reconnect_pass(
     let wake = subscribe(pool, Topic::PresenceUnbound);
     let root = crate::config::runtime_root();
     let reusable = |id, record: &HostedExecution, result| {
-        has_herdr_execution(id, provider) && admission(id, record) == Some(result)
+        has_hosted_execution(id, provider) && admission(id, record) == Some(result)
     };
     let previous = with_pass(store, |pass| pass.quiet.remove(&codex));
     if !force
@@ -377,7 +377,7 @@ pub fn reconnect_unless_pending(
             && record.location.is_some()
             && let Ok(channel) = record.owner.channel_id.parse::<u64>()
             && channel != 0
-            && !dedupe::herdr_execution_listed(logical)
+            && !dedupe::hosted_execution_listed(logical)
             && let Ok(Some(event)) = dedupe::binding_events::latest_logged_read(channel, logical)
             && matches!(
                 event.new,
@@ -385,12 +385,12 @@ pub fn reconnect_unless_pending(
             )
             && matches!(runtime.block_on(load(pool, &record.owner)), HostedLookup::Found(current) if current == *row)
         {
-            let order = dedupe::herdr_listing_order(logical);
+            let order = dedupe::hosted_listing_order(logical);
             if let Ok(_listed) = order.try_lock() {
                 crate::services::session_host::try_with_tmux_source_authority(
                     logical,
                     |authority| {
-                        dedupe::restore_pending_codex_herdr_source(
+                        dedupe::restore_pending_codex_hosted_source(
                             authority,
                             channel,
                             &record.execution_nonce,
@@ -479,18 +479,18 @@ pub(in crate::services::discord) fn admission(
 ) -> Option<Reconnect> {
     let logical = &record.owner.logical_key;
     let nonce = &record.execution_nonce;
-    if admitted_herdr_source_at(channel, logical, nonce) {
+    if admitted_hosted_source_at(channel, logical, nonce) {
         return Some(Reconnect::Published);
     }
     if record.owner.provider != "claude" {
         return None;
     }
-    let order = crate::services::tui_prompt_dedupe::herdr_listing_order(logical);
+    let order = crate::services::tui_prompt_dedupe::hosted_listing_order(logical);
     let listed = order
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cleared = crate::services::session_host::with_tmux_source_authority(logical, |_| {
-        herdr_listing(logical).is_some_and(|(current, yes)| yes && current == *nonce)
+        hosted_listing(logical).is_some_and(|(current, yes)| yes && current == *nonce)
             && !crate::services::session_host::execution_closing(nonce)
             && crate::services::claude::hosted_turn::awaited_clear(channel, logical, nonce)
                 .is_some()
@@ -500,21 +500,21 @@ pub(in crate::services::discord) fn admission(
 }
 
 struct RestartReader<'a> {
-    reader: &'a (dyn HerdrExecutionReader + Send + Sync),
+    reader: &'a (dyn HostedExecutionReader + Send + Sync),
     scope: &'a RestartScope<'a>,
     record: &'a HostedExecution,
 }
 
-impl HerdrExecutionReader for RestartReader<'_> {
-    fn endpoint(&self) -> Option<&HerdrEndpointId> {
+impl HostedExecutionReader for RestartReader<'_> {
+    fn endpoint(&self) -> Option<&HostedEndpointId> {
         self.reader.endpoint()
     }
 
-    fn read_pane(&self, pane: &str) -> HerdrPaneReading {
+    fn read_pane(&self, pane: &str) -> HostedPaneReading {
         self.reader.read_pane(pane)
     }
 
-    fn read_pane_with_peer(&self, pane: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+    fn read_pane_with_peer(&self, pane: &str) -> (HostedPaneReading, Option<ServerWitness>) {
         self.reader.read_pane_with_peer(pane)
     }
 
@@ -547,7 +547,7 @@ async fn reconnect_row(
         return Reconnect::Refused;
     }
     if !settle_old && !scope.matches(record) {
-        return Reconnect::of(&HerdrSourceAttach::OutsideScope, id);
+        return Reconnect::of(&HostedSourceAttach::OutsideScope, id);
     }
     let transition = match requested.as_ref() {
         Some(held) => SessionTransitionLease::borrow(shared.as_ref(), channel, held),
@@ -567,13 +567,18 @@ async fn reconnect_row(
         ATTACHES.with(|attaches| attaches.set(attaches.get() + 1));
         let read = registry::reader_of(record);
         let reader = RestartReader {
-            reader: read.as_deref().unwrap_or(&NoHerdrEndpoint),
+            reader: read.as_deref().unwrap_or(&NoHostedEndpoint),
             scope: &scope,
             record,
         };
         let attached =
-            (shared.router_ports.attach_restarted_herdr_source)(pool, row, id, &reader).await;
-        if settle_old && matches!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing)) {
+            (shared.router_ports.attach_restarted_hosted_source)(pool, row, id, &reader).await;
+        if settle_old
+            && matches!(
+                attached,
+                HostedSourceAttach::Refused(HostReconcile::Missing)
+            )
+        {
             return match registry::retire(pool, row, Scope::Missing).await {
                 Ok(_) => Reconnect::Retired,
                 Err(error) => {
@@ -591,10 +596,10 @@ async fn reconnect_row(
     let ready = matches!(result, Reconnect::Published | Reconnect::AwaitingOwnClear);
     let wake = settle_old
         && ready
-        && (already_admitted.is_none() || !has_herdr_execution(id, &shared.provider));
+        && (already_admitted.is_none() || !has_hosted_execution(id, &shared.provider));
     if ready && !scope.publish(pool, row, record, result).await {
         if already_admitted.is_none() {
-            crate::services::tui_prompt_dedupe::rollback_herdr_reconnect(
+            crate::services::tui_prompt_dedupe::rollback_hosted_reconnect(
                 &record.owner.logical_key,
                 &record.execution_nonce,
                 id,
@@ -623,7 +628,7 @@ async fn wake_first_input(shared: &Arc<SharedData>, channel: ChannelId) {
     if owned(shared, channel).await {
         wake_waiting_owner(shared, channel).await;
     } else {
-        closed(shared, &shared.provider, channel, "herdr_reattached");
+        closed(shared, &shared.provider, channel, "hosted_reattached");
     }
 }
 
@@ -725,7 +730,7 @@ pub async fn first_input_hold(
         return Some(FirstInputHold::Reconnect);
     }
     if let Some(ready) = scope.ready(record) {
-        return (!has_herdr_execution(channel.get(), provider)
+        return (!has_hosted_execution(channel.get(), provider)
             && !scope.publish(pool, &row, record, ready).await)
             .then_some(FirstInputHold::Reconnect);
     }

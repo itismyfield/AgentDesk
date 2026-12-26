@@ -25,7 +25,7 @@ struct Scope {
     known_before: AtomicBool,
     keyed: AtomicBool,
     stopped: AtomicBool,
-    herdr_stop: AtomicBool,
+    hosted_stop: AtomicBool,
     holder: crate::services::tui_input::writer_lease::Holder,
     writer: Mutex<Option<String>>,
     refused: Mutex<Option<submission_fence::PreSubmitPersistenceRefused>>,
@@ -47,7 +47,7 @@ pub(crate) fn record_preparation_watch(probe: PreparationWatch) {
 }
 pub(crate) fn hosted_input_closed() {
     if let Some(scope) = current() {
-        scope.herdr_stop.store(true, Ordering::SeqCst);
+        scope.hosted_stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -318,7 +318,7 @@ pub fn capture_owner_scope<R>(
         known_before: AtomicBool::new(false),
         keyed: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
-        herdr_stop: AtomicBool::new(false),
+        hosted_stop: AtomicBool::new(false),
         holder: Default::default(),
         writer: Mutex::new(None),
         refused: Mutex::new(None),
@@ -344,7 +344,7 @@ pub fn capture_owner_scope<R>(
                 .take()
                 .map(|probe| (scope.channel, probe)),
             attempt,
-            herdr_stop: scope.herdr_stop.load(Ordering::SeqCst),
+            hosted_stop: scope.hosted_stop.load(Ordering::SeqCst),
             reason: scope
                 .refused
                 .lock()
@@ -414,7 +414,7 @@ pub struct NotSentProof {
     preparation_watch: Option<(u64, PreparationWatch)>,
     attempt: serde_json::Value,
     channel: u64,
-    herdr_stop: bool,
+    hosted_stop: bool,
     reason: String,
 }
 impl NotSentProof {
@@ -426,8 +426,8 @@ impl NotSentProof {
         &self.reason
     }
 
-    pub fn herdr_user_stop(&self) -> bool {
-        self.herdr_stop
+    pub fn hosted_user_stop(&self) -> bool {
+        self.hosted_stop
     }
     #[cfg(unix)]
     pub fn take_preparation_watch(&mut self) -> Option<(u64, PreparationWatch)> {

@@ -41,7 +41,7 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
             "unsupported",
             "adopted",
         ] {
-            let mut node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+            let mut node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
             let own = node.shared.token_hash.clone();
             let mailbox = node.shared.mailbox(channel());
             let token = if row == "foreign" {

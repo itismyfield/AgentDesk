@@ -18,7 +18,7 @@ mod closed_verdict;
 pub mod effort_intent;
 mod episode_identity;
 mod headless_start;
-mod herdr_user_stop;
+mod hosted_user_stop;
 #[cfg(unix)]
 mod http_terminate;
 mod inbound_order;
@@ -574,7 +574,7 @@ impl ChannelMailboxRegistry {
 enum CancelTarget {
     Active,
     Current(Arc<CancelToken>),
-    HerdrStop(Arc<CancelToken>),
+    HostedStop(Arc<CancelToken>),
     #[cfg(any(test, feature = "test-support"))]
     Message(MessageId),
 }
@@ -597,7 +597,7 @@ enum ChannelMailboxMsg {
         reason: String,
         reply: oneshot::Sender<CancelActiveTurnResult>,
     },
-    CancelActiveTurnIfCurrentUnlessHerdr {
+    CancelActiveTurnIfCurrentUnlessHosted {
         expected_token: Arc<CancelToken>,
         reason: String,
         reply: oneshot::Sender<StopCancel>,
@@ -747,8 +747,8 @@ impl ChannelMailboxState {
         let token = match target {
             CancelTarget::Active => self.cancel_token.clone(),
             CancelTarget::Current(expected) => matching_cancel_token(self, &expected),
-            CancelTarget::HerdrStop(expected) => {
-                return herdr_user_stop::herdr_user_stop_intent(
+            CancelTarget::HostedStop(expected) => {
+                return hosted_user_stop::hosted_user_stop_intent(
                     matching_cancel_token(self, &expected),
                     &reason,
                 );
@@ -971,7 +971,7 @@ fn input_mailbox_step(
         } => {
             let _ = reply.send(state.cancel_active(target, reason));
         }
-        ChannelMailboxMsg::CancelActiveTurnIfCurrentUnlessHerdr {
+        ChannelMailboxMsg::CancelActiveTurnIfCurrentUnlessHosted {
             expected_token,
             reason,
             reply,
@@ -1524,9 +1524,9 @@ mod actor_hydrate_regression_tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn herdr_user_stop_records_one_intent_and_never_cancels() {
+    async fn hosted_user_stop_records_one_intent_and_never_cancels() {
         use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-        use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+        use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
         let registry = ChannelMailboxRegistry::default();
         let owner = |channel: u64| HostedOwner {
             provider: "codex".into(),
@@ -1538,34 +1538,34 @@ mod actor_hydrate_regression_tests {
         };
         let handle = registry.handle(ChannelId::new(5_340_320_001));
         let (stale, live) = (Arc::new(CancelToken::new()), Arc::new(CancelToken::new()));
-        let intent = live.prepare_herdr_interrupt(ProviderKind::Codex, &owner(5_340_320_001));
-        stale.prepare_herdr_interrupt(ProviderKind::Codex, &owner(5_340_320_001));
+        let intent = live.prepare_hosted_interrupt(ProviderKind::Codex, &owner(5_340_320_001));
+        stale.prepare_hosted_interrupt(ProviderKind::Codex, &owner(5_340_320_001));
         handle
             .try_start_turn(live.clone(), UserId::new(1), MessageId::new(33))
             .await;
 
-        HERDR_SETTLEMENT_OVERRIDE.set(false);
+        HOSTED_SETTLEMENT_OVERRIDE.set(false);
         let unsettled = handle
-            .admit_herdr_user_stop_if_current(live.clone(), "/stop".into())
+            .admit_hosted_user_stop_if_current(live.clone(), "/stop".into())
             .await;
-        HERDR_SETTLEMENT_OVERRIDE.set(true);
+        HOSTED_SETTLEMENT_OVERRIDE.set(true);
         assert!(unsettled.token.is_none(), "no settlement admits nothing");
         assert!(!intent.user_stop.load(Ordering::Acquire));
 
         let stale_stop = handle
-            .admit_herdr_user_stop_if_current(stale.clone(), "/stop".into())
+            .admit_hosted_user_stop_if_current(stale.clone(), "/stop".into())
             .await;
         assert!(stale_stop.token.is_none(), "a stale token admits nothing");
-        let stale_intent = stale.herdr_interrupt_state().unwrap();
+        let stale_intent = stale.hosted_interrupt_state().unwrap();
         assert!(!stale_intent.user_stop.load(Ordering::Acquire));
 
         let first = handle
-            .admit_herdr_user_stop_if_current(live.clone(), "/stop".into())
+            .admit_hosted_user_stop_if_current(live.clone(), "/stop".into())
             .await;
         assert!(first.token.is_some() && !first.already_stopping);
         assert!(intent.user_stop.load(Ordering::Acquire));
         let second = handle
-            .admit_herdr_user_stop_if_current(live.clone(), "!stop".into())
+            .admit_hosted_user_stop_if_current(live.clone(), "!stop".into())
             .await;
         assert!(second.token.is_some() && second.already_stopping);
         assert!(
@@ -1582,7 +1582,7 @@ mod actor_hydrate_regression_tests {
             .try_start_turn(plain.clone(), UserId::new(1), MessageId::new(34))
             .await;
         let refused = other
-            .admit_herdr_user_stop_if_current(plain.clone(), "/stop".into())
+            .admit_hosted_user_stop_if_current(plain.clone(), "/stop".into())
             .await;
         assert!(refused.token.is_none() && !plain.cancelled.load(Ordering::Acquire));
         let legacy = other

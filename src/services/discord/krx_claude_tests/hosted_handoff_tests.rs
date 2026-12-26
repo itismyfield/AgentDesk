@@ -2,7 +2,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOw
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::claude::hosted_turn::{AttachRequest, HostedTurn, HostedTurnPorts};
 use crate::services::claude_tui::hook_server::HookEvent;
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -28,7 +28,7 @@ fn test_instance_claude_hosted_default_profile_refuses_before_launch_subscriptio
                     crate::services::claude::hosted_turn::child::of(turn, nonce)
                 }
 
-                fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
+                fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
                     crate::services::discord::SESSION_OWNER_PORT
                 }
                 fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
@@ -70,11 +70,11 @@ fn test_instance_claude_hosted_default_profile_refuses_before_launch_subscriptio
                     runtime_root: instance.root.display().to_string(),
                 },
                 channel_id: 41,
-                endpoint: HerdrLaunchEndpoint {
+                endpoint: HostedLaunchEndpoint {
                     execution_node: instance.instance_id.clone(),
                     config_key: instance.core.endpoint_key.clone(),
                     socket_addr: instance.core.socket.display().to_string(),
-                    herdr_session: instance.core.session.clone(),
+                    session_name: instance.core.session.clone(),
                 },
                 row: None,
                 prompt: "scope prompt",

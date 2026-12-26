@@ -2,7 +2,7 @@ use super::*;
 use crate::services::discord::session_transition::SessionTransitionLease;
 pub(in crate::services::discord) type ChannelTransition<'a> =
     SessionTransitionLease<'a, SharedData>;
-use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
+use crate::services::hosted_launch::retired_hold::{self, RetiredHoldOutcome};
 use crate::services::tui_prompt_dedupe as dedupe;
 use adk_runtime::services::session_host::registry;
 use std::collections::BTreeMap;
@@ -92,7 +92,7 @@ async fn quiet(shared: &SharedData, channel: ChannelId, logical: &str) -> Result
             return Err("actor or dispatch is active".into());
         }
     }
-    if dedupe::herdr_claim_admission(logical, true).is_ok() {
+    if dedupe::hosted_claim_admission(logical, true).is_ok() {
         return Err("session execution is admitted".into());
     }
     Ok(())
@@ -211,7 +211,8 @@ async fn cleanup(
 ) -> Recovery {
     #[cfg(any(test, feature = "test-support"))]
     CLEANUPS.with(|n| n.set(n.get() + 1));
-    if let Err(error) = crate::services::herdr_launch::runtime_marker::clear_retired(record).await {
+    if let Err(error) = crate::services::hosted_launch::runtime_marker::clear_retired(record).await
+    {
         return report(row, Recovery::RetiredCleanupPending(error));
     }
     let nonce = record.execution_nonce.clone();

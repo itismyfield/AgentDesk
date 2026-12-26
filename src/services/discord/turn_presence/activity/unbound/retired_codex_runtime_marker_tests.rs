@@ -13,7 +13,7 @@ use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 use session_host::{
-    HostKind::{Herdr, HerdrCore, Rex},
+    HostKind::{HerdrCore, Retired, Rex},
     registry::session_core_rig_tests::{FakeCore, boot_config},
     thread_host::{begin_switch, end_switch, reattach_route},
 };
@@ -83,13 +83,13 @@ impl RetiredCodex {
                 kind
             }
             Some(_) => {
-                execution.location.as_mut().unwrap().host = Herdr.as_str().into();
-                Herdr
+                execution.location.as_mut().unwrap().host = Retired.as_str().into();
+                Retired
             }
             None => {
                 execution.location = None;
                 execution.expected = None;
-                Herdr
+                Retired
             }
         };
         let key = adk_session::build_namespaced_session_key(
@@ -412,7 +412,7 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     use discord::router::{ROUTER_PORTS, boot_probe};
     let id = 69_186_904;
     let mut fixture = RetiredCodex::seed(id, HerdrCore, None).await;
-    let _ready = discord::health::HerdrReadyChannel::codex(id);
+    let _ready = discord::health::HostedReadyChannel::codex(id);
     let _hosting = crate::services::provider_hosting::ForcedHosting::install(&fixture.rig.config);
     let _hosts = fixture.cores(&[&fixture.core]);
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);

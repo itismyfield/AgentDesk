@@ -90,7 +90,7 @@ fn test_instance_provider_resolver_command_and_shell_share_scope() {
                     .env("OP_SERVICE_ACCOUNT_TOKEN", "synthetic-parent")
                     .env("MEMENTO_MCP_TOKEN", "synthetic-parent")
                     .env("AGENT_OP_TEST_SECRET", "synthetic-parent")
-                    .env("XDG_DATA_HOME", "/synthetic/herdr-data")
+                    .env("XDG_DATA_HOME", "/synthetic/hosted-data")
                     .env("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-parent")
                     .output()
                     .unwrap();
@@ -296,15 +296,15 @@ pub fn fake_provider(root: &Path, provider: &str) -> PathBuf {
 }
 
 #[test]
-fn test_instance_claude_herdr_launch_and_resume_execute_declared_environment() {
+fn test_instance_claude_hosted_launch_and_resume_execute_declared_environment() {
     use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::claude::hosted_turn::prepare_herdr_for_login_test;
+    use crate::services::claude::hosted_turn::prepare_hosted_for_login_test;
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
     with_instance(
         concat!(
             module_path!(),
-            "::test_instance_claude_herdr_launch_and_resume_execute_declared_environment"
+            "::test_instance_claude_hosted_launch_and_resume_execute_declared_environment"
         ),
         || {
             let instance = crate::config::test_instance::current().unwrap().unwrap();
@@ -324,7 +324,7 @@ fn test_instance_claude_herdr_launch_and_resume_execute_declared_environment() {
                     None,
                 )
                 .unwrap();
-                let launch = prepare_herdr_for_login_test(
+                let launch = prepare_hosted_for_login_test(
                     &prepared,
                     root,
                     session,

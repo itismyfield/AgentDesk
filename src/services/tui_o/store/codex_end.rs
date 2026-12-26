@@ -34,7 +34,7 @@ static WRITE: Mutex<()> = Mutex::new(());
 pub enum EndBasis {
     ExplicitClear,
     DirectReplacement,
-    HerdrClear,
+    HostedClear,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,7 +208,7 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
         && context.launch_mode == "fresh"
         && context.expected_native_session_id.is_none()
         && match record.basis {
-            EndBasis::HerdrClear => {
+            EndBasis::HostedClear => {
                 context.source_policy == record.context.source_policy
                     && context.source_policy.as_deref().is_none_or(|policy| {
                         BindingContext::codex_thread_parent(context.channel_id, Some(policy))

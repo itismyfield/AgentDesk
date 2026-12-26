@@ -450,11 +450,11 @@ async fn scenario(role: &str, wake: Wake) {
         row.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
         row.location = Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: endpoint.execution_node,
             endpoint_config_key: endpoint.key,
             socket_addr: endpoint.socket_path.display().to_string(),
-            named_session: endpoint.herdr_session,
+            named_session: crate::domain::provider::naming::build_hosted_session_name(channel),
             pane_id: "orphan-pane".into(),
         });
     }
@@ -763,8 +763,8 @@ async fn scenario(role: &str, wake: Wake) {
         return;
     }
     let enable_launch = || {
-        crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
+        crate::services::hosted_admission::force_for_test(
+            crate::services::hosted_admission::Admission::new(
                 true,
                 Some(root.path().join("never-stop")),
             ),
@@ -844,7 +844,7 @@ async fn scenario(role: &str, wake: Wake) {
     }
     if fresh {
         let allowed = fresh_allowed;
-        use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
+        use crate::services::turn_host::{HostedRefusal, TurnHost, for_turn};
         let admission = enable_launch();
         if allowed {
             until(|| log.count("missing-source retry remains parked") != 0).await;
@@ -862,11 +862,13 @@ async fn scenario(role: &str, wake: Wake) {
             let update_placed = |nonce: &str, state: Option<HostedState>, placed: bool| {
                 let mut actual = record(&owner, nonce, state.unwrap_or(HostedState::Retired));
                 actual.location = placed.then(|| HostedLocation {
-                    host: "herdr".into(),
+                    host: "herdr_core".into(),
                     execution_node: endpoint.execution_node.clone(),
                     endpoint_config_key: endpoint.key.clone(),
                     socket_addr: endpoint.socket_path.display().to_string(),
-                    named_session: endpoint.herdr_session.clone(),
+                    named_session: crate::domain::provider::naming::build_hosted_session_name(
+                        channel,
+                    ),
                     pane_id: "fixture-pane".into(),
                 });
                 if !placed {
@@ -892,7 +894,7 @@ async fn scenario(role: &str, wake: Wake) {
                     expect_missing_route(channel, false).await;
                     assert!(matches!(
                         for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await,
-                        TurnHost::Refused(HerdrRefusal::OWriterNotReady)
+                        TurnHost::Refused(HostedRefusal::OWriterNotReady)
                     ));
                     policy.install_execution(channel, None);
                 }
@@ -923,7 +925,7 @@ async fn scenario(role: &str, wake: Wake) {
                     assert!(matches!(judged, TurnHost::Hosted(_)), "{judged:?}");
                 } else {
                     assert!(
-                        matches!(judged, TurnHost::Refused(HerdrRefusal::OWriterNotReady)),
+                        matches!(judged, TurnHost::Refused(HostedRefusal::OWriterNotReady)),
                         "{judged:?}"
                     );
                 }
@@ -960,7 +962,7 @@ async fn scenario(role: &str, wake: Wake) {
                 let TurnHost::Hosted(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
                 else {
-                    panic!("the exact unplaced retired launch must reach the Herdr retry");
+                    panic!("the exact unplaced retired launch must reach the Hosted retry");
                 };
                 let row = plan.row.unwrap();
                 let witness = crate::services::claude::hosted_turn::handoff::missing_relaunch_binding_for_test(
@@ -1023,7 +1025,7 @@ async fn scenario(role: &str, wake: Wake) {
                 let TurnHost::Hosted(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
                 else {
-                    panic!("the exact Retired Pending must reach the Herdr launch");
+                    panic!("the exact Retired Pending must reach the Hosted launch");
                 };
                 let row = plan.row.unwrap();
                 let witness = crate::services::claude::hosted_turn::handoff::missing_relaunch_binding_for_test(
@@ -1467,11 +1469,11 @@ async fn scenario(role: &str, wake: Wake) {
         let mut retired = record(&owner, "orphan-execution", HostedState::Retired);
         let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
         retired.location = Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: endpoint.execution_node,
             endpoint_config_key: endpoint.key,
             socket_addr: endpoint.socket_path.display().to_string(),
-            named_session: endpoint.herdr_session,
+            named_session: crate::domain::provider::naming::build_hosted_session_name(channel),
             pane_id: "orphan-pane".into(),
         });
         sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
@@ -1517,11 +1519,11 @@ async fn scenario(role: &str, wake: Wake) {
         successor.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
         successor.location = Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: endpoint.execution_node,
             endpoint_config_key: endpoint.key,
             socket_addr: endpoint.socket_path.display().to_string(),
-            named_session: endpoint.herdr_session,
+            named_session: crate::domain::provider::naming::build_hosted_session_name(channel),
             pane_id: "orphan-pane".into(),
         });
         sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
@@ -1717,10 +1719,10 @@ async fn unplaced_claude_launch_without_a_pending_binding_can_retry_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_missing_tmux_source_never_opens_the_herdr_intake_exception_pg() {
+async fn a_missing_tmux_source_never_opens_the_hosted_intake_exception_pg() {
     if isolated(concat!(
         module_path!(),
-        "::a_missing_tmux_source_never_opens_the_herdr_intake_exception_pg"
+        "::a_missing_tmux_source_never_opens_the_hosted_intake_exception_pg"
     )) {
         scenario("gateway", Wake::ClaudeTmuxMissing).await;
     }

@@ -38,13 +38,13 @@ pub fn spawn(
             event = "hosted_stop_restored_input",
             logical = %logical,
             ?run,
-            "herdr composer emptied after an unanswered stop"
+            "hosted composer emptied after an unanswered stop"
         );
     };
     let spawned = std::thread::Builder::new()
-        .name("herdr-stop-restored".into())
+        .name("hosted-stop-restored".into())
         .spawn(cleanup);
     if let Err(error) = spawned {
-        tracing::warn!(%error, "herdr stop restored input cleanup not started");
+        tracing::warn!(%error, "hosted stop restored input cleanup not started");
     }
 }

@@ -321,7 +321,7 @@ pub enum StartFailureKind {
     ProviderUnsupported,
     EndpointNotLocal,
     ExecutorNotWired,
-    HostedHerdrUnconfigured,
+    HostedUnconfigured,
     ThreadSessionMissing,
 }
 #[derive(Clone, Serialize, Deserialize)]

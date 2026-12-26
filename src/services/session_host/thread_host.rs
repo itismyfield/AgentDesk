@@ -141,7 +141,7 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
             None => return PolicyHost::Unknown("chosen session host is not on this node"),
         },
     };
-    endpoint.herdr_session = build_hosted_session_name(channel);
+    endpoint.session_name = build_hosted_session_name(channel);
     PolicyHost::Hosted {
         endpoint,
         via_parent,
@@ -160,7 +160,7 @@ pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
     local_node().filter(|node| *node == endpoint.execution_node)
 }
 
-pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
+pub fn hosted_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     match parent_policy(channel) {
         PolicyHost::Hosted { via_parent, .. } => Ok(via_parent),
         PolicyHost::Unconfigured => Ok(None),
@@ -226,13 +226,13 @@ pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: Reatt
     true
 }
 
-pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>) {
+pub fn record_judged(channel: u64, provider: &ProviderKind, hosted: Option<bool>) {
     if !matches!(relation(channel), Relation::Child { .. }) {
         return;
     }
     let route = reattach_route(channel);
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
-    match (herdr, route) {
+    match (hosted, route) {
         (Some(true), Some(route)) => judged.insert((channel, provider.clone()), route),
         _ => judged.remove(&(channel, provider.clone())),
     };

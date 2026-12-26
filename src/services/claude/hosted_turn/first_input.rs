@@ -221,7 +221,7 @@ pub(crate) fn before_payload(
     crate::services::claude_tui::owner_input::vetoed(detail);
     SubmissionError::Held(crate::services::claude_tui::input::PreparationHold {
         target: logical.into(),
-        reason: "herdr_composer_not_ready",
+        reason: "hosted_composer_not_ready",
         phase: crate::services::claude_tui::input::EffectPhase::BeforePayload,
         detail: detail.into(),
         unproven,
@@ -360,7 +360,7 @@ pub(super) fn observe<T: Seat>(
                 binding(start),
             );
             if let (true, Some(hook)) = (published, launch_start.as_ref())
-                && dedupe::herdr_execution_is(logical, &attached.nonce)
+                && dedupe::hosted_execution_is(logical, &attached.nonce)
                 && matches!(binding_context::observe_spawn_nonce_marker(logical),
                     binding_context::SpawnNonceMarker::Known(nonce) if nonce == attached.nonce)
                 && let Err(error) =
@@ -381,7 +381,7 @@ pub(super) fn observe<T: Seat>(
     let probe = host_poll_probe(kind, &transcript);
     let cancel = turn.cancel.clone();
     if let Some(token) = cancel.as_ref()
-        && herdr_provider_terminal_only(Some(token)).is_some()
+        && hosted_provider_terminal_only(Some(token)).is_some()
     {
         let gone = || attached.target.gone();
         let ended = |at: (u64, SourceFileIdentity)| {
@@ -441,7 +441,7 @@ pub(super) fn observe<T: Seat>(
             )
         {
             publishes(logical, &attached.nonce, |_| {
-                if dedupe::herdr_execution_is(logical, &attached.nonce) {
+                if dedupe::hosted_execution_is(logical, &attached.nonce) {
                     model_seen(selector, &answer);
                 }
             });
@@ -509,11 +509,11 @@ pub mod regression_tests {
                 pool: &pool,
                 owner,
                 channel_id: 1,
-                endpoint: HerdrLaunchEndpoint {
+                endpoint: HostedLaunchEndpoint {
                     execution_node: NODE.into(),
                     config_key: KEY.into(),
                     socket_addr: rig.socket().display().to_string(),
-                    herdr_session: SESSION.into(),
+                    session_name: SESSION.into(),
                 },
                 row: None,
                 prompt: "never sent",

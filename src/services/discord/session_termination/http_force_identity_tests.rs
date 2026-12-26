@@ -3,8 +3,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedObservation, HostedRecord,
 };
 use crate::services::discord::session_termination::http_force::Expected;
-use crate::services::herdr_launch::{
-    HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchOutcome,
+use crate::services::hosted_launch::{
+    HostedLaunchCommand, HostedLaunchEndpoint, HostedLaunchOutcome, HostedLaunchRequest,
 };
 
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -21,7 +21,7 @@ const OWNER_MOVE: &str = "UPDATE sessions SET hosted_execution = jsonb_set(jsonb
 
 const EDITS: [(&str, &str, &str); 2] = [
     (NONCE_SWAP, SUCCESSOR_NONCE, ""),
-    (OWNER_MOVE, herdr::EXECUTION, MOVED_ROOT),
+    (OWNER_MOVE, hosted::EXECUTION, MOVED_ROOT),
 ];
 
 fn rewrite(node: &Node, edit: &'static str, flag: Arc<AtomicBool>) -> SettlementWindowProbe {
@@ -36,8 +36,8 @@ fn rewrite(node: &Node, edit: &'static str, flag: Arc<AtomicBool>) -> Settlement
 }
 
 async fn recorded_root(node: &Node, nonce: &str) -> String {
-    let row = herdr::row(&node.pool, &node.key).await;
-    assert_eq!(row, Some((herdr::HostedState::Bound, nonce.to_string())));
+    let row = hosted::row(&node.pool, &node.key).await;
+    assert_eq!(row, Some((hosted::HostedState::Bound, nonce.to_string())));
     let root =
         "SELECT hosted_execution->'owner'->>'runtime_root' FROM sessions WHERE session_key = $1";
     let root: String = sqlx::query_scalar(root)
@@ -55,9 +55,9 @@ async fn runs(node: &Node, nonce: &str) {
     assert!(!turn.cancelled.load(Ordering::SeqCst));
 }
 
-async fn rebind(previous: Node, rig: &herdr::P11TerminationRig, dispatch: Option<&str>) -> Node {
+async fn rebind(previous: Node, rig: &hosted::P11TerminationRig, dispatch: Option<&str>) -> Node {
     previous.finish().await;
-    Node::bind(rig, herdr::HostedState::Bound, dispatch).await
+    Node::bind(rig, hosted::HostedState::Bound, dispatch).await
 }
 
 async fn forwarded(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -66,7 +66,7 @@ async fn forwarded(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, V
         ("authorization", bearer.as_str()),
         JSON,
         ("x-agentdesk-forwarded-by", "origin-node"),
-        ("x-agentdesk-session-owner", herdr::NODE),
+        ("x-agentdesk-session-owner", hosted::NODE),
     ];
     let body = body.to_string();
     crate::server::routes::cancel_route_test_post(app, uri, &headers, &body).await
@@ -80,7 +80,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let mut node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+        let mut node = Node::bind(&rig, hosted::HostedState::Bound, Some(DISPATCH)).await;
         for dispatch in [Some(DISPATCH), None] {
             for (edit, nonce, root) in EDITS {
                 node = rebind(node, &rig, dispatch).await;
@@ -93,7 +93,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
                 assert!(flag.load(Ordering::SeqCst));
                 let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
                 assert_eq!(termination(status, &reply), refused, "{dispatch:?} {reply}");
-                let row = Some((herdr::HostedState::Bound, nonce.to_string()));
+                let row = Some((hosted::HostedState::Bound, nonce.to_string()));
                 assert_eq!(node.effects(&rig).await, Effects { row, ..untouched });
                 let moved = recorded_root(&node, nonce).await;
                 assert!(root.is_empty() || moved == root, "{moved}");
@@ -102,7 +102,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         }
 
         node = rebind(node, &rig, Some(DISPATCH)).await;
-        let owner = Some(herdr::NODE);
+        let owner = Some(hosted::NODE);
         node.sql(
             "UPDATE sessions SET instance_id = $2 WHERE session_key = $1",
             owner,
@@ -120,7 +120,7 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         );
         let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
         assert_eq!(termination(status, &reply), refused, "{reply}");
-        let row = Some((herdr::HostedState::Bound, SUCCESSOR_NONCE.to_string()));
+        let row = Some((hosted::HostedState::Bound, SUCCESSOR_NONCE.to_string()));
         assert_eq!(node.effects(&rig).await, Effects { row, ..untouched });
         runs(&node, "turn-a").await;
 
@@ -155,10 +155,10 @@ fn e07_initial_execution_identity_is_immutable_pg() {
         let (status, reply) = node.cancel().await;
         assert!(flag.load(Ordering::SeqCst));
         let b = launched.lock().unwrap().take().expect("B launched");
-        assert_ne!(b, herdr::EXECUTION);
+        assert_ne!(b, hosted::EXECUTION);
         let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
         assert_eq!(termination(status, &reply), refused, "{reply}");
-        let row = Some((herdr::HostedState::Bound, b));
+        let row = Some((hosted::HostedState::Bound, b));
         let after = node.effects(&rig).await;
         let kept = Effects {
             row,
@@ -180,7 +180,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let undispatched = "UPDATE sessions SET active_dispatch_id = $2 WHERE session_key = $1";
-        let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
+        let mut node = Node::bind_e08(&rig, hosted::HostedState::Bound).await;
         for dispatch in [Some(DISPATCH), None] {
             for (edit, nonce, root) in EDITS {
                 node = Node::again_e08(node, &rig).await;
@@ -194,7 +194,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
                 let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
                 let answered = (status, reply["termination"].clone());
                 assert_eq!(answered, refused, "{dispatch:?} {reply}");
-                let row = Some((herdr::HostedState::Bound, nonce.to_string()));
+                let row = Some((hosted::HostedState::Bound, nonce.to_string()));
                 assert_eq!(node.killed(&rig).await, Killed { row, ..untouched });
                 let moved = recorded_root(&node, nonce).await;
                 assert!(root.is_empty() || moved == root, "{moved}");
@@ -203,7 +203,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         }
 
         node = Node::again_e08(node, &rig).await;
-        let owner = Some(herdr::NODE);
+        let owner = Some(hosted::NODE);
         node.sql(
             "UPDATE sessions SET instance_id = $2 WHERE session_key = $1",
             owner,
@@ -214,14 +214,14 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         let flag = ran();
         probe_before_selection(rewrite(&node, NONCE_SWAP, flag.clone()));
         let body = json!({"retry": true, "reason": "e08 test"});
-        let (status, reply) = forwarded(&node.app_on(herdr::NODE), &path(&node.key), body).await;
+        let (status, reply) = forwarded(&node.app_on(hosted::NODE), &path(&node.key), body).await;
         assert!(
             flag.load(Ordering::SeqCst),
             "the receiver's selection was reached"
         );
         let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
         assert_eq!((status, reply["termination"].clone()), refused, "{reply}");
-        let row = Some((herdr::HostedState::Bound, SUCCESSOR_NONCE.to_string()));
+        let row = Some((hosted::HostedState::Bound, SUCCESSOR_NONCE.to_string()));
         assert_eq!(node.killed(&rig).await, Killed { row, ..untouched });
         runs(&node, "turn-a").await;
 
@@ -273,13 +273,13 @@ fn agy_http_force(name: &str, kill: bool) {
     runtime.block_on(async {
         let node = Node::bind_for(
             &rig,
-            Some(herdr::HostedState::Bound),
+            Some(hosted::HostedState::Bound),
             None,
             &ProviderKind::Antigravity,
         ).await;
         node.sql("UPDATE sessions SET claude_session_id = $2 WHERE session_key = $1", Some("agy-selector")).await;
         let before = node.killed(&rig).await;
-        let original_root = recorded_root(&node, herdr::EXECUTION).await;
+        let original_root = recorded_root(&node, hosted::EXECUTION).await;
         let flag = ran();
         probe_before_selection(rewrite(&node, OWNER_MOVE, flag.clone()));
         let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
@@ -291,22 +291,22 @@ fn agy_http_force(name: &str, kill: bool) {
         assert_eq!(answered, (StatusCode::CONFLICT, result("refused", IDENTITY)), "{reply}");
         assert!(flag.load(Ordering::SeqCst));
         assert_eq!(node.killed(&rig).await, before);
-        assert_eq!(recorded_root(&node, herdr::EXECUTION).await, MOVED_ROOT);
+        assert_eq!(recorded_root(&node, hosted::EXECUTION).await, MOVED_ROOT);
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1", Some(&original_root)).await;
         let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
         assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(reply["lifecycle_path"], "herdr-terminate", "{reply}");
+        assert_eq!(reply["lifecycle_path"], "hosted-terminate", "{reply}");
         assert_eq!(reply["tmux_killed"], false, "{reply}");
         let after = node.killed(&rig).await;
         assert_eq!(after.closes(), before.closes() + 1);
-        assert_eq!(after.row, Some((herdr::HostedState::Retired, herdr::EXECUTION.into())));
+        assert_eq!(after.row, Some((hosted::HostedState::Retired, hosted::EXECUTION.into())));
         assert_eq!(after.session.0, "disconnected");
         assert_eq!(after.session.2.as_deref(), kill.then_some("agy-selector"));
         node.finish().await;
     });
 }
 
-pub(crate) fn unbound(rig: &herdr::P11TerminationRig, node: &Node) -> Expected {
+pub(crate) fn unbound(rig: &hosted::P11TerminationRig, node: &Node) -> Expected {
     let owner = rig.record(&node.shared.token_hash, &node.key).owner;
     Expected {
         owner,
@@ -366,11 +366,11 @@ fn successor_launched(
 
 async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
     let location = a.location.as_ref().expect("a recorded pane");
-    let endpoint = HerdrLaunchEndpoint {
+    let endpoint = HostedLaunchEndpoint {
         execution_node: location.execution_node.clone(),
         config_key: location.endpoint_config_key.clone(),
         socket_addr: location.socket_addr.clone(),
-        herdr_session: location.named_session.clone(),
+        session_name: location.named_session.clone(),
     };
     let owner = a.owner.clone();
     let cwd = crate::config::runtime_root().unwrap().join("successor-cwd");
@@ -392,12 +392,12 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
             resume: false,
         };
         let files = crate::services::claude_tui::session::prepare_claude_tui_launch(&config)?;
-        Ok(HerdrLaunchCommand {
+        Ok(HostedLaunchCommand {
             cwd: cwd.clone(),
             command: format!("bash {}", files.launch_script_path.display()),
         })
     };
-    let launch = HerdrLaunch {
+    let launch = HostedLaunchRequest {
         child: None,
         endpoint: Some(endpoint),
         owner,
@@ -411,7 +411,7 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
         pool, launch, prepare, None,
     )
     .await;
-    let Ok(HerdrLaunchOutcome::Launched {
+    let Ok(HostedLaunchOutcome::Launched {
         execution_nonce, ..
     }) = outcome
     else {

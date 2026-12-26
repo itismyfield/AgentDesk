@@ -312,7 +312,7 @@ async fn clear_channel_session_state_with_audit(
         ..ClearReport::default()
     };
     let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
-    let clear_epoch = crate::services::herdr_launch::clear_epoch::begin_clear(
+    let clear_epoch = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
         &shared.token_hash,
         channel_id.get(),
@@ -814,7 +814,7 @@ async fn clear_idle(
         }
         ended.push(match (progress.host_result(), &progress.fence().host) {
             (Some(ClearHostResult::ExactEnd(exact)), Some(host)) if exact.as_ref() == host => {
-                crate::services::herdr_launch::runtime_marker::release(&host.execution)
+                crate::services::hosted_launch::runtime_marker::release(&host.execution)
                     .await
                     .map_err(|_| true)?;
                 Some(host.clone())

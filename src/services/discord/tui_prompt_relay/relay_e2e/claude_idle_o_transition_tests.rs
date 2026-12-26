@@ -143,7 +143,7 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
         for line in tail.lines() {
             assert!(idle.process_for_test(line, &tx));
         }
-        let herdr_bodies: Vec<_> = rx
+        let hosted_bodies: Vec<_> = rx
             .try_iter()
             .filter_map(|message| match message {
                 StreamMessage::Text { content } => Some(content),
@@ -151,9 +151,9 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             })
             .collect();
         assert_eq!(
-            herdr_bodies,
+            hosted_bodies,
             ["BRANCH_THOUGHT", "BRANCH_TEXT"],
-            "native Herdr body order"
+            "native Hosted body order"
         );
         assert_eq!(
             crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(

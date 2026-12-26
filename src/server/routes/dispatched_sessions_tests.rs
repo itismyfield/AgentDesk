@@ -135,33 +135,33 @@ async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
 }
 
 #[test]
-fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
-    check_herdr_idle_scan(
+fn hosted_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg"
+            "::hosted_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg"
         ),
         IdleScanCase::Occupied,
     );
 }
 
 #[test]
-fn herdr_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg() {
-    check_herdr_idle_scan(
+fn hosted_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg() {
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg"
+            "::hosted_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg"
         ),
         IdleScanCase::Unowned,
     );
 }
 
 #[test]
-fn herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg() {
-    check_herdr_idle_scan(
+fn hosted_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg() {
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg"
+            "::hosted_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg"
         ),
         IdleScanCase::Ended,
     );
@@ -192,11 +192,11 @@ fn idle_bound_execution(
 #[tokio::test]
 async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
     use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, wire};
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
+    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig;
     use serde_json::json;
     use session_host::session_fixture_tests::{NODE, SessionFixture};
 
-    if !herdr_termination_rig::in_child(
+    if !hosted_termination_rig::in_child(
         concat!(
             module_path!(),
             "::one_hour_idle_candidates_select_only_bound_routine_threads_pg"
@@ -242,7 +242,7 @@ async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
         }
         std::fs::write(
             session_host::session_temp_path(&owner.logical_key, "host_kind"),
-            "herdr",
+            "herdr_core",
         )
         .unwrap();
         let execution = idle_bound_execution(&rig, &owner, &format!("{channel:0>32}"));
@@ -279,33 +279,33 @@ async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
 }
 
 #[test]
-fn herdr_idle_scan_retires_routine_threads_after_one_hour_pg() {
-    check_herdr_idle_scan(
+fn hosted_idle_scan_retires_routine_threads_after_one_hour_pg() {
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_scan_retires_routine_threads_after_one_hour_pg"
+            "::hosted_idle_scan_retires_routine_threads_after_one_hour_pg"
         ),
         IdleScanCase::RoutineThread,
     );
 }
 
 #[test]
-fn herdr_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg() {
-    check_herdr_idle_scan(
+fn hosted_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg() {
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg"
+            "::hosted_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg"
         ),
         IdleScanCase::OrdinaryThread,
     );
 }
 
 #[test]
-fn herdr_idle_scan_retires_a_session_with_background_rows_left_open_pg() {
-    check_herdr_idle_scan(
+fn hosted_idle_scan_retires_a_session_with_background_rows_left_open_pg() {
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_scan_retires_a_session_with_background_rows_left_open_pg"
+            "::hosted_idle_scan_retires_a_session_with_background_rows_left_open_pg"
         ),
         IdleScanCase::LeftOpenBackgroundRow,
     );
@@ -313,7 +313,7 @@ fn herdr_idle_scan_retires_a_session_with_background_rows_left_open_pg() {
 
 #[test]
 fn native_idle_tick_skips_unsupported_before_budget_pg() {
-    check_herdr_idle_scan(
+    check_hosted_idle_scan(
         concat!(
             module_path!(),
             "::native_idle_tick_skips_unsupported_before_budget_pg"
@@ -359,9 +359,9 @@ fn rex_idle_external_claude_pg() {
 }
 
 #[test]
-fn rex_idle_alongside_herdr_agy_pg() {
+fn rex_idle_alongside_hosted_agy_pg() {
     check_idle_scan(
-        concat!(module_path!(), "::rex_idle_alongside_herdr_agy_pg"),
+        concat!(module_path!(), "::rex_idle_alongside_hosted_agy_pg"),
         IdleScanCase::WithAgy,
         Some(session_host::HostKind::Rex),
     );
@@ -431,10 +431,10 @@ enum IdleScanCase {
 }
 
 pub(crate) fn scan_repeated_idle_refusal(name: &str) {
-    check_herdr_idle_scan(name, IdleScanCase::RepeatedRefusal);
+    check_hosted_idle_scan(name, IdleScanCase::RepeatedRefusal);
 }
 
-fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
+fn check_hosted_idle_scan(name: &str, case: IdleScanCase) {
     check_idle_scan(name, case, None);
 }
 
@@ -443,7 +443,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
         externally_owned, owner, wire,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
+    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::session_fixture_tests::{NODE, SessionFixture};
     use crate::services::tui_prompt_dedupe::{
@@ -473,7 +473,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
     };
     const NONCE: &str = "81280600000000000000000000000001";
     const SID: &str = "81280600-0000-0000-0000-000000000001";
-    if !herdr_termination_rig::in_child(name, channel_id) {
+    if !hosted_termination_rig::in_child(name, channel_id) {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();

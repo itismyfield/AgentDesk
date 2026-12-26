@@ -156,7 +156,7 @@ async fn serve(app: Router) -> SocketAddr {
 }
 
 async fn http(addr: SocketAddr, headers: &[(&str, &str)]) -> (u16, Value) {
-    http_to(addr, "/herdr/terminate", headers).await
+    http_to(addr, "/hosted/terminate", headers).await
 }
 
 async fn http_to(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, Value) {
@@ -228,7 +228,7 @@ fn act_route_token_mode_requires_server_admin() {
         }
         for token in [None, Some(TOKEN)] {
             let bare = Router::new()
-                .route("/herdr/terminate", axum::routing::post(super::terminate))
+                .route("/hosted/terminate", axum::routing::post(super::terminate))
                 .with_state(state(token, pool.clone()));
             let addr = serve(bare).await;
             let headers = [("authorization", bearer.as_str())];

@@ -7,7 +7,7 @@ use crate::services::session_host::SettingError;
 
 #[cfg(unix)]
 mod compact;
-pub(super) mod herdr_settings;
+pub(super) mod hosted_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
 use super::channel_settings::{SettingOutcome::*, SettingResult, Target};
@@ -57,7 +57,7 @@ async fn save_effort(
         AcpOption => None,
         #[cfg(unix)]
         Hosted(RelaunchTui) => None,
-        Hosted(_) => Some(herdr_settings::Command::begin(shared, channel_id).await),
+        Hosted(_) => Some(hosted_settings::Command::begin(shared, channel_id).await),
     };
     let level = if remote && level.trim() == "default" {
         DEFAULT_EFFORT
@@ -71,7 +71,7 @@ async fn save_effort(
     };
     #[cfg(unix)]
     if method == Hosted(RelaunchTui) {
-        let restart = super::effort_restart::herdr_notice;
+        let restart = super::effort_restart::hosted_notice;
         return restart(shared, token, channel_id, provider, level, remote).await;
     }
     if let Some(command) = command
@@ -89,7 +89,7 @@ async fn save_effort(
                         SettingError::NotSent(_) => (Refused, "effort를 바꾸지 않았습니다"),
                         SettingError::Unconfirmed(_) => (Failed, "effort 적용 미확인"),
                     };
-                    let why = herdr_settings::with_next_step(error);
+                    let why = hosted_settings::with_next_step(error);
                     (outcome, format!("{told}: {why}"))
                 }
             },
@@ -134,8 +134,8 @@ async fn save_dormant_effort(
 ) -> Option<std::io::Result<bool>> {
     let transition = shared.session_transition_locks.lock(channel);
     let _transition = transition.lock().await;
-    if !herdr_settings::dormant(shared, channel).await
-        && !herdr_settings::started_ultra(shared, channel).await
+    if !hosted_settings::dormant(shared, channel).await
+        && !hosted_settings::started_ultra(shared, channel).await
     {
         return None;
     }
@@ -458,4 +458,4 @@ mod host_guard_tests {
 }
 
 #[cfg(test)]
-mod herdr_settings_tests;
+mod hosted_settings_tests;

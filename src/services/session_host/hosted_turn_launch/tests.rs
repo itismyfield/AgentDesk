@@ -35,11 +35,11 @@ use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::discord::session_transition::{
     SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
 };
-use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
-use crate::services::herdr_launch::{
+use crate::services::hosted_admission::{Admission, ForcedAdmission, force_for_test};
+use crate::services::hosted_launch::{
     OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
 };
-use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
+use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::registry::session_core_rig_tests::{
     CoreSession, FakeCore, World, boot_config,
 };
@@ -577,7 +577,7 @@ impl Program {
                 published_at: None,
             };
             let envelope = self.envelope(session);
-            let observed = dedupe::observe_codex_herdr_hook(&id, &hook, Some(&envelope));
+            let observed = dedupe::observe_codex_hosted_hook(&id, &hook, Some(&envelope));
             assert!(observed.is_some(), "the execution is not registered");
         }
         let typed = session.typed.last().cloned().unwrap_or_default();
@@ -648,7 +648,7 @@ impl HostedTurnPorts for Rig {
         let binding = source(request.transcript, request.session_id);
         let publish = dedupe::register_launched_tmux_runtime_binding_under_source_authority;
         assert!(with_tmux_source_authority(logical, |a| publish(a, binding)));
-        dedupe::admit_herdr_execution(logical, &request.record.execution_nonce);
+        dedupe::admit_hosted_execution(logical, &request.record.execution_nonce);
         Ok(false)
     }
 
@@ -1558,7 +1558,7 @@ mod bind_resume {
     use crate::services::discord::runtime_store::channel_prefs::{
         TerminalMove, begin_terminal_move,
     };
-    use crate::services::session_host::herdr::external_probe;
+    use crate::services::session_host::hosted::external_probe;
     use crate::services::session_host::terminal_switch::{Switch, restore_choices};
     use crate::services::tui_o::cutover::test_override::{
         ChannelsGuard, force_candidates, shared_channels,
@@ -1801,7 +1801,7 @@ mod bind_resume {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn input_waits_while_the_original_window_runs() {
-        use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs, start_text};
+        use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs, start_text};
         for (kind, channel) in CORES.into_iter().zip(1141440..) {
             let (rig, _, _writer) = outside(ProviderKind::Codex, kind, channel).await;
             let mut window = std::process::Command::new("/bin/cat")
@@ -1873,19 +1873,19 @@ mod bind_resume {
 
 pub async fn start_session(
     pool: &PgPool,
-    launch: HerdrLaunch,
+    launch: HostedLaunchRequest,
     prepare: impl FnOnce(
         &crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation,
-    ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String>
+    ) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String>
     + Send
     + 'static,
     operator: Option<(
         crate::db::dispatched_sessions::hosted_execution::HostedObservation,
         crate::db::dispatched_sessions::hosted_execution::resume_plan::OperatorResume,
     )>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+) -> Result<HostedLaunchOutcome, HostedLaunchError> {
     use crate::db::dispatched_sessions::hosted_execution::resume_plan;
-    use crate::services::herdr_launch::ResumePreparation;
+    use crate::services::hosted_launch::ResumePreparation;
 
     let preparation = operator.map(|(observed, operator)| ResumePreparation {
         observed,

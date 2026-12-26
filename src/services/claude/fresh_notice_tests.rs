@@ -13,7 +13,7 @@ async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
         let requested = requested.to_owned();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            super::announce_herdr(&runtime, (&pool, CHANNEL), &requested, lost);
+            super::announce_hosted(&runtime, (&pool, CHANNEL), &requested, lost);
         })
         .await
         .unwrap();
@@ -89,7 +89,7 @@ async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
     observer.close().await;
     db.drop().await;
     eprintln!(
-        "Herdr rows closed={closed_rows} total={} extra_connections={extra}",
+        "Hosted rows closed={closed_rows} total={} extra_connections={extra}",
         rows.len()
     );
     assert_eq!((closed_rows, extra), (0, 0));

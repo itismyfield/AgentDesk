@@ -155,7 +155,7 @@ impl ChannelStop {
         let reason = CANCEL_REASON.to_string();
         let expected = self.token.clone();
         mailbox
-            .cancel_active_turn_if_current_unless_herdr(expected, reason)
+            .cancel_active_turn_if_current_unless_hosted(expected, reason)
             .await
     }
 
@@ -201,7 +201,7 @@ pub enum CommandStop {
     AlreadyStopping,
     Stop(ChannelStop),
     #[cfg(unix)]
-    Herdr(super::codex_stop_delivery::HerdrStop),
+    Hosted(super::codex_stop_delivery::HostedStop),
 }
 
 pub async fn begin_user_stop(
@@ -221,25 +221,25 @@ pub async fn begin_slash_stop(
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
     let judgement = ChannelStop::judge(shared, provider, channel, None).await;
     #[cfg(unix)]
-    let cancelled_herdr = hosted_turn(&judgement)
+    let cancelled_hosted = hosted_turn(&judgement)
         .filter(|token| token.cancelled.load(Ordering::Acquire))
         .cloned();
     #[cfg(not(unix))]
-    let cancelled_herdr = None;
+    let cancelled_hosted = None;
     let stop = begin_judged_stop(shared, provider, channel, Some("/stop"), judgement).await;
-    (stop, cancelled_herdr)
+    (stop, cancelled_hosted)
 }
 
 impl ChannelStop {
     #[cfg(unix)]
-    pub async fn herdr_agent_stop(
+    pub async fn hosted_agent_stop(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
-        expected: &crate::services::agents::turn::AgentHerdrStop,
+        expected: &crate::services::agents::turn::AgentHostedStop,
     ) -> Option<CommandStop> {
         #[cfg(any(test, feature = "test-support"))]
-        super::judged_stop_test_support::after_herdr_judge().await;
+        super::judged_stop_test_support::after_hosted_judge().await;
 
         let nonce = expected.turn_nonce.as_deref()?;
         let mailbox = shared.mailbox_peek(channel);
@@ -250,7 +250,7 @@ impl ChannelStop {
         let (Some(mailbox), Some(token)) = (mailbox, token) else {
             return restarted_stop(shared, provider, channel, Some(expected)).await;
         };
-        let state = token.herdr_interrupt_state()?;
+        let state = token.hosted_interrupt_state()?;
         if token.turn_nonce() != Some(nonce)
             || state.owner != expected.execution.owner
             || !state
@@ -268,13 +268,13 @@ impl ChannelStop {
         {
             return None;
         }
-        let stop = super::codex_stop_delivery::herdr_command_stop_on_row;
-        Some(herdr_answer(
+        let stop = super::codex_stop_delivery::hosted_command_stop_on_row;
+        Some(hosted_answer(
             stop(shared, provider, channel, &token, "/stop", Some(expected)).await,
         ))
     }
 
-    pub async fn herdr_user_stop(
+    pub async fn hosted_user_stop(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
@@ -283,9 +283,9 @@ impl ChannelStop {
         #[cfg(unix)]
         if let Some(token) = hosted_turn(&judgement) {
             #[cfg(any(test, feature = "test-support"))]
-            super::judged_stop_test_support::after_herdr_judge().await;
-            let stop = super::codex_stop_delivery::herdr_command_stop;
-            return Some(herdr_answer(
+            super::judged_stop_test_support::after_hosted_judge().await;
+            let stop = super::codex_stop_delivery::hosted_command_stop;
+            return Some(hosted_answer(
                 stop(shared, provider, channel, token, "/stop").await,
             ));
         }
@@ -303,9 +303,9 @@ async fn restarted_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    expected: Option<&crate::services::agents::turn::AgentHerdrStop>,
+    expected: Option<&crate::services::agents::turn::AgentHostedStop>,
 ) -> Option<CommandStop> {
-    use super::codex_stop_delivery::{HerdrStop, RestartedStop, stop_restarted};
+    use super::codex_stop_delivery::{HostedStop, RestartedStop, stop_restarted};
     use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
     if *provider == ProviderKind::Antigravity {
@@ -339,10 +339,10 @@ async fn restarted_stop(
     let (reason, stop) = match stop_restarted(shared, provider, channel, expected).await {
         RestartedStop::Idle => return Some(CommandStop::NoActiveTurn),
         RestartedStop::Refused(reason) => (reason, CommandStop::HostRefused),
-        RestartedStop::Stop(stop @ HerdrStop::Refused(why)) => {
-            (why.reason(), CommandStop::Herdr(stop))
+        RestartedStop::Stop(stop @ HostedStop::Refused(why)) => {
+            (why.reason(), CommandStop::Hosted(stop))
         }
-        RestartedStop::Stop(stop) => return Some(CommandStop::Herdr(stop)),
+        RestartedStop::Stop(stop) => return Some(CommandStop::Hosted(stop)),
     };
     let channel_id = channel.get();
     let provider = provider.as_str();
@@ -364,8 +364,8 @@ async fn begin_judged_stop(
     if let Some(reason) = reason
         && let Some(token) = hosted_turn(&judgement)
     {
-        let stop = super::codex_stop_delivery::herdr_command_stop;
-        return herdr_answer(stop(shared, provider, channel, token, reason).await);
+        let stop = super::codex_stop_delivery::hosted_command_stop;
+        return hosted_answer(stop(shared, provider, channel, token, reason).await);
     }
     #[cfg(unix)]
     if reason.is_some() && matches!(judgement, Ok(None)) {
@@ -396,7 +396,7 @@ async fn begin_judged_stop(
         StopCancel::NotCurrent => CommandStop::NoActiveTurn,
         StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
         StopCancel::Published(_) => CommandStop::Stop(stop),
-        StopCancel::Herdr(token) => deferred_stop(shared, provider, channel, &token, reason).await,
+        StopCancel::Hosted(token) => deferred_stop(shared, provider, channel, &token, reason).await,
     }
 }
 
@@ -409,26 +409,26 @@ async fn deferred_stop(
 ) -> CommandStop {
     #[cfg(unix)]
     if let Some(reason) = reason {
-        let stop = super::codex_stop_delivery::herdr_command_stop;
-        return herdr_answer(stop(shared, provider, channel, token, reason).await);
+        let stop = super::codex_stop_delivery::hosted_command_stop;
+        return hosted_answer(stop(shared, provider, channel, token, reason).await);
     }
     let _ = (shared, provider, channel, token, reason);
     CommandStop::HostRefused
 }
 
 #[cfg(unix)]
-fn herdr_answer(stop: Option<super::codex_stop_delivery::HerdrStop>) -> CommandStop {
-    stop.map_or(CommandStop::NoActiveTurn, CommandStop::Herdr)
+fn hosted_answer(stop: Option<super::codex_stop_delivery::HostedStop>) -> CommandStop {
+    stop.map_or(CommandStop::NoActiveTurn, CommandStop::Hosted)
 }
 
 #[cfg(unix)]
 fn hosted_turn(judgement: &ChannelJudgement) -> Option<&Arc<CancelToken>> {
-    use crate::services::provider::cancel_token_claude_interrupt::herdr_stop_settlement_available;
-    if !herdr_stop_settlement_available() {
+    use crate::services::provider::cancel_token_claude_interrupt::hosted_stop_settlement_available;
+    if !hosted_stop_settlement_available() {
         return None;
     }
     let Ok(Some(stop)) = judgement else {
         return None;
     };
-    stop.token.herdr_interrupt_state().map(|_| &stop.token)
+    stop.token.hosted_interrupt_state().map(|_| &stop.token)
 }

@@ -15,13 +15,13 @@ struct ChildReservation {
     parent: Result<Option<u64>, String>,
     pool: PgPool,
     owner: HostedOwner,
-    endpoint: HerdrLaunchEndpoint,
+    endpoint: HostedLaunchEndpoint,
     runtime: Handle,
     cwd: PathBuf,
 }
 
 pub fn of(turn: &HostedTurn<'_>, nonce: &str) -> Result<Option<Arc<dyn ChildExecution>>, String> {
-    let inherited = matches!(thread_host::herdr_parent(turn.channel_id), Ok(Some(_)));
+    let inherited = matches!(thread_host::hosted_parent(turn.channel_id), Ok(Some(_)));
     let parent =
         execution_context("claude", nonce).map(|context| context.claude_thread_writer_parent());
     if !inherited && !matches!(parent, Ok(Some(_))) {
@@ -70,7 +70,7 @@ impl ChildExecution for ChildReservation {
                 at.execution_node != self.endpoint.execution_node
                     || at.endpoint_config_key != self.endpoint.config_key
                     || at.socket_addr != self.endpoint.socket_addr
-                    || at.named_session != self.endpoint.herdr_session
+                    || at.named_session != self.endpoint.session_name
             })
             || record.expected.as_ref().is_none_or(|expected| {
                 expected.binding_provider != "claude" || expected.binding_nonce != nonce
@@ -79,7 +79,7 @@ impl ChildExecution for ChildReservation {
             return Err("pending child execution changed".into());
         }
         let logical = &self.owner.logical_key;
-        crate::services::tui_o::cutover::claude_thread::reserve_herdr_child(
+        crate::services::tui_o::cutover::claude_thread::reserve_hosted_child(
             self.channel,
             parent,
             logical,
@@ -97,7 +97,7 @@ impl ChildExecution for ChildReservation {
                     || claude_transcript_path(&self.cwd, native, home)? != transcript
                     || session_host::execution_closing(nonce)
                     || !matches!(observe_spawn_nonce_marker(logical), SpawnNonceMarker::Known(current) if current == nonce)
-                    || !matches!(dedupe::herdr_listing(logical), Some((current, true)) if current == nonce)
+                    || !matches!(dedupe::hosted_listing(logical), Some((current, true)) if current == nonce)
                 {
                     return Err("child source changed before input".into());
                 }
@@ -136,7 +136,7 @@ impl ChildExecution for ChildReservation {
     }
 
     fn is_child(&self) -> bool {
-        matches!(thread_host::herdr_parent(self.channel), Ok(Some(_)))
+        matches!(thread_host::hosted_parent(self.channel), Ok(Some(_)))
             || execution_context("claude", &self.nonce)
                 .is_ok_and(|context| context.claude_thread_writer_parent().is_some())
     }

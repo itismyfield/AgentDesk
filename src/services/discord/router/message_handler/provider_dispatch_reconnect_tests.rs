@@ -15,7 +15,7 @@ async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg
         let logical = &record.owner.logical_key;
         let nonce = &record.execution_nonce;
         let restart = || {
-            dedupe::release_herdr_execution(logical, nonce);
+            dedupe::release_hosted_execution(logical, nonce);
             dedupe::binding_events::forget_channel_for_tests(channel);
             let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
                 Some(rig.pool.clone()),
@@ -26,7 +26,7 @@ async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg
             tokio::task::block_in_place(|| {
                 reconnect_restarted_sessions_forced(&shared, &ProviderKind::Claude)
             });
-            dedupe::admitted_herdr_source_at(channel, logical, nonce)
+            dedupe::admitted_hosted_source_at(channel, logical, nonce)
         };
         assert!(restart(), "{kind:?}");
         assert_eq!(rig.record().state, HostedState::Bound);

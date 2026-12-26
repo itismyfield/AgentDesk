@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
+use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};
 #[cfg(unix)]
-use super::herdr::transport::socket_witness;
-use super::herdr_gate::{
+use super::hosted::transport::socket_witness;
+use super::hosted_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
 use super::model::{
@@ -18,9 +18,9 @@ use super::model::{
 use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 #[cfg(unix)]
 use super::{
-    HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
+    HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
 };
-use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence};
+use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
@@ -28,7 +28,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
-use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
+use crate::services::hosted_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
 use crate::services::tui_input::writer_lease;
 
 const EXIT_WAIT: Duration = Duration::from_secs(5);
@@ -93,7 +93,7 @@ const HOSTS: [Registered; 2] = [
         #[cfg(unix)]
         list: Some(list_hc),
         onboarding: Some((
-            "Herdr의 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
+            "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
             install_script!("https://releases.herdr.dev/core/install.sh", ""),
         )),
     },
@@ -192,7 +192,7 @@ fn probe_engine(
     let mut command = Command::new(binary);
     command
         .env_clear()
-        .envs(super::herdr::server_env::server_env(&home));
+        .envs(super::hosted::server_env::server_env(&home));
     let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
     for key in paths.split_whitespace() {
         if let Some(value) = std::env::var_os(key)
@@ -632,14 +632,14 @@ impl CoreExecution {
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 
-    fn closable(&self) -> Result<(), HerdrGateRefusal> {
+    fn closable(&self) -> Result<(), HostedGateRefusal> {
         match self.external {
-            true => Err(HerdrGateRefusal::ExternalOwned),
+            true => Err(HostedGateRefusal::ExternalOwned),
             false => Ok(()),
         }
     }
 
-    pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
+    pub fn fence(&self) -> Result<TerminationFence, HostedGateRefusal> {
         self.closable()?;
         close_recorded(&self.at, &self.nonce)
     }
@@ -854,19 +854,19 @@ pub async fn retire(
 
 #[cfg(unix)]
 struct CoreReader {
-    endpoint: HerdrEndpointId,
+    endpoint: HostedEndpointId,
     core: CoreExecution,
-    running: HerdrPaneEvidence,
+    running: HostedPaneEvidence,
 }
 
 #[cfg(unix)]
-pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReader + Send + Sync>> {
+pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HostedExecutionReader + Send + Sync>> {
     let core = CoreExecution::of(record)?;
     let expected = record.expected.as_ref()?;
     Some(Box::new(CoreReader {
-        endpoint: HerdrEndpointId::of(&core.at),
+        endpoint: HostedEndpointId::of(&core.at),
         core,
-        running: HerdrPaneEvidence {
+        running: HostedPaneEvidence {
             binding_nonce: Some(expected.binding_nonce.clone()),
             root: Some(expected.root.clone()),
             provider_process: Some(expected.provider_process.clone()),
@@ -876,23 +876,23 @@ pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReade
 }
 
 #[cfg(unix)]
-impl HerdrExecutionReader for CoreReader {
-    fn endpoint(&self) -> Option<&HerdrEndpointId> {
+impl HostedExecutionReader for CoreReader {
+    fn endpoint(&self) -> Option<&HostedEndpointId> {
         Some(&self.endpoint)
     }
 
-    fn read_pane(&self, handle: &str) -> HerdrPaneReading {
+    fn read_pane(&self, handle: &str) -> HostedPaneReading {
         if handle != self.core.at.pane_id {
-            return HerdrPaneReading::Unreadable("not the recorded session".into());
+            return HostedPaneReading::Unreadable("not the recorded session".into());
         }
         match self.core.reading() {
-            PaneReading::Present { .. } => HerdrPaneReading::Present(self.running.clone()),
-            PaneReading::Missing => HerdrPaneReading::Missing,
-            PaneReading::Unreadable(why) => HerdrPaneReading::Unreadable(why),
+            PaneReading::Present { .. } => HostedPaneReading::Present(self.running.clone()),
+            PaneReading::Missing => HostedPaneReading::Missing,
+            PaneReading::Unreadable(why) => HostedPaneReading::Unreadable(why),
         }
     }
 
-    fn read_pane_with_peer(&self, handle: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+    fn read_pane_with_peer(&self, handle: &str) -> (HostedPaneReading, Option<ServerWitness>) {
         let peer = socket_witness(Path::new(&self.endpoint.socket_addr)).ok();
         (self.read_pane(handle), peer)
     }

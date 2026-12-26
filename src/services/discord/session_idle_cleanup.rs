@@ -438,7 +438,7 @@ async fn retire_idle_agy(
         == HostedCasOutcome::Written
     {
         tx.commit().await.map_err(db)?;
-        crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+        crate::services::tui_prompt_dedupe::withhold_hosted_execution(
             &record.owner.logical_key,
             Some(candidate_nonce),
         );

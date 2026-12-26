@@ -124,7 +124,7 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     check(&shared, serenity::ChannelId::new(8109101), &home);
 }
 
-fn on_herdr(channel: serenity::ChannelId) -> impl Sized {
+fn on_hosted(channel: serenity::ChannelId) -> impl Sized {
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     (crate::config::session_hosts::force_for_test(
         Some(&local),
@@ -135,7 +135,7 @@ fn on_herdr(channel: serenity::ChannelId) -> impl Sized {
 #[test]
 fn capability_false_or_unknown_has_zero_save_stop() {
     fixture(|shared, channel, home| {
-        let _herdr = on_herdr(channel);
+        let _hosted = on_hosted(channel);
         runtime().block_on(async {
             for (provider, model) in [
                 (ProviderKind::Claude, "claude-opus-4-8"),
@@ -225,7 +225,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
     use crate::services::discord::e2e_control::TestControlGuard;
 
     fixture(|shared, channel, _| {
-        let _herdr = on_herdr(channel);
+        let _hosted = on_hosted(channel);
         let _ordinary = TestControlGuard::set(false, []);
         let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         codex_channel(channel, LUNA, "low");
@@ -281,7 +281,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
-        let _herdr = on_herdr(channel);
+        let _hosted = on_hosted(channel);
         codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
@@ -346,7 +346,7 @@ fn codex_effort_persists_and_restores_on_its_channel() {
 
 #[cfg(unix)]
 #[test]
-fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
+fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
     use crate::services::claude::capability_probe::tests::{answer, stand_in};
     use crate::services::discord::host_defer_gate::tests::map_channel;
 
@@ -361,7 +361,7 @@ fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
         runtime().block_on(async {
             let provider = ProviderKind::Claude;
-            map_channel(shared, channel, "herdr-ultra").await;
+            map_channel(shared, channel, "hosted-ultra").await;
             shared
                 .core
                 .lock()
@@ -518,7 +518,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
 #[test]
 fn effort_rechecks_the_role_after_waiting_for_settings() {
     fixture(|shared, channel, _| {
-        let _herdr = on_herdr(channel);
+        let _hosted = on_hosted(channel);
         runtime().block_on(async {
             codex_channel(channel, ASTRA, "ultra");
             let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -576,7 +576,7 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
 #[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     fixture(|shared, channel, _| {
-        let _herdr = on_herdr(channel);
+        let _hosted = on_hosted(channel);
         runtime().block_on(async {
             let codex = ProviderKind::Codex;
             let model = |slug: &str| {
@@ -615,7 +615,7 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
 
 #[cfg(unix)]
 #[test]
-fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
+fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     fixture(|_, _, _| {
@@ -704,7 +704,7 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
 fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effort() {
     fixture(|shared, parent, _| {
         let thread = serenity::ChannelId::new(8109111);
-        let _herdr = on_herdr(thread);
+        let _hosted = on_hosted(thread);
         crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
         codex_channel(parent, LUNA, "low");
         runtime().block_on(async {
@@ -725,7 +725,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
             );
 
             {
-                let _parent = on_herdr(parent);
+                let _parent = on_hosted(parent);
                 update_channel_model_override(shared, TOKEN, parent, &provider, Some(ASTRA.into()))
                     .await
                     .unwrap()
@@ -781,7 +781,7 @@ fn default_settings_round_trip_without_a_session() {
         (ProviderKind::Antigravity, "gemini-pro"),
     ] {
         fixture(|shared, channel, home| {
-            let _herdr = on_herdr(channel);
+            let _hosted = on_hosted(channel);
             std::fs::write(home.join("config.toml"), "model_reasoning_effort = 'low'").unwrap();
             runtime().block_on(async {
                 shared
@@ -843,7 +843,7 @@ fn default_settings_round_trip_without_a_session() {
 #[test]
 fn default_settings_codex_uses_launch_home_on_reset() {
     fixture(|shared, channel, home| {
-        let _herdr = on_herdr(channel);
+        let _hosted = on_hosted(channel);
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
             let model =

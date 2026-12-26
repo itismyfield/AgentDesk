@@ -4,7 +4,7 @@ use super::*;
 fn startup_health_strips_raw_checker_evidence_without_changing_the_doctor_artifact() {
     let raw = "private checker output".repeat(200);
     let report = json!({"checks": [{
-        "id": "herdr_user_default", "status": "warn", "detail": "bounded health excerpt",
+        "id": "hosted_user_default", "status": "warn", "detail": "bounded health excerpt",
         "evidence": {"endpoints": {"user": {"policy": {"checker": "bounded health excerpt"}}},
             "checker_evidence": {"user": {"stderr": raw}}}
     }, {"id": "other_check", "status": "fail", "evidence": {"raw": "unrelated"}}]});

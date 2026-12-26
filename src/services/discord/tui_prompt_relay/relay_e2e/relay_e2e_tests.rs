@@ -477,12 +477,12 @@ impl RelayE2eHarness {
 
     pub(super) async fn host_ready(
         &mut self,
-    ) -> crate::services::discord::health::HerdrReadyChannel {
+    ) -> crate::services::discord::health::HostedReadyChannel {
         self._hosting = None;
         let mut core = self.shared.core.lock().await;
         let session = core.sessions.get_mut(&self.channel_id).expect("bound");
         session.channel_name = Some("relay-e2e-cc".into());
-        crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL_ID)
+        crate::services::discord::health::HostedReadyChannel::claude(CHANNEL_ID)
     }
 
     fn clone_data(&self) -> Data {

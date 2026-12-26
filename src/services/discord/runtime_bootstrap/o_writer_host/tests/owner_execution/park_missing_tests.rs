@@ -427,7 +427,7 @@ async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg()
     drop(applied);
     let marker = marker_path(&pane, "host_kind");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-    std::fs::write(marker, "herdr").unwrap();
+    std::fs::write(marker, "herdr_core").unwrap();
     thread_child_tests::install(parent);
 
     let db = TestPostgresDb::create().await;

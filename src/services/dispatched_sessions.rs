@@ -37,11 +37,11 @@ mod output;
 mod resume_fence_api_tests;
 pub use output::session_output;
 
-#[cfg(unix)]
-mod herdr_kill;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod herdr_probe_tests;
 mod hook;
+#[cfg(unix)]
+mod hosted_kill;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod hosted_probe_tests;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
 

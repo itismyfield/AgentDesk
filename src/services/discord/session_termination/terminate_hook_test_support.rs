@@ -1,4 +1,4 @@
-use crate::services::dispatched_sessions::herdr_probe_tests::SettlementWindowProbe;
+use crate::services::dispatched_sessions::hosted_probe_tests::SettlementWindowProbe;
 
 pub(super) type ProbeSlot = std::cell::RefCell<Option<SettlementWindowProbe>>;
 thread_local! {

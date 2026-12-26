@@ -40,7 +40,7 @@ impl CloseAuthority {
     fn expiry_enabled() -> bool {
         let config = crate::config_live_reload::current();
         expiry_switch_permits(config.and_then(|config| config.runtime.session_terminate_enabled))
-            && crate::services::herdr_admission::check().is_ok()
+            && crate::services::hosted_admission::check().is_ok()
     }
 
     #[cfg(unix)]
@@ -63,7 +63,7 @@ impl CloseAuthority {
             Self::Operator => crate::services::session_host::operation_policy::terminate_enabled(),
             #[cfg(unix)]
             Self::Replacement(proof) => {
-                !proof.cancelled() && crate::services::herdr_admission::check().is_ok()
+                !proof.cancelled() && crate::services::hosted_admission::check().is_ok()
             }
             #[cfg(unix)]
             Self::Expired(_) => Self::expiry_enabled(),

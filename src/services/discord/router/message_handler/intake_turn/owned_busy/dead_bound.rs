@@ -4,9 +4,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::claude::hosted_turn::HoldRelease;
 use crate::services::discord::session_transition::SessionTransitionLease;
-use crate::services::herdr_launch::retire::{self, RetireRefusal};
+use crate::services::hosted_launch::retire::{self, RetireRefusal};
 use crate::services::session_host::{PaneReading, registry};
-use crate::services::turn_host::HerdrRefusal;
+use crate::services::turn_host::HostedRefusal;
 
 pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExecution> {
     let TurnHost::Hosted(plan) = host else {
@@ -48,7 +48,7 @@ pub(in crate::services::discord) async fn recover(
     use DeadBound::{Refused, Retry};
     let refused = |reason: &str| Refused(reason.into());
     let TurnHost::Hosted(plan) = host else {
-        return Err(refused("host is not a local Herdr execution"));
+        return Err(refused("host is not a local Hosted execution"));
     };
     let row = plan
         .row
@@ -91,7 +91,7 @@ pub(in crate::services::discord) async fn recover(
             "retired execution input hold could not be released",
         ));
     }
-    crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+    crate::services::tui_prompt_dedupe::withhold_hosted_execution(
         logical,
         Some(&record.execution_nonce),
     );
@@ -113,12 +113,12 @@ pub(in crate::services::discord) async fn recover(
             "hosted execution changed after retirement".into(),
         )),
         TurnHost::Refused(
-            reason @ (HerdrRefusal::HostedRowUnreadable { .. }
-            | HerdrRefusal::AdmissionStopped { .. }
-            | HerdrRefusal::OWriterNotReady),
+            reason @ (HostedRefusal::HostedRowUnreadable { .. }
+            | HostedRefusal::AdmissionStopped { .. }
+            | HostedRefusal::OWriterNotReady),
         ) if !missing => Err(Retry(reason.to_string())),
         _ => Err(refused(
-            "fresh Herdr execution is not admissible after retirement",
+            "fresh Hosted execution is not admissible after retirement",
         )),
     }
 }

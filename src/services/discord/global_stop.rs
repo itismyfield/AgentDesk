@@ -44,7 +44,7 @@ async fn end_busy(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), St
             return Ok(());
         }
     }
-    let epoch = crate::services::herdr_launch::clear_epoch::snapshot(
+    let epoch = crate::services::hosted_launch::clear_epoch::snapshot(
         shared.provider.as_str(),
         &shared.token_hash,
         channel.get(),

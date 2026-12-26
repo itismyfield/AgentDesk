@@ -902,7 +902,7 @@ fn on_desk(
     };
     use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    use crate::services::tui_prompt_dedupe::{binding_context, binding_events, herdr_listing};
+    use crate::services::tui_prompt_dedupe::{binding_context, binding_events, hosted_listing};
     use std::mem::forget;
 
     let core = FakeCore::start(kind);
@@ -947,7 +947,7 @@ fn on_desk(
         .unwrap();
         let _turn = rig.bind_transcript(&provider, &path).await;
         let name = rig.name();
-        let (nonce, _) = herdr_listing(&name).unwrap();
+        let (nonce, _) = hosted_listing(&name).unwrap();
         let context = serde_json::from_value(json!({
             "schema":1,"provider":"claude","created_at":chrono::Utc::now(),
             "execution_nonce":nonce,"tmux_session":name,"channel_id":id,

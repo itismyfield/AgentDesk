@@ -14,7 +14,7 @@ pub(super) fn read_to_provider_terminal(
     let opened = std::cell::Cell::new(SourceFileIdentity::Unavailable);
     let tail = std::cell::RefCell::new(None);
     let pending = std::cell::Cell::new(None::<u64>);
-    let state = token.herdr_interrupt_state();
+    let state = token.hosted_interrupt_state();
     let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();

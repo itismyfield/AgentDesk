@@ -7,8 +7,8 @@ use crate::services::discord::adk_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 use crate::services::tui_prompt_dedupe as dedupe;
 
-async fn wakes(rig: &herdr::P11TerminationRig, clear: bool) -> (usize, usize) {
-    let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
+async fn wakes(rig: &hosted::P11TerminationRig, clear: bool) -> (usize, usize) {
+    let node = Node::bind(rig, hosted::HostedState::Bound, None).await;
     let handle = super::v2::owner_queue(&node, None, &[(62, "queued behind the terminate")]).await;
     let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(|| {})));
     let before = wake_probe::owner_wakes(channel());
@@ -19,7 +19,7 @@ async fn wakes(rig: &herdr::P11TerminationRig, clear: bool) -> (usize, usize) {
     }));
     let request = OperatorTerminate {
         session_key: node.key.clone(),
-        execution_nonce: herdr::EXECUTION.into(),
+        execution_nonce: hosted::EXECUTION.into(),
     };
     let expected = super::e08::identity::unbound(rig, &node);
     let mailbox = handle.clone();
@@ -43,7 +43,7 @@ async fn wakes(rig: &herdr::P11TerminationRig, clear: bool) -> (usize, usize) {
     assert_eq!(
         node.effects(rig).await.closes(),
         1,
-        "only the close reached Herdr"
+        "only the close reached Hosted"
     );
     let after = wake_probe::owner_wakes(channel());
     wake_probe::set_owner_wake_for_tests(channel(), previous);
@@ -92,13 +92,13 @@ async fn claude_retire_withholds_same_nonce_admission_pg() {
         else {
             panic!("the seeded row is readable");
         };
-        dedupe::install_herdr_execution(&logical, listed);
-        dedupe::admit_herdr_execution(&logical, listed);
+        dedupe::install_hosted_execution(&logical, listed);
+        dedupe::admit_hosted_execution(&logical, listed);
         let retired =
             crate::services::discord::session_termination::retire_confirmed(&pool, &row, &bound)
                 .await;
         assert_eq!(retired, Ok(()), "{listed}");
-        let kept = dedupe::herdr_claim_admission(&logical, true).is_ok();
+        let kept = dedupe::hosted_claim_admission(&logical, true).is_ok();
         assert_eq!(kept, admitted, "listed {listed}");
     }
     pool.close().await;

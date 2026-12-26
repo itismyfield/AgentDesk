@@ -6,7 +6,7 @@ use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 pub(in crate::services::discord) use crate::services::discord::queue_io::resume_intent::{
-    record, record_herdr,
+    record, record_hosted,
 };
 use crate::services::turn_orchestrator::effort_intent::EffortRestart;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -49,7 +49,7 @@ pub(in crate::services::discord) async fn hosted_resume(
     let persistence = shared.queue_persistence_context(&shared.provider);
     mailbox.v2_adopt_kept_file(&persistence, channel).await?;
     Ok(read(&mailbox).await?.and_then(|intent| {
-        let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
+        let retired_nonce = intent.cut.as_ref()?.hosted.clone()?;
         (!intent.cancelled).then(|| EffortResume {
             original: None,
             required: intent.pending().is_some(),

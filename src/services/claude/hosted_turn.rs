@@ -32,15 +32,16 @@ use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::herdr_launch::{
-    HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchOutcome, OwnerPort, UnsentChild, clear_epoch,
+use crate::services::hosted_launch::{
+    HostedLaunchEndpoint, HostedLaunchOutcome, HostedLaunchRequest, OwnerPort, UnsentChild,
+    clear_epoch,
 };
 use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
 use crate::services::provider::hosted_before_start::{
     self as before_start, InputRun as HostedInputRun, claude_observed_input as observed_input,
 };
 use crate::services::provider::{
-    CancelToken, ProviderKind, ReadOutputResult, cancel_requested, herdr_provider_terminal_only,
+    CancelToken, ProviderKind, ReadOutputResult, cancel_requested, hosted_provider_terminal_only,
     poll_output_file_until_result,
 };
 use crate::services::session_backend::{
@@ -62,7 +63,7 @@ pub struct HostedTurn<'a> {
     pub pool: &'a PgPool,
     pub owner: HostedOwner,
     pub channel_id: u64,
-    pub endpoint: HerdrLaunchEndpoint,
+    pub endpoint: HostedLaunchEndpoint,
     pub row: Option<&'a HostedRecord>,
     pub prompt: &'a str,
     pub working_dir: &'a str,
@@ -297,7 +298,7 @@ pub fn hold_path(nonce: &str) -> Result<PathBuf, String> {
 
 fn holds_dir() -> Result<PathBuf, String> {
     let root = crate::config::runtime_root().ok_or("hosted turn: no runtime root")?;
-    Ok(root.join("runtime/herdr_input_holds"))
+    Ok(root.join("runtime/hosted_input_holds"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,8 +402,8 @@ fn launch(
     session_id: Option<String>,
     resume: bool,
     _owner_port: OwnerPort,
-) -> HerdrLaunch {
-    HerdrLaunch {
+) -> HostedLaunchRequest {
+    HostedLaunchRequest {
         child: None,
         endpoint: Some(turn.endpoint.clone()),
         owner: turn.owner.clone(),
@@ -415,10 +416,10 @@ fn launch(
 }
 
 pub(crate) fn launched(
-    outcome: Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError>,
+    outcome: Result<HostedLaunchOutcome, crate::services::hosted_launch::HostedLaunchError>,
 ) -> Result<String, String> {
     match outcome {
-        Ok(HerdrLaunchOutcome::Launched {
+        Ok(HostedLaunchOutcome::Launched {
             execution_nonce, ..
         }) => Ok(execution_nonce),
         other => Err(format!("hosted launch did not complete: {other:?}")),
@@ -817,7 +818,7 @@ pub fn take_owner_bound_failure() -> bool {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use super::tui_session_launch::prepare_herdr_for_login_test;
+pub use super::tui_session_launch::prepare_hosted_for_login_test;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn with_input_admission_for_test<T>(

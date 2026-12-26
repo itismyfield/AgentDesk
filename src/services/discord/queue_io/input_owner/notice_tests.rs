@@ -290,7 +290,7 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
                 frame: front.1.text.clone(),
                 sources: vec![],
                 attempt: json!({"nonce":nonce,"provider":"claude",
-                    "target":{"host":"herdr","owner":"notice-drive","root":"/n","execution_nonce":nonce},
+                    "target":{"host":"herdr_core","owner":"notice-drive","root":"/n","execution_nonce":nonce},
                     "source":{"kind":"pre_source","expected_session_id":null,
                         "expected_transcript":null,"binding_watermark":null}}),
             };

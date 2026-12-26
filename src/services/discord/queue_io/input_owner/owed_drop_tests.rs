@@ -345,7 +345,7 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
                     .clone();
                 let attempt = serde_json::from_value(json!({
                 "nonce":"retained","provider":"claude",
-                "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+                "target":{"host":"herdr_core","owner":"fixture","root":"/test","execution_nonce":"boot"},
                 "source":{"kind":"pre_source","expected_session_id":null,
                           "expected_transcript":null,"binding_watermark":null},
             })).unwrap();
@@ -414,7 +414,7 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
                     frame: "input 20".into(),
                     sources: vec![],
                     attempt: json!({"nonce":"independent","provider":"claude",
-                        "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+                        "target":{"host":"herdr_core","owner":"fixture","root":"/test","execution_nonce":"boot"},
                         "source":{"kind":"pre_source","expected_session_id":null,
                                   "expected_transcript":null,"binding_watermark":null}}),
                 },

@@ -204,7 +204,7 @@ async fn agy_missing_endpoint_keeps_the_original_and_queues_one_notice_pg() {
         &uuid::Uuid::new_v4().simple().to_string(),
         HostedState::Bound,
     );
-    bound.location.as_mut().unwrap().host = "herdr".into();
+    bound.location.as_mut().unwrap().host = "herdr_core".into();
     bound.expected.as_mut().unwrap().binding_provider = prior.provider.clone();
     test_support::insert_session(&pool, &bound).await;
     let mailbox = shared.mailbox(channel);

@@ -264,7 +264,7 @@ async fn cold_thread_starts_once(retired: bool) {
     use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
     let _boot = test_override::force_channels(&[(parent.get(), ClaudeTui)]);
     let root = crate::config::runtime_root().unwrap();
-    let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[parent.get()]);
+    let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, &[parent.get()]);
     store
         .open_channel(&era, parent.get())
         .unwrap()
@@ -300,9 +300,12 @@ async fn cold_thread_starts_once(retired: bool) {
         test_override::force_boot(boot())
     });
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
-    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-    use crate::services::herdr_admission::{Admission, force_for_test};
-    let _admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
+    let _writer = crate::services::hosted_launch::force_writer_accepts(Some(true));
+    use crate::services::hosted_admission::{Admission, force_for_test};
+    let _admission = force_for_test(Admission::new(
+        true,
+        Some(root.join("hosted/admission-off")),
+    ));
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
     {
         let mut settings = shared.settings.write().await;

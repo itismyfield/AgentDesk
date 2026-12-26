@@ -150,8 +150,8 @@ fn task_complete_fallback_already_mirrored(final_text: &str, fallback_text: &str
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use super::parser::herdr_terminal_tests::{
-        append, event, herdr_token, read_rollout, record, reply, terminal_frames,
+    use super::parser::hosted_terminal_tests::{
+        append, event, hosted_token, read_rollout, record, reply, terminal_frames,
     };
     use super::parser::token_count_status;
     use super::*;
@@ -163,7 +163,7 @@ mod tests {
     fn codex_liveness_confirmed_death_requires_three_probes() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, _rx) = mpsc::channel();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let mut calls = 0;
         let dead = || {
             calls += 1;
@@ -184,7 +184,7 @@ mod tests {
     fn codex_liveness_growth_during_final_probe_is_read_before_death() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let turn = event("task_started", Some("t1"))
             + &reply("late answer")
             + &event("task_complete", Some("t1"));
@@ -212,7 +212,7 @@ mod tests {
     fn codex_temporary_eof_accepts_later_output_once() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let turn = event("task_started", Some("t1"))
             + &reply("after EOF")
             + &event("task_complete", Some("t1"));
@@ -256,7 +256,7 @@ mod tests {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), body).unwrap();
             let (tx, _rx) = mpsc::channel();
-            let token = Some(herdr_token(false));
+            let token = Some(hosted_token(false));
             let result = tail_rollout_file_from_offset(
                 file.path(),
                 start_offset,
@@ -447,7 +447,7 @@ mod tests {
             offset,
             Some("session-1"),
             tx,
-            Some(herdr_token(false)),
+            Some(hosted_token(false)),
             || true,
             None,
         )
@@ -472,7 +472,7 @@ mod tests {
         std::fs::write(file.path(), &rollout).unwrap();
         let held = |message: &StreamMessage| matches!(message, StreamMessage::Text { content } if content == "final no newline");
         let mut probes = 0;
-        let (result, frames) = read_rollout(file.path(), &herdr_token(false), |_, frames| {
+        let (result, frames) = read_rollout(file.path(), &hosted_token(false), |_, frames| {
             probes += 1;
             let writing = probes <= 4;
             assert!(!writing || !frames.try_iter().any(|message| held(&message)));
@@ -499,7 +499,7 @@ mod tests {
         let rollout = dir.path().join("rollout-cancel.jsonl");
         std::fs::write(&rollout, &prefix).unwrap();
 
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let (tx, rx) = mpsc::channel();
 
         let tail_token = token.clone();
@@ -558,7 +558,7 @@ mod tests {
         let first = event("task_started", Some("t1")) + &reply("segment1");
         std::fs::write(file.path(), first).unwrap();
         let mut second = Some(reply("segment2") + &event("task_complete", Some("t1")));
-        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |elapsed, _| {
+        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |elapsed, _| {
             if elapsed >= Duration::from_secs(20)
                 && let Some(second) = second.take()
             {
@@ -595,7 +595,7 @@ mod tests {
                 + &reply("segment2")
                 + &event("task_complete", Some("t1")),
         );
-        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |elapsed, _| {
+        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |elapsed, _| {
             if elapsed >= Duration::from_secs(20)
                 && let Some(rest) = rest.take()
             {
@@ -627,7 +627,7 @@ mod tests {
             "type": "task_complete", "turn_id": "t1", "last_agent_message": "final answer"
         }}));
         let mut ending = Some(message("final_answer", "final answer") + &complete);
-        let (result, remaining) = read_rollout(file.path(), &herdr_token(false), |elapsed, rx| {
+        let (result, remaining) = read_rollout(file.path(), &hosted_token(false), |elapsed, rx| {
             if elapsed >= Duration::from_secs(20)
                 && let Some(ending) = ending.take()
             {
@@ -713,7 +713,7 @@ mod tests {
             "\n",
         );
         std::fs::write(file.path(), body).unwrap();
-        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |_, _| true);
+        let (result, messages) = read_rollout(file.path(), &hosted_token(false), |_, _| true);
         let offset = body.len() as u64;
         assert_eq!(result, ReadOutputResult::Completed { offset });
         let tool_result = messages.iter().position(|m| {

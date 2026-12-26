@@ -30,10 +30,10 @@ pub fn pending(owner: &HostedOwner, nonce: &str) -> HostedExecution {
 
 pub fn location(pane_id: &str) -> HostedLocation {
     HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: "test-node".into(),
-        endpoint_config_key: "herdr.default".into(),
-        socket_addr: "/adk/herdr.sock".into(),
+        endpoint_config_key: "hosted.default".into(),
+        socket_addr: "/adk/hosted.sock".into(),
         named_session: "agentdesk".into(),
         pane_id: pane_id.into(),
     }
@@ -90,7 +90,7 @@ pub async fn insert_session(pool: &PgPool, hosted: &HostedExecution) {
     .unwrap();
 }
 
-pub async fn insert_herdr_target(
+pub async fn insert_hosted_target(
     pool: &PgPool,
     provider: &str,
     token_hash: &str,

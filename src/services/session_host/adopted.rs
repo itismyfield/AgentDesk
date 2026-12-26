@@ -16,7 +16,7 @@ pub fn endpoint(record: &HostedExecution) -> Option<ChannelEndpoint> {
         key: at.endpoint_config_key.clone(),
         execution_node: at.execution_node.clone(),
         socket_path: at.socket_addr.clone().into(),
-        herdr_session: at.named_session.clone(),
+        session_name: at.named_session.clone(),
     })
 }
 

@@ -35,14 +35,14 @@ pub(super) async fn owner_queue(
 }
 
 #[test]
-fn a_forced_herdr_cancel_purges_the_owner_queue_pg() {
-    let name = "a_forced_herdr_cancel_purges_the_owner_queue_pg";
+fn a_forced_hosted_cancel_purges_the_owner_queue_pg() {
+    let name = "a_forced_hosted_cancel_purges_the_owner_queue_pg";
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;
         let handle = owner_queue(&node, None, &[(62, "queued behind the cancelled turn")]).await;
 
@@ -59,14 +59,14 @@ fn a_forced_herdr_cancel_purges_the_owner_queue_pg() {
 }
 
 #[test]
-fn a_refused_herdr_purge_reports_the_depth_the_owner_kept_pg() {
-    let name = "a_refused_herdr_purge_reports_the_depth_the_owner_kept_pg";
+fn a_refused_hosted_purge_reports_the_depth_the_owner_kept_pg() {
+    let name = "a_refused_hosted_purge_reports_the_depth_the_owner_kept_pg";
     let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;
         let owned = QueuePersistenceContext::new(&ProviderKind::Claude, "owner-token", None);
         let handle = owner_queue(&node, Some(owned), &[(62, "queued 62"), (63, "queued 63")]).await;

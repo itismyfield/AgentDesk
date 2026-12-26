@@ -248,7 +248,7 @@ async fn reconcile_one(
 mod tests {
     use super::*;
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 
     #[tokio::test(start_paused = true)]
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg() {
-        use crate::services::discord::commands::control::execution_cleanup::tests::herdr_postlude::{
+        use crate::services::discord::commands::control::execution_cleanup::tests::hosted_postlude::{
             Selector, boot, bound,
         };
         use crate::services::discord::session_termination::{
@@ -567,7 +567,7 @@ mod tests {
             let (fx, shared, key, _switches) = bound(&rig, channel, Selector::Absent).await;
             let request = OperatorTerminate {
                 session_key: key,
-                execution_nonce: herdr::EXECUTION.into(),
+                execution_nonce: hosted::EXECUTION.into(),
             };
             assert_eq!(
                 terminate_explicit_session(request, shared.clone(), &fx.pool).await,
@@ -578,14 +578,14 @@ mod tests {
     }
 
     async fn periodic_pass(
-        rig: &herdr::P11TerminationRig,
+        rig: &hosted::P11TerminationRig,
         fx: &Fixture,
         shared: &Arc<SharedData>,
         channel: u64,
     ) {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
-            "cluster": {"enabled": true, "instance_id": herdr::NODE, "gateway_preferred_instance_id": "mac-b"},
+            "cluster": {"enabled": true, "instance_id": hosted::NODE, "gateway_preferred_instance_id": "mac-b"},
             "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
             "tui_o": {"writer": {"channels": [channel]}}
         })).unwrap();
@@ -607,7 +607,7 @@ mod tests {
         let active:String=sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE provider='claude' AND raw_channel_id=$1 AND status='active'").bind(channel.to_string()).fetch_one(&fx.pool).await.unwrap();
         assert_eq!(
             active,
-            herdr::NODE,
+            hosted::NODE,
             "a responsive Busy operation must outlive the control deadline"
         );
         assert_eq!(busy.routing_cleanup_attempts, 0);

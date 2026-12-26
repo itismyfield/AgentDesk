@@ -14,14 +14,14 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::services::session_host::thread_host::herdr_parent;
+use crate::services::session_host::thread_host::hosted_parent;
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use super::CodexLaunchOptions;
 use super::tui_session_launch::{
-    CodexHerdrLaunchable, codex_herdr_home, codex_herdr_launch_admissible,
-    prepare_codex_herdr_launch,
+    CodexHostedLaunchable, codex_hosted_home, codex_hosted_launch_admissible,
+    prepare_codex_hosted_launch,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState, resume_plan,
@@ -41,12 +41,12 @@ use crate::services::codex_tui::input::{
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
-use crate::services::herdr_launch::{
-    ChildLaunchPlan, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, Launcher, OwnerPort,
-    ResumePreparation, check_child, clear_epoch,
+use crate::services::hosted_launch::{
+    ChildLaunchPlan, HostedLaunchCommand, HostedLaunchEndpoint, HostedLaunchRequest, Launcher,
+    OwnerPort, ResumePreparation, check_child, clear_epoch,
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
-    HostedTurnStart, herdr_stop_settlement_available,
+    HostedTurnStart, hosted_stop_settlement_available,
 };
 use crate::services::provider::{
     CancelToken, ProviderKind, ReadOutputResult, cancel_requested, is_readonly_tool_policy,
@@ -63,7 +63,7 @@ pub struct CodexHostedTurn<'a> {
     pub pool: &'a PgPool,
     pub owner: HostedOwner,
     pub channel_id: u64,
-    pub endpoint: HerdrLaunchEndpoint,
+    pub endpoint: HostedLaunchEndpoint,
     pub row: Option<&'a HostedRecord>,
     pub session_id: Option<&'a str>,
     pub prompt: &'a str,
@@ -239,21 +239,21 @@ fn provider_home(logical: &str) -> Option<PathBuf> {
         ProviderKind::Codex,
         logical,
     );
-    codex_herdr_home(&profile.ok()?)
+    codex_hosted_home(&profile.ok()?)
 }
 
 fn launch_of(
     turn: &CodexHostedTurn<'_>,
     provider_root: Option<PathBuf>,
     start: StartIntent,
-) -> (HerdrLaunch, Option<Previous>) {
+) -> (HostedLaunchRequest, Option<Previous>) {
     let (resume, previous) = match start {
         StartIntent::Fresh => (None, None),
         StartIntent::Resume(id, start) => (Some((id, start)), None),
         StartIntent::Fallback(previous) => (None, Some(previous)),
     };
     let (native, resume_start) = resume.unzip();
-    let launch = HerdrLaunch {
+    let launch = HostedLaunchRequest {
         child: None,
         endpoint: Some(turn.endpoint.clone()),
         owner: turn.owner.clone(),
@@ -277,14 +277,14 @@ fn fresh_launch<T: CodexSeat>(
     ),
     launcher: Launcher<'_>,
 ) -> Result<String, String> {
-    let needs_child = herdr_parent(turn.channel_id)?.is_some() && child.is_none();
+    let needs_child = hosted_parent(turn.channel_id)?.is_some() && child.is_none();
     if needs_child
         && previous.is_none()
         && !matches!(turn.row, Some(HostedRecord::Known(record)) if record.state == HostedState::Pending)
     {
         return Err("child launch requires parent authority".into());
     }
-    let launchable = codex_herdr_launch_admissible()
+    let launchable = codex_hosted_launch_admissible()
         .map_err(|refused| format!("codex hosted launch refused: {refused:?}"))?;
     let open = launcher()?;
     let logical = &turn.owner.logical_key;
@@ -292,7 +292,7 @@ fn fresh_launch<T: CodexSeat>(
         ProviderKind::Codex,
         logical,
     )?;
-    let home = codex_herdr_home(&overlay).ok_or("codex hosted launch: no Codex home")?;
+    let home = codex_hosted_home(&overlay).ok_or("codex hosted launch: no Codex home")?;
     let replacing = previous.is_some();
     let _lease = previous
         .map(|previous| replacement::retire::<T>(turn, runtime, ports, previous, &home))
@@ -329,7 +329,7 @@ fn fresh_launch<T: CodexSeat>(
         if turn.bootstrap {
             let channel = crate::services::codex_tui::canary::CANARY_CHANNEL;
             if let Some(refusal) = super::fresh_start::writer_refusal(channel) {
-                return Err(format!("herdr bootstrap: {refusal}"));
+                return Err(format!("hosted bootstrap: {refusal}"));
             }
         }
         pane_command(
@@ -360,7 +360,7 @@ fn fresh_launch<T: CodexSeat>(
         let preparation = ResumePreparation {
             observed: observed.clone(),
             recheck: Box::new(move |_| {
-                crate::services::herdr_launch::operator_codex_start(&target).as_ref()
+                crate::services::hosted_launch::operator_codex_start(&target).as_ref()
                     == Ok(&checked)
             }),
             plan: resume_plan::Preparation {
@@ -375,7 +375,7 @@ fn fresh_launch<T: CodexSeat>(
                 operator: Some(operator),
             },
         };
-        let launch = HerdrLaunch {
+        let launch = HostedLaunchRequest {
             child: None,
             endpoint: Some(turn.endpoint.clone()),
             owner: turn.owner.clone(),
@@ -410,14 +410,14 @@ fn pane_command(
     mut settings: TurnSettings<'_>,
     prepared: &PreparedIncarnation,
     (launchable, overlay, home): (
-        &CodexHerdrLaunchable,
+        &CodexHostedLaunchable,
         &crate::services::provider_auth_profile::ProviderAuthOverlay,
         &Path,
     ),
     turn: &CodexHostedTurn<'_>,
     observed: Option<&HostedRecord>,
     previous: Option<Previous>,
-) -> Result<HerdrLaunchCommand, String> {
+) -> Result<HostedLaunchCommand, String> {
     let context = &prepared.context;
     if context.launch_mode == "fresh"
         && context.resume_start.is_none()
@@ -442,7 +442,7 @@ fn pane_command(
         .as_ref()
         .and(context.expected_native_session_id.as_deref());
     let options = settings.options.with_resume_session_id(resume);
-    let command = prepare_codex_herdr_launch(prepared, launchable, &options, overlay, home)?;
+    let command = prepare_codex_hosted_launch(prepared, launchable, &options, overlay, home)?;
     evidence::write_snapshot(
         settings.logical,
         &settings.snapshot,
@@ -548,7 +548,7 @@ pub fn launch_of_for_test(
     provider_root: Option<&Path>,
     ports: &dyn CodexHostedPorts,
     _owner_port: OwnerPort,
-) -> Result<HerdrLaunch, String> {
+) -> Result<HostedLaunchRequest, String> {
     let root = provider_root.map(|home| home.join("sessions"));
     let start = match root.as_deref() {
         Some(root) => restart_intent::resume_of(turn, None, || ports.effort_resume(), root)?,
@@ -562,11 +562,11 @@ pub fn pane_command_for_test(
     turn: &CodexHostedTurn<'_>,
     prepared: &PreparedIncarnation,
     launch: (
-        &CodexHerdrLaunchable,
+        &CodexHostedLaunchable,
         &crate::services::provider_auth_profile::ProviderAuthOverlay,
         &Path,
     ),
-) -> Result<HerdrLaunchCommand, String> {
+) -> Result<HostedLaunchCommand, String> {
     let root = launch.2.join("sessions");
     let previous = match restart_intent::resume_of(turn, None, || Ok(None), &root)? {
         StartIntent::Fallback(previous) => Some(previous),
@@ -647,8 +647,8 @@ fn first_prompt<T: CodexSeat>(
 
 use crate::services::provider::hosted_before_start::codex_observed_input as observed_input;
 fn record_turn_start(cancel: Option<&CancelToken>, start: HostedTurnStart) -> Result<(), String> {
-    let state = cancel.filter(|_| herdr_stop_settlement_available());
-    match state.and_then(CancelToken::herdr_interrupt_state) {
+    let state = cancel.filter(|_| hosted_stop_settlement_available());
+    match state.and_then(CancelToken::hosted_interrupt_state) {
         Some(state) if !state.record_turn_start(start) => {
             Err("hosted turn: the token already began another turn".into())
         }
@@ -676,7 +676,7 @@ fn followup<T: CodexSeat>(
     let nonce = record.execution_nonce.as_str();
     #[cfg(unix)]
     if let Some(_permit) = clear_end_effect() {
-        crate::services::codex_tui::execution_end::herdr::retry_successor(
+        crate::services::codex_tui::execution_end::hosted::retry_successor(
             turn.channel_id,
             &turn.owner,
             nonce,
@@ -877,7 +877,7 @@ fn read_reply(
         raw_session_id: Some(session_id.clone()),
     });
     let settled =
-        crate::services::provider::herdr_provider_terminal_only(turn.cancel.as_deref()).is_some();
+        crate::services::provider::hosted_provider_terminal_only(turn.cancel.as_deref()).is_some();
     let read = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
         path,
         offset,
@@ -910,7 +910,7 @@ fn read_reply(
 #[cfg(all(test, unix))]
 mod observed_input_tests {
     use super::*;
-    use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
 
     #[test]
     fn a_followup_builds_its_turn_start_only_under_settlement() {
@@ -924,9 +924,9 @@ mod observed_input_tests {
         };
         let mut seen = Vec::new();
         for settled in [false, true] {
-            HERDR_SETTLEMENT_OVERRIDE.set(settled);
+            HOSTED_SETTLEMENT_OVERRIDE.set(settled);
             let token = CancelToken::new();
-            token.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
+            token.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
             let calls = std::cell::RefCell::new(Vec::new());
             let start = || {
                 calls.borrow_mut().push("start");
@@ -943,7 +943,7 @@ mod observed_input_tests {
             assert!(observed_input(Some(&token), "nonce", start, write).is_ok());
             seen.push(calls.into_inner());
         }
-        HERDR_SETTLEMENT_OVERRIDE.set(true);
+        HOSTED_SETTLEMENT_OVERRIDE.set(true);
         assert_eq!(seen, [vec!["write"], vec!["start", "write"]]);
     }
 }
@@ -981,7 +981,7 @@ mod coldstop_input_tests {
             ),
         ] {
             let token = CancelToken::new();
-            let state = token.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
+            let state = token.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
             let _ = observed_input(
                 Some(&token),
                 "nonce",

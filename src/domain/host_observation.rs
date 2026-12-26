@@ -1,7 +1,7 @@
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum HostKind {
-        Herdr => "herdr",
+        Retired => "herdr",
         HerdrCore => "herdr_core",
         Rex => "rex",
     }
@@ -10,7 +10,7 @@ enum_labels!(
 
 impl HostKind {
     pub fn from_persisted(value: &str) -> Option<Self> {
-        [Self::Herdr, Self::HerdrCore, Self::Rex]
+        [Self::Retired, Self::HerdrCore, Self::Rex]
             .into_iter()
             .find(|kind| kind.as_str() == value)
     }

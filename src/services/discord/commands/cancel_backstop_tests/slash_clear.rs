@@ -138,7 +138,7 @@ fn actual_slash_clear_commits_hosted_resume_fence_pg() {
         assert_eq!(
             selected.as_deref(),
             Some(OLD_SELECTOR),
-            "the configured Herdr legacy row keeps its existing selector policy; the fence hides it"
+            "the configured Hosted legacy row keeps its existing selector policy; the fence hides it"
         );
         assert!(shared.core.lock().await.sessions[&channel].cleared);
         drop(shared);
@@ -190,7 +190,7 @@ fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
 }
 
 #[test]
-fn actual_slash_resume_refuses_herdr_and_keeps_clear_fence_pg() {
+fn actual_slash_resume_refuses_hosted_and_keeps_clear_fence_pg() {
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind,
     };

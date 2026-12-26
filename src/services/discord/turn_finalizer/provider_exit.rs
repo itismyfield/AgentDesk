@@ -34,7 +34,7 @@ impl Exited<'_> {
         let live = self
             .current
             .filter(|(_, record)| record.state != HostedState::Retired);
-        let (herdr_event, _transition) = match (live, self.current) {
+        let (hosted_event, _transition) = match (live, self.current) {
             (Some((_, record)), _) => {
                 let Ok(transition) = SessionTransitionLease::try_acquire(shared, channel) else {
                     return Ok(Vec::new());
@@ -52,7 +52,7 @@ impl Exited<'_> {
         {
             let owed = match restart_intent::capture(channel.get(), Ok(record), nonce.to_owned()) {
                 Ok((thread, _)) => {
-                    resume_intent::record_herdr(shared, channel, record, thread, None).await
+                    resume_intent::record_hosted(shared, channel, record, thread, None).await
                 }
                 Err(error) => Err(error),
             };
@@ -107,14 +107,14 @@ impl Exited<'_> {
             .map(|expected| &expected.provider_process);
         let exit_code = shell_status(provider, nonce);
         tracing::info!(
-            event = "herdr_provider_exit",
+            event = "hosted_provider_exit",
             channel_id = channel.get(),
             provider,
             execution_nonce = nonce,
             provider_pid = process.map(|process| process.pid),
             provider_start = process.map(|process| process.start.as_str()),
             exit_code,
-            herdr_event,
+            hosted_event,
             responding,
             "provider execution ended"
         );

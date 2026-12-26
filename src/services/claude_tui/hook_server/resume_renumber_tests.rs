@@ -9,8 +9,8 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     pinned_source, record_verified,
 };
 use crate::services::tui_prompt_dedupe::{
-    admit_herdr_execution, install_herdr_execution, register_launched_tmux_runtime_binding,
-    release_herdr_execution,
+    admit_hosted_execution, install_hosted_execution, register_launched_tmux_runtime_binding,
+    release_hosted_execution,
 };
 use chrono::{DateTime, Utc};
 use std::os::unix::fs::MetadataExt;
@@ -82,8 +82,8 @@ impl Reboot {
         let marker = session_host::session_temp_path(&self.tmux, "spawn_nonce");
         fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &nonce).unwrap();
-        install_herdr_execution(&self.tmux, &nonce);
-        admit_herdr_execution(&self.tmux, &nonce);
+        install_hosted_execution(&self.tmux, &nonce);
+        admit_hosted_execution(&self.tmux, &nonce);
         register_launched_tmux_runtime_binding(&self.tmux, claude(&self.path, &self.s));
         context
     }
@@ -151,7 +151,7 @@ fn a_hosted_resume_after_a_reboot_renumbered_the_pinned_transcript_is_logged_and
     let pane = Reboot::bound();
     let boot = pane.renumber();
     let _boot = boot_time_for_tests(Some(boot));
-    release_herdr_execution(&pane.tmux, &pane.a);
+    release_hosted_execution(&pane.tmux, &pane.a);
     let b = pane.launch("resume");
     assert_eq!(pane.resumed_start(&b), 202, "B's resumed start is answered");
     let log = events(CHANNEL);

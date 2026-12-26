@@ -392,7 +392,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
 
 async fn receipt_target(shared: &SharedData, root: &Path, channel: u64) -> Value {
     let target = target(root, "fixture-pane", "incarnation-1");
-    super::terminal::bound_herdr_session(shared, channel, &target).await;
+    super::terminal::bound_session_name(shared, channel, &target).await;
     target
 }
 
@@ -736,7 +736,7 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
         crate::db::dispatched_sessions::hosted_execution::test_support::owner(&channel.to_string());
     hosted.discord_token_hash = shared.token_hash.clone();
     token.bind_claude_tmux_session(&hosted.logical_key);
-    let interrupt = token.prepare_herdr_interrupt(ProviderKind::Claude, &hosted);
+    let interrupt = token.prepare_hosted_interrupt(ProviderKind::Claude, &hosted);
     let stopped = {
         let _switch = Switch::on();
         begin_user_stop(&shared, &ProviderKind::Claude, turn.channel_id, "!stop").await
@@ -745,8 +745,8 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
         matches!(stopped, CommandStop::NoActiveTurn),
         "first stop on a settled turn: {}",
         match stopped {
-            CommandStop::Herdr(stop) => stop.reply(),
-            _ => "not a Herdr reply",
+            CommandStop::Hosted(stop) => stop.reply(),
+            _ => "not a Hosted reply",
         }
     );
     assert!(
@@ -962,10 +962,10 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
             async || {
                 (snapshots() > asked)
                     .then_some(())
-                    .ok_or_else(|| "Herdr is not asked".to_owned())
+                    .ok_or_else(|| "Hosted is not asked".to_owned())
             },
             WAIT_CAP,
-            "an unproven exit asks Herdr without its row being read again",
+            "an unproven exit asks Hosted without its row being read again",
         )
         .await
         .unwrap();
@@ -1425,7 +1425,7 @@ fn a_refused_turn_runs_the_input_waiting_behind_it_pg() {
 
 fn run_receipt_kickoff(refused: bool) {
     use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::herdr_admission;
+    use crate::services::hosted_admission;
     use crate::services::tui_o::{
         channel_policy::{Adoption, BootChannels},
         cutover::test_override,
@@ -1445,7 +1445,7 @@ fn run_receipt_kickoff(refused: bool) {
         "server":{},"providers":{"claude":{"runtime":"tui"}},
         "agents":[{"id":"receipt","name":"Receipt","provider":"claude",
             "channels":{"claude":{"id":CHANNEL.to_string(),"name":LABEL,"runtime":"tui"}}}],
-        "cluster":{"instance_id":NODE},"runtime":{"herdr_turn_enabled":true},
+        "cluster":{"instance_id":NODE},
         "session_hosts":{"herdr_core":{"endpoints":{(KEY):{ "execution_node":NODE,"socket_path":rig.socket()}},"channels":{(CHANNEL.to_string()):KEY}}},
         "tui_o":{"writer":{"channels":[CHANNEL]},"turn":{"all_owned":false}}
     })).unwrap();
@@ -1467,7 +1467,7 @@ fn run_receipt_kickoff(refused: bool) {
         binding_events::set_test_root(dir.as_deref());
         (
             test_override::force_boot(boot.clone()),
-            herdr_admission::force_for_test(herdr_admission::Admission::new(
+            hosted_admission::force_for_test(hosted_admission::Admission::new(
                 true,
                 Some(stop.clone()),
             )),
@@ -1900,7 +1900,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let execution = actual_source.target["execution_nonce"].as_str().unwrap();
     let mut actual = SupplyCapture::resume_at_scope(
         &c_ticket,
-        &root.join("herdr-receipt-writer"),
+        &root.join("hosted-receipt-writer"),
         true,
         (0, hex::encode(Sha256::digest(b""))),
         actual_source.file[0],
@@ -2587,7 +2587,9 @@ pub(super) async fn shows_stopped(shared: &SharedData, channel: u64, message: u6
 #[tokio::test]
 async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
     use super::native_redesign_red::r3_reserve_merged;
-    use crate::services::discord::turn_stop::codex_stop_delivery::{HerdrStop, herdr_command_stop};
+    use crate::services::discord::turn_stop::codex_stop_delivery::{
+        HostedStop, hosted_command_stop,
+    };
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2651,7 +2653,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
         native_poll(&mut capture, &shared).await;
 
-        let refused = herdr_command_stop(
+        let refused = hosted_command_stop(
             &shared,
             &ProviderKind::Claude,
             turn.channel_id,
@@ -2660,7 +2662,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         )
         .await;
         assert!(
-            matches!(refused, Some(HerdrStop::Refused(_))),
+            matches!(refused, Some(HostedStop::Refused(_))),
             "{refused:?}"
         );
         for message in originals {
@@ -3996,13 +3998,13 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
     let mut counts = Vec::new();
-    for (host, channel) in ["herdr_core", "rex", "herdr_core"]
+    for (host, channel) in ["herdr_core", "rex"]
         .into_iter()
         .zip((940_000_000_075_830..).step_by(10))
     {
         let mut target = target(&root, &format!("pane-{host}"), &format!("run-{host}"));
         target["host"] = json!(host);
-        super::terminal::bound_herdr_session(&shared, channel, &target).await;
+        super::terminal::bound_session_name(&shared, channel, &target).await;
         let (f, primary, owner) = effect_fixture(
             &shared,
             &root.join(format!("runtime/{host}.json")),
@@ -4078,10 +4080,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
     }
     pool.close().await;
     db.drop().await;
-    assert_eq!(
-        counts,
-        [("herdr_core", 0, 1), ("rex", 0, 1), ("herdr_core", 0, 1)]
-    );
+    assert_eq!(counts, [("herdr_core", 0, 1), ("rex", 0, 1)]);
 }
 
 pub(in crate::services::discord) mod restarted_stop_tests {
@@ -4089,14 +4088,14 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use crate::services::claude_tui::activity;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
-    use crate::services::discord::turn_stop::codex_stop_delivery::{HerdrDelivery, HerdrStop};
+    use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
     use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
         Case, capture_stop_events,
     };
     use crate::services::discord::turn_stop::judged_stop::begin_slash_stop;
     use crate::services::discord::turn_stop::stop_host::tests::Fixture as HostFixture;
-    use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE;
     use crate::services::session_host::HostKind::{self, HerdrCore, Rex};
     use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -4173,7 +4172,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
+            .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
             .build()
             .unwrap();
         let host = HostFixture::new();
@@ -4279,7 +4278,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let keys = core.world().sessions[0].keys.clone();
             let sent = matches!(
                 stop,
-                CommandStop::Herdr(HerdrStop::Requested(HerdrDelivery::Sent))
+                CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
             );
             let ok = match reply {
                 Reply::Direct | Reply::Blocked => {

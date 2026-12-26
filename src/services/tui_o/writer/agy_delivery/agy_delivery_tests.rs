@@ -1352,7 +1352,7 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
             wire.messages.lock().unwrap().last().unwrap().content,
             DONE_FOOTER
         );
-        let clear_guard = crate::services::herdr_launch::clear_epoch::begin_clear(
+        let clear_guard = crate::services::hosted_launch::clear_epoch::begin_clear(
             "antigravity",
             "fixture",
             channel,
@@ -4498,7 +4498,7 @@ mod pending {
     use crate::services::discord::session_transition::{
         SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
     };
-    use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::QUIET};
+    use crate::services::hosted_launch::{HostedLaunchEndpoint, unplaced::QUIET};
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HostKind, registry::session_core_rig_tests::FakeCore,
@@ -4583,7 +4583,7 @@ mod pending {
         pool: &sqlx::PgPool,
         root: &Path,
         owner: &HostedOwner,
-        endpoint: &HerdrLaunchEndpoint,
+        endpoint: &HostedLaunchEndpoint,
         core: &FakeCore,
         case: u64,
     ) {
@@ -4666,7 +4666,7 @@ IFS= read -r stop
                 owner: owner.clone(),
                 identity,
                 execution_nonce: Uuid::new_v4(),
-                witness: crate::services::session_host::herdr::transport::socket_witness(
+                witness: crate::services::session_host::hosted::transport::socket_witness(
                     &core.socket(),
                 )
                 .unwrap(),
@@ -5161,7 +5161,7 @@ IFS= read -r stop
                     owner: owner.clone(),
                     identity,
                     execution_nonce,
-                    witness: crate::services::session_host::herdr::transport::socket_witness(
+                    witness: crate::services::session_host::hosted::transport::socket_witness(
                         &core.socket(),
                     )
                     .unwrap(),
@@ -5248,7 +5248,7 @@ async fn parked_timer_reservation_retries_the_claimed_nonce_without_taking_new_i
     let mut record = HostedExecution::pending(owner, source.execution_nonce.clone(), source);
     record.state = HostedState::Bound;
     record.location = Some(HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: "fixture-node".into(),
         endpoint_config_key: "fixture".into(),
         socket_addr: root.path().join("sock").display().to_string(),

@@ -1,6 +1,6 @@
 use futures::future::BoxFuture;
 
-use crate::services::herdr_launch::OwnerPort;
+use crate::services::hosted_launch::OwnerPort;
 #[cfg(unix)]
 use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 

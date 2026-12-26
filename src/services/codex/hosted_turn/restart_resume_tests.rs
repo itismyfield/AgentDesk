@@ -1,7 +1,7 @@
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner};
 use crate::domain::host_observation::EffortResume;
 use crate::services::codex::hosted_turn::*;
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use std::path::Path;
 
@@ -25,7 +25,7 @@ impl CodexHostedPorts for Owed {
     ) -> Result<(), String> {
         Err("no bound".into())
     }
-    fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
+    fn owner_port(&self) -> crate::services::hosted_launch::OwnerPort {
         crate::services::discord::SESSION_OWNER_PORT
     }
     #[cfg(unix)]
@@ -35,7 +35,7 @@ impl CodexHostedPorts for Owed {
 }
 
 #[tokio::test]
-async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector() {
+async fn ordinary_codex_hosted_launch_stays_fresh_with_existing_native_selector() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused@127.0.0.1/unused")
@@ -44,7 +44,7 @@ async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector()
         provider: "codex".into(),
         discord_token_hash: "ordinary-token".into(),
         channel_id: "8128001".into(),
-        logical_key: "ordinary-herdr-fresh".into(),
+        logical_key: "ordinary-hosted-fresh".into(),
         owner_node: "test".into(),
         runtime_root: "/test".into(),
     };
@@ -58,11 +58,11 @@ async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector()
         pool: &pool,
         owner,
         channel_id: 8128001,
-        endpoint: HerdrLaunchEndpoint {
+        endpoint: HostedLaunchEndpoint {
             execution_node: "test".into(),
             config_key: "test".into(),
-            socket_addr: "/test/herdr.sock".into(),
-            herdr_session: "test".into(),
+            socket_addr: "/test/hosted.sock".into(),
+            session_name: "test".into(),
         },
         row: None,
         prompt: "ordinary input",
@@ -100,7 +100,7 @@ mod greeting {
         adoption_retry::DurableKind, observation_ingress::IngressOutcome,
     };
     use crate::services::codex::hosted_turn::*;
-    use crate::services::herdr_launch::{HerdrLaunch, HerdrLaunchEndpoint};
+    use crate::services::hosted_launch::{HostedLaunchEndpoint, HostedLaunchRequest};
     use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
     use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
     use crate::services::tui_prompt_dedupe as dedupe;
@@ -137,7 +137,7 @@ mod greeting {
             provider: "codex".into(),
             discord_token_hash: "greeting-token".into(),
             channel_id: CHANNEL.to_string(),
-            logical_key: "greeting-herdr-resume".into(),
+            logical_key: "greeting-hosted-resume".into(),
             owner_node: "test".into(),
             runtime_root: crate::services::session_host::current_tmux_owner_marker(),
         }
@@ -261,8 +261,8 @@ mod greeting {
         let logical = context.tmux_session.clone();
         crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&logical, Some(&prepared))
             .unwrap();
-        dedupe::install_herdr_execution(&logical, nonce);
-        dedupe::register_codex_herdr_placeholder(&logical, CHANNEL);
+        dedupe::install_hosted_execution(&logical, nonce);
+        dedupe::register_codex_hosted_placeholder(&logical, CHANNEL);
         let envelope = HookBindingEnvelope {
             context: CapturedContext::Captured(context.into()),
             observed: Default::default(),
@@ -281,7 +281,7 @@ mod greeting {
             ino: meta.ino(),
         };
         let observe = |hook: &HookSignal| {
-            dedupe::observe_codex_herdr_hook(&source.session_id, hook, Some(&envelope))
+            dedupe::observe_codex_hosted_hook(&source.session_id, hook, Some(&envelope))
         };
         if let Some(pending_path) = pending_path(&source) {
             let pending = HookSignal {
@@ -300,7 +300,7 @@ mod greeting {
             observe(&hook),
             Some(IngressOutcome::Durable(DurableKind::Adopted))
         );
-        dedupe::release_herdr_execution(&logical, nonce);
+        dedupe::release_hosted_execution(&logical, nonce);
         let _ = dedupe::clear_tmux_runtime_binding(&logical);
         (source, line)
     }
@@ -330,7 +330,7 @@ mod greeting {
         assert!(verified_start(CHANNEL, "foreign-logical-key", nonce).is_err());
     }
 
-    fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
+    fn launch(row: &HostedRecord, greeting: bool) -> HostedLaunchRequest {
         launch_owing(row, greeting, None).unwrap()
     }
 
@@ -340,11 +340,11 @@ mod greeting {
             pool,
             owner: owner(),
             channel_id: CHANNEL,
-            endpoint: HerdrLaunchEndpoint {
+            endpoint: HostedLaunchEndpoint {
                 execution_node: "test".into(),
                 config_key: "test".into(),
-                socket_addr: "/test/herdr.sock".into(),
-                herdr_session: "test".into(),
+                socket_addr: "/test/hosted.sock".into(),
+                session_name: "test".into(),
             },
             row: Some(row),
             prompt: "안녕하세요. 세션 재시작 완료.",
@@ -364,7 +364,7 @@ mod greeting {
         row: &HostedRecord,
         greeting: bool,
         effort: Option<EffortResume>,
-    ) -> Result<HerdrLaunch, String> {
+    ) -> Result<HostedLaunchRequest, String> {
         let _bindings = BindingRoot::enter(&crate::config::runtime_root().unwrap());
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused@127.0.0.1/unused")
@@ -467,7 +467,7 @@ mod greeting {
         let binding = BindingRoot::enter(root.path());
         let source = ended_source_with(true, false, parent, |_| None);
         let home = root.path().join("codex");
-        let binary = crate::services::codex::CodexHerdrLaunchable::for_tests("/usr/bin/true");
+        let binary = crate::services::codex::CodexHostedLaunchable::for_tests("/usr/bin/true");
         let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
             ProviderKind::Codex,
         );
