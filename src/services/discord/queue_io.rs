@@ -222,7 +222,7 @@ pub async fn clear_discarded_early(
         shared,
         channel,
         ids.iter().copied(),
-        explicit_clear && shared.provider == ProviderKind::Antigravity,
+        explicit_clear,
         "queue_exit_accept_pending",
     ))
     .await;
