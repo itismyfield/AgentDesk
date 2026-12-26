@@ -31,13 +31,9 @@ const MAX_SOURCE_LEN: usize = 64;
 struct DeliverTurnInputBody {
     text: String,
     author_discord_user_id: String,
-    #[serde(default)]
     channel_id: Option<String>,
-    #[serde(default)]
     provider: Option<String>,
-    #[serde(default)]
     source: Option<String>,
-    #[serde(default)]
     origin_id: Option<String>,
 }
 
@@ -148,18 +144,16 @@ async fn deliver(
         return bad_request("invalid_body");
     };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.text);
+    let not_echoed = |channel, reason: &str| {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), channel, "deliver", reason)
+    };
     let text = body.text.trim();
     if text.is_empty() {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", "text_required");
+        not_echoed(0, "text_required");
         return bad_request("text_required");
     }
     let Some(author_id) = parse_author_id(&body.author_discord_user_id) else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "deliver",
-            "invalid_author_id",
-        );
+        not_echoed(0, "invalid_author_id");
         return bad_request("invalid_author_id");
     };
     let source = non_empty(body.source).unwrap_or_else(|| "external".to_string());
@@ -170,7 +164,7 @@ async fn deliver(
     let obligations_enabled = imsg_reply::enabled_for_source(admission_enabled(), &source);
     let raw_origin = body.origin_id;
     if let Err(error) = validate_public_origin(raw_origin.as_deref()) {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", error);
+        not_echoed(0, error);
         return bad_request(error);
     }
     let origin_id = if obligations_enabled {
@@ -181,19 +175,14 @@ async fn deliver(
         non_empty(raw_origin.clone())
     };
     if obligations_enabled && origin_id.is_none() {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "deliver",
-            "origin_id_required",
-        );
+        not_echoed(0, "origin_id_required");
         return bad_request("origin_id_required");
     }
     if origin_id
         .as_ref()
         .is_some_and(|origin| origin.len() > MAX_ORIGIN_ID_LEN)
     {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", "invalid_origin");
+        not_echoed(0, "invalid_origin");
         return bad_request("origin_id_too_long");
     }
     let human_input = json!({"human_input": {
@@ -206,12 +195,7 @@ async fn deliver(
     }
 
     let Some(pool) = state.pg_pool_ref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "deliver",
-            "pool_unavailable",
-        );
+        not_echoed(0, "pool_unavailable");
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
     if handoff
@@ -247,12 +231,7 @@ async fn deliver(
     {
         Ok(target) => target,
         Err(response) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "deliver",
-                "invalid_target",
-            );
+            not_echoed(0, "invalid_target");
             return response;
         }
     };
@@ -272,12 +251,7 @@ async fn deliver(
     };
     let thread = &target.thread;
     let Some(registry) = state.health_registry.as_deref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            channel_id,
-            "deliver",
-            "runtime_unavailable",
-        );
+        not_echoed(channel_id, "runtime_unavailable");
         return failure(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable");
     };
 
@@ -370,6 +344,33 @@ async fn deliver_without_origin(
     } else {
         observed_delivery(registry, request, None).await
     }
+}
+
+pub(super) fn resume_status(
+    (status, Json(reply)): RouteResponse,
+    channel: &Value,
+) -> (&'static str, Option<String>) {
+    match reply["resume_status"].as_str() {
+        Some("delivered") => return ("delivered", None),
+        Some("failed") => return ("failed", None),
+        _ => {}
+    }
+    let error = reply["code"].as_str().or(reply["error"].as_str());
+    let destination = reply["ok"] == true && reply.get("channel_id") == Some(channel);
+    let delivery = reply["delivery"].as_str();
+    let accepted = matches!(delivery, Some("queued" | "started" | "injected"));
+    if status == StatusCode::OK && accepted && destination {
+        return ("delivered", None);
+    }
+    let uncertain = matches!(
+        error,
+        Some("session_forward_invalid_response" | "admission_settlement_failed")
+    );
+    if status.is_success() || uncertain || reply["may_have_delivered"] == true {
+        return ("unconfirmed", None);
+    }
+    let code = error.filter(|v| v.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'));
+    ("failed", code.map(str::to_owned))
 }
 
 fn delivery_response(

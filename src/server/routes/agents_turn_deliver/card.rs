@@ -1,4 +1,3 @@
-use super::super::desktop_handoff::resume_status;
 use super::*;
 use crate::services::cluster::{
     intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
@@ -8,7 +7,6 @@ use crate::services::session_forwarding::{
     self as forwarding, ForwardCallerContext, ForwardResolution,
 };
 use axum::http::HeaderMap;
-use forwarding::trusted_target::FORWARD_TIMEOUT_SECS;
 use reqwest::Method;
 use sqlx::PgPool;
 
@@ -77,17 +75,25 @@ pub(super) async fn route(
             let id = body["origin_id"].as_str().ok_or_else(unavailable)?;
             let key = format!("approved:{id}");
             if handoff {
-                sqlx::query("INSERT INTO kv_meta(key,value,expires_at) VALUES($1,$2,now()+$3*interval '1 second')")
+                sqlx::query("INSERT INTO kv_meta(key,value,expires_at) VALUES($1,$2,now()+interval '10 seconds')")
                     .bind(&key).bind(json!([agent,body]).to_string())
-                    .bind(FORWARD_TIMEOUT_SECS as f64)
                     .execute(pool).await.map_err(|_|unavailable())?;
             }
             let reference = json!({"kind":body["source"],"id":id});
             let _ = req.json(&reference).send().await;
             if !handoff {
-                return Err((StatusCode::ACCEPTED, Json(json!({"delivery":"recorded"}))));
+                let query = sqlx::query_scalar(
+                    "SELECT delivery_state='confirmed' FROM discord_chat_cards
+                    WHERE card_token=split_part($1,':',2) AND pending_origin=$1",
+                );
+                let ok = query.bind(id).fetch_one(pool).await.unwrap_or(false);
+                let status = match ok {
+                    true => StatusCode::OK,
+                    false => StatusCode::ACCEPTED,
+                };
+                return Err((status, Json(json!({"remote":true,"ok":ok}))));
             }
-            let result = sqlx::query_scalar::<_,String>("UPDATE kv_meta SET value=CASE WHEN value LIKE '[%' THEN 'unconfirmed' ELSE value END WHERE key=$1 RETURNING value")
+            let result = sqlx::query_scalar::<_, String>("UPDATE kv_meta SET value=CASE WHEN value IN ('delivered','failed') THEN value ELSE 'unconfirmed' END WHERE key=$1 RETURNING value")
                 .bind(key).fetch_one(pool).await.unwrap_or_else(|_|"unconfirmed".into());
             Err((StatusCode::OK, Json(json!({"resume_status":result}))))
         }
@@ -106,9 +112,9 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     let pool = state.pg_pool_ref()?;
     let id = reference["id"].as_str()?;
     let key = format!("approved:{id}");
-    let (agent,body): (String,Value) = match reference["kind"].as_str()? {
+    let (agent, body): (String, Value) = match reference["kind"].as_str()? {
         "handoff" => {
-            let value:String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1 AND expires_at>now()")
+            let value: String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key=$1 AND expires_at>now()")
                 .bind(&key).fetch_one(pool).await.ok()?;
             serde_json::from_str(&value).ok()?
         }
@@ -122,15 +128,18 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     }
     let parent = route(&state.into(), pool, None, &agent, &body).await.ok()?;
     let handoff = body["source"] == "handoff";
+    let local = state.cluster_instance_id.as_deref()?;
     let (claim, caller) = if handoff {
-        (sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE key=$1 AND value=$2 AND expires_at>clock_timestamp()")
-            .bind(&key).bind(json!([agent,body]).to_string()), HumanInputCaller::CompletedHandoff)
+        (sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE key=$1 AND value=$2 AND expires_at>clock_timestamp()
+          AND NOT EXISTS (SELECT FROM intake_session_owners WHERE status='active' AND provider=$2::jsonb->1->>'provider'
+          AND raw_channel_id=$2::jsonb->1->>'channel_id' AND owner_instance_id<>$3)")
+            .bind(&key).bind(json!([agent,body]).to_string()).bind(local), HumanInputCaller::CompletedHandoff)
     } else {
         (sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
-          WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state='pending' AND status='active'
+          WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
           AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
-          AND o.raw_channel_id=channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
-            .bind(id).bind(state.cluster_instance_id.as_deref()?), HumanInputCaller::LocalProcess)
+          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
+            .bind(id).bind(local).bind(&body), HumanInputCaller::LocalProcess)
     };
     if claim.execute(pool).await.ok()?.rows_affected() != 1 {
         return None;

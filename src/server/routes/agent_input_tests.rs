@@ -1270,12 +1270,16 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         fx.dispose().await;
     }
 
-    pub(in crate::server::routes) async fn complete_remote(state: AppState, channel: u64) {
+    pub(in crate::server::routes) async fn complete_remote(
+        state: AppState,
+        channel: u64,
+        expected: &str,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let app = with_driver(root.path(), state, SERVING, Fake::default());
         let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
             "pid":41,"window_id":93,"resume_prompt":"continue"});
-        complete(&app, create, &[]).await;
+        complete(&app, create, &[], expected).await;
     }
 
     async fn create_link(app: &Router) -> axum::response::Response {
@@ -1331,7 +1335,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Fake::default(),
         );
         let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
-        complete(&app, create, &[("authorization", BEARER)]).await;
+        complete(&app, create, &[("authorization", BEARER)], "delivered").await;
         let messages = queue_texts(&runtime, channel).await;
         assert_eq!(
             messages.as_slice(),
@@ -1348,7 +1352,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         db.drop().await;
     }
 
-    async fn complete(app: &Router, create: Value, headers: &[(&str, &str)]) {
+    async fn complete(app: &Router, create: Value, headers: &[(&str, &str)], expected: &str) {
         let created = send(app, "POST", "/api/handoffs", LOCAL, headers, create).await;
         assert_eq!(created.status(), StatusCode::CREATED);
         let body = json_body(created).await;
@@ -1380,7 +1384,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (right, left)
         };
         assert_eq!(refused.status(), StatusCode::GONE);
-        assert_eq!(json_body(accepted).await["resume_status"], "delivered");
+        assert_eq!(json_body(accepted).await["resume_status"], expected);
     }
 
     async fn issue(app: &Router) -> String {

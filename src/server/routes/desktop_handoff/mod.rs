@@ -20,10 +20,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::agents_turn_deliver::deliver_turn_input;
+use super::agents_turn_deliver::{deliver_turn_input, resume_status};
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::{HumanInputCaller, is_tailnet_peer};
-use super::respond::{Reply, present};
+use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::routines::store::ScreenWaitRef;
@@ -475,33 +475,6 @@ async fn done(
     })
     .await
     .map_err(|_| HandoffError::Unavailable)?
-}
-
-pub(super) fn resume_status(
-    (status, Json(reply)): Reply,
-    channel: &Value,
-) -> (&'static str, Option<String>) {
-    match reply["resume_status"].as_str() {
-        Some("delivered") => return ("delivered", None),
-        Some("failed") => return ("failed", None),
-        _ => {}
-    }
-    let error = reply["code"].as_str().or(reply["error"].as_str());
-    let destination = reply["ok"] == true && reply.get("channel_id") == Some(channel);
-    let delivery = reply["delivery"].as_str();
-    let accepted = matches!(delivery, Some("queued" | "started" | "injected"));
-    if status == StatusCode::OK && accepted && destination {
-        return ("delivered", None);
-    }
-    let uncertain = matches!(
-        error,
-        Some("session_forward_invalid_response" | "admission_settlement_failed")
-    );
-    if status.is_success() || uncertain || reply["may_have_delivered"] == true {
-        return ("unconfirmed", None);
-    }
-    let code = error.filter(|v| v.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'));
-    ("failed", code.map(str::to_owned))
 }
 
 fn new_secret() -> (String, String) {

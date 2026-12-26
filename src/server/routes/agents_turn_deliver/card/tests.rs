@@ -75,6 +75,8 @@ enum HandoffOwner {
     Active,
     Card,
     Unavailable,
+    Refused,
+    NoEndpoint,
     Session,
     Reassigned,
 }
@@ -85,6 +87,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     use crate::server::routes::{agent_input_tests::desktop_handoff, domains};
     use crate::services::discord::health::{
         hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
+        set_human_input_auth_for_tests,
     };
     use crate::services::provider::ProviderKind;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
@@ -116,7 +119,11 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         .unwrap();
     }
     match owner {
-        HandoffOwner::Active | HandoffOwner::Unavailable | HandoffOwner::Card => {
+        HandoffOwner::Active
+        | HandoffOwner::Unavailable
+        | HandoffOwner::Card
+        | HandoffOwner::Refused
+        | HandoffOwner::NoEndpoint => {
             for (raw, instance) in [(parent, "a"), (channel, "b")] {
                 sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
                     VALUES ($1,$2,$3,1,'active') ON CONFLICT (provider,raw_channel_id,generation) DO UPDATE SET owner_instance_id=EXCLUDED.owner_instance_id")
@@ -159,11 +166,6 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     for id in ["a", "b"] {
         config.cluster.nodes.insert(id.into(), node.clone());
     }
-    let context = ForwardCallerContext {
-        pg_pool: Some(pool.clone()),
-        config: Arc::new(config),
-        cluster_instance_id: Some("a".into()),
-    };
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime_for_provider(
         &registry,
@@ -172,13 +174,21 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         ProviderKind::from_str(provider).unwrap(),
     )
     .await;
+    let expected = match owner {
+        HandoffOwner::Refused => {
+            set_human_input_auth_for_tests(&shared, Some(100), vec![], false).await;
+            "failed"
+        }
+        HandoffOwner::NoEndpoint => "unconfirmed",
+        _ => "delivered",
+    };
     let _busy = if actual {
         Some(hold_busy_channel(&shared, channel).await)
     } else {
         None
     };
     let state = AppState {
-        config: context.config.clone(),
+        config: Arc::new(config),
         pg_pool: Some(pool.clone()),
         broadcast_tx: crate::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
@@ -211,6 +221,11 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         }
         Request::from_parts(parts, Body::from(reference.to_string()))
     }));
+    let app = if matches!(owner, HandoffOwner::NoEndpoint) {
+        Router::new()
+    } else {
+        app
+    };
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let gateway = AppState {
         cluster_instance_id: Some("a".into()),
@@ -246,12 +261,8 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
             &payload.to_string(),
         )
         .await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
-        let saved: String = sqlx::query_scalar("SELECT delivery_state FROM discord_chat_cards")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(saved, "confirmed");
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["ok"], true);
         notify("a2ui_card", &payload["origin_id"]).await;
         for path in ["agents/agent/turn/deliver", "decision"] {
             let denied = client
@@ -267,19 +278,23 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
             [payload["text"].as_str().unwrap()]
         );
     } else if actual {
-        desktop_handoff::complete_remote(gateway, channel).await;
+        desktop_handoff::complete_remote(gateway, channel, expected).await;
         let (key, result): (String, String) =
             sqlx::query_as("SELECT key,value FROM kv_meta WHERE key LIKE 'approved:handoff:%'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(result, "delivered");
-        notify("handoff", &json!(key.strip_prefix("approved:").unwrap())).await;
+        assert_eq!(result, expected);
+        if !matches!(owner, HandoffOwner::NoEndpoint) {
+            notify("handoff", &json!(key.strip_prefix("approved:").unwrap())).await;
+        }
+        let message = "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\ncontinue";
         assert_eq!(
             queue_texts(&shared, channel).await,
-            ["[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\ncontinue"]
+            (expected == "delivered").then_some(message).as_slice()
         );
     } else {
+        let context = ForwardCallerContext::from(&gateway);
         let (status, Json(body)) = route(&context, &pool, Some(&HeaderMap::new()), "agent", &input)
             .await
             .unwrap_err();
@@ -385,4 +400,11 @@ async fn tokenless_codex_button_to_the_channel_owner_once_pg() {
 #[tokio::test]
 async fn agy_owner_uses_only_the_pressed_payload_once_pg() {
     handoff_route_case("antigravity", 1016016, 1016016, HandoffOwner::Card).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handoff_owner_refusal_and_missing_endpoint_leave_only_the_outcome_pg() {
+    handoff_route_case("claude", 1016017, 1016017, HandoffOwner::Refused).await;
+    handoff_route_case("claude", 1016018, 1016018, HandoffOwner::NoEndpoint).await;
 }

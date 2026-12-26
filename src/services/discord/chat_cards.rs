@@ -350,15 +350,12 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
         let response = response?;
         let status = response.status().as_u16();
         let result: Value = response.json().await?;
-        if result["delivery"] != "recorded" {
+        if result["remote"] != true {
             settle(pool, &body, status, &result, "pending").await?;
         }
-        let Some(current) = read().await? else {
+        let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {
             return Ok(true);
         };
-        if current.revision != card.revision {
-            return Ok(true);
-        }
         if current.pending.is_some() {
             return Err("card delivery pending".into());
         }
@@ -393,7 +390,7 @@ pub(crate) async fn settle(
                 SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
                 AND admission!='refused') THEN 'unknown' ELSE $3 END,
             status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
-            pending_payload=COALESCE($5,pending_payload)
+            displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
             WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
     )
     .bind(body["origin_id"].as_str())
