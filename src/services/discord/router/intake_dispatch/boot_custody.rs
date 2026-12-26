@@ -195,7 +195,12 @@ mod retry {
             let recovered = retry(&shared, &provider, (channel, input), http, journal, &mode).await;
             drop(watch);
             if recovered {
-                queue_io::schedule_post_enqueue_idle_queue_kick(shared, provider, channel);
+                queue_io::schedule_deferred_idle_queue_kickoff_immediate(
+                    shared,
+                    provider,
+                    channel,
+                    "boot custody released",
+                );
             }
         });
         entry.insert((task.abort_handle(), parent_mode));
@@ -227,13 +232,15 @@ mod retry {
                 .await
                 .ok();
         }
-        Some(
-            snapshot.pending_user_dispatch == Some(input)
-                || snapshot.pending_user_dispatch_source_ids.contains(&input)
-                || snapshot.intervention_queue.iter().any(|item| {
-                    item.message_id == input || item.source_message_ids.contains(&input)
-                }),
+        crate::services::turn_orchestrator::read_channel_queue(
+            &shared.provider,
+            &shared.token_hash,
+            channel,
         )
+        .ok()
+        .map(|snapshot| {
+            snapshot.is_some_and(|snapshot| snapshot.held_sources().owed.contains(&input.get()))
+        })
     }
 
     async fn ready(shared: &SharedData, provider: &ProviderKind, channel: ChannelId) -> bool {
@@ -310,10 +317,11 @@ mod retry {
                     }
                     parent_mode.store(NOTICE_ONLY, Ordering::Release);
                     if recovered {
-                        queue_io::schedule_post_enqueue_idle_queue_kick(
+                        queue_io::schedule_deferred_idle_queue_kickoff_immediate(
                             shared.clone(),
                             provider.clone(),
                             channel,
+                            "boot custody recovered",
                         );
                     }
                 }
@@ -954,15 +962,20 @@ async fn durable_original(
     let message = request.user_msg_id;
     let sources = request.source_message_ids.clone();
     tokio::task::spawn_blocking(move || {
-        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
-            &provider, &token, channel,
-        )
-        .is_ok_and(|(queue, _)| {
-            queue.iter().any(|item| {
-                let stored = |id| item.message_id == id || item.source_message_ids.contains(&id);
-                item.author_id == author && stored(message) && sources.iter().copied().all(stored)
+        crate::services::turn_orchestrator::read_channel_queue(&provider, &token, channel)
+            .is_ok_and(|queue| {
+                queue.is_some_and(|queue| {
+                    queue.items.iter().any(|item| {
+                        let stored = |id: MessageId| {
+                            item.message_id == id.get()
+                                || item.source_message_ids.contains(&id.get())
+                        };
+                        item.author_id == author.get()
+                            && stored(message)
+                            && sources.iter().copied().all(stored)
+                    })
+                })
             })
-        })
     })
     .await
     .unwrap_or(false)

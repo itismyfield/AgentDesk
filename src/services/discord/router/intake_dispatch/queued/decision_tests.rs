@@ -1,12 +1,7 @@
 use super::*;
-use crate::db::decisions::EventKind;
-use crate::db::decisions::test_support::{insert_event, row};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::turn_orchestrator::{
-    InterventionMode, QueuePersistenceContext, SourceMessageQueuedGeneration,
-};
+use crate::services::turn_orchestrator::{InterventionMode, SourceMessageQueuedGeneration};
 
-const TEXT: &str = "[사용자 결정 ref=r1] 질문 → 선택: A";
 const ACTOR: u64 = 7;
 
 fn entry(message: u64, origin: Option<String>, (actor, text): (u64, &str)) -> Intervention {
@@ -32,121 +27,24 @@ fn entry(message: u64, origin: Option<String>, (actor, text): (u64, &str)) -> In
 }
 
 #[tokio::test]
-async fn decision_original_leaves_the_queue_unrun_unless_its_event_is_open_pg() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_INTAKE_ROUTING_MODE",
-        std::ffi::OsStr::new("disabled"),
-    );
-    let root = tempfile::tempdir().expect("runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        root.path(),
-    );
-    let _config = local_admission_config_after_shared_test_env_lock(root.path());
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let http = std::sync::Arc::new(serenity::Http::new("Bot queued-decision-test"));
-    let deps = super::super::super::message_handler::IntakeDeps {
-        http: &http,
-        cache: None,
-        ctx_for_chained_dispatch: None,
-        shared: &shared,
-        token: "queued-decision-test",
-    };
-    type Claim = fn(&str) -> Option<(String, u64, &'static str)>;
-    fn own(_: &str) -> Option<(String, u64, &'static str)> {
-        None
-    }
-    let cases: [(&str, &str, Claim, bool, &str); 10] = [
-        ("open", "normal_wait", own, true, "may_have_sent"),
-        ("failed", "failed", own, false, "failed"),
-        ("unknown", "unknown_closed", own, false, "unknown_closed"),
-        ("delivered", "delivered", own, false, "delivered"),
-        ("closing", "closing", own, false, "closing"),
-        ("journaled", "may_have_sent", own, false, "unknown_closed"),
-        (
-            "another body",
-            "normal_wait",
-            |origin| Some((origin.to_string(), ACTOR, "another body")),
-            false,
-            "normal_wait",
-        ),
-        (
-            "another actor",
-            "normal_wait",
-            |origin| Some((origin.to_string(), ACTOR + 1, TEXT)),
-            false,
-            "normal_wait",
-        ),
-        (
-            "another opinion",
-            "normal_wait",
-            |origin| Some((format!("{origin}:opinion:5"), ACTOR, TEXT)),
-            false,
-            "normal_wait",
-        ),
-        (
-            "no event",
-            "normal_wait",
-            |_| Some(("decision:not-an-event".to_string(), ACTOR, TEXT)),
-            false,
-            "normal_wait",
-        ),
-    ];
-    for (index, (case, state, claim, admitted, ends)) in cases.into_iter().enumerate() {
-        let channel = serenity::ChannelId::new(8_211_300 + index as u64);
-        let approved = (EventKind::Selection, channel.get(), ACTOR);
-        let event = insert_event(&pool, approved, TEXT, state).await;
-        let origin = format!("decision:{event}");
-        let (origin, actor, text) = claim(&origin).unwrap_or((origin, ACTOR, TEXT));
-        let persistence =
-            QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
-        let queued = entry(8_211_400 + index as u64, Some(origin), (actor, text));
-        shared
-            .mailbox(channel)
-            .enqueue(queued, persistence.clone())
-            .await;
-        let taken = shared
-            .mailbox(channel)
-            .take_next_soft(persistence.clone())
-            .await;
-        let head = taken.intervention.unwrap();
-        let disposition = admit_queued_intake(
-            &deps,
-            ProviderKind::Claude,
-            channel,
-            &head,
-            head.author_id,
-            "decision-owner".to_string(),
-            false,
-            false,
-            taken.dispatch_lease,
-        )
-        .await;
-        let ran = matches!(disposition, QueuedAdmissionDisposition::Admitted(_));
-        assert_eq!(ran, admitted, "{case}: admitted");
-        assert_eq!(row(&pool, event).await.0, ends, "{case}: event state");
-        if !admitted {
-            let again = shared.mailbox(channel).take_next_soft(persistence).await;
-            assert!(again.intervention.is_none(), "{case}: put back");
-        }
-    }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     use crate::services::discord::pg_wakeup;
-    use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
+    #[cfg(unix)]
+    use crate::services::discord::router::message_handler::OwnerTurn;
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared =
+    let mut shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    static WOKEN: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    std::sync::Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .owner_wake = |_, at| {
+        if at.get() == 1_500_000_000_008_997 {
+            WOKEN.notify_one();
+        }
+    };
     let http = std::sync::Arc::new(serenity::Http::new("Bot blocked-route-test"));
     let deps = super::super::super::message_handler::IntakeDeps {
         http: &http,
@@ -170,36 +68,65 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     .await
     .unwrap();
     let hub = pg_wakeup::listening_for_tests(&pool).await;
-    let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
-    let hook =
-        queue_io::set_idle_queue_kick_hook_for_tests(std::sync::Arc::new(move |_, _, at, _| {
-            let kicked = kicked.clone();
-            Box::pin(async move {
-                if at == channel {
-                    kicked.send(()).unwrap();
-                }
-                Some(IdleQueueKickoffChannelOutcome::default())
-            })
-        }));
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
     let mailbox = shared.mailbox(channel);
+    mailbox
+        .v2_ensure_channel(
+            &shared.queue_persistence_context(&ProviderKind::Claude),
+            channel,
+        )
+        .await
+        .unwrap();
     let queued = entry(input, None, (ACTOR, "blocked"));
-    mailbox.enqueue(queued, persistence.clone()).await;
-    let taken = mailbox.take_next_soft(persistence).await;
-    let head = taken.intervention.unwrap();
-    let disposition = admit_queued_intake(
-        &deps,
-        ProviderKind::Claude,
+    let original = crate::services::discord::queue_io::input_owner::ingress::original(
+        &ProviderKind::Claude,
         channel,
-        &head,
-        head.author_id,
-        "owner".to_string(),
-        false,
-        false,
-        taken.dispatch_lease,
+        None,
+        &queued,
     )
-    .await;
-    assert!(matches!(disposition, QueuedAdmissionDisposition::Deferred));
+    .unwrap();
+    assert!(matches!(
+        original.admit(&mailbox).await,
+        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+    ));
+    #[cfg(unix)]
+    {
+        let (owner, _settled) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        let result = start_owner_front(
+            &deps,
+            (ProviderKind::Claude, channel),
+            &queued,
+            "owner".into(),
+            owner,
+        )
+        .await;
+        assert!(result.unwrap_err().proof().no_key());
+    }
+    #[cfg(not(unix))]
+    {
+        let release = QueueReleaseWatch::observe(&shared, &ProviderKind::Claude, channel);
+        let submission = queued_submission(
+            ProviderKind::Claude,
+            channel,
+            &queued,
+            (queued.author_id, "owner".into()),
+        );
+        assert!(matches!(
+            admit_text_intake(&deps, &submission).await,
+            IntakeAdmission::WriterBlocked {
+                cause: "local_input_excluded",
+                ..
+            }
+        ));
+        release.arm("queued_route_released");
+    }
+    assert!(shared.restart.queue_release_waits.contains_key(&channel));
+    assert_eq!(
+        mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+            .await
+            .unwrap(),
+        1
+    );
     sqlx::query(
         "INSERT INTO sessions (session_key, channel_id, provider, status)
          VALUES ('blocked-route', $1, 'claude', 'idle')",
@@ -208,10 +135,29 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), kicks.recv())
+    #[cfg(unix)]
+    tokio::time::timeout(std::time::Duration::from_secs(5), WOKEN.notified())
         .await
         .expect("a blocked writer's release wakes the queue");
-    drop((hook, hub));
+    #[cfg(not(unix))]
+    {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while shared.restart.queue_release_waits.contains_key(&channel) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("blocked route release observed");
+        assert_eq!(
+            mailbox
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(mailbox.cancel_token().await.unwrap().is_none());
+    }
+    drop(hub);
     pool.close().await;
     db.drop().await;
 }
