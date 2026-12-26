@@ -246,7 +246,6 @@ impl Owner {
         Ok(())
     }
 
-    /// A pre-reserve refusal keeps the clock opened by its grant, if the episode is still active.
     #[cfg(unix)]
     pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
         self.keep_granted_episode(front, FIRST_ATTEMPT)
