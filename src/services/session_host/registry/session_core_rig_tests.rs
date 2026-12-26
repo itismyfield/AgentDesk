@@ -87,6 +87,8 @@ pub struct World {
     pub down: bool,
     pub restarts: usize,
     pub starting: usize,
+    pub after_status: Option<fn(&mut World)>,
+    pub status_unavailable: bool,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
@@ -392,7 +394,13 @@ impl World {
             }
             "com.superlogical.terminal.program_status" => {
                 let index = block(field("block_id"))?;
+                if self.status_unavailable {
+                    return Err((4, "unavailable"));
+                }
                 let root = self.sessions[index].reported();
+                if let Some(after) = self.after_status.take() {
+                    after(self);
+                }
                 let root = root.map(|record| json!({"id": "", "record": record}));
                 if let Some(missed) = self.missed_status.take() {
                     self.sessions[index].status = Some(missed);

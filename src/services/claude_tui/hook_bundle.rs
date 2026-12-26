@@ -186,13 +186,29 @@ mod tests {
         let settings = render_claude_hook_settings(&sample_config());
         let hooks = settings["hooks"].as_object().unwrap();
 
-        for event in CLAUDE_HOOK_EVENTS {
-            assert!(hooks.contains_key(*event), "missing {event}");
+        for event in [
+            "SessionStart",
+            "UserPromptSubmit",
+            "Stop",
+            "StopFailure",
+            "PreCompact",
+            "PostCompact",
+            "Notification",
+            "SubagentStop",
+        ] {
+            assert!(hooks.contains_key(event), "missing {event}");
         }
-        assert_eq!(hooks.len(), 11);
-        assert_eq!(hooks["PermissionRequest"][0]["matcher"], "*");
-        assert_eq!(hooks["PreToolUse"][0]["matcher"], "*");
-        assert_eq!(hooks["PostToolUse"][0]["matcher"], "*");
+        for event in [
+            "PreToolUse",
+            "PermissionRequest",
+            "PostToolUse",
+            "PostToolUseFailure",
+        ] {
+            let entry = &hooks[event][0];
+            assert_eq!(entry["matcher"], "*", "{event}");
+            let command = entry["hooks"][0]["command"].as_str().unwrap();
+            assert!(command.contains(&format!("--event {event}")));
+        }
         assert!(hooks["Stop"][0]["matcher"].is_null());
         let command = hooks["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
 
