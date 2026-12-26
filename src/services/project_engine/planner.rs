@@ -164,6 +164,7 @@ impl Room {
         }
         let now = Utc::now().timestamp();
         let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
+        let free_sec = if lane { 0 } else { free_sec };
         let spent = snapshots::is_deferring(name, self.danger, now)
             || makes && snapshots::is_at_work_line(name, pct, free_sec, now);
         if !(lane && name == ProviderKind::Claude.as_str()) && spent {

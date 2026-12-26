@@ -1203,16 +1203,43 @@ async fn a_repair_whose_model_is_out_of_quota_starts_on_another_from_the_commit_
 }
 
 #[tokio::test]
+async fn a_single_codex_lane_waits_for_the_weekly_reset_without_opening_an_attempt_pg() {
+    let world = World::with(also_codex).await;
+    let reset = Utc::now().timestamp() + 3_600;
+    codex_used(
+        &world,
+        json!([{"name": "7d", "utilization": 96, "reset": reset}]),
+    )
+    .await;
+    let server = world.serve(SOON);
+    world.shaped("code", codex(), |_| ()).await;
+    world.add("code", "wait", "초안").await;
+    let item = world.waits("code", "wait", "provider_limited").await;
+    assert!(world.runs(&item).await.is_empty());
+    assert!(world.quiet());
+    codex_used(
+        &world,
+        json!([{"name": "7d", "utilization": 96, "reset": Utc::now().timestamp() - 1}]),
+    )
+    .await;
+    assert_eq!(world.steps("code", "wait").await, PASSED);
+    let calls = world.called("lane-wait", 1).await;
+    assert_eq!(calls[0]["assignment"]["provider"], "codex");
+    codex_used(&world, json!([])).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg() {
     let world = World::with(|source| {
         also_codex(source);
         source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
     .await;
-    let tomorrow = Utc::now().timestamp() + 86_400;
+    let reset = Utc::now().timestamp() + 3_600;
     codex_used(
         &world,
-        json!([{"name": "7d", "utilization": 95, "reset": tomorrow}]),
+        json!([{"name": "7d", "utilization": 95, "reset": reset}]),
     )
     .await;
     let server = world.serve(SOON);
