@@ -381,7 +381,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             };
             let piece = PieceWork {
                 tool_card_members: Vec::new(),
-                output_origin: None,
                 unit_key,
                 payload,
                 index: 0,

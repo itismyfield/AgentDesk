@@ -186,7 +186,6 @@ impl Projection {
         }
         Ok(Some(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: None,
             unit_key,
             index: 0,
             payload,

@@ -19,7 +19,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         | PieceOutcome::NotSent
                 )
             );
-            unposted && !ledger.awaits_send(serial)
+            unposted && !ledger.awaits_send(serial) || !self.executed(ledger.output_origin(serial))
         });
         if post_abandoned {
             return true;

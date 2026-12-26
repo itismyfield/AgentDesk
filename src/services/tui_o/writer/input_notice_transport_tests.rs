@@ -52,7 +52,6 @@ pub(crate) fn materialized_notice_in(
     });
     let item = PieceWork {
         tool_card_members: Vec::new(),
-        output_origin: None,
         unit_key: UnitKey {
             kind: UnitKind::InputNotice,
             ..unit(native_key)

@@ -304,3 +304,160 @@ async fn restart_after_new_source_keeps_old_parked_pg() {
     }
     reply_scenario(true, false).await;
 }
+
+async fn moved_channel(channel: u64, late_card: bool) {
+    use super::missing_halt_tests::{prepare_claude_start, until};
+    use crate::services::cluster::intake_router_hook::owner_record as owner;
+    use std::io::Write;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _binding =
+        crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
+    let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "TMUX_TMPDIR",
+        &root.path().canonicalize().unwrap(),
+    );
+    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let _selected = select(&ProviderKind::Claude, channel, "mac-b", "mac-a");
+    execution::tests::admission(&pool, "claude", channel, "mac-b").await;
+    let permit = execution::read(&pool, "claude", channel, "mac-b").await;
+    let permit = permit.unwrap().unwrap();
+    let generation = permit.generation;
+    cutover::boot_snapshot()
+        .unwrap()
+        .install_execution(channel, Some(Ok(permit)));
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "worker").await;
+    native_boot(&shared);
+    let discord = Discord::new().await;
+    let mut handles = host::start_managed(
+        ShadowProvider::Claude,
+        false,
+        cutover::boot_ownership(),
+        || {
+            parts_with_rest(
+                &shared,
+                &ProviderKind::Claude,
+                None,
+                Some(discord.http.clone()),
+            )
+        },
+    );
+    accepts(channel).await;
+
+    let pane = ProviderKind::Claude.build_tmux_session_name(&format!("moved-{channel}"));
+    let (session, path, _) = prepare_claude_start(root.path(), channel, &pane);
+    let write = |rows: &[Value]| {
+        let mut transcript = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for row in rows {
+            writeln!(transcript, "{row}").unwrap();
+        }
+    };
+    let assistant = |id: &str, block: Value| {
+        json!({"type":"assistant","uuid":id,"sessionId":session,"apiBlockIndex":0,
+            "message":{"id":id,"role":"assistant","content":[block]}})
+    };
+    let woken = |id: &str, answer: &str| {
+        [
+            json!({"type":"user","uuid":format!("{id}-done"),"sessionId":session,
+                "turnOrigin":"task_notification","promptSource":"system",
+                "origin":{"kind":"task-notification"},"message":{"role":"user","content":
+                "<task-notification>\n<task-id>bg</task-id>\n<status>completed</status>\n</task-notification>"}}),
+            assistant(id, json!({"type":"text","text":answer})),
+        ]
+    };
+    let shown = |text: &str| {
+        let posts = discord.posts.lock().unwrap();
+        let contents = posts.iter().map(|post| post["content"].as_str().unwrap());
+        contents.filter(|content| content.contains(text)).count()
+    };
+    let reaches = async |text: &str| {
+        let posted = async {
+            while shown(text) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(20), posted).await;
+        let health = crate::services::tui_o::alarm::health_reasons();
+        assert!(waited.is_ok(), "{text:?} never reached Discord: {health:?}");
+    };
+
+    let call =
+        json!({"type":"tool_use","id":"call","name":"Bash","input":{"command":"cargo check"}});
+    if late_card {
+        write(&[assistant("slow", call)]);
+    } else {
+        write(&woken("first", "first background answer"));
+    }
+    assert!(matches!(
+        session_start(channel, &pane, &session, &path),
+        events::Committed::Appended
+    ));
+    let mut once = vec!["second background answer"];
+    if late_card {
+        reaches("cargo check").await;
+        write(&[
+            json!({"type":"user","uuid":"result","sessionId":session,"message":{"role":"user",
+                "content":[{"type":"tool_result","tool_use_id":"call","content":"ok"}]}}),
+            assistant(
+                "answer",
+                json!({"type":"text","text":"answer after the slow call"}),
+            ),
+        ]);
+        reaches("answer after the slow call").await;
+        let edits = || discord.edits.lock().unwrap().clone();
+        until(|| (edits().iter()).any(|edit| edit["content"].as_str().unwrap().contains('✓')))
+            .await;
+        once.extend(["cargo check", "answer after the slow call"]);
+    } else {
+        reaches("first background answer").await;
+        once.push("first background answer");
+    }
+    write(&woken("second", "second background answer"));
+    reaches("second background answer").await;
+    assert!(host::channel_accepts(channel));
+
+    let mut tx = pool.begin().await.unwrap();
+    let id = owner::OwnerIdentity::new("claude", &channel.to_string());
+    owner::custody::lock(&mut tx, &id).await.unwrap();
+    let moved = owner::transfer_owner_in_tx(&mut tx, &id, "mac-b", generation, "mac-a").await;
+    assert!(matches!(
+        moved.unwrap(),
+        owner::TransferOutcome::Transferred { .. }
+    ));
+    tx.commit().await.unwrap();
+    write(&woken("late", "answer from the old node"));
+    until(|| !host::channel_accepts(channel)).await;
+    for text in once {
+        assert_eq!(shown(text), 1, "{text}");
+    }
+    assert_eq!(shown("answer from the old node"), 0);
+    handles.pop().unwrap().stop_and_join().await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn moved_channel_posts_a_slow_tool_card_and_its_answer_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::moved_channel_posts_a_slow_tool_card_and_its_answer_pg"
+    )) {
+        return;
+    }
+    moved_channel(73_369_472, true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn moved_channel_posts_answers_no_discord_message_asked_for_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::moved_channel_posts_answers_no_discord_message_asked_for_pg"
+    )) {
+        return;
+    }
+    moved_channel(73_369_473, false).await;
+}

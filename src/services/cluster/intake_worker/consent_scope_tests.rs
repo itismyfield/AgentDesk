@@ -86,6 +86,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     let scope = output::Scope {
         pool: f.pool.clone(),
         provider: "claude".into(),
+        execution: None,
     };
     let acquire_output = || output::acquire(Some(&scope), &f.channel, "body", None);
     gateway.install_execution_observation(

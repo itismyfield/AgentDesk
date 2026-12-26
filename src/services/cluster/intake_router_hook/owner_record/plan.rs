@@ -137,6 +137,38 @@ pub(crate) async fn channel_proof(
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
 }
 
+pub async fn move_unstarted_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+    policy: &str,
+    target: &str,
+) -> Result<(), sqlx::Error> {
+    let moved: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "UPDATE intake_outbox d SET routing_state='held',status='unknown',claimed_at=NULL,claim_owner=NULL,
+           accepted_at=NULL,spawned_at=NULL,owner_instance_id=NULL,owner_generation=NULL
+         FROM intake_outbox r WHERE d.provider=$1 AND d.channel_id=$2 AND r.id=d.routing_receipt_id
+           AND r.replay_disposition='registered_not_started' AND (d.routing_state='held'
+           OR d.routing_state='admitted' AND d.status IN ('pending','claimed','accepted','spawned'))
+         RETURNING d.id,d.routing_plan->'home_proof'")
+        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
+    for (delivery, proof) in moved {
+        let mut context = context_from_proof(
+            &proof.unwrap_or_default(),
+            policy,
+            [target.into(), target.into()],
+        );
+        context.fixed = true;
+        let fresh = snapshot::read_on_tx(tx, id, &context).await?;
+        let owner = fresh.owner.as_ref().map(|o| (target, o.generation));
+        if !custody::refresh_stage_on_tx(tx, delivery, target, fresh.raw_revision, owner, 0).await?
+            || save_on_tx(tx, id, delivery, &fresh).await?.is_none()
+        {
+            return Err(sqlx::Error::Protocol("input changed during move".into()));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn replan_held(
     pool: &sqlx::PgPool,
     id: &OwnerIdentity,

@@ -13,6 +13,7 @@ use std::sync::{
 struct Discord {
     http: Arc<serenity::Http>,
     posts: Arc<Mutex<Vec<Value>>>,
+    edits: Arc<Mutex<Vec<Value>>>,
     custody_rejections: Arc<Mutex<std::collections::VecDeque<u16>>>,
     custody_ack: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
     history_reads: Arc<AtomicUsize>,
@@ -27,6 +28,8 @@ impl Discord {
     ) -> Self {
         let posts = Arc::new(Mutex::new(Vec::new()));
         let recorded = posts.clone();
+        let edits = Arc::new(Mutex::new(Vec::new()));
+        let edited = edits.clone();
         let custody_rejections = Arc::new(Mutex::new(std::collections::VecDeque::<u16>::new()));
         let custody_ack = Arc::new(Mutex::new(None::<Arc<tokio::sync::Semaphore>>));
         let history_reads = Arc::new(AtomicUsize::new(0));
@@ -37,7 +40,7 @@ impl Discord {
         );
         let app = axum::Router::new().fallback(axum::routing::any(move |method:axum::http::Method,uri:axum::http::Uri,body:axum::body::Bytes| {
             use axum::response::IntoResponse;
-            let (recorded, hold, rejections, ack, reads) = (recorded.clone(), hold.clone(), rejections.clone(), ack.clone(), reads.clone());
+            let (recorded, edited, hold, rejections, ack, reads) = (recorded.clone(), edited.clone(), hold.clone(), rejections.clone(), ack.clone(), reads.clone());
             async move {
                 if uri.path().ends_with("/users/@me") { return axum::Json(json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true})).into_response(); }
                 if method==axum::http::Method::GET {
@@ -46,14 +49,18 @@ impl Discord {
                     }
                     return axum::Json(json!([])).into_response();
                 }
-                assert_eq!(method,axum::http::Method::POST);
+                let edit = method==axum::http::Method::PATCH;
+                assert!(edit || method==axum::http::Method::POST);
                 let payload:Value=serde_json::from_slice(&body).unwrap();
                 let custody = payload["nonce"].as_str().is_some_and(|nonce| nonce.starts_with("hold-"));
                 if custody && let Some(status) = rejections.lock().unwrap().pop_front() {
                     return (axum::http::StatusCode::from_u16(status).unwrap(),
                         axum::Json(json!({"message": "fixture custody POST failed", "code": 0}))).into_response();
                 }
-                let id = {
+                let id = if edit {
+                    edited.lock().unwrap().push(payload.clone());
+                    uri.path().rsplit('/').next().unwrap().parse().unwrap()
+                } else {
                     let mut posts = recorded.lock().unwrap();
                     posts.push(payload.clone());
                     9000 + posts.len()
@@ -89,6 +96,7 @@ impl Discord {
         Self {
             http,
             posts,
+            edits,
             custody_rejections,
             custody_ack,
             history_reads,
@@ -167,7 +175,9 @@ async fn origin(
     let row = outbox::claim_pending_for_target_except(pool, local, provider, "owner-http", &[])
         .await
         .unwrap()
-        .unwrap();
+        .unwrap_or_else(|| {
+            panic!("{provider}/{channel} on {local} could not claim delivery {delivery}")
+        });
     assert_eq!(row.id, delivery);
     assert!(
         outbox::mark_accepted(pool, delivery, "owner-http")
@@ -226,7 +236,7 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
     let discord = Discord::new().await;
     let mut n = 0;
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
@@ -250,13 +260,22 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                     .await
                     .unwrap()
                     .unwrap();
+                let notice = "finished without a Discord message";
+                let unprompted = |stamp| port.post_origin(channel, notice.into(), stamp);
+                let stamp = port.output_scope().and_then(|scope| scope.stamp());
+                let shown = unprompted(stamp.clone()).await;
+                assert!(
+                    matches!(&shown, PostOutcome::Created(post) if post.content == notice),
+                    "{local}/{role} owner must POST output no message asked for: {shown:?}"
+                );
+                assert!(matches!(unprompted(None).await, PostOutcome::Withheld(_)));
                 let original = origin(&pool, provider.as_str(), channel, local, delivery).await;
                 let body = format!("{local} {role} {}", provider.as_str());
                 assert!(
                     matches!(
                         port.post_origin(channel, body.clone(), Some(original.seal(&body)))
                             .await,
-                        PostOutcome::Created(_)
+                        PostOutcome::Created(post) if post.content == body
                     ),
                     "{local}/{role} owner must POST through its real REST port"
                 );
@@ -267,11 +286,12 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                         .await,
                     PostOutcome::Withheld(_)
                 ));
+                assert!(matches!(unprompted(stamp).await, PostOutcome::Withheld(_)));
                 assert_eq!(discord.posts.lock().unwrap().len(), before);
             }
         }
     }
-    assert_eq!(discord.posts.lock().unwrap().len(), 12);
+    assert_eq!(discord.posts.lock().unwrap().len(), 24);
     pool.close().await;
 }
 
