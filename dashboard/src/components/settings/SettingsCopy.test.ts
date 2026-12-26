@@ -17,14 +17,14 @@ describe("settings copy", () => {
   it("names providers and connector problems in plain words", () => {
     expect(providerDisplayName("claude")).toBe("Claude");
     expect(providerDisplayName("custom")).toBe("custom");
-    expect(connectorReason("missing_skill_files", ko)).toBe("폴더에 스킬 파일(SKILL.md)이 없어요.");
+    expect(connectorReason("missing_path", ko)).toBe("지정한 폴더가 없어요.");
     expect(connectorReason("something_new", ko)).toBe("something_new");
   });
 
   it("writes connector setup steps in Korean and keeps the server's steps otherwise", () => {
-    const folder = { id: "obsidian_skill_root", state: "missing_path", reason: "missing_path", env_var: "AGENTDESK_OBSIDIAN_SKILL_ROOT", source: "/vault/99_Skills", setup_actions: ["Create the configured directory: /vault/99_Skills"] };
+    const folder = { id: "obsidian_agent_prompts", state: "missing_path", reason: "missing_path", env_var: "AGENTDESK_OBSIDIAN_AGENTS_SRC", source: "/vault/prompts", setup_actions: ["Create the configured directory: /vault/prompts"] };
     expect(connectorSetupSteps(folder, true)).toEqual({
-      steps: ["지정한 폴더를 만드세요: /vault/99_Skills", "AGENTDESK_OBSIDIAN_SKILL_ROOT를 지우거나 이미 있는 폴더로 바꾸세요."],
+      steps: ["지정한 폴더를 만드세요: /vault/prompts", "AGENTDESK_OBSIDIAN_AGENTS_SRC를 지우거나 이미 있는 폴더로 바꾸세요."],
       translated: true,
     });
     expect(connectorSetupSteps(folder, false)).toEqual({ steps: folder.setup_actions, translated: false });

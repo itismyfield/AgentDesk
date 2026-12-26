@@ -10,7 +10,6 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
 };
 
 use super::{
@@ -23,14 +22,6 @@ use super::{
 use crate::error::{AppError, AppResult};
 use crate::services::discord::formatting::skill_description;
 use crate::services::skills_manifest_audit::{SkillRootKind, skill_roots};
-
-fn codex_skill_file(path: &Path) -> Option<PathBuf> {
-    if path.is_file() && path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
-        return Some(path.to_path_buf());
-    }
-    let candidate = path.join("SKILL.md");
-    candidate.is_file().then_some(candidate)
-}
 
 #[derive(Debug, Clone)]
 struct DiscoveredSkill {
@@ -78,7 +69,9 @@ fn discover_skills_from_disk() -> DiscoveryResult {
                 }
                 SkillRootKind::Directory
                 | SkillRootKind::ManagedDirectory
-                | SkillRootKind::CachedDirectory => codex_skill_file(&path),
+                | SkillRootKind::CachedDirectory => {
+                    crate::services::operator_connectors::skill_file(&path)
+                }
             };
             let Some(skill_path) = skill_path else {
                 continue;

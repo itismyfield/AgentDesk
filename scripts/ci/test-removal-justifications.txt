@@ -548,11 +548,15 @@ adk-discord services::discord::placeholder_cleanup::terminal_anchor_guard_tests:
 adk-discord services::discord::placeholder_cleanup::terminal_anchor_guard_tests::registry_protects_after_inflight_cleared | removed | #7651: 옛 중계의 응답 자리표시와 그 정리 기록을 삭제했다.
 adk-discord services::discord::placeholder_cleanup::terminal_anchor_guard_tests::terminal_cleanup_delete_protection_distinguishes_commit_and_retry | removed | #7651: 옛 중계의 응답 자리표시와 그 정리 기록을 삭제했다.
 adk-discord services::discord::placeholder_controller::edit_retry_tests::a_synthetic_id_edit_error_is_permanent | removed | #9307: Renamed to a_synthetic_id_is_never_edited. 오류 문자열 분류 대신 가짜 ID에 수정 요청이 나가지 않는지 확인한다.
+adk-discord services::discord::placeholder_controller::edit_retry_tests::a_synthetic_id_is_never_edited | removed | #9307: 제품 호출이 없는 편집 재시도 함수를 삭제해 해당 함수 전용 시험을 제거했다.
 adk-discord services::discord::placeholder_controller::edit_retry_tests::cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result | removed | #9307: 대기 카드 컨트롤러의 잠금을 삭제했다. 메시지 수정 재시도 시험은 유지한다.
 adk-discord services::discord::placeholder_controller::edit_retry_tests::classify_edit_error_categorises_known_signatures | removed | #9307: 오류 문자열 판정을 삭제했다. 재시도 여부는 DeliveryResult의 일시·영구 구분을 쓰고 retry_* 시험이 결과를 지킨다.
 adk-discord services::discord::placeholder_controller::edit_retry_tests::detach_tombstones_retained_incarnation_before_late_patch | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_controller::edit_retry_tests::incarnation_revocation_serializes_with_edits_and_cannot_rebind | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_controller::edit_retry_tests::mismatched_key_and_slot_capability_cannot_remove_or_mutate_maps | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
+adk-discord services::discord::placeholder_controller::edit_retry_tests::retry_exhausts_budget_on_persistent_transient_errors | removed | #9307: 제품 호출이 없는 편집 재시도 함수를 삭제해 해당 함수 전용 시험을 제거했다.
+adk-discord services::discord::placeholder_controller::edit_retry_tests::retry_recovers_from_rate_limit_then_succeeds | removed | #9307: 제품 호출이 없는 편집 재시도 함수를 삭제해 해당 함수 전용 시험을 제거했다.
+adk-discord services::discord::placeholder_controller::edit_retry_tests::retry_surfaces_permanent_errors_without_extra_attempts | removed | #9307: 제품 호출이 없는 편집 재시도 함수를 삭제해 해당 함수 전용 시험을 제거했다.
 adk-discord services::discord::placeholder_controller::live_events_tests::ensure_active_with_live_events_appends_block_and_throttles_changes | removed | #7651: 옛 중계의 진행 표시를 자리표시 편집에 붙이던 부분을 삭제했다.
 adk-discord services::discord::placeholder_controller::live_events_tests::render_cache_invalidation_forces_identical_live_rerender | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_live_events::* | removed | #7651: 옛 중계 본체만 읽던 진행 표시 저장소를 삭제했다. 진행 표시는 turn_presence 시험이 지킨다.

@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const OBSIDIAN_AGENT_PROMPTS_CONNECTOR: &str = "obsidian_agent_prompts";
@@ -38,6 +39,8 @@ pub struct OptionalConnectorStatus {
     pub env_var: &'static str,
     pub source: Option<String>,
     pub reason: Option<&'static str>,
+    pub skill_count: Option<usize>,
+    pub broken_links: Vec<String>,
     pub detail: String,
     pub setup_actions: Vec<String>,
     pub capabilities: Vec<&'static str>,
@@ -96,7 +99,10 @@ pub struct OptionalConnectorsResponse {
 
 impl OptionalConnectorsResponse {
     pub fn current() -> Self {
-        let connectors = optional_connector_statuses();
+        let connectors = vec![
+            obsidian_agent_prompts_status(),
+            linked_skills(dirs::home_dir()),
+        ];
         let summary = OptionalConnectorSummary::from_statuses(&connectors);
         Self {
             connectors,
@@ -122,120 +128,131 @@ pub fn optional_connector_status_by_id(id: &str) -> Option<OptionalConnectorStat
     })
 }
 
-fn obsidian_agent_prompts_status() -> OptionalConnectorStatus {
-    let source = explicit_env_path("AGENTDESK_OBSIDIAN_AGENTS_SRC");
-    connector_dir_status(ConnectorDirSpec {
-        id: OBSIDIAN_AGENT_PROMPTS_CONNECTOR,
-        name: "Obsidian agent prompts",
-        env_var: "AGENTDESK_OBSIDIAN_AGENTS_SRC",
-        source,
-        capability: OBSIDIAN_AGENT_PROMPTS_CONNECTOR,
-        setup_hint: "Set AGENTDESK_OBSIDIAN_AGENTS_SRC to an existing prompts directory, or run scripts/operator-init-portable.py --with-obsidian-stubs to create starter directories.",
-    })
+pub fn skill_file(path: &Path) -> Option<PathBuf> {
+    if path.is_file() && path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
+        return Some(path.to_path_buf());
+    }
+    let candidate = path.join("SKILL.md");
+    candidate.is_file().then_some(candidate)
 }
 
-fn obsidian_skill_root_status() -> OptionalConnectorStatus {
-    let source = explicit_env_path("AGENTDESK_OBSIDIAN_SKILL_ROOT");
-    let mut status = connector_dir_status(ConnectorDirSpec {
-        id: OBSIDIAN_SKILL_ROOT_CONNECTOR,
-        name: "Obsidian skill root",
-        env_var: "AGENTDESK_OBSIDIAN_SKILL_ROOT",
-        source: source.clone(),
-        capability: OBSIDIAN_SKILL_ROOT_CONNECTOR,
-        setup_hint: "Set AGENTDESK_OBSIDIAN_SKILL_ROOT to an existing skill directory containing at least one <skill>/SKILL.md, or run scripts/operator-init-portable.py --with-obsidian-stubs before syncing real skills.",
-    });
-    if status.state == OptionalConnectorState::Ready
-        && !source
-            .as_deref()
-            .is_some_and(obsidian_skill_root_contains_skill)
-    {
-        let source_text = status.source.clone().unwrap_or_default();
+fn linked_skills(home: Option<PathBuf>) -> OptionalConnectorStatus {
+    use crate::runtime_layout::skill_sync::provider_target_dir;
+    let mut files = BTreeSet::new();
+    let mut folders = BTreeSet::new();
+    let mut broken = BTreeSet::new();
+    let mut unreadable = home.is_none();
+    if let Some(home) = home {
+        let roots = ["claude", "codex", "antigravity"].map(|id| provider_target_dir(id, &home));
+        for root in roots.into_iter().chain([home.join(".claude/skills")]) {
+            let entries = std::fs::read_dir(root).inspect_err(|err| {
+                unreadable |= err.kind() != std::io::ErrorKind::NotFound;
+            });
+            for entry in entries.into_iter().flatten().flatten() {
+                let path = entry.path();
+                if !path.is_symlink() {
+                    continue;
+                }
+                if let Ok(target) = path.canonicalize()
+                    && let Some(file) = skill_file(&target)
+                    && let Some(folder) = file.parent().and_then(Path::parent)
+                {
+                    folders.insert(folder.display().to_string());
+                    files.insert(file);
+                } else {
+                    broken.insert(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let mut status = skill_connector();
+    status.skill_count = Some(files.len());
+    status.broken_links = broken.into_iter().collect();
+    if !files.is_empty() {
+        status.state = OptionalConnectorState::Ready;
+        status.source = Some(Vec::from_iter(folders).join(", "));
+    } else if unreadable {
         status.state = OptionalConnectorState::InvalidConfig;
-        status.reason = Some("missing_skill_files");
-        status.detail =
-            format!("state=invalid_config source={source_text} reason=missing_skill_files");
-        status.setup_actions = vec![format!(
-            "Add at least one skill directory containing SKILL.md under {source_text}."
-        )];
     }
     status
 }
 
-struct ConnectorDirSpec {
-    id: &'static str,
-    name: &'static str,
-    env_var: &'static str,
-    source: Option<PathBuf>,
-    capability: &'static str,
-    setup_hint: &'static str,
+fn skill_connector() -> OptionalConnectorStatus {
+    OptionalConnectorStatus::new(OBSIDIAN_SKILL_ROOT_CONNECTOR, "Obsidian skill root")
 }
 
-fn connector_dir_status(spec: ConnectorDirSpec) -> OptionalConnectorStatus {
-    let Some(source) = spec.source else {
-        return OptionalConnectorStatus {
-            id: spec.id,
-            name: spec.name,
+fn obsidian_agent_prompts_status() -> OptionalConnectorStatus {
+    OptionalConnectorStatus::new(OBSIDIAN_AGENT_PROMPTS_CONNECTOR, "Obsidian agent prompts").with_env_dir(
+        "AGENTDESK_OBSIDIAN_AGENTS_SRC",
+        "Set AGENTDESK_OBSIDIAN_AGENTS_SRC to an existing prompts directory, or run scripts/operator-init-portable.py --with-obsidian-stubs to create starter directories.",
+    )
+}
+
+fn obsidian_skill_root_status() -> OptionalConnectorStatus {
+    skill_connector().with_env_dir(
+        "AGENTDESK_OBSIDIAN_SKILL_ROOT",
+        "Set AGENTDESK_OBSIDIAN_SKILL_ROOT to an existing skill directory containing at least one <skill>/SKILL.md, or run scripts/operator-init-portable.py --with-obsidian-stubs before syncing real skills.",
+    )
+}
+
+impl OptionalConnectorStatus {
+    fn new(id: &'static str, name: &'static str) -> Self {
+        Self {
+            id,
+            name,
             state: OptionalConnectorState::MissingConfig,
             optional: true,
-            env_var: spec.env_var,
+            env_var: "",
             source: None,
-            reason: Some("missing_config"),
-            detail: "state=missing_config reason=missing_config; core runtime does not require this connector".to_string(),
-            setup_actions: vec![spec.setup_hint.to_owned()],
-            capabilities: vec![spec.capability],
-        };
-    };
-
-    let source_text = source.display().to_string();
-    if source.is_dir() {
-        OptionalConnectorStatus {
-            id: spec.id,
-            name: spec.name,
-            state: OptionalConnectorState::Ready,
-            optional: true,
-            env_var: spec.env_var,
-            source: Some(source_text.clone()),
             reason: None,
-            detail: format!("state=ready source={source_text}"),
+            skill_count: None,
+            broken_links: Vec::new(),
+            detail: String::new(),
             setup_actions: Vec::new(),
-            capabilities: vec![spec.capability],
-        }
-    } else {
-        OptionalConnectorStatus {
-            id: spec.id,
-            name: spec.name,
-            state: OptionalConnectorState::MissingPath,
-            optional: true,
-            env_var: spec.env_var,
-            source: Some(source_text.clone()),
-            reason: Some("missing_path"),
-            detail: format!("state=missing_path source={source_text} reason=missing_path"),
-            setup_actions: vec![
-                format!("Create the configured directory: {source_text}"),
-                format!(
-                    "Unset {} or point it at an existing directory.",
-                    spec.env_var
-                ),
-            ],
-            capabilities: vec![spec.capability],
+            capabilities: vec![id],
         }
     }
-}
 
-fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return false;
-    };
-    entries.filter_map(Result::ok).any(|entry| {
-        let path = entry.path();
-        path.is_dir() && path.join("SKILL.md").is_file()
-    })
-}
-
-fn explicit_env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    fn with_env_dir(mut self, env: &'static str, hint: &str) -> Self {
+        self.env_var = env;
+        let Some(source) = std::env::var_os(env)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        else {
+            self.reason = Some("missing_config");
+            self.detail = "state=missing_config reason=missing_config; core runtime does not require this connector".into();
+            self.setup_actions.push(hint.into());
+            return self;
+        };
+        let path = source.display();
+        self.source = Some(path.to_string());
+        if !source.is_dir() {
+            self.state = OptionalConnectorState::MissingPath;
+            self.reason = Some("missing_path");
+            self.detail = format!("state=missing_path source={path} reason=missing_path");
+            self.setup_actions = vec![
+                format!("Create the configured directory: {path}"),
+                format!("Unset {env} or point it at an existing directory."),
+            ];
+        } else if self.id == OBSIDIAN_SKILL_ROOT_CONNECTOR
+            && !std::fs::read_dir(&source)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| entry.path().join("SKILL.md").is_file())
+        {
+            self.state = OptionalConnectorState::InvalidConfig;
+            self.reason = Some("missing_skill_files");
+            self.detail = format!("state=invalid_config source={path} reason=missing_skill_files");
+            self.setup_actions.push(format!(
+                "Add at least one skill directory containing SKILL.md under {path}."
+            ));
+        } else {
+            self.state = OptionalConnectorState::Ready;
+            self.detail = format!("state=ready source={path}");
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +304,42 @@ mod tests {
             )
         });
         crate::config::test_env::panic_probe::checkpoint_values(&expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_count_distinct_linked_skills_and_name_broken_links() {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let status = || super::linked_skills(Some(home.into()));
+        assert_eq!(
+            super::linked_skills(None).state,
+            OptionalConnectorState::InvalidConfig
+        );
+        let vault = home.join("vault");
+        for dir in ["vault/demo", "vault/other", ".claude/skills/local"] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+            fs::write(home.join(dir).join("SKILL.md"), "# Skill").unwrap();
+        }
+        assert_eq!(status().state, OptionalConnectorState::MissingConfig);
+        for (link, target) in [
+            (".claude/skills/demo", "../../vault/demo"),
+            (".claude/commands/demo.md", "../../vault/demo/SKILL.md"),
+            (".codex/skills/demo", "../../vault/demo"),
+            (".agents/skills/other", "../../vault/other"),
+            (".claude/skills/gone", "absent"),
+        ] {
+            let path = home.join(link);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            symlink(target, path).unwrap();
+        }
+        let result = status();
+        let source = vault.canonicalize().unwrap().display().to_string();
+        assert_eq!(result.state, OptionalConnectorState::Ready);
+        assert_eq!(result.skill_count, Some(2));
+        assert_eq!(result.source, Some(source));
+        assert_eq!(result.broken_links, ["gone"]);
     }
 
     #[test]

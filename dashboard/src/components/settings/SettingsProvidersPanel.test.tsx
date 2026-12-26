@@ -2,7 +2,7 @@
 
 import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderAuthProvider } from "./SettingsProvidersModel";
 import { SettingsProvidersPanel } from "./SettingsProvidersPanel";
 
@@ -81,9 +81,42 @@ async function mount(tr: typeof ko, extra: Partial<ComponentProps<typeof Setting
 }
 
 describe("SettingsProvidersPanel", () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ status: "not_installed" }, { status: 503 }));
+  });
   afterEach(() => {
+    vi.restoreAllMocks();
     document.body.innerHTML = "";
     vi.useRealTimers();
+  });
+
+  it("lists all cswap slots without identities, switches by number and separates assigned sign-ins", async () => {
+    let active = 2;
+    const email = "private@example.invalid";
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === "/api/claude-accounts/switch" && init?.method === "POST") {
+        active = Number(JSON.parse(String(init.body)).account);
+        return Response.json({ status: "ok", switched: true });
+      }
+      return Response.json({ accounts: [1, 2, 3, 4, 5].map((number) => ({ number, active: number === active, label: email, email })) });
+    });
+    const claude = SAMPLE_PROVIDERS[0];
+    const extra = { ...claude.accounts[0], id: "work", home: "~/.adk/profiles/claude/work" };
+    const { row, unmount } = await mount(ko, { providers: [{ ...claude, accounts: [...claude.accounts, extra] }] });
+    const panel = row("claude");
+    expect(panel.textContent).toContain("cswap 계정 5개");
+    await act(async () => panel.querySelector("button")!.click());
+    const list = panel.querySelector('ul[aria-label="cswap"]')!;
+    expect(list.children).toHaveLength(5);
+    expect(list.textContent).toContain("2번 · 사용 중");
+    expect(panel.innerHTML).not.toContain(email);
+    expect(list.textContent).not.toContain("work");
+    expect(panel.textContent).toContain(extra.home);
+    await act(async () => list.querySelector<HTMLButtonElement>('[aria-label="3번 계정으로 전환"]')!.click());
+    expect(active).toBe(2);
+    await act(async () => list.querySelector<HTMLButtonElement>('[data-testid="stats-claude-switch-submit"]')!.click());
+    expect(list.textContent).toContain("3번 · 사용 중");
+    await unmount();
   });
 
   it("shows one line per provider, opens details on demand and never polls", async () => {
@@ -116,6 +149,9 @@ describe("SettingsProvidersPanel", () => {
     expect(accounts.reload).not.toHaveBeenCalled();
     await act(async () => toggle.click());
     expect(container.querySelector('[data-testid^="settings-provider-account-"]')).toBeNull();
+    await act(async () => row("claude").querySelector("button")!.click());
+    expect(row("claude").textContent).toContain("기본 로그인");
+    expect(row("claude").textContent).not.toContain("cswap");
     await unmount();
   });
 

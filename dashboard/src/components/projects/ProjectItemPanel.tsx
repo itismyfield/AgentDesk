@@ -69,7 +69,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
           {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
         </Fact>
         {waiting || item.pending ? (
-          <Fact label={decision ? tr("물음", "Question") : tr("까닭", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? item.pending!.text)}</Fact>
+          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? item.pending!.text)}</Fact>
         ) : null}
       </dl>
       <dl className={FACTS}>

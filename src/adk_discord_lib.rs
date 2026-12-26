@@ -225,7 +225,6 @@ pub mod services {
         pub mod native_owners;
         pub mod outbound;
         pub mod pg_wakeup;
-        pub mod placeholder_controller;
         pub mod placeholder_sweeper;
         pub mod previous_provider_session;
         pub mod prompt_builder;

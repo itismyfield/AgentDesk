@@ -47,17 +47,22 @@ function row(id: string, label: string, subject: string, phases: Phase[], state:
 export function itemTimeline(item: TimelineItem, window: Window, tr: Tr) {
   const { from, to } = window;
   const first = Date.parse(item.first_at ?? "");
-  const closed = ["done", "cancelled", "failed"].includes(item.status);
-  const last = closed && item.last_at ? Math.min(to, Date.parse(item.last_at)) : to;
+  const lastAt = item.last_at ? Date.parse(item.last_at) : to;
+  const closed = lastAt <= to && ["done", "cancelled", "failed"].includes(item.status);
+  const last = closed ? lastAt : to;
   if (!Number.isFinite(first) || first >= to || last <= from && first < from) return null;
   if (!item.runs.length && first < from) return null;
 
   const stages: WorkflowRun[] = [];
   const phases: Phase[] = [];
+  let activeState: "needs-you" | "running" | undefined;
   let cursor = Math.max(first, from);
   for (const run of item.runs) {
     const start = Date.parse(run.start);
-    const end = run.end ? Date.parse(run.end) : to;
+    const settled = run.end ? Date.parse(run.end) : Infinity;
+    const end = Math.min(settled, to);
+    const ongoing = settled > to ? (run.decision ? "needs-you" : "running") : undefined;
+    if (ongoing === "needs-you" || !activeState) activeState = ongoing;
     const failed = run.outcome === "failed" || run.outcome === "errored" || run.outcome === "rejected";
     const kind = run.decision ? "approval" : run.automatic ? "action" : run.round > 1 ? "lookup" : "agent";
     const round = run.repeats && run.round ? tr(` ${run.round}번째`, ` · attempt ${run.round}`) : "";
@@ -70,16 +75,16 @@ export function itemTimeline(item: TimelineItem, window: Window, tr: Tr) {
     phases.push(...own);
     cursor = Math.max(cursor, end);
     const previous = stages.at(-1);
-    if (previous && run.automatic && !run.had_failure && run.outcome === "passed" && end - start < minute && gap >= 0 && gap < minute) {
+    if (previous && !ongoing && run.automatic && !run.had_failure && run.outcome === "passed" && end - start < minute && gap >= 0 && gap < minute) {
       previous.phases.push(...own);
       continue;
     }
     const subject = [
       duration(end - start, tr),
-      run.returned && tr("돌려보냄", "Sent back"),
+      !ongoing && run.returned && tr("돌려보냄", "Sent back"),
       gap > 5 * minute && tr(`앞서 대기 ${duration(gap, tr)}`, `Waited ${duration(gap, tr)}`),
     ].filter(Boolean).join(" · ");
-    const state = failed ? "failed" : run.end ? "done" : run.decision ? "needs-you" : "running";
+    const state = ongoing ?? (failed ? "failed" : "done");
     stages.push(row(run.id, title, subject, [...own], state));
   }
   if (cursor < last) {
@@ -88,14 +93,13 @@ export function itemTimeline(item: TimelineItem, window: Window, tr: Tr) {
     stages.at(-1)?.phases.push(waiting);
   }
   if (!phases.length) return null;
-  const running = item.runs.some((run) => !run.end && !run.decision);
-  const state = item.status === "needs_decision" || item.runs.some((run) => run.decision && !run.end) ? "needs-you"
-    : item.status === "failed" ? "failed" : running ? "running" : closed ? "done" : "scheduled";
+  const state = activeState ?? (item.status === "needs_decision" ? "needs-you"
+    : !closed ? "scheduled" : item.status === "failed" ? "failed" : "done");
   const total = last - Math.max(first, from);
   const time = duration(state === "scheduled" ? last - cursor : total, tr);
   const subject = state === "scheduled" ? tr(`${time}째 대기`, `Waiting · ${time}`)
     : closed ? time : tr(`${time}째`, time);
-  const active = phases.filter(working).map(({ start, end, kind }) => ({ start: Math.max(start, from), end: Math.min(end, to), kind }));
+  const active = phases.filter(working).map(({ start, end, kind }) => ({ start: Math.max(start, from), end, kind }));
   const moving = union(active);
   const busy = elapsed(moving);
   const work = elapsed(union(active.filter((p) => p.kind !== "action")));
