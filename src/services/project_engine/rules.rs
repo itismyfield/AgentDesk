@@ -43,7 +43,7 @@ impl Engine {
         let mut pending = events::pending_rules(&mut tx, &project.id, false).await?;
         if let Some(mut answer) = pending.pop() {
             let actor = answer["actor"].as_str().context("actor")?.to_owned();
-            let automatic = answer["automatic"].take();
+            let automatic = std::mem::replace(&mut answer["automatic"], json!([]));
             let posted = answer["request"].as_str().map(str::parse).transpose()?;
             let proposed = &answer["proposals"];
             let deferred = automatic[0].is_object();
