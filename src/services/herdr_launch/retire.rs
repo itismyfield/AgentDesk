@@ -4,6 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedState, retire_pg,
 };
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::session_host::registry::end_left_shell;
 use crate::services::session_host::{PaneProvider, PaneReading};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,11 +67,14 @@ pub async fn on_reading(
     }
     let nonce = &record.execution_nonce;
     match retire_pg(pool, row, &record.owner, nonce).await {
-        Ok(HostedCasOutcome::Written) => Ok(Retired {
-            nonce: nonce.clone(),
-            now: true,
-            hold: release_hold(nonce),
-        }),
+        Ok(HostedCasOutcome::Written) => {
+            end_left_shell(record).await;
+            Ok(Retired {
+                nonce: nonce.clone(),
+                now: true,
+                hold: release_hold(nonce),
+            })
+        }
         Ok(HostedCasOutcome::Stale) => Err(RetireRefusal::Changed("row changed since read".into())),
         Err(error) => Err(RetireRefusal::Changed(format!("{error:?}"))),
     }

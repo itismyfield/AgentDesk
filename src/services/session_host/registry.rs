@@ -62,6 +62,8 @@ struct Registered {
     input_waits_for_still_screen: bool,
     #[cfg(unix)]
     list: Option<fn(&mut Command, Option<&Path>)>,
+    #[cfg(unix)]
+    names_session: fn(&str) -> bool,
 }
 
 const HOSTS: [Registered; 3] = [
@@ -73,6 +75,8 @@ const HOSTS: [Registered; 3] = [
         input_waits_for_still_screen: false,
         #[cfg(unix)]
         list: None,
+        #[cfg(unix)]
+        names_session: |address| !hc_address(address) && !rex_address(address),
     },
     Registered {
         kind: HostKind::HerdrCore,
@@ -82,6 +86,8 @@ const HOSTS: [Registered; 3] = [
         input_waits_for_still_screen: true,
         #[cfg(unix)]
         list: Some(list_hc),
+        #[cfg(unix)]
+        names_session: hc_address,
     },
     Registered {
         kind: HostKind::Rex,
@@ -91,11 +97,29 @@ const HOSTS: [Registered; 3] = [
         input_waits_for_still_screen: false,
         #[cfg(unix)]
         list: Some(list_rex),
+        #[cfg(unix)]
+        names_session: rex_address,
     },
 ];
 
 fn registered(kind: HostKind) -> Option<&'static Registered> {
     HOSTS.iter().find(|host| host.kind == kind)
+}
+
+#[cfg(unix)]
+fn hc_address(address: &str) -> bool {
+    let id = address.strip_prefix('t').unwrap_or_default();
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[cfg(unix)]
+fn rex_address(address: &str) -> bool {
+    address.contains('|')
+}
+
+#[cfg(unix)]
+pub(super) fn names_session(kind: HostKind, address: &str) -> bool {
+    registered(kind).is_some_and(|host| (host.names_session)(address))
 }
 
 pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
@@ -608,6 +632,30 @@ impl CoreExecution {
         end_session(self.host(), self.session(), &|| self.liveness())
     }
 
+    #[cfg(unix)]
+    fn end_left_shell(&self) -> Result<bool, String> {
+        let Some(now) = shown(self.host.processes(self.session()))? else {
+            return Ok(false);
+        };
+        let shell = HostOs.exec_path(now.root).is_some_and(|exec| {
+            let name = Path::new(&exec).file_name().and_then(|name| name.to_str());
+            matches!(name, Some("sh" | "bash" | "dash" | "zsh" | "fish"))
+        });
+        if self.adopted.is_some() || !shell || now.foreground != Some(now.root) || !self.gone() {
+            return Ok(false);
+        }
+        let ours = shown(self.host.find_by_idempotency_key(&self.nonce))?;
+        if ours.is_none_or(|ours| ours.handle != self.at.pane_id)
+            || shown(HostOs.has_children(now.root))?
+        {
+            return Ok(false);
+        }
+        match shown(self.host.terminate(self.session()))? {
+            TerminateOutcome::Closed | TerminateOutcome::AlreadyGone => Ok(true),
+            left => Err(format!("{left:?}")),
+        }
+    }
+
     pub fn liveness(&self) -> HostLiveness {
         if self.adopted.is_some() {
             return match self.standing() {
@@ -816,6 +864,19 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
         reading: PaneReading::Unreadable(error.to_string()),
         ended: false,
     }))
+}
+
+#[cfg(unix)]
+pub async fn end_left_shell(record: &HostedExecution) {
+    let Some(core) = CoreExecution::of(record) else {
+        return;
+    };
+    let ended = tokio::task::spawn_blocking(move || core.end_left_shell()).await;
+    match ended.unwrap_or_else(|error| Err(error.to_string())) {
+        Ok(false) => {}
+        Ok(true) => tracing::info!(nonce = record.execution_nonce, "restored shell ended"),
+        Err(why) => tracing::warn!(nonce = record.execution_nonce, why, "restored shell kept"),
+    }
 }
 
 #[cfg(unix)]

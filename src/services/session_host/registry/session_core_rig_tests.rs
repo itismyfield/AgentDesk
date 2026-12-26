@@ -89,6 +89,7 @@ pub struct World {
     pub calls: Vec<String>,
     pub pid: Option<u32>,
     pub foreground: Option<u32>,
+    pub unreported: Option<usize>,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
 }
@@ -173,8 +174,12 @@ impl World {
         self.pid.map_or(4_000 + session as u64, u64::from)
     }
 
-    fn foreground(&self, session: usize) -> u64 {
-        self.foreground.map_or_else(|| self.pid(session), u64::from)
+    fn foreground(&self, session: usize, cwd: &Value) -> Value {
+        if self.unreported == Some(session) {
+            return Value::Null;
+        }
+        let pid = self.foreground.map_or_else(|| self.pid(session), u64::from);
+        json!({"pid": pid, "name": "tui", "cwd": cwd})
     }
 
     fn record(&self, index: usize) -> Value {
@@ -185,7 +190,7 @@ impl World {
             "state": if session.live { "live" } else { "finished" },
             "status": session.status.map(|state| json!({"app": "tui", "state": state})),
             "reported": session.status.is_some(), "turn": session.turn,
-            "foreground": {"pid": self.foreground(index), "name": "tui", "cwd": session.cwd},
+            "foreground": self.foreground(index, &session.cwd),
         })
     }
 
@@ -350,7 +355,7 @@ impl World {
                 }
                 let cwd = &self.sessions[index].cwd;
                 Ok(json!({"child": {"pid": self.pid(index), "cwd": cwd},
-                    "foreground": {"pid": self.foreground(index), "cwd": cwd}}))
+                    "foreground": self.foreground(index, cwd)}))
             }
             "com.superlogical.terminal.program_status" => {
                 let index = block(field("block_id"))?;

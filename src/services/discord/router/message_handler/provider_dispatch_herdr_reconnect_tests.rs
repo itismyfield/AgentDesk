@@ -1074,6 +1074,7 @@ mod outside_claude {
 
     struct Rig {
         core: FakeCore,
+        idle: FakeCore,
         claude: Child,
         handle: String,
         home: PathBuf,
@@ -1146,13 +1147,17 @@ mod outside_claude {
             let dir = root.path().canonicalize().unwrap();
             let (home, parent) = (dir.join("home"), PARENT.to_string());
             let core = FakeCore::start(kind);
+            let idle = FakeCore::start(match kind {
+                HostKind::Rex => HostKind::HerdrCore,
+                _ => HostKind::Rex,
+            });
             let at = (NODE, parent.as_str(), &ProviderKind::Claude);
-            let mut config = boot_config(at, kind, &[&core]);
+            let mut config = boot_config(at, kind, &[&core, &idle]);
             config.cluster.enabled = true;
             config.cluster.gateway_preferred_instance_id = Some(NODE.into());
             config.tui_o =
                 serde_json::from_value(json!({"writer": {"channels": [PARENT]}})).unwrap();
-            let (hosts, logs) = (core.thread_installer(at, &[]), dir.clone());
+            let (hosts, logs) = (core.thread_installer(at, &[&idle]), dir.clone());
             binding_events::set_test_root(Some(&dir));
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -1193,6 +1198,7 @@ mod outside_claude {
             let scope = (rest, force_config_for_test(&config), open_admission());
             let mut rig = Self {
                 core,
+                idle,
                 claude,
                 handle,
                 home,
@@ -1328,17 +1334,21 @@ mod outside_claude {
             session_id: Some(SID.into()),
             ..Default::default()
         };
-        rig.core.open_outside("twin");
+        let named = || AdoptRequest {
+            pane_id: Some(rig.handle.clone()),
+            ..Default::default()
+        };
+        let twin = rig.core.open_outside("twin");
         assert_eq!(rig.refusal(mine()), "session_not_unique");
+        rig.core.world().unreported = Some(1);
+        let unread = rig.adopt(mine()).unwrap_err();
+        assert_eq!(unread.code, "session_not_unique");
+        assert!(unread.detail.contains(&twin), "{unread:?}");
         rig.core.world().sessions[1].live = false;
 
         let mut managed = run_claude(rig.home.parent().unwrap(), true);
         rig.core.world().foreground = Some(managed.id());
-        let named = AdoptRequest {
-            pane_id: Some(rig.handle.clone()),
-            ..Default::default()
-        };
-        assert_eq!(rig.refusal(named), "agentdesk_session");
+        assert_eq!(rig.refusal(named()), "agentdesk_session");
         rig.core.world().foreground = Some(rig.claude.id());
         managed.kill().unwrap();
         managed.wait().unwrap();
@@ -1348,7 +1358,10 @@ mod outside_claude {
             "a refusal opens none"
         );
 
-        rig.adopt(mine()).unwrap();
+        rig.idle.reachable(false);
+        assert_eq!(rig.refusal(mine()), "herdr_unavailable");
+        rig.adopt(named()).unwrap();
+        rig.idle.reachable(true);
         let record = rig.record();
         let at = record.location.clone().unwrap();
         assert_eq!(

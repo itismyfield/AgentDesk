@@ -583,12 +583,12 @@ fn candidate(
 
 /// The one foreground process whose OS parent is `root`.
 fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, EvidenceGap> {
-    let mut children = Vec::new();
+    let (mut children, mut deeper) = (Vec::new(), Vec::new());
     let mut unreadable = None;
     for pid in listed.into_iter().filter(|pid| *pid != root) {
         match os.parent(pid) {
             Ok(parent) if parent == root => children.push(pid),
-            Ok(_) => {}
+            Ok(_) => deeper.push(pid),
             Err(_) if os.exists(pid) == Ok(false) => {}
             Err(_) => unreadable = unreadable.or(Some(pid)),
         }
@@ -597,7 +597,8 @@ fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, Ev
         ([_, _, ..], _) => Err(EvidenceGap::Ambiguous(children)),
         ([provider], None) => Ok(*provider),
         (_, Some(pid)) => Err(EvidenceGap::ProcessUnreadable(pid)),
-        ([], None) => Err(EvidenceGap::NoneYet),
+        ([], None) if deeper.is_empty() => Err(EvidenceGap::NoneYet),
+        ([], None) => Err(EvidenceGap::Ambiguous(deeper)),
     }
 }
 

@@ -21,7 +21,10 @@ use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::other_launch_
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_gate::{pane_processes, residue::snapshot_on};
 use crate::services::session_host::herdr_registry::HerdrRegistry;
-use crate::services::session_host::registry::{core_host, external_execution, socket_witness};
+use crate::services::session_host::registry::{
+    core_host, external_execution, names_session, socket_witness,
+};
+use crate::services::session_host::{HostKind, HostLiveness, HostSessionRef};
 
 const PROBE_WINDOW: Duration = Duration::from_secs(2);
 
@@ -39,12 +42,19 @@ pub enum ProbeRefusal {
     ManagedPane,
     #[error("the pane does not run one live provider: {0}")]
     ProviderUnverified(String),
+    #[error("the pane runs no provider")]
+    ProviderAbsent,
     #[error("the provider is not supported for adoption")]
     ProviderUnsupported,
     #[error("the pane's transcript is not proven by its process")]
-    TranscriptUnproven,
+    TranscriptUnproven {
+        provider: ProviderKind,
+        conversation: Option<String>,
+    },
     #[error("no single live pane runs this session")]
     SessionNotUnique,
+    #[error("another pane may run this session: {0}")]
+    SessionUnread(String),
     #[error("herdr policy reader is not running")]
     PolicyUnread,
     #[error("{0}")]
@@ -59,15 +69,31 @@ impl ProbeRefusal {
             Self::ServerUnsupported => "herdr_unsupported",
             Self::PaneMissing => "pane_missing",
             Self::ManagedPane => "agentdesk_session",
-            Self::ProviderUnverified(_) => "provider_unverified",
+            Self::ProviderUnverified(_) | Self::ProviderAbsent => "provider_unverified",
             Self::ProviderUnsupported => "provider_unsupported",
-            Self::TranscriptUnproven => "transcript_unproven",
-            Self::SessionNotUnique => "session_not_unique",
+            Self::TranscriptUnproven { .. } => "transcript_unproven",
+            Self::SessionNotUnique | Self::SessionUnread(_) => "session_not_unique",
             Self::PolicyUnread => "unavailable",
             Self::PolicyUnverified(_) => "server_policy_unverified",
         }
     }
+
+    fn may_run(&self, found: &ExternalSession) -> bool {
+        match self {
+            Self::ProviderUnverified(_) | Self::ServerUnavailable(_) => true,
+            Self::TranscriptUnproven {
+                provider,
+                conversation,
+            } => {
+                let same = |known: &String| *known == found.provider_session_id;
+                *provider == found.provider && conversation.as_ref().is_none_or(same)
+            }
+            _ => false,
+        }
+    }
 }
+
+type Inspected = Result<ExternalSession, (String, ProbeRefusal)>;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ExternalTarget<'a> {
@@ -80,16 +106,16 @@ impl ExternalTarget<'_> {
         self,
         mut listed: impl Iterator<Item = &'l str>,
         inspect: impl Fn(&str) -> Result<ExternalSession, ProbeRefusal>,
-    ) -> Result<Vec<ExternalSession>, ProbeRefusal> {
+    ) -> Result<Vec<Inspected>, ProbeRefusal> {
         match self {
-            Self::Pane(pane) if listed.any(|it| it == pane) => Ok(vec![inspect(pane)?]),
+            Self::Pane(pane) if listed.any(|it| it == pane) => Ok(vec![Ok(inspect(pane)?)]),
             Self::Pane(_) => Err(ProbeRefusal::PaneMissing),
             Self::Session(session) => {
                 let wanted = normalized_provider_session(session);
-                let read = listed.filter_map(|pane| inspect(pane).ok());
-                Ok(read
-                    .filter(|session| session.provider_session_id == wanted)
-                    .collect())
+                let other =
+                    |read: &Inspected| matches!(read, Ok(it) if it.provider_session_id != wanted);
+                let read = listed.map(|pane| inspect(pane).map_err(|why| (pane.to_owned(), why)));
+                Ok(read.filter(|read| !other(read)).collect())
             }
         }
     }
@@ -134,20 +160,27 @@ pub fn find_external(
     wanted: ExternalTarget<'_>,
     nonce: &str,
 ) -> Result<ExternalSession, ProbeRefusal> {
-    let panes = panes.probe_external(endpoint, wanted, nonce);
-    let named_pane = matches!(wanted, ExternalTarget::Pane(_))
-        && panes
-            .as_ref()
-            .is_some_and(|read| *read != Err(ProbeRefusal::PaneMissing));
+    let may_hold = |kind| match wanted {
+        ExternalTarget::Pane(pane) => names_session(kind, pane),
+        ExternalTarget::Session(_) => true,
+    };
+    let panes = may_hold(HostKind::Herdr)
+        .then(|| panes.probe_external(endpoint, wanted, nonce))
+        .flatten();
     let mut cores = local_cores();
-    cores.retain(|core| !named_pane && endpoint.is_none_or(|key| key == core.key));
+    cores.retain(|core| may_hold(core.host) && endpoint.is_none_or(|key| key == core.key));
     let cores = cores.iter().map(|core| probe_core(core, wanted, nonce));
-    let mut found = Vec::new();
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
     let mut refusal = ProbeRefusal::EndpointUnknown;
     for read in panes.into_iter().chain(cores) {
         refusal = match read {
             Ok(sessions) => {
-                found.extend(sessions);
+                for session in sessions {
+                    match session {
+                        Ok(session) => found.push(session),
+                        Err(why) => unread.push(why),
+                    }
+                }
                 ProbeRefusal::SessionNotUnique
             }
             Err(ProbeRefusal::PaneMissing) => ProbeRefusal::PaneMissing,
@@ -155,9 +188,12 @@ pub fn find_external(
         };
     }
     let only = found.pop().ok_or(refusal)?;
-    match found.is_empty() {
-        true => Ok(only),
-        false => Err(ProbeRefusal::SessionNotUnique),
+    if !found.is_empty() {
+        return Err(ProbeRefusal::SessionNotUnique);
+    }
+    match unread.iter().find(|(_, why)| why.may_run(&only)) {
+        Some((pane, why)) => Err(ProbeRefusal::SessionUnread(format!("{pane}: {why}"))),
+        None => Ok(only),
     }
 }
 
@@ -165,7 +201,7 @@ fn probe_core(
     core: &ChannelEndpoint,
     wanted: ExternalTarget<'_>,
     nonce: &str,
-) -> Result<Vec<ExternalSession>, ProbeRefusal> {
+) -> Result<Vec<Inspected>, ProbeRefusal> {
     let silent = |why: &dyn std::fmt::Debug| {
         ProbeRefusal::ServerUnavailable(format!("{}: {why:?}", core.key))
     };
@@ -175,6 +211,13 @@ fn probe_core(
     let listed = host.sessions().map_err(|why| silent(&why))?;
     let witness = socket_witness(&core.socket_path).map_err(|why| silent(&why))?;
     wanted.among(listed.iter().map(String::as_str), |handle| {
+        let session = HostSessionRef {
+            kind: core.host,
+            name: handle,
+        };
+        if host.liveness(session) == HostLiveness::DeadOrAbsent {
+            return Err(ProbeRefusal::PaneMissing);
+        }
         let location = HostedLocation {
             host: core.host.as_str().into(),
             execution_node: core.execution_node.clone(),
@@ -207,7 +250,7 @@ impl HerdrRegistry {
         endpoint_key: Option<&str>,
         wanted: ExternalTarget<'_>,
         nonce: &str,
-    ) -> Option<Result<Vec<ExternalSession>, ProbeRefusal>> {
+    ) -> Option<Result<Vec<Inspected>, ProbeRefusal>> {
         let mut named = self
             .endpoints
             .iter()
@@ -231,7 +274,7 @@ impl HerdrRegistry {
 }
 
 impl HerdrProbe<'_> {
-    fn find(&self, wanted: ExternalTarget<'_>) -> Result<Vec<ExternalSession>, ProbeRefusal> {
+    fn find(&self, wanted: ExternalTarget<'_>) -> Result<Vec<Inspected>, ProbeRefusal> {
         let (witness, snapshot) = self.server()?;
         let panes = snapshot.panes.iter().map(|pane| pane.pane_id.as_str());
         let found = wanted.among(panes, |pane| self.inspect(&witness, &snapshot, pane))?;
@@ -321,6 +364,7 @@ fn identify(
     let expected = |provider: &str| {
         probed(provider).map_err(|gap| match gap {
             EvidenceGap::OtherNonce(_) => ProbeRefusal::ManagedPane,
+            EvidenceGap::NoneYet => ProbeRefusal::ProviderAbsent,
             gap => ProbeRefusal::ProviderUnverified(format!("{gap:?}")),
         })
     };
@@ -333,13 +377,22 @@ fn identify(
         .environ(pid)
         .map_err(|_| ProbeRefusal::ProviderUnverified("environment unreadable".into()))?;
     let provider = provider_of(&argv, os.exec_path(pid).as_deref())?;
-    let cwd = process_cwd(pid).ok_or(ProbeRefusal::TranscriptUnproven)?;
-    let home = Home::of(&provider, &environ).ok_or(ProbeRefusal::TranscriptUnproven)?;
+    let unproven = |conversation| ProbeRefusal::TranscriptUnproven {
+        provider: provider.clone(),
+        conversation,
+    };
+    let cwd = process_cwd(pid).ok_or_else(|| unproven(None))?;
+    let home = Home::of(&provider, &environ).ok_or_else(|| unproven(None))?;
     let (provider_session_id, transcript) = match provider {
-        ProviderKind::Claude => claude_transcript(os, pid, &argv, &cwd, &home.0),
-        _ => codex_transcript(pid, &home.0),
-    }
-    .ok_or(ProbeRefusal::TranscriptUnproven)?;
+        ProviderKind::Claude => {
+            let session = current_conversation(os, "claude", pid, &home.0);
+            let session = session.ok_or_else(|| unproven(None))?;
+            let transcript = claude_transcript(&session, &argv, &cwd, &home.0);
+            let transcript = transcript.ok_or_else(|| unproven(Some(session.clone())))?;
+            (session, transcript)
+        }
+        _ => codex_transcript(pid, &home.0).ok_or_else(|| unproven(None))?,
+    };
     let expected = expected(provider.as_str())?;
     if expected.provider_process != seen {
         return Err(ProbeRefusal::ProviderUnverified("provider replaced".into()));
@@ -414,22 +467,15 @@ impl Home {
     }
 }
 
-fn claude_transcript(
-    os: &dyn ProcessOs,
-    pid: u32,
-    argv: &[String],
-    cwd: &Path,
-    home: &Path,
-) -> Option<(String, PathBuf)> {
-    let session = current_conversation(os, "claude", pid, home)?;
+fn claude_transcript(session: &str, argv: &[String], cwd: &Path, home: &Path) -> Option<PathBuf> {
     if argv_session(argv).is_some_and(|named| named != session) {
         return None;
     }
     let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
         cwd,
-        &session,
+        session,
         Some(home),
     )
     .ok()?;
-    transcript.is_file().then_some((session, transcript))
+    transcript.is_file().then_some(transcript)
 }

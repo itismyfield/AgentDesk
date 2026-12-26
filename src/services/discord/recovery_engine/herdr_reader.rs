@@ -338,11 +338,9 @@ fn reconnect_pass(
         if record.external().is_some() && record.state == HostedState::Retired {
             return;
         }
-        let reconciled = actor.restart.reconcile_done.load(Ordering::Acquire);
         if record.state == HostedState::Retired {
-            if reconciled
-                && runtime.block_on(root_replaced::recover_retired(actor, pool, row, None))
-                    == Recovery::Retired
+            if runtime.block_on(root_replaced::recover_retired(actor, pool, row, None))
+                == Recovery::Retired
             {
                 if incomplete.contains(&row.session_id()) {
                     complete(record, actor);
@@ -383,15 +381,12 @@ fn reconnect_pass(
             complete(record, actor);
             return;
         }
-        if let Some(candidate) = &result.candidate {
-            if !reconciled {
-                root_replaced::remember_candidate(candidate);
-            } else if runtime.block_on(root_replaced::recover(actor, pool, candidate, None))
+        if let Some(candidate) = &result.candidate
+            && runtime.block_on(root_replaced::recover(actor, pool, candidate, None))
                 == Recovery::Retired
-            {
-                complete(record, actor);
-                return;
-            }
+        {
+            complete(record, actor);
+            return;
         }
         if matches!(
             result.reconnect,

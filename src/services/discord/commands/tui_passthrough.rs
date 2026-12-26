@@ -3,6 +3,7 @@ use crate::domain::provider::ProviderCompactionAdapter;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::SettingError;
 
 #[cfg(unix)]
 mod compact;
@@ -83,7 +84,14 @@ async fn save_effort(
                     Applied,
                     format!("effort 설정을 적용했습니다: `{level}`.{note}"),
                 ),
-                Err(error) => (Failed, format!("effort 적용 미확인: {error}")),
+                Err(error) => {
+                    let (outcome, told) = match error {
+                        SettingError::NotSent(_) => (Refused, "effort를 바꾸지 않았습니다"),
+                        SettingError::Unconfirmed(_) => (Failed, "effort 적용 미확인"),
+                    };
+                    let why = herdr_settings::with_next_step(error);
+                    (outcome, format!("{told}: {why}"))
+                }
             },
         };
     }

@@ -1507,6 +1507,7 @@ impl ExternalProgram {
 #[test]
 fn an_external_claude_is_named_only_by_its_own_process() {
     use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::provider::ProviderKind;
     use crate::services::session_host::RestoreUnverified;
     use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
     use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
@@ -1541,6 +1542,12 @@ fn an_external_claude_is_named_only_by_its_own_process() {
     let external = ExternalProgram::start();
     let outside = vec![format!("CLAUDE_CONFIG_DIR={}", home.display())];
     let pane = || external.probe(ExternalTarget::Pane(PANE));
+    let unproven = |conversation: Option<&str>| {
+        Err(ProbeRefusal::TranscriptUnproven {
+            provider: ProviderKind::Claude,
+            conversation: conversation.map(str::to_owned),
+        })
+    };
 
     external.run(Ok(outside.clone()), &["claude"]);
     assert_eq!(pane(), Ok(SID.to_owned()));
@@ -1569,18 +1576,14 @@ fn an_external_claude_is_named_only_by_its_own_process() {
     external.run(Ok(outside.clone()), &["claude", "--session-id", OTHER]);
     assert_eq!(
         pane(),
-        Err(ProbeRefusal::TranscriptUnproven),
+        unproven(Some(SID)),
         "a record of the pid's earlier process"
     );
     external.run(Ok(outside.clone()), &["claude"]);
     record(900_000);
-    assert_eq!(
-        pane(),
-        Err(ProbeRefusal::TranscriptUnproven),
-        "a record older than the process"
-    );
+    assert_eq!(pane(), unproven(None), "a record older than the process");
     std::fs::remove_file(&active).unwrap();
-    assert_eq!(pane(), Err(ProbeRefusal::TranscriptUnproven));
+    assert_eq!(pane(), unproven(None));
     record(1_002_500);
 
     external.run(Ok(outside), &["agy"]);
@@ -1596,6 +1599,7 @@ fn an_external_claude_is_named_only_by_its_own_process() {
 #[test]
 fn an_external_codex_child_rollout_is_never_its_parent() {
     use crate::services::codex_tui::rollout_index::{cached_indexed_rollouts, descendants};
+    use crate::services::provider::ProviderKind;
     use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
     use crate::services::session_host::herdr_socket_rig_tests::PANE;
     use serde_json::json;
@@ -1622,7 +1626,11 @@ fn an_external_codex_child_rollout_is_never_its_parent() {
     let pane = || external.probe(ExternalTarget::Pane(PANE));
 
     let _child = open(CHILD, Some(PARENT));
-    assert_eq!(pane(), Err(ProbeRefusal::TranscriptUnproven));
+    let unproven = ProbeRefusal::TranscriptUnproven {
+        provider: ProviderKind::Codex,
+        conversation: None,
+    };
+    assert_eq!(pane(), Err(unproven));
     let _parent = open(PARENT, None);
     assert_eq!(pane(), Ok(PARENT.to_owned()));
 
