@@ -61,7 +61,11 @@ beforeEach(() => {
     calls.push(`${init.method ?? "GET"} ${path}`);
     const id = path.split("/").at(-1)!;
     const stage = { id: "implement", key: "one", state: "started", attempt: 2, run_id: id, thread: id === "tui" ? thread : null };
-    const item = { ...projectItemFixture({ id }), uid: `uid-${id}`, pinned_pipeline_revision: 1, body: "", acceptance: [], stages: [stage], depends_on: [] };
+    const stages = id === "repeated" ? [
+      { ...stage, id: "make", state: "passed", attempt: 1, run_id: null, retry_reasons: [] },
+      { ...stage, state: "passed", attempt: 3, duration_ms: 122000, retry_reasons: ["대기 시간 초기화", "main과 충돌"] },
+    ] : [stage];
+    const item = { ...projectItemFixture({ id }), uid: `uid-${id}`, pinned_pipeline_revision: 1, body: "", acceptance: [], stages, depends_on: [] };
     const work = { stage: { round }, inputs: { deploy: { rollout } }, submit: "private-form", previous: { handle: "private-log" } };
     if (path.includes("/items/")) return Response.json({ item });
     if (path.includes("/project-runs/")) return Response.json({ run: await respond(id), work });
@@ -75,6 +79,22 @@ afterEach(async () => {
   client.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("explains each retry on expansion and leaves a first pass unnumbered", async () => {
+  round = 3;
+  respond = run;
+  await show("repeated");
+  await act(async () => container.querySelector<HTMLButtonElement>("h3 button")!.click());
+  const rows = container.querySelectorAll("li");
+  expect(rows[0].textContent).toMatch(/통과$/);
+  expect(rows[1].textContent).toContain("세 번 만에 통과 · 2분 2초");
+  expect(container.textContent).not.toContain("대기 시간 초기화");
+  await expand();
+  expect(Array.from(container.querySelectorAll("li li"), (row) => row.textContent)).toEqual([
+    "1회차 · 대기 시간 초기화", "2회차 · main과 충돌",
+  ]);
+  expect(calls.filter((call) => call.includes("project-runs"))).toEqual(["GET /api/project-runs/repeated"]);
 });
 
 it("opens only the selected stage and reads its commit and public events without polling", async () => {

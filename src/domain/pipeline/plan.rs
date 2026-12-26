@@ -54,6 +54,7 @@ pub struct StageView {
     pub started: bool,
     pub attempt: usize,
     pub duration_ms: Option<i64>,
+    pub retry_reasons: Vec<String>,
     pub run_id: Option<Uuid>,
     pub thread: Option<Value>,
 }
@@ -687,6 +688,56 @@ impl Case {
         self.runs.iter().filter(earlier).count()
     }
 
+    fn retry_reason(&self, previous: &Run, next: &Run) -> String {
+        let changed = previous
+            .input
+            .refs
+            .iter()
+            .filter(|input| !next.input.refs.iter().any(|new| new.run_id == input.run_id));
+        let rejected = changed.filter_map(|input| {
+            self.runs
+                .iter()
+                .find(|run| run.id == input.run_id && run.ended(Outcome::Rejected))
+        });
+        let mut causes = std::iter::once(previous).chain(rejected);
+        let reason = causes.find_map(|run| {
+            run.failures
+                .iter()
+                .flatten()
+                .flat_map(|failure| &failure.reasons)
+                .map(String::as_str)
+                .find(|text| !text.trim().is_empty())
+        });
+        let reason = reason
+            .or_else(|| previous.evidence["error"].as_str())
+            .or_else(|| previous.evidence["exception"].as_str())
+            .or_else(|| {
+                let verdict = previous.verdict.as_ref()?;
+                if previous.ended(Outcome::Passed) {
+                    return None;
+                }
+                verdict.report["reason"]
+                    .as_str()
+                    .or(verdict.comment.as_deref())
+            })
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| {
+                if previous.input_digest != next.input_digest {
+                    "앞 단계의 결과가 바뀌었어요"
+                } else {
+                    "재시도 사유가 기록되지 않았어요"
+                }
+            });
+        let safe = crate::utils::redact::redact_known_secrets(reason);
+        safe.trim()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(180)
+            .collect()
+    }
+
     pub fn board_stage(&self, board: &Board) -> Option<&Stage> {
         let stages = &self.definition.stages;
         let mut reserved = None;
@@ -730,7 +781,9 @@ impl Case {
         let mut views = Vec::new();
         for stage in &self.definition.stages {
             for key in board.slots(&stage.id).into_iter().flat_map(BTreeMap::keys) {
-                let latest = self.runs.iter().rev().find(|run| run.at(&stage.id, key));
+                let runs = self.runs.iter().filter(|run| run.at(&stage.id, key));
+                let latest = runs.clone().next_back();
+                let rounds: Vec<_> = runs.filter(|run| run.worked()).collect();
                 let state = match latest {
                     _ if self.passed(board, stage, key) => json!("passed"),
                     Some(run) if run.open() && run.executor == Executor::Decision => {
@@ -754,7 +807,11 @@ impl Case {
                         .runs
                         .iter()
                         .any(|run| run.at(&stage.id, key) && run.begun()),
-                    attempt: latest.map_or(0, |run| self.round(run)),
+                    attempt: rounds.len(),
+                    retry_reasons: rounds
+                        .windows(2)
+                        .map(|pair| self.retry_reason(pair[0], pair[1]))
+                        .collect(),
                     duration_ms: latest.and_then(|run| {
                         let end = run.settled_at?;
                         let start = run
