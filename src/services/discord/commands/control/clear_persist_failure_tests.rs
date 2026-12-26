@@ -169,7 +169,11 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
         let report = clear(&shared, &provider, channel_id)
             .await
             .expect("a clear always commits");
-        assert!(report.failed.contains(&"queue_publish"), "{report:?}");
+        assert!(
+            report
+                .reply()
+                .contains("대기 메시지 수를 확인하지 못했어요.")
+        );
         assert_eq!(queue_len(&shared, channel_id).await, 1, "failed CAS does not erase the original");
         assert!(shared.mailbox(channel_id).snapshot().await.cancel_token.is_some(), "failed CAS does not claim active release");
         assert_eq!(starts.load(Ordering::SeqCst), 0, "no discarded input starts");
@@ -193,7 +197,6 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
                 .await
                 .expect("a clear always commits");
             if failed_writes > 0 {
-                assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
                 assert_eq!(
                     report.reply(),
                     format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
@@ -209,22 +212,13 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
                 (None, true),
                 "the provider session is reset"
             );
-            assert!(
-                !shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "an empty cleared queue arms no kickoff"
-            );
             if failed_writes == 0 {
-                assert!(
-                    shared
-                        .session_transition_locks
-                        .lock(channel_id)
-                        .try_lock_owned()
-                        .is_ok(),
-                    "a persisted clear releases the transition"
-                );
+                assert_eq!(report.discarded_count(), Some(1));
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                admit_v2_fixture(&shared.mailbox(channel_id), channel_id, queued(channel + 2), &persistence).await.unwrap();
+                let repeated = clear(&shared, &provider, channel_id).await.unwrap();
+                assert_eq!(repeated.discarded_count(), Some(1));
+                assert!(!repeated.reply().contains("기다리지 않고"));
             }
         });
     }

@@ -170,24 +170,52 @@ pub async fn observe_source_busy(
 
 pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
     let channel = channel?.trim().parse().ok()?;
-    let presence = supervised_presence(channel)?;
-    match lock(&presence).activity {
+    match query(channel, |p| p.activity)? {
         Activity::Busy => Some(true),
         Activity::Idle => Some(false),
         Activity::Unknown => None,
     }
 }
 
-fn supervised_presence(channel: u64) -> Option<Arc<Mutex<Presence>>> {
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel) {
+fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
+    use adk_runtime::services::session_host::Osc7501State::*;
+    if crate::services::tui_o::turn_mode::transcript_turns(channel) {
+        let presence = lock(&PRESENCE).get(&channel)?.clone();
+        return Some(read(&lock(&presence)));
+    }
+    use adk_runtime::services::agy_acp::relay::{
+        launch::recorded_state,
+        output::{RecordedTerminal::Stop, StopReason},
+    };
+    let turn = recorded_state(channel)?;
+    if adk_runtime::services::session_host::execution_closing(&turn.execution.simple().to_string())
+    {
         return None;
     }
-    lock(&PRESENCE).get(&channel).cloned()
+    let state = match &turn.terminal {
+        None if turn.permission_pending() => Blocked,
+        None => Working,
+        Some(Stop(StopReason::Cancelled)) => Idle,
+        Some(Stop(StopReason::Other(_))) => return None,
+        Some(Stop(StopReason::Refusal)) => Error,
+        Some(Stop(_)) if !turn.failed => Done,
+        Some(_) => Error,
+    };
+    let mut presence = Presence::new();
+    presence.activity_since = turn.since?;
+    presence.observed_at = turn.since;
+    (presence.activity, presence.reason) = match state {
+        Working => (Activity::Busy, "working"),
+        Blocked => (Activity::Busy, "permission_pending"),
+        Done => (Activity::Idle, "done"),
+        Idle => (Activity::Idle, "idle"),
+        Error => (Activity::Idle, "error"),
+    };
+    Some(read(&presence))
 }
 
 pub fn status(channel: u64) -> Option<serde_json::Value> {
-    let presence = supervised_presence(channel)?;
-    Some(lock(&presence).json())
+    query(channel, Presence::json)
 }
 
 #[derive(Debug)]
@@ -913,7 +941,7 @@ impl Effects for LiveEffects {
         self.shared.turn_view_reconciler.clear_busy_injected(
             self.shared.clone(),
             ChannelId::new(channel),
-            aborted,
+            (!aborted).then_some(('✅', true, "busy_inject_idle")),
         );
     }
 

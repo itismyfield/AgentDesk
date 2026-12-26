@@ -10,7 +10,8 @@ use crate::services::turn_orchestrator::{
 };
 
 use super::{
-    SharedData, apply_queue_exit_feedback, queue_persistence_context, turn_completion_events,
+    SharedData, apply_queue_exit_feedback, queue_io::clear_discarded_early,
+    queue_persistence_context, turn_completion_events,
 };
 
 pub fn unavailable_finish_turn_result() -> FinishTurnResult {
@@ -293,7 +294,7 @@ async fn settle_clear(
             return nothing;
         }
     };
-    super::queue_io::clear_discarded_early(shared, channel_id, &result.discarded_message_ids).await;
+    clear_discarded_early(shared, channel_id, &result.discarded_message_ids, true).await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if result.persistence.failed.contains(&"native_input") {
         return result;

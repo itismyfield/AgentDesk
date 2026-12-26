@@ -86,6 +86,41 @@ NoOwnRowLost == ~lost
 NoOtherRowKept == swept /\ found # "failed" => row # "other"
 NoFailedReceiptOnOwn == ~(marked /\ journal = "same")
 NoBootRerun == runs = 1
+
+FirstTurn == <<1, 1, 1>>
+NextTurns == {<<1, 1, 2>>, <<1, 2, 2>>}
+
+Written(owner) ==
+    /\ recovery' = [current |-> owner, source |-> owner, state |-> "working"]
+    /\ IF owner = FirstTurn THEN recovery.current = <<0, 0, 0>>
+       ELSE recovery.current = FirstTurn
+
+Publish(source, state, fenced) ==
+    /\ source = recovery.current \/ (~fenced /\ source[2] # recovery.current[2])
+    /\ recovery' = [recovery EXCEPT !.source = source, !.state = state]
+
+ObserveTurn(fenced) ==
+    /\ connection = "attached"
+    /\ UNCHANGED vars
+    /\ \/ Written(FirstTurn)
+       \/ \E owner \in NextTurns : Written(owner)
+       \/ /\ recovery.state \in {"working", "permission"}
+          /\ \/ Publish(recovery.current, "permission", TRUE)
+             \/ Publish(recovery.current, "working", TRUE)
+             \/ \E state \in {"done", "idle", "error", "unknown"} :
+                    Publish(recovery.current, state, TRUE)
+       \/ /\ recovery.current \in NextTurns
+          /\ Publish(FirstTurn, "done", fenced)
+
+TurnInit ==
+    /\ Init
+    /\ recovery = [current |-> <<0, 0, 0>>, source |-> <<0, 0, 0>>, state |-> "unknown"]
+
+TurnNext(fenced) == (Next /\ UNCHANGED recovery) \/ ObserveTurn(fenced)
+CurrentRelay == TurnInit /\ [][TurnNext(TRUE)]_<<vars,recovery>>
+StaleRelay == TurnInit /\ [][TurnNext(FALSE)]_<<vars,recovery>>
+OnlyCurrentTurnVisible == recovery.source = recovery.current
+
 CutoverRelayInit ==
     /\ agentUp = TRUE /\ endpoint = "planned" /\ row = "own"
     /\ connection = "attached" /\ found = "yes" /\ journal = "need"

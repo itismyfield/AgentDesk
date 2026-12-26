@@ -943,3 +943,76 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert!(counts(labels[1]) > warm[1]);
     });
 }
+
+#[test]
+fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
+    use crate::services::discord::turn_presence::activity::Reading;
+    use crate::services::session_host::{
+        HostKind,
+        registry::session_core_rig_tests::{FakeCore, boot_config},
+        surface_policy::{Relation, force_relation_for_test},
+    };
+    let (id, parent) = (71_341_810, 71_341_811);
+    let provider = ProviderKind::Claude;
+    let core = FakeCore::start(HostKind::HerdrCore);
+    presence_runtime(id).block_on(async {
+        let rig = Rig::new(id, true, false).await;
+        let name = rig.name();
+        let path = rig.root.path().join("thread.jsonl");
+        std::fs::write(
+            &path,
+            b"{\"type\":\"user\",\"uuid\":\"a\",\"message\":{\"content\":\"turn\"}}\n",
+        )
+        .unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        let mut child = hosted_record(&rig, &name, Case::Open, "restarted");
+        let mut replacement = hosted_record(&rig, &name, Case::Open, "replacement");
+        let mut owner = child.owner.clone();
+        owner.logical_key = "parent".into();
+        owner.channel_id = parent.to_string();
+        let mut other = record(&owner, "parent", HostedState::Bound);
+        drop(core.take_over(&mut other, &[]));
+        core.world().sessions[0].report("idle");
+        seed_row(&rig, &name, Case::Open).await;
+        drop(core.take_over_stored(rig.pool(), &mut child, &[]).await);
+        let config = boot_config(
+            ("test-node", &parent.to_string(), &provider),
+            core.kind(),
+            &[&core],
+        );
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _thread = force_relation_for_test(id, Relation::Child { parent });
+        admit_herdr_execution(&name, "restarted");
+        publish_restarted_source(id, &name, &path);
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "open");
+        let read = || Reading::supervised_for_tests(&rig.shared, rig.channel);
+        core.world().sessions[1].report("working");
+        core.world().sessions[1].report("done");
+        let ended = read().await;
+        assert_eq!(ended.observed.reason, "osc_done");
+        assert!(ended.closed_boundary().is_err());
+        core.world().sessions[1].report("working");
+        let working = read().await;
+        assert_eq!(working.observed.reason, "osc_working");
+        assert!(working.publish_if_current(|| ()).await.is_some());
+        assert!(ended.publish_if_current(|| ()).await.is_none());
+        core.world().sessions[1].report("done");
+        let late = read().await;
+        assert_eq!(late.observed.reason, "osc_done");
+        core.world().sessions[1].end(Some(0));
+        drop(
+            core.take_over_stored(rig.pool(), &mut replacement, &[])
+                .await,
+        );
+        crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "replacement");
+        admit_herdr_execution(&name, "replacement");
+        log_turn_source(&provider, id, &name, "replacement", &path);
+        crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
+        core.world().sessions[2].report("working");
+        assert!(late.publish_if_current(|| ()).await.is_none());
+        let current = read().await;
+        assert_eq!(current.observed.reason, "osc_working");
+        assert!(current.publish_if_current(|| ()).await.is_some());
+        rig.close().await;
+    });
+}

@@ -7,7 +7,7 @@ use crate::services::session_host::call_failure::found;
 use crate::services::session_host::event_stream::{
     OscConnection, OscRawConnection, OscRawConnector,
 };
-use crate::services::session_host::model::{HostError, HostOscEvent, Osc7501Record, Osc7501State};
+use crate::services::session_host::model::{HostError, HostOscEvent, Osc7501Record};
 
 const SILENCE: Duration = Duration::from_secs(45);
 
@@ -21,11 +21,6 @@ struct Connection {
     lines: Lines,
     turn: Option<u64>,
     heard: Instant,
-}
-
-pub(super) fn status_record(status: &Value, turn: Option<u64>) -> Option<Osc7501Record> {
-    let state = Osc7501State::from_reported(status["state"].as_str()?)?;
-    Some(Osc7501Record { state, turn })
 }
 
 impl OscRawConnector for Connector {
@@ -58,7 +53,7 @@ impl OscRawConnector for Connector {
             heard: Instant::now(),
         };
         Ok(OscConnection::Open(
-            status_record(&record["status"], turn),
+            Osc7501Record::root(&record["status"], turn),
             Box::new(connection),
         ))
     }
@@ -85,10 +80,15 @@ impl OscRawConnection for Connection {
 impl Connection {
     fn event(&mut self, params: &Value) -> Option<HostOscEvent> {
         let data = &params["data"];
-        self.turn = data["turn"].as_u64().or(self.turn);
+        if let Some(turn) = data["turn"].as_u64() {
+            if self.turn.is_some_and(|current| turn < current) {
+                return None;
+            }
+            self.turn = Some(turn);
+        }
         match params["type"].as_str()? {
             "status" | "restarted" => {
-                status_record(&data["status"], self.turn).map(HostOscEvent::Status7501)
+                Osc7501Record::root(&data["status"], self.turn).map(HostOscEvent::Status7501)
             }
             "finished" => Some(HostOscEvent::Exited {
                 exit_code: data["exit_code"].as_i64(),
