@@ -841,12 +841,12 @@ impl Owner {
         &self,
         path: &std::path::Path,
         namespace: &str,
-        bytes: &str,
+        bytes: Option<&str>,
     ) -> bool {
         self.path == path
             && self.snapshot.namespace.as_deref() == Some(namespace)
             && self.pending.is_none()
-            && self.bytes.as_deref() == Some(bytes)
+            && self.bytes.as_deref() == bytes
     }
 
     pub fn json(&self) -> Result<serde_json::Value, String> {
