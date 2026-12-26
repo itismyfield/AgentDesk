@@ -1,6 +1,6 @@
 use crate::domain::bot_role::UtilityBotRole;
-pub use crate::runtime_layout::is_valid_bot_name;
-use crate::runtime_layout::read_trimmed_token;
+pub use crate::runtime_layout::secret::is_valid_bot_name;
+use crate::runtime_layout::secret::read_trimmed_token;
 use std::path::{Path, PathBuf};
 
 fn agentdesk_root() -> Option<PathBuf> {

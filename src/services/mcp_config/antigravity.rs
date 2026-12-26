@@ -240,7 +240,7 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
         let mut entry = json!({"disabled":false,"serverUrl":server.url});
         if let Some(token) = server
             .bearer_token_env_var
-            .and_then(|name| crate::runtime_layout::read_secret(&name))
+            .and_then(|name| crate::runtime_layout::secret::read_secret(&name))
         {
             entry["headers"] = json!({"Authorization":format!("Bearer {}", token.trim())});
         }

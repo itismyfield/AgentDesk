@@ -39,8 +39,9 @@ pub struct OnboardingMemoryResponse {
 fn configured(config: &Config) -> Option<(&str, String)> {
     SERVER_NAMES.iter().find_map(|name| {
         let server = config.mcp_servers.get(*name)?;
-        let key =
-            crate::runtime_layout::read_secret(server.auth.as_ref()?.token_env_var.as_deref()?)?;
+        let key = crate::runtime_layout::secret::read_secret(
+            server.auth.as_ref()?.token_env_var.as_deref()?,
+        )?;
         Some((server.url.as_str(), key))
     })
 }

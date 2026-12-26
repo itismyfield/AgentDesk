@@ -60,7 +60,7 @@ impl MementoRuntimeConfig {
                 ));
             }
         }
-        let access_key = crate::runtime_layout::read_secret(access_key_env)
+        let access_key = crate::runtime_layout::secret::read_secret(access_key_env)
             .ok_or_else(|| format!("{access_key_env} is not set; skipping memento backend"))?;
         Ok(Self {
             endpoint,
