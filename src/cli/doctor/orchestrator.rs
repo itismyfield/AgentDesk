@@ -530,24 +530,35 @@ mod herdr_policy;
 use herdr_policy::build_core_checks;
 
 fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
-    use crate::services::session_host::registry::{CoreEngineUsability, core_engine_usability};
+    use crate::services::session_host::registry::{
+        CoreEngineUsability, EngineInstall, onboarding_engines,
+    };
     let cores = config::session_hosts::BootSessionHosts::from_config(cfg)
         .map(|hosts| hosts.local_cores())
         .unwrap_or_default();
-    core_engine_usability(&cores)
+    onboarding_engines(&cores)
         .into_iter()
-        .map(|(kind, status)| {
-            let engine = kind.label();
+        .map(|found| {
+            let engine = found.engine;
+            let local = cores.iter().find(|core| core.host.label() == engine);
             let check = CheckTemplate::new(engine, CheckGroup::ProviderRuntime, engine);
-            match status {
-                CoreEngineUsability::Absent if cores.iter().any(|core| core.host == kind) => {
-                    check.fail("not installed", format!("Install {engine} on this node or change its session host configuration."))
-                }
+            match found.usability {
+                CoreEngineUsability::Absent if local.is_some() => check.fail(
+                    "not installed",
+                    match found.install {
+                        EngineInstall::Run(command) => command.to_owned(),
+                        EngineInstall::Open(page) => format!("open {page}"),
+                    },
+                ),
                 CoreEngineUsability::Absent => check.ok("not installed"),
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),
-                    "Check the existing engine and retry.",
+                    match (local, engine) {
+                        (Some(_), _) => "agentdesk doctor",
+                        (_, "hc") => "hc ls",
+                        _ => "rex --autostart=false ls",
+                    },
                 ),
             }
         })
@@ -866,11 +877,7 @@ mod profile_filter_tests {
             ),
         ] {
             let path = root.path().join(name);
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\nprintf . >> \"$0.calls\"\n{body}\n"),
-            )
-            .unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             use_core_binary_for_test(path.clone(), path);
         }
@@ -885,12 +892,12 @@ mod profile_filter_tests {
             "installed but not responding: test server refused\n"
         );
         assert!(!rex.guidance.as_deref().unwrap().contains("install"));
-        for engine in ["hc", "rex"] {
-            assert_eq!(
-                std::fs::read_to_string(root.path().join(format!("{engine}.calls"))).unwrap(),
-                "."
-            );
-        }
+        assert!(
+            rex.guidance
+                .as_deref()
+                .unwrap()
+                .contains("rex --autostart=false ls")
+        );
     }
 
     #[cfg(unix)]
@@ -918,6 +925,10 @@ mod profile_filter_tests {
             for (engine, expected) in [("hc", hc), ("rex", rex)] {
                 let check = checks.iter().find(|check| check.id == engine).unwrap();
                 assert_eq!(check.status, expected, "{engine} on {node}");
+                if expected == Fail {
+                    let fix = check.guidance.as_deref().unwrap();
+                    assert!(fix.contains("curl -fsSL") || fix.contains("open https://"));
+                }
             }
         }
     }

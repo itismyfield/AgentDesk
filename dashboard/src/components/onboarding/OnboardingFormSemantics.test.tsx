@@ -275,7 +275,6 @@ describe("onboarding form semantics", () => {
         hasExistingSetup={false}
         inputStyle=""
         notifyToken=""
-        onComplete={noop}
         ownerId=""
         selectedGuild=""
         setConfirmRerunOverwrite={noop}

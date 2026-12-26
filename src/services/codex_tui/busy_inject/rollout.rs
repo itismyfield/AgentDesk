@@ -87,9 +87,14 @@ pub fn read_native_end(path: &Path) -> NativeEnd {
 }
 
 pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
+    latest_snapshot(path)?.1
+}
+
+pub(crate) fn latest_snapshot(path: &Path) -> Option<(std::fs::Metadata, Option<TurnRead>)> {
     let mut file = std::fs::File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
-    scan(path, &mut file, &metadata, |_| {}, true).ok()
+    let read = scan(path, &mut file, &metadata, |_| {}, true).ok();
+    Some((metadata, read))
 }
 
 fn source_current(path: &Path, before: &std::fs::Metadata) -> bool {
