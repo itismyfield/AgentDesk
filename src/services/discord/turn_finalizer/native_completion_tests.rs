@@ -1178,21 +1178,20 @@ mod work_dispatch {
         let channel_id = ChannelId::new(channel);
         let logical = "AgentDesk-claude-t2-clear";
         let locator = channel_key(&shared, logical);
+        let selected = "native";
+        let record = rig.record(&shared.token_hash, &locator);
+        let launch = herdr::claude_launch(&record, selected);
         let _switches = rig
-            .bind(
+            .bind_as(
                 &fixture.pool,
-                &shared.token_hash,
-                &locator,
+                (&shared.token_hash, &locator),
                 herdr::HostedState::Bound,
+                "claude",
+                &launch.path,
             )
             .await;
-        let pane = rig
-            .record(&shared.token_hash, &locator)
-            .location
-            .unwrap()
-            .pane_id;
+        let pane = record.location.clone().unwrap().pane_id;
         let exact_close = [(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)];
-        let selected = "native";
         sqlx::query(
             "UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2,
              claude_session_id_recorded_at = NOW() WHERE session_key = $1",
@@ -1412,6 +1411,8 @@ mod work_dispatch {
         } else {
             None
         };
+        let _bound =
+            joined_case.then(|| herdr::bind_claude_source(&record, selected, &source.transcript));
         let end_check = (!executed).then(|| rig.pause_end_check());
         begin_reaction_cleanup_recording();
         let clear = tokio::spawn({
@@ -1497,6 +1498,17 @@ mod work_dispatch {
         let report = await_within(clear, WAIT_CAP).await.unwrap();
         assert!(report.confirmed(), "{report:?}");
         assert!(report.stopped_turn(), "{report:?}");
+        if joined_case {
+            let ends = crate::services::tui_o::store::clear_end::read(&runtime, channel).unwrap();
+            assert_eq!(
+                ends.len(),
+                1,
+                "a cleared session must not look like direct input"
+            );
+            assert_eq!(ends[0].basis, "confirmed_clear");
+            assert_eq!(ends[0].execution_nonce, herdr::EXECUTION);
+            assert_eq!(ends[0].source.path, source.transcript);
+        }
         if !executed && !joined_case {
             assert!(
                 owner

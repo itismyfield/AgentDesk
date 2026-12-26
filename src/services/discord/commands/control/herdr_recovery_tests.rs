@@ -166,28 +166,9 @@ mod retired_selector {
         let key = key(&shared, channel, &ProviderKind::Claude, None)
             .await
             .unwrap();
-        use crate::services::tui_prompt_dedupe::binding_context::{
-            BindingContext, PreparedIncarnation,
-        };
         let identity = (shared.token_hash.as_str(), key.as_str());
         let record = rig.record_as(identity, state, "claude");
-        let launch = PreparedIncarnation::create(BindingContext {
-            schema: 1,
-            provider: "claude".into(),
-            created_at: chrono::Utc::now(),
-            execution_nonce: record.execution_nonce.clone(),
-            tmux_session: record.owner.logical_key.clone(),
-            channel_id: Some(channel.get()),
-            owner_runtime_root: record.owner.runtime_root,
-            host: Some(record.owner.owner_node),
-            expected_native_session_id: Some(SELECTOR.into()),
-            launch_mode: "fresh".into(),
-            provider_root: None,
-            first_prompt_digest: None,
-            source_policy: None,
-            resume_start: None,
-        })
-        .unwrap();
+        let launch = herdr::claude_launch(&record, SELECTOR);
         let switches = rig
             .bind_as(&pool, identity, state, "claude", &launch.path)
             .await;
@@ -208,41 +189,12 @@ mod retired_selector {
 
     impl Seeded {
         async fn bind_source(&self) -> crate::config::TestEnvVarGuard {
-            use crate::services::tui_prompt_dedupe::binding_events as p5;
             let (_, record) = self.record().await;
-            let host = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-                "AGENTDESK_INSTANCE_ID",
-                std::ffi::OsStr::new(&record.owner.owner_node),
-            );
-            let channel = self.channel.get();
-            let root = crate::config::runtime_root().unwrap();
-            p5::set_test_root(Some(&root));
-            let path = root.join("transcript.jsonl");
+            let path = crate::config::runtime_root()
+                .unwrap()
+                .join("transcript.jsonl");
             std::fs::write(&path, "{}\n").unwrap();
-            let source =
-                crate::services::tui_o::shadow::binding_reader::source_id_for(SELECTOR, &path)
-                    .unwrap();
-            let now = chrono::Utc::now();
-            let event = p5::BindingEvent {
-                seq: 1,
-                channel_id: channel,
-                provider: "claude".into(),
-                tmux_session: record.owner.logical_key,
-                execution_nonce: Some(record.execution_nonce),
-                old: None,
-                new: p5::BindingTarget::Source(source),
-                cause: p5::BindingCause::Startup,
-                parent_hint: None,
-                evidence: p5::BindingEvidence {
-                    hook_event: Some("SessionStart".into()),
-                    received_at: now,
-                },
-                committed_at: now,
-            };
-            let log = p5::log_path(channel).unwrap();
-            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-            std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
-            host
+            herdr::bind_claude_source(&record, SELECTOR, &path)
         }
 
         fn assert_ends(&self, expected: &[&str]) {
