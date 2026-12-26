@@ -156,7 +156,6 @@ pub(crate) async fn run(
         crate::services::session_host::idle_workspaces::spawn(
             pool,
             crate::config::session_hosts::local_node(),
-            crate::config::session_hosts::idle_cleanup_threshold().idle_for(),
         );
     }
     if modules.dashboard {
