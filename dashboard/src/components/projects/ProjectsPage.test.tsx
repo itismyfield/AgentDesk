@@ -40,7 +40,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
+const server = { items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -82,7 +82,8 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
     return [200, { dry_run: false, revision: server.revision, new_definition_items: 0, old_definition_items: 1 }];
   }
   const written = (revision: number) => ({ id: `r${revision}`, project_id: "p1", revision, actor: "소유자", reason: `이유 ${revision}`, created_at: "2026-12-20T00:00:00Z" });
-  if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(1)] }];
+  if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(2), written(1)] }];
+  if (url.endsWith("/revisions/2")) return [200, { pipeline: { ...written(2), definition: { stages: server.previous } } }];
   if (url.endsWith("/revisions/1")) return [200, { pipeline: { ...written(1), definition: { stages: [{ id: "old", name: "옛 단계", run: { tool: "land_pr" } }] } } }];
   return [200, { options: options(), pipeline: { ...written(server.revision), definition: { release_after: "implement", roles, stages: server.stages } } }];
 }
@@ -111,7 +112,7 @@ const show = (connected = true) => act(async () => root.render(
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
+  Object.assign(server, { items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -314,6 +315,31 @@ it("shows the new definition when someone else saved first", async () => {
   expect(button("저장").disabled).toBe(true);
 });
 
+it("compares only changed text by stage id with the immediately preceding revision", async () => {
+  server.previous = [stages()[1], { id: "implement", name: "작성", run: { agent: "writer", brief: "먼저 작성해요" } }];
+  await tab("파이프라인");
+  await settle();
+  await act(async () => button("3번째 정의").click());
+  await settle();
+  const changes = document.querySelector('[aria-label="앞 판과 달라진 글"]')!;
+  expect([...changes.querySelectorAll("dd")].map(cell => cell.textContent))
+    .toEqual(["작성", "구현", "먼저 작성해요", "설계대로 고쳐요"]);
+  expect(changes.textContent).not.toContain("리뷰");
+});
+
+it("shows criterion-only changes by id, skipping reordered text and acceptance references", async () => {
+  const same = { id: "same", text: "그대로인 기준" };
+  server.previous[0].criteria = server.stages[0].criteria = "acceptance";
+  server.previous[1].criteria = [{ id: "scope", text: "옛 심사 기준" }, same];
+  server.stages[1].criteria = [same, { id: "scope", text: "새 심사 기준" }];
+  await tab("파이프라인");
+  await settle();
+  await act(async () => button("3번째 정의").click());
+  await settle();
+  expect([...document.querySelectorAll('[aria-label="앞 판과 달라진 글"] dd')].map(cell => cell.textContent))
+    .toEqual(["옛 심사 기준", "새 심사 기준"]);
+});
+
 it("opens an earlier definition from the history without touching the current one", async () => {
   await tab("파이프라인");
   await settle();
@@ -321,6 +347,8 @@ it("opens an earlier definition from the history without touching the current on
   await settle();
   const opened = document.querySelector('[data-testid="pipeline-revision"]')!;
   expect(opened.textContent).toContain("이유 1");
+  expect(opened.textContent).not.toContain("앞 판과 달라진 글");
+  expect(calls.some(call => call.path.endsWith("/revisions/0"))).toBe(false);
   expect(opened.textContent).toContain("옛 단계");
   expect(opened.textContent).toContain("land_pr");
   expect(card("implement").textContent).toContain("구현");
