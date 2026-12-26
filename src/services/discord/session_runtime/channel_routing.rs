@@ -4,7 +4,7 @@ pub use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::channel_roles::config_projection::{
     remember_channel_identity, remember_thread_parent,
 };
-use adk_runtime::services::discord_http::{REQUEST_LIMIT, admitted};
+use adk_runtime::services::discord_http::{REQUEST_LIMIT, channel as fetch_channel};
 use tokio::time::Instant;
 
 type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
@@ -71,7 +71,7 @@ pub async fn timed_channel_read(
         timing.finish("cached");
         return Ok(value);
     }
-    let read = admitted(channel.to_channel(http));
+    let read = fetch_channel(http, channel, "read");
     let response = match read_deadline() {
         Some(deadline) if deadline <= Instant::now() => {
             Err(serenity::Error::Other("intake read deadline exceeded"))
@@ -670,7 +670,7 @@ pub async fn checked_thread_parent(
     channel_id: serenity::model::id::ChannelId,
 ) -> Result<Option<serenity::model::id::ChannelId>, serenity::Error> {
     let serenity::model::channel::Channel::Guild(gc) =
-        admitted(channel_id.to_channel(http)).await?
+        fetch_channel(http, channel_id, "thread").await?
     else {
         return Ok(None);
     };

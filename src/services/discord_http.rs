@@ -1,4 +1,8 @@
-use poise::serenity_prelude::MessageFlags;
+use poise::serenity_prelude as serenity;
+use serenity::{
+    ChannelId, MessageFlags,
+    http::{ErrorResponse, HttpError, LightMethod, Request, Route},
+};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -8,9 +12,51 @@ use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePos
 use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 
 pub mod raw_message;
-mod rest_admission;
+pub mod rest_admission;
 
-pub use rest_admission::{admitted, within};
+pub use rest_admission::within;
+
+pub fn admitted<F: Future>(request: F) -> impl Future<Output = F::Output> {
+    rest_admission::admitted(std::any::type_name::<F>(), request)
+}
+
+pub async fn discord_request(
+    http: &serenity::Http,
+    request: Request<'_>,
+    kind: &'static str,
+) -> serenity::Result<reqwest::Response> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(build_discord_reqwest_client);
+    let method = request.method_ref().reqwest_method();
+    let target = (http, &*CLIENT, http.proxy.as_deref());
+    let response =
+        rest_admission::execute(target, request, kind, http.ratelimiter.is_some()).await?;
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(
+            HttpError::UnsuccessfulRequest(ErrorResponse::from_response(response, method).await)
+                .into(),
+        )
+    }
+}
+
+pub async fn channel(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    kind: &'static str,
+) -> serenity::Result<serenity::Channel> {
+    let request = Request::new(Route::Channel { channel_id }, LightMethod::Get);
+    Ok(discord_request(http, request, kind).await?.json().await?)
+}
+
+pub async fn typing(http: &serenity::Http, channel_id: ChannelId) -> Result<(), String> {
+    let request = Request::new(Route::ChannelTyping { channel_id }, LightMethod::Post);
+    discord_request(http, request, "typing")
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
 
 pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 

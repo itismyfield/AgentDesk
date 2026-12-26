@@ -1,6 +1,6 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
-use super::{admitted, discord_api_url};
+use super::{discord_api_url, rest_admission::admitted};
 use poise::serenity_prelude::MessageFlags;
 
 const DISCORD_RATE_LIMIT_MAX_RETRIES: u32 = 3;
@@ -26,7 +26,7 @@ where
 {
     let mut attempt: u32 = 0;
     loop {
-        let response = admitted(build().send()).await?;
+        let response = admitted("post", build().send()).await?;
         if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS
             || attempt >= DISCORD_RATE_LIMIT_MAX_RETRIES
         {

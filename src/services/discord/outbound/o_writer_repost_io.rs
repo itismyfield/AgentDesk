@@ -2,12 +2,15 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::services::discord_http::{
+    REQUEST_LIMIT,
+    rest_admission::{admitted, bucket, execute, post_hook, retry_after},
+};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
-use serenity::http::{LightMethod, Multipart, Ratelimit, RatelimitInfo, Request, Route};
+use serenity::http::{LightMethod, Multipart, Request, Route};
 use serenity::{ChannelId, MessageId, UserId};
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::services::cluster::intake_router_hook::owner_record::output;
@@ -44,7 +47,7 @@ impl RepostHttp {
             channel_id: ChannelId::new(channel),
         };
         let request = Request::new(route, LightMethod::Post);
-        let response = match self.request_once(route, request, Some(multipart)).await {
+        let response = match self.request_once(request.multipart(Some(multipart))).await {
             Ok(response) => response,
             Err(error) => return PostOutcome::Uncertain(error),
         };
@@ -114,7 +117,7 @@ impl RepostHttp {
 }
 
 pub fn wire_client(loopback: bool) -> Result<reqwest::Client, String> {
-    let client = reqwest::Client::builder();
+    let client = reqwest::Client::builder().timeout(REQUEST_LIMIT);
     let client = if loopback { client.no_proxy() } else { client };
     client
         .redirect(reqwest::redirect::Policy::none())
@@ -122,29 +125,6 @@ pub fn wire_client(loopback: bool) -> Result<reqwest::Client, String> {
         .use_rustls_tls()
         .build()
         .map_err(|error| error.to_string())
-}
-
-fn no_callback(_: RatelimitInfo) {}
-
-fn seconds(response: &reqwest::Response, name: &str) -> Option<Result<Duration, ()>> {
-    let value = response.headers().get(name)?.to_str().ok()?;
-    let seconds: f64 = value.trim().parse().ok()?;
-    let bounded = Duration::try_from_secs_f64(seconds)
-        .ok()
-        .filter(|wait| *wait <= HOOK_LIMIT);
-    Some(bounded.ok_or(()))
-}
-
-const HOOK_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    seconds(response, "retry-after")?.ok()
-}
-
-fn hookable(response: &reqwest::Response) -> bool {
-    ["retry-after", "x-ratelimit-reset-after"]
-        .iter()
-        .all(|name| !matches!(seconds(response, name), Some(Err(()))))
 }
 
 #[derive(serde::Deserialize)]
@@ -228,26 +208,6 @@ async fn settle(response: reqwest::Response) -> WireOutcome {
     }
 }
 
-async fn wait_out(
-    response: &reqwest::Response,
-    bucket: &Mutex<Ratelimit>,
-    request: &Request<'_>,
-) -> bool {
-    if response.headers().contains_key("x-ratelimit-global") {
-        let Some(wait) = retry_after(response) else {
-            return false;
-        };
-        tokio::time::sleep(wait).await;
-        return true;
-    }
-    if !hookable(response) {
-        return false;
-    }
-    let mut hook = bucket.lock().await;
-    let redo = hook.post_hook(response, request, &no_callback, false).await;
-    matches!(redo, Ok(true))
-}
-
 async fn before<T>(deadline: Option<Instant>, wait: impl Future<Output = T>) -> Option<T> {
     match deadline {
         Some(at) => tokio::time::timeout_at(at, wait).await.ok(),
@@ -279,26 +239,16 @@ pub async fn send_limited(
     guard: &AttemptGuard,
     deadline: Option<Instant>,
 ) -> Result<reqwest::Response, WireOutcome> {
-    let bucket = match http.ratelimiter.as_ref() {
-        Some(limiter) => Arc::clone(
-            limiter
-                .routes()
-                .write()
-                .await
-                .entry(request.route_ref().ratelimiting_bucket())
-                .or_default(),
-        ),
-        None => Arc::default(),
-    };
+    let bucket = bucket(http, request).await;
     let mut retry_at = None;
     loop {
-        let turn = async { bucket.lock().await.pre_hook(request, &no_callback).await };
+        let turn = async { bucket.lock().await.pre_hook(request, &|_| {}).await };
         if before(deadline, turn).await.is_none() {
             return Err(WireOutcome::Throttled(retry_at));
         }
         let built = build()
             .map_err(|error| WireOutcome::Unsent(format!("unbuildable request: {error}")))?;
-        let mut sent = std::pin::pin!(crate::services::discord_http::admitted(async {
+        let mut sent = std::pin::pin!(admitted("post", async {
             guard.begin().map_err(WireOutcome::Unsent)?;
             let sent = client.execute(built).await;
             sent.map_err(|error| WireOutcome::Uncertain(error.to_string()))
@@ -309,12 +259,7 @@ pub async fn send_limited(
             None => return Err(WireOutcome::Throttled(retry_at)),
         };
         if response.status() != StatusCode::TOO_MANY_REQUESTS {
-            if hookable(&response) {
-                let mut hook = bucket.lock().await;
-                let _ = hook
-                    .post_hook(&response, request, &no_callback, false)
-                    .await;
-            }
+            post_hook(&response, &bucket, request).await;
             return Ok(response);
         }
         guard.throttled();
@@ -327,7 +272,7 @@ pub async fn send_limited(
             Some(wait) if now + wait >= at => now,
             _ => at,
         });
-        if before(limit, wait_out(&response, &bucket, request)).await != Some(true) {
+        if before(limit, post_hook(&response, &bucket, request)).await != Some(true) {
             return Err(WireOutcome::Throttled(retry_at));
         }
     }
@@ -440,7 +385,7 @@ impl RepostHttp {
     ) -> Result<Option<reqwest::Response>, String> {
         let params = (!params.is_empty()).then_some(params);
         let request = Request::new(route, LightMethod::Get).params(params);
-        let response = self.request_once(route, request, None).await?;
+        let response = self.request_once(request).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),
             status if status.is_success() => Ok(Some(response)),
@@ -448,44 +393,11 @@ impl RepostHttp {
         }
     }
 
-    async fn request_once(
-        &self,
-        route: Route<'_>,
-        request: Request<'_>,
-        multipart: Option<Multipart>,
-    ) -> Result<reqwest::Response, String> {
-        let limiter = self
-            .http
-            .ratelimiter
-            .as_ref()
-            .ok_or("no shared rate limiter")?;
-        let bucket = Arc::clone(
-            limiter
-                .routes()
-                .write()
-                .await
-                .entry(route.ratelimiting_bucket())
-                .or_default(),
-        );
-        bucket.lock().await.pre_hook(&request, &no_callback).await;
-        let built = request
-            .clone()
-            .multipart(multipart)
-            .build(&self.client, self.http.token(), self.base.as_deref())
-            .map_err(|error| error.to_string())?
-            .build()
-            .map_err(|error| error.to_string())?;
-        let response = crate::services::discord_http::admitted(self.client.execute(built))
+    async fn request_once(&self, request: Request<'_>) -> Result<reqwest::Response, String> {
+        let target = (&*self.http, &self.client, self.base.as_deref());
+        execute(target, request, "repost", false)
             .await
-            .map_err(|error| error.to_string())?;
-        let status = response.status();
-        if status != StatusCode::TOO_MANY_REQUESTS && hookable(&response) {
-            let mut hook = bucket.lock().await;
-            let _ = hook
-                .post_hook(&response, &request, &no_callback, false)
-                .await;
-        }
-        Ok(response)
+            .map_err(|error| error.to_string())
     }
 }
 
