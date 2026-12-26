@@ -2005,6 +2005,9 @@ mod dashboard_response_types {
         bindings.response::<crate::services::onboarding::OnboardingDraftResponse>();
         bindings.response::<crate::services::onboarding::OnboardingDraftSavedResponse>();
         bindings.response::<crate::services::onboarding::OnboardingDraftDeletedResponse>();
+        bindings.response::<crate::services::onboarding::engine::OnboardingEnginesResponse>();
+        bindings.response::<crate::services::onboarding::engine::OnboardingEngineInstallResponse>();
+        bindings.response::<crate::services::onboarding::memory::OnboardingMemoryResponse>();
         bindings.response::<crate::receipt::ReceiptData>();
         bindings.response::<crate::receipt::TokenAnalyticsData>();
         bindings.response::<super::super::provider_auth_profiles::ProviderAuthProfilesResponse>();
