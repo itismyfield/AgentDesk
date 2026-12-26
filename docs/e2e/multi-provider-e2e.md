@@ -7,15 +7,22 @@ dedicated Discord channel. The legacy single-pair smoke against
 **Live scenarios are manual execution specifications, not CI-executed coverage.**
 The [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
 defines the live prerequisites, manual commands, fixture/known-gap meanings and
-the conditional automatic post-deploy subset (`E-1`, `E-35`, `E-50`, `E-51`).
+the conditional automatic post-deploy subset (`E-1`, `E-50`, `E-51`, `E-65`).
 CI inventories live rows and executes the local E-24 fixture.
 
 ## Cells
 
 | Cell | Provider | Runtime |
 | --- | --- | --- |
-| `claude-herdr` | Claude | Herdr |
-| `codex-herdr` | Codex | Herdr |
+| `claude-hc` | Claude | hc (deployment E-1, E-50) |
+| `codex-hc` | Codex | hc (deployment E-51) |
+| `antigravity-acp` | Antigravity | ACP (E-65 when quota permits) |
+| `claude-herdr` | Claude | Herdr (manual) |
+| `codex-herdr` | Codex | Herdr (manual) |
+
+Deployment uses the same two configured TUI channels. Both channels must
+currently select hc. E-50 and E-51 check three single deliveries and the
+native session ID across the warm follow-up and `!clear`.
 
 The active Herdr cells use dedicated, configured E2E worker channels. Resolve
 the channel, endpoint and matching CLI from the test or release target rather
@@ -34,7 +41,7 @@ id: E-1
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI.
-cells: [claude-herdr, codex-herdr]
+cells: [claude-hc, codex-hc, claude-herdr, codex-herdr]
 steps:
   - send_prompt: ...
 assertions:

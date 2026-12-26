@@ -23,15 +23,12 @@ from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 from scripts.e2e.tui_relay import discord  # noqa: E402
 
 HEAD = "c" * 40
-HERDR = {"admission": "open", "restart_required": False, "endpoints": {"other": {"local": False}, "ep": {"local": True}},
-         "configured_channels": ["20"], "channel_endpoints": {"20": "ep"},
-         "input_holds": 0, "reconnect": {"channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0}}
+WRITER = {"provider": "claude", "channel_id": "20", "accepts": True,
+          "session_host": {"engine": "hc", "endpoint": "ep", "node": "here", "local": True}}
 DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": True, "degraded_reasons": [], "mailboxes": [],
           "persisted_queues": {"claude": {"20": False}, "codex": {}},
-          "tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": True}], "herdr": HERDR,
+          "tui_o_writer_readiness": [WRITER], "session_cores": {"hc/ep": "reachable"},
           "release_source": {"node_hostname": "host", "deployed_repo_head": HEAD}}
-RUNNING = {"channel": "20", "provider": "claude", "state": "bound", "input_hold": None, "pane": "provider_running",
-           "pane_id": "p1", "launch_evidence": "recorded", "nonce": "n1"}
 RESOURCE = {"guild": "1", "parents": ["20", "30"], "bot_set": ["4"]}
 CONTRACT = {"busy_basis": None, "placement": None, "operation": "clear_and_turns", "occurrence": 1}
 FOREIGN_RETENTION = "tui_o:reader_retention_stalled:30"
@@ -98,17 +95,14 @@ class Fixture(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.root)}))
         for name in ("deploy.lock", "transcript.jsonl"):
             (self.root / name).write_text("")
-        # The release binary answers `herdr status` from a file the test controls.
-        (self.root / "binary").write_text(f"#!/bin/sh\nexec cat {self.root}/herdr-status.json\n")
-        (self.root / "binary").chmod(0o755)
-        write_json(self.root / "herdr-status.json", {"executions": [RUNNING], "other_input_holds": []})
+        (self.root / "binary").touch()
         self.path = self.root / "config.json"
         self.config = {
             "enabled": True, "state_dir": str(self.root / "state"), "resource": RESOURCE, "core_interval_s": 100,
             "driver": [sys.executable, str(self.root / "driver.py")], "occurrence_contracts": {"E-50": CONTRACT, "E-51": CONTRACT},
             "release_host": {"base_url": "http://127.0.0.1:9", "binary": str(self.root / "binary"),
                              "runtime_root": str(self.root), "deploy_lock": str(self.root / "deploy.lock"),
-                             "cells": {"claude-herdr": {"channel_id": "20", "deadline_s": 10, "turn_tokens": 100, "usage_wait_s": 0}}}}
+                             "cells": {"claude-hc": {"channel_id": "20", "deadline_s": 10, "turn_tokens": 100, "usage_wait_s": 0}}}}
         self.save()
         observed = mock.patch.object(release_host, "detail", return_value=DETAIL)
         self.detail = observed.start()
@@ -207,9 +201,9 @@ class Driver(Fixture):
         self.now = 1000.0
         self.enterContext(mock.patch.object(budget.time, "monotonic", side_effect=lambda: self.now))
 
-    def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=3,
-              scenario="E-50", stray=None, herdr=None, cli=True, detail_fields=None,
-              before_final_observe=None, profile="default", rate_limits=None, cli_rows=None):
+    def drive(self, budget_left=None, lease=True, harness=None, cell="claude-hc", answers=(), prompts=3,
+              scenario="E-50", stray=None, detail_fields=None,
+              before_final_observe=None, profile="default", rate_limits=None):
         """Run the driver with the real smoke preflight and a fake harness that keeps going after a refused input.
 
         `answers[i]` makes turn i 'silent' or 'huge'; `stray` is an extra prompt after the first turn; `!clear`
@@ -218,18 +212,13 @@ class Driver(Fixture):
         calls, posted, smoke = [], Posted(rate_limits), smoke_driver._smoke()[0]  # noqa: SLF001
         discord, driver, self.writer = smoke.cell_driver.discord, smoke.cell_driver, None
         session = [self.root / "transcript.jsonl"]
-        detail = {**DETAIL, "herdr": {**HERDR, **(herdr or {})}, **(detail_fields or {})}
+        detail = {**DETAIL, **(detail_fields or {})}
         self.config.pop("manifest", None)
         if scenario == "E-51":
-            cell = "codex-herdr"
-            self.config["release_host"]["cells"][cell] = self.config["release_host"]["cells"]["claude-herdr"]
-            detail["tui_o_writer_readiness"] = [{"provider": "codex", "channel_id": "20", "accepts": True}]
+            cell = "codex-hc"
+            self.config["release_host"]["cells"][cell] = self.config["release_host"]["cells"]["claude-hc"]
+            detail["tui_o_writer_readiness"] = [dict(WRITER, provider="codex")]
         self.detail.return_value = detail
-        if cli:
-            rows = [{**RUNNING, "provider": cell.split("-")[0]}] if cli_rows is None else cli_rows
-            write_json(self.root / "herdr-status.json", {"executions": rows, "other_input_holds": []})
-        else:
-            (self.root / "herdr-status.json").unlink()
 
         def spawn(argv, **_kwargs):
             calls.append(argv)
@@ -247,14 +236,12 @@ class Driver(Fixture):
             channel_lock.inherited()
             self.writer = os.getpid()
             print("[e2e] harness output")
-            row["herdr_observations"] = [driver.herdr.observe(driver, args, cold=True)]
+            row["clear_provider_sessions"] = {}
             for index, marker in enumerate(markers[:prompts]):
                 try:
                     if index == 2:
                         client.send("20", "!clear")
                         session.append(self.root / f"session-{len(posted.sent)}.jsonl")
-                        write_json(self.root / "herdr-status.json", {"executions": [
-                            {**RUNNING, "provider": cell.split("-")[0], "pane_id": "p2", "nonce": "n2"}], "other_input_holds": []})
                     client.send("20", f"say {marker}")
                     row["marker_counts"][marker] = 1
                     kind = dict(enumerate(answers)).get(index)
@@ -265,8 +252,8 @@ class Driver(Fixture):
                     else:
                         lines(session[-1], asked(marker), *([] if kind == "silent" else [
                             claude(turn_id, output_tokens=500 if kind == "huge" else 2, cache_read_input_tokens=500 if kind == "cached" else 3)]))
-                    row.setdefault("herdr_turn_lineage", {})[marker.rstrip("]").rsplit(":", 1)[-1]] = (
-                        driver.herdr.observe(driver, args))
+                    label = ("first_turn", "before_clear", "after_clear")[index]
+                    row["clear_provider_sessions"][label] = {"provider": cell.split("-")[0], "session_id": session[-1].name}
                     if stray and index == 0:
                         client.send("20", stray)
                 except turn_gate.Stop as stop:
@@ -274,12 +261,6 @@ class Driver(Fixture):
                     state["rc"] = 1
             if before_final_observe:
                 before_final_observe(detail)
-            try:
-                row["herdr_observations"].append(driver.herdr.observe(driver, args))
-            except driver.assertions.AssertionError as error:
-                row["herdr_observations"].append(error.herdr_observation)
-                row.update(status="fail", reason=str(error))
-                state["rc"] = 1
             (harness or (lambda _state: None))(state)
             (Path(args.output) / f"report.{args.cell}.json").write_text(json.dumps(
                 {"run_id": args.run_id, "cell": args.cell, "channel_id": "20", "coverage_class_violations": [], "scenarios": [row]}))
@@ -300,6 +281,7 @@ class Driver(Fixture):
         return report, [text for text in posted.sent if not text.startswith("!")], calls
 
     def test_preflight_refusal_furnishes_bounded_attributed_evidence(self):
+        self.detail.side_effect = lambda _base: DETAIL
         report, prompts, _ = self.drive(detail_fields={**degraded_detail(
             TARGET_RETENTION, "o_stall:o_unwitnessed:antigravity:30", "opaque:_private_fixture"),
             "tui_o_writer_readiness": []})
@@ -314,7 +296,7 @@ class Driver(Fixture):
         ])
         self.assertNotIn("_private_fixture", json.dumps(report))
 
-    def test_release_herdr_scoped_evidence_ignores_aggregate_reasons_through_both_entrypoints(self):
+    def test_release_hc_scoped_evidence_ignores_aggregate_reasons_through_both_entrypoints(self):
         unknown = "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"
         detail = {
             **degraded_detail(FOREIGN_RETENTION, "o_stall:o_unwitnessed:antigravity:30", unknown),
@@ -327,9 +309,7 @@ class Driver(Fixture):
         self.assertEqual((report["status"], len(prompts), report["native_turns"]), ("PASS", 3, 3))
         self.assertEqual(report["assertions"], [{"key": "turns_delivered_once", "status": "PASS", "complete": True}])
         row = read_json(Path(report["evidence_paths"][0]), {})["scenarios"][0]
-        self.assertEqual(len(row["herdr_observations"]), 2)
-        for observation in row["herdr_observations"]:
-            self.assertNotIn("readiness", observation)
+        self.assertEqual(len(row["clear_provider_sessions"]), 3)
 
     def test_aggregate_cell_alarms_do_not_replace_structured_target_evidence(self):
         for channel in (30, 20):
@@ -375,7 +355,7 @@ class Driver(Fixture):
         self.assertIn("deliveries T1=1 T2=1 AFTER_CLEAR=1", report["verdict"])
         self.assertEqual(report["status"], "PASS", report["verdict"])
 
-    def test_release_herdr_aggregate_reasons_never_replace_target_proof(self):
+    def test_release_hc_aggregate_reasons_never_replace_target_proof(self):
         for reason in (TARGET_RETENTION, UNATTRIBUTED_RETENTION, "o_stall:o_unwitnessed:codex:20",
                        "tui_o:content_transform:20", "tui_o:waiting_too_long",
                        "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"):
@@ -390,7 +370,7 @@ class Driver(Fixture):
             ({"mailboxes": [{"provider": "claude", "channel_id": 20, "queue_depth": 1,
                              "agent_turn_status": "idle", "queue_holds_input": True}]}, "busy"),
             ({"persisted_queues": {"claude": {"20": True}, "codex": {}}}, "busy"),
-            ({"tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": False}]},
+            ({"tui_o_writer_readiness": [dict(WRITER, accepts=False)]},
              "writer_not_ready"),
         ):
             with self.subTest(stage=stage):
@@ -398,20 +378,18 @@ class Driver(Fixture):
                 self.assertEqual((report["status"], prompts, report.get("preflight_failure", {}).get("stage")),
                                  ("UNEVALUABLE", [], stage))
 
-    def test_release_herdr_revalidates_target_endpoint_after_initial_success(self):
+    def test_release_hc_revalidates_target_endpoint_after_initial_success(self):
         def target_appears(detail):
-            detail["herdr"] = {**HERDR, "channel_endpoints": {"20": "other"}}
+            detail["session_cores"] = {"hc/other": "reachable"}
 
         report, prompts, _ = self.drive(detail_fields=degraded_detail(FOREIGN_RETENTION),
                                         before_final_observe=target_appears)
         self.assertEqual(len(prompts), 3)
         self.assertNotEqual(report["status"], "PASS")
 
-    def test_herdr_all_profiles_use_same_target_proof_without_waiver_flags(self):
+    def test_hc_all_profiles_use_same_target_proof_without_waiver_flags(self):
         report, prompts, calls = self.drive(detail_fields={**degraded_detail(FOREIGN_RETENTION),
-            "fully_recovered": False, "global_active": 5, "global_finalizing": 9}, profile="other",
-            herdr={"restart_required": True, "input_holds": 12,
-                   "reconnect": {"channels": 9, "published": 1, "unknown": 2, "withheld": 3, "pending": 3}})
+            "fully_recovered": False, "global_active": 5, "global_finalizing": 9}, profile="other")
         self.assertEqual((report["status"], len(prompts), report["native_turns"]), ("PASS", 3, 3))
         self.assertFalse(any("degraded" in flag for flag in calls[0]))
 
@@ -426,13 +404,12 @@ class Driver(Fixture):
                                            "cache_read_tokens": 9, "cache_write_tokens": 12})
         self.assertEqual(report["actual_occurrence_key"], summary.occurrence_key({**planned, **CONTRACT}, "default"))
         self.assertEqual((report["head"], report["boot_id"], report["instance_id"]), (HEAD, "boot-1", "release@host"))
-        # A Herdr channel is proven idle and judged on Herdr detail and CLI evidence, not the legacy mailbox.
-        self.assertIn("herdr=detail+CLI", report["verdict"])
+        self.assertIn("session-evidence", report["verdict"])
         # The input writer is this lease-holding process: no harness child exists to outlive it.
         self.assertEqual((len(prompts), self.writer, [argv for argv in spawned if "preflight" not in argv]), (3, os.getpid(), []))
         self.assertTrue(report["real_provider_contacted"] and all(Path(path).is_file() for path in report["evidence_paths"]))
-        report, _, _ = self.drive(harness=lambda state: state["row"].pop("herdr_observations"))
-        self.assertEqual(report["status"], "FAIL", "a Herdr result without its evidence is not a pass")
+        report, _, _ = self.drive(harness=lambda state: state["row"].pop("clear_provider_sessions"))
+        self.assertEqual(report["status"], "FAIL", "an hc result without its evidence is not a pass")
 
     def test_no_input_follows_a_turn_whose_real_usage_is_unknown_or_over_its_limit(self):
         report, prompts, _ = self.drive(answers=["silent"])
@@ -458,7 +435,7 @@ class Driver(Fixture):
         smoke = smoke_driver._smoke()[0]  # noqa: SLF001
         for path in smoke_driver.SCENARIOS.glob("E-5[01]-*.yaml"):
             scenario = smoke.yaml.safe_load(path.read_text(encoding="utf-8"))
-            cell = next(name for name in scenario["cells"] if name.endswith("-herdr"))
+            cell = next(name for name in scenario["cells"] if name.endswith("-hc"))
             steps = smoke.cell_driver.clear_fresh_session.plan(scenario, cell=cell)["steps"]
             sent = [step["send_discord_prompt"] for step in steps if step.get("send_discord_prompt", "!clear") != "!clear"]
             sent = smoke.cell_driver.wait_timeout.expand_markers(sent, "run")
@@ -497,28 +474,17 @@ class Driver(Fixture):
             self.assertEqual(sent, (["say M1"], reason))
 
     def test_refused_runs_send_no_prompt_and_charge_nothing(self):
-        cases = [({"cell": "codex-herdr"}, "CELL_NOT_ENABLED"), ({"lease": False}, "CHANNEL_LEASE_MISSING"),
+        cases = [({"cell": "codex-hc"}, "CELL_NOT_ENABLED"), ({"lease": False}, "CHANNEL_LEASE_MISSING"),
                  ({"budget_left": {"turns": 2, "tokens": 300, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
                  ({"budget_left": {"turns": 3, "tokens": 299, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
                  ({"budget_left": {"turns": 3, "tokens": 300, "time_s": 9}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
-                 ({"cli_rows": [{**RUNNING, "input_hold": {"recorded_at": "now"}}]}, "CELL_NOT_IDLE"), ({"cli": False}, "CELL_NOT_IDLE"),
-                 ({"herdr": {"configured_channels": []}}, "HOST_MISMATCH: planned=herdr observed=unconfigured"),
-                 ({"herdr": {"endpoints": {"a": {"local": True}, "b": {"local": True}}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
-                 ({"herdr": {"channel_endpoints": {"20": "other"}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
+                 ({"detail_fields": {"session_cores": {}}}, "HOST_MISMATCH: planned=hc observed=unverified"),
                  ({"scenario": "E-63"}, "SCENARIO_NOT_GATED"), ({"scenario": "E-64"}, "SCENARIO_NOT_GATED")]
         for options, reason in cases:
             with self.subTest(reason=reason, options=options):
                 report, prompts, _ = self.drive(**options)
                 self.assertEqual((report["status"], report["reason"][:len(reason)], prompts, self.writer), ("UNEVALUABLE", reason, [], None))
                 self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
-
-    def test_foreign_input_hold_does_not_fail_warm_smoke(self):
-        foreign = {**RUNNING, "channel": "99", "nonce": "other", "input_hold": {"recorded_at": "now"}}
-        for scenario, provider in (("E-50", "claude"), ("E-51", "codex")):
-            with self.subTest(scenario=scenario):
-                report, prompts, _ = self.drive(scenario=scenario, herdr={"input_holds": 1},
-                                               cli_rows=[foreign, {**RUNNING, "provider": provider}])
-                self.assertEqual((report["status"], len(prompts)), ("PASS", 3), report)
 
     def test_exhausted_provider_quota_starts_no_cell_and_a_stale_or_unread_quota_does_not_block(self):
         future = int(time.time()) + 3600
@@ -650,7 +616,7 @@ class Supervisor(Fixture):
             " 'budget_checked': 1, 'usage': {'native_turns': 1, 'input_tokens': 1, 'output_tokens': 0,"
             f" 'cache_read_tokens': 0, 'cache_write_tokens': 0}}, **{seen!r}}}))\n")
         amount = {"turns": 3, "tokens": 300, "time_s": 100}
-        self.save(capabilities=["E-51/herdr", *(f"{kind}:{name}" for kind in ("usage", "turn_budget") for name in ("claude", "codex"))],
+        self.save(capabilities=[*(f"{kind}:{name}" for kind in ("usage", "turn_budget") for name in ("claude", "codex"))],
                   reservation={"P": {"claude": amount, "codex": amount}},
                   budget={name: {f"daily_{key}": value for key, value in amount.items()} for name in ("claude", "codex")})
         result = release_host.tick(self.path, now=1000)

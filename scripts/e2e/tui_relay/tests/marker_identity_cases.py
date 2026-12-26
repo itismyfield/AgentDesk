@@ -20,7 +20,7 @@ from tui_relay import test_post_deploy_turn_smoke as fixtures
 
 
 class MarkerIdentity(unittest.TestCase):
-    RUNS = ("20261109T133911Z-72704-E-50-claude-herdr", "20261109T153810Z-25439-E-50-claude-herdr")
+    RUNS = ("20261109T133911Z-72704-E-50-claude-hc", "20261109T153810Z-25439-E-50-claude-hc")
 
     def test_saved_e50_send_receipts_use_ordered_synthetic_message_ids(self):
         report = json.loads((fixtures.SAVED / fixtures.SAVED_PASS).read_text(encoding="utf-8"))
@@ -38,7 +38,7 @@ class MarkerIdentity(unittest.TestCase):
             self.assertEqual(wait_timeout.marker_identity(run), wait_timeout.marker_identity(run))
 
     def test_real_yaml_prompt_wait_assertions_counts_and_judge_agree(self):
-        for scenario_id, cell in (("E-50", "claude-herdr"), ("E-51", "codex-herdr")):
+        for scenario_id, cell in (("E-50", "claude-hc"), ("E-51", "codex-hc")):
             for run in self.RUNS:
                 with self.subTest(scenario=scenario_id, run=run):
                     original = next(s for s in driver.load_scenarios(fixtures.SCENARIOS, cell=cell)
@@ -72,7 +72,7 @@ class MarkerIdentity(unittest.TestCase):
                               "coverage_class_violations": [], "scenarios": [result]}
                     outcome = smoke.classify(report=report, scenario_id=scenario_id, cell=cell,
                                              channel_id=fixtures.CHANNELS[cell], run_id=run, driver_rc=0,
-                                             markers=expected, log_counts={"cell_lines": 1})
+                                             markers=expected)
                     self.assertEqual(outcome["classification"], "PASS", outcome)
                     self.assertEqual(original, preserved)
 
@@ -87,8 +87,8 @@ class MarkerIdentity(unittest.TestCase):
 
 
 class MarkerMismatch(unittest.TestCase):
-    EXPECTED = "[E2E:E50:1a2b3c4d5e6f-20261109T153810Z-25439-E-50-claude-herdr:T1]"
-    ACTUAL = "[E2E:E50:20261109T153810Z-72704-E-50-claude-herdr:T1]"
+    EXPECTED = "[E2E:E50:1a2b3c4d5e6f-20261109T153810Z-25439-E-50-claude-hc:T1]"
+    ACTUAL = "[E2E:E50:20261109T153810Z-72704-E-50-claude-hc:T1]"
 
     def diagnostic(self, content=None, *, message_id="11", author=None, health=None, notice=False):
         window = assertions.Window(setup_marker_id="1")
@@ -102,7 +102,7 @@ class MarkerMismatch(unittest.TestCase):
         with patch.object(driver, "_target_mailbox_debug_snapshot", return_value=health or {
                 "target_mailboxes": [{"busy_reasons": [], "queue_depth": 0}]}):
             return driver._collect_wait_timeout_diagnostics(
-                base_url="http://offline.invalid", channel_id="42", cell="claude-herdr",
+                base_url="http://offline.invalid", channel_id="42", cell="claude-hc",
                 scenario={"id": "E-50"}, after_id="10",
                 wait_kind="relay", needle=self.EXPECTED, window=window)
 
@@ -133,14 +133,14 @@ class MarkerMismatch(unittest.TestCase):
 
         client = WrongRunDiscord()
         with patch.object(fixtures, "LiveShapedDiscord", return_value=client):
-            result = fixtures.run_live_shaped("E-50", "claude-herdr")
+            result = fixtures.run_live_shaped("E-50", "claude-hc")
         self.assertEqual(result["status"], "fail", result)
         self.assertEqual(result["run_id"], fixtures.RUN_ID)
-        expected = smoke.expected_markers(fixtures.SCENARIOS, "E-50", fixtures.RUN_ID, "claude-herdr")[0]
+        expected = smoke.expected_markers(fixtures.SCENARIOS, "E-50", fixtures.RUN_ID, "claude-hc")[0]
         self.assertEqual(result["marker_counts"][expected], 0)
         self.assertIn(expected, result["reason"])
         self.assertTrue(any("[E2E:E50:previous-run:T1]" in row["content"] for row in client.messages))
-        passed, detail = fixtures.verdict(result, "E-50", "claude-herdr")
+        passed, detail = fixtures.verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed, detail)
 
     def test_other_scenario_step_or_expected_run_is_not_mismatch(self):
@@ -179,10 +179,10 @@ class MarkerMismatch(unittest.TestCase):
         self.assertEqual(diagnostic["actual_markers"], sorted([self.ACTUAL, second]))
 
     def test_mismatch_remains_a_smoke_failure(self):
-        result = fixtures.run_live_shaped("E-50", "claude-herdr")
+        result = fixtures.run_live_shaped("E-50", "claude-hc")
         result.update(status="fail", reason="marker wait timed out", wait_timeouts=[self.diagnostic(self.ACTUAL)])
         result["marker_counts"] = dict.fromkeys(result["marker_counts"], 0)
-        passed, detail = fixtures.verdict(result, "E-50", "claude-herdr")
+        passed, detail = fixtures.verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed)
         self.assertIn("T1 body not delivered", detail)
 

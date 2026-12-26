@@ -89,7 +89,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 29 | `reset-clear` / dcserver 부팅·재시작 뒤 실행 복원 | 떠 있는 세션에 다시 붙고, 끝난 세션은 정리한다 | 같음(실측) · 답 도중 재시작에도 답이 한 번 올라왔다(M4) | 같음(실측) · hc와 같다(M4) | 코드 `src/services/discord/recovery_engine/herdr_reader.rs:691`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:701` |
 | 30 | `reset-clear` / Herdr 서버 재시작 뒤 빈 셸 잔류 | 셸만 남은 창이 남을 수 있다 | 미확인 · 끝난 세션을 남기지 않게 만들지만(`keep:false`) 서버 재시작 뒤를 세지 않았다 | 같음(실측) · 세션이 모두 빈 셸로 남고, 다시 띄울 때마다 쌓인다(M9: 2개→2개, 4개→4개). 실행 기록을 정리하기 전에 그 셸을 끝내도록 고쳤다. 고친 쪽은 시험만 있다. 이미 끝난 실행의 `/restart`와 답하는 도중 끝난 실행은 아직 셸을 남긴다 | 코드 `src/services/session_host/herdr_core/host.rs:90`, `src/services/session_host/rex/host.rs:229`, `src/services/session_host/registry.rs:476`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1092` |
 | 31 | `reset-clear` / 5분 주기 정책의 idle 정리(기본 6시간) | 6시간 쉰 세션을 끝내고 대화는 남긴다 | 같음(시험) | 같음(시험) · 실행 표지가 맞는 블록만 닫는다 | 코드 `src/services/session_host/idle_cleanup.rs:20`, `src/services/discord/herdr_terminate.rs:1111`. 시험 `src/server/routes/dispatched_sessions_tests.rs:560`, `src/server/routes/dispatched_sessions_tests.rs:605` |
-| 32 | `reset-clear` / 배포 후 smoke 초기화 | 배포 뒤 시험 채널에 글을 보내 답이 오는지 본다 | 다름(코드) · 확인하는 칸이 Herdr뿐이다 | 다름(코드) · 확인하는 칸이 Herdr뿐이다 | 코드 `scripts/deploy-release.sh:134`, `scripts/e2e/post_deploy_turn_smoke.py:488` |
+| 32 | `reset-clear` / 배포 후 smoke 초기화 | 배포 뒤 시험 채널에 글을 보내 답이 오는지 본다 | 같음(시험) · `claude-hc`와 `codex-hc`에서 연속 두 턴과 비운 뒤 새 세션의 답을 각각 한 번 확인한다 | 미확인 · 하루 순환은 agy 전용이다 | 코드 `scripts/deploy-release.sh:134`, 시험 `scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py` |
 | 33 | `routines` / 예약·채널·새 스레드 입력과 후속 답장 | 정한 때에 채널이나 새 스레드로 글을 넣고 턴을 시작한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/routine_delivery.rs:128` |
 | 34 | `routines` / 루틴이 만든 스레드의 유휴 세션 정리 | 1시간 쉬면 끝낸다 | 같음(코드) | 같음(시험) | 31번과 같은 판정을 지난다. 시험 `src/server/routes/dispatched_sessions_tests.rs:551` |
 | 35 | `threads` / preferred node의 첫 입력 | 지정한 노드에서 첫 세션을 연다 | 같음(시험) | 같음(코드) | 시험 `src/services/session_host/hosted_turn_launch/tests.rs:740` |
@@ -144,7 +144,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 10 | 쉬는 Claude 세션이 새 모델로 다시 열린다. Herdr는 다음 새 세션부터 쓴다 | 은퇴할 Herdr에는 만들지 않기로 했다 | 있음(U4) | 충족 | 실물 1번: 쉬는 채널에서 모델을 바꾸고 글 하나. 앞 대화를 기억하고 새 모델이 답한다 |
 | 56 | 쉬는 Claude 세션이 ultra로 다시 열린다. Herdr는 다음 기동부터 쓴다 | 10번과 같다 | 있음(U4) | 충족 | 10번과 함께 본다 |
 | 15 | 창 배치가 Herdr의 workspace·tab·pane이 아니라 세션 목록이다 | 앱이 달라 같게 만들 수 없다 | 없음 | 미충족 | 사용자가 이 차이를 받아들이는지 답하면 끝난다 |
-| 32 | 배포 뒤 자동 확인이 hc·rex 채널을 보지 않는다 | 확인하는 칸이 `claude-herdr`와 `codex-herdr`뿐이다 | 없음 | 미충족 | 업무 채널을 옮길 때 칸을 hc·rex로 바꾸고, 배포 뒤 글 하나에 답 하나가 오는지 본다 |
+| 32 | 배포 점검은 `claude-hc`와 `codex-hc`로 바꿨다. rex는 자동 점검하지 않는다 | 하루 순환은 E-66 agy 전용이다 | 없음 | hc 시험 충족, rex 미확인 | 두 시험 채널을 hc로 옮긴 뒤 E-50·E-51 실측을 확인한다 |
 | 43·44 | 세션 화면을 보여 주는 API와 도구가 빈 답을 낸다 | AgentDesk는 화면을 읽지 않기로 했다(U3) | 방침만 있음. 이 결과를 두고 답한 기록은 없다 | 미충족 | 이 API를 없앨지, provider 기록으로 채울지 사용자가 고른다 |
 | 61 | 답하는 도중 세션이 끝나면 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 결함이다. `src/services/discord/turn_finalizer/active_supply.rs:322`가 호스트 이름이 `herdr`인 시도만 고르는데, 12-24(`b63ce3d638`)부터 hc·rex의 시도에는 실제 호스트 이름이 적힌다. 코드로 확인했고 재현하지는 않았다 | 없음 | 미충족 | 고친 뒤 두 호스트에서, 답하는 도중 시험 채널의 Claude와 Codex를 끝낸다. 종료 안내가 1번 오고 다음 글이 같은 대화로 이어지는지 본다 |
 | 63 | hc에서는 한글 채널이나 이미 쓰는 이름이 채널 이름으로 보이지 않고 hc가 붙인 주소로 보인다 | hc 0.1.23이 한글 이름과 겹치는 이름을 거절한다. 원래 이름은 라벨 `adk_name`에 남긴다 | 없음. 사용자는 채널 이름으로 보이게 해 달라고 했다(U7) | 미충족 | 사용자가 이 차이를 받아들이거나, hc가 한글 표시 이름을 받게 되면 끝난다 |

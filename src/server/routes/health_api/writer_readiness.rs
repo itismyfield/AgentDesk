@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host::thread_host::reattach_route;
 use crate::services::tui_o::cutover::{
     self,
     intake_route::{self, IntakeRoute},
@@ -42,6 +43,15 @@ pub(super) fn attach(
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
             let mut row = row(provider, channel, reason.as_deref());
+            if let Some(route) = reattach_route(channel) {
+                let endpoint = route.endpoint;
+                let local = crate::config::session_hosts::local_node();
+                row["session_host"] = json!({
+                    "engine": endpoint.host.label(), "endpoint": endpoint.key,
+                    "node": endpoint.execution_node,
+                    "local": local.map(|node| node == endpoint.execution_node),
+                });
+            }
             if provider == "claude"
                 && let Some(reason) =
                     candidate.and_then(|candidate| candidate.late_adoption_reason())
@@ -71,6 +81,29 @@ pub(super) fn attach(
 mod tests {
     use super::*;
     use crate::services::tui_o::cutover::test_override;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writer_readiness_reports_terminal_choice_over_boot_host() {
+        use crate::services::provider::ProviderKind;
+        use crate::services::session_host::registry::session_core_rig_tests::{
+            FakeCore, boot_config,
+        };
+        use crate::services::session_host::{HostKind, thread_host};
+
+        let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
+        let at = ("here", "7583291", &ProviderKind::Codex);
+        let config = boot_config(at, HostKind::HerdrCore, &[&hc, &rex]);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _boot = test_override::force_channels(&[(7583291, RuntimeHandoffKind::CodexTui)]);
+        thread_host::begin_switch(7583291, HostKind::Rex, None);
+        let body = super::super::tests::health_body("/health/detail", None).await;
+        thread_host::end_switch(7583291, false);
+        assert_eq!(
+            body["tui_o_writer_readiness"][0]["session_host"],
+            json!({"engine":"rex", "endpoint":"core", "node":"here", "local":true})
+        );
+    }
 
     #[test]
     fn writer_readiness_projects_the_admission_result_per_boot_channel() {

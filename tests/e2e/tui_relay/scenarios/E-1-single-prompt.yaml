@@ -3,7 +3,7 @@ title: 짧은 단일 프롬프트 → 응답 1회 relay
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-herdr, codex-herdr]
+cells: [claude-hc, codex-hc, claude-herdr, codex-herdr]
 isolation: required
 steps:
   - send_prompt: "응답에 정확히 한 줄로 [E2E:E1:OK] 만 출력해줘."

@@ -69,7 +69,7 @@ def validate(plan, root=ROOT, sources=None):
     require(set(plan['bundles']) == {'P'}, 'bundle that never runs')
     core = plan['bundles']['P']['occurrences']
     require([(entry['scenario'], entry['provider'], entry['host'], entry['cell']) for entry in core] ==
-            [('E-50', 'claude', 'herdr', 'claude-herdr'), ('E-51', 'codex', 'herdr', 'codex-herdr')],
+            [('E-50', 'claude', 'hc', 'claude-hc'), ('E-51', 'codex', 'hc', 'codex-hc')],
             'wrong core smoke scenario or host')
     require(plan['bundles']['P']['planned_work_prompts'] == plan['bundles']['P']['planned_native_turns'] == 6,
             'core cost plan drift')

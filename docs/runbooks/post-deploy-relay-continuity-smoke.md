@@ -1,14 +1,26 @@
 # Post-Deploy Relay Continuity Smoke
 
-This runbook covers issue #3729: prove that a live TUI relay survives the
-release deploy or restart boundary. A server-up check is not enough; the smoke
-must show that the Herdr pane and its execution nonce survive, the restarted
-dcserver reconnects to them, and post-restart output reaches Discord.
+## Automatic post-deploy smoke
 
-This is an operator-invoked live procedure for `E-9,E-19`, not a CI run or the
-automatic deployment smoke. See the [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
-for manual prerequisites and the conditional automatic post-deploy subset
-(`E-1`, `E-35`, `E-50`, `E-51`). Live YAML files alone do not establish CI coverage.
+Deployment runs `claude-hc` (E-1 and E-50) and `codex-hc` (E-51) on the existing
+`adk-claude-tui-e2e` and `adk-codex-tui-e2e` channels. Move both to hc before
+deployment. If the server reports a different engine after `/terminal`, the check fails with
+`채널의 엔진이 hc 가 아님`. A foreign owner or test lease produces `skipped`
+and a channel occupancy reason on the turn summary line. The second consecutive
+skip alerts for E-50 and E-51. The third fails the affected smoke check, including E-1.
+
+E-50 and E-51 require one provider reply per prompt. The session evidence API
+must report the same native session for the first two replies and a different
+one after the acknowledged `!clear`. Herdr pane and nonce checks apply only
+to manual restart testing because hc exposes native session identity.
+See the [scenario execution contract](../../tests/e2e/tui_relay/scenarios/README.md)
+for the gates and Antigravity quota handling.
+
+## Manual Herdr restart smoke
+
+For #3729, run `E-9,E-19` on an isolated Herdr server. These checks prove that
+the pane and execution nonce survive the restart, dcserver reconnects and
+post-restart output reaches Discord.
 
 For a coordinator-approved degraded cause, set `AGENTDESK_DEPLOY_ALLOW_DEGRADED="tui_o:schema_blocked:${APPROVED_CHANNEL_ID}"` for that deploy with the approved numeric channel ID in `APPROVED_CHANNEL_ID`. The nonempty ERE (no commas or line breaks) must match each waived reason in full. It applies to local and peer deploy verdicts, logs the additional waived reasons or `none`, and leaves server, DB, dashboard, unhealthy, and rollback checks unchanged. The obsolete `--skip-health` and `--skip-review` flags are rejected.
 

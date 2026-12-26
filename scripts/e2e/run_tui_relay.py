@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Cell-based E2E smoke driver for AgentDesk Discord relay.
 
-Run one registered Herdr cell on its dedicated worker channel.
+Run one registered cell on its dedicated worker channel.
 
 Safety guards:
-- Lease file at ``/tmp/agentdesk-e2e-relay.<cell>.lease`` (per-cell).
 - Destructive scenarios are skipped unless ``--allow-destructive`` AND
   ``AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1``.
 - ``--dry-run`` prints intended steps without sending anything.
@@ -61,7 +60,9 @@ from tui_relay.mailbox_evidence import (  # noqa: E402
 )
 
 
+SMOKE_CELLS = ("claude-hc", "codex-hc")
 SUPPORTED_CELLS: tuple[str, ...] = (
+    *SMOKE_CELLS,
     "claude-herdr",
     "codex-herdr",
     "antigravity-acp",
@@ -447,7 +448,7 @@ def cell_session_name(cell: str, *, thread_channel_id: str | None = None) -> str
 def cell_default_agent(cell: str) -> str:
     if cell == "antigravity-acp":
         return "adk-agy-e2e"
-    return f"adk-{cell.replace('-herdr', '-tui')}-e2e"
+    return f"adk-{cell_provider(cell)}-tui-e2e"
 
 
 def cell_channel_kind(cell: str) -> str:
@@ -2115,17 +2116,8 @@ def _target_mailbox_debug_snapshot(
         or detail.get("queue_depth"),
         "target_mailbox_count": len(target),
         "target_mailboxes": [_mailbox_debug_summary(mailbox) for mailbox in target],
-        "target_writers": _target_writer_rows(detail, provider=provider, channel_id=channel_id),
+        "target_writers": channel_reset.target_writer_rows(detail, provider=provider, channel_id=channel_id),
     }
-
-
-def _target_writer_rows(detail: dict[str, Any], *, provider: str, channel_id: str) -> list[dict[str, Any]] | None:
-    """The target channel's tui_o writer readiness rows; None when health detail omits the list."""
-    writers = detail.get("tui_o_writer_readiness")
-    if not isinstance(writers, list):
-        return None
-    return [row for row in writers if isinstance(row, dict) and row.get("provider") == provider
-            and str(row.get("channel_id")) == str(channel_id)]
 
 
 def _collect_wait_timeout_diagnostics(
@@ -2403,7 +2395,7 @@ def run_scenario(
             result["dirty_active_residue"] = safety
             result["failure_attribution"] = safety.get("failure_attribution") or _failure_attribution("safety", str(result["reason"]))
             return result
-    if args.reset_before_each and not durable_probe and not args.dry_run and not is_local_fixture_scenario(scenario):
+    if cell not in SMOKE_CELLS and args.reset_before_each and not durable_probe and not args.dry_run and not is_local_fixture_scenario(scenario):
         runtime_root = Path(args.queue_runtime_root)
         try:
             reset = reset_channel_state(
@@ -2888,7 +2880,7 @@ def run_one_cell(
             _ack_send(sent, response)
             if reaction_watch is not None:
                 reaction_watch.on_send(record, read_after=after_id)
-            if scenario_id == "E-50" and prompt.strip() == "!clear":
+            if scenario_id in {"E-50", "E-51"} and prompt.strip() == "!clear":
                 clear_after = str(response.get("message_id") or response.get("id") or "")
             if scenario.get("durable_delivery_probe"):
                 record["durable_record_probe"]["inbound_prompt_id"] = str(
@@ -3062,13 +3054,15 @@ def run_one_cell(
         elif "wait_for_raw_discord_text" in step:
             needle = step["wait_for_raw_discord_text"]
             def current_clear_refusal(message):
-                return (scenario_id == "E-50" and bool(clear_after) and clear_after.isdigit()
+                return (bool(clear_after) and clear_after.isdigit()
                         and not assertions.is_our_send(message)
                         and herdr.clear_refusal([message], after=int(clear_after), channel=channel_id))
 
             predicate = lambda message: (  # noqa: E731
                 not assertions.is_our_send(message)
-                and (current_clear_refusal(message) or needle in (message.get("content") or ""))
+                and (current_clear_refusal(message) or (
+                    herdr.clear_reply(message, (needle,), after=int(clear_after), channel=channel_id)
+                    if clear_after is not None else needle in (message.get("content") or "")))
             )
             found, observed = client.wait_for_message(
                 channel_id,
@@ -4089,6 +4083,8 @@ def main() -> int:
     previous_alarm = _arm_phase_deadline(args.phase_deadline_s, phase_scenario_id) if args.phase_deadline_s else None
     try:
         with lease.acquire(lease_token, cell=cell) if not args.dry_run else _null_lease(run_id):
+            if cell in SMOKE_CELLS and not args.dry_run:
+                channel_reset.hc_endpoint(_read_health_detail(args.base_url), cell_provider(cell), args.channel_id)
             for scenario in scenarios:
                 active_scenario, partial_result_sink = scenario, {}
                 print(f"[e2e] running {scenario.get('id')} cell={cell}")
@@ -4117,6 +4113,9 @@ def main() -> int:
         results.append(result)
         deferred_failure = result
     except Exception as error:  # lease/safety setup failed before an artifact existed
+        if active_scenario is None and isinstance(error, (lease.LeaseBusy, channel_reset.ForeignOwner)):
+            print(f"[e2e] skipped: {error}", file=sys.stderr)
+            return 3
         if not args.phase_deadline_s:
             raise
         partial = partial_result_sink.get("result") or {}
