@@ -1705,6 +1705,8 @@ fn command_data(pool: sqlx::PgPool) -> Data {
     config.agents = serde_json::from_value(json!([{
         "id":"commands", "name":"commands", "channels":{"claude":{"id": COMMAND_CHANNEL.to_string()}}
     }])).unwrap();
+    config.cluster.intake_routing.enabled = true;
+    config.cluster.intake_routing.mode = crate::config::ClusterIntakeRoutingMode::Enforce;
     crate::config_live_reload::install(config);
     Data {
         shared: crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool)),
@@ -1777,6 +1779,32 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
     });
 }
 
+enum Input {
+    Channel,
+    Thread,
+    OChannel { home: &'static str },
+    Observed,
+}
+
+fn o_channel_as_seen_by(
+    node: &str,
+    home: &str,
+) -> crate::services::tui_o::cutover::test_override::ChannelsGuard {
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {
+            "enabled": true, "instance_id": node, "gateway_preferred_instance_id": "desk-A"
+        },
+        "agents": [{"id": "commands", "name": "commands", "channels": {
+            "claude": {"id": COMMAND_CHANNEL.to_string(), "runtime": "tui", "o_home": home}
+        }}],
+        "tui_o": {"writer": {"all_tui": true}}
+    }))
+    .unwrap();
+    cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
+}
+
 #[test]
 fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
     isolated(async {
@@ -1797,19 +1825,24 @@ fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
         let on_a = [ran.clone(), Value::Null];
         let on_b = [Value::Null, ran];
         let (mut seen, mut expected) = (Vec::new(), Vec::new());
-        for (case, change, thread, replies) in [
+        for (case, change, input, replies) in [
             (
                 "the agent's default node",
                 "INSERT INTO agents(id,name,provider,discord_channel_id,default_execution_node_id)
                  VALUES('commands','commands','claude','940487400011417','desk-B')",
-                false,
+                Input::Channel,
                 on_b.clone(),
             ),
-            ("a thread under that agent", "SELECT 1", true, on_b.clone()),
+            (
+                "a thread under that agent",
+                "SELECT 1",
+                Input::Thread,
+                on_b.clone(),
+            ),
             (
                 "the default node is offline",
                 "UPDATE worker_nodes SET status='offline' WHERE instance_id='desk-B'",
-                false,
+                Input::Channel,
                 on_a.clone(),
             ),
             (
@@ -1820,7 +1853,7 @@ fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
                  VALUES('claude','940487400011417','override','desk-B',1,gen_random_uuid());
                  INSERT INTO sessions(session_key,provider,status,channel_id,instance_id)
                  VALUES('first','claude','idle','940487400011417','desk-A')",
-                false,
+                Input::Channel,
                 on_a.clone(),
             ),
             (
@@ -1831,14 +1864,14 @@ fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
                     user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status)
                  VALUES('desk-B','desk-A','940487400011417','1','42','text','foreground',
                     'commands','claude','spawned')",
-                false,
-                on_b,
+                Input::Channel,
+                on_b.clone(),
             ),
             (
                 "live sessions on both nodes",
                 "INSERT INTO sessions(session_key,provider,status,channel_id,instance_id)
                  VALUES('second','claude','idle','940487400011417','desk-A')",
-                false,
+                Input::Channel,
                 [failed, Value::Null],
             ),
             (
@@ -1846,14 +1879,42 @@ fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
                 "UPDATE sessions SET instance_id='desk-removed';
                  UPDATE agents SET default_execution_node_id=NULL;
                  UPDATE channel_home_preferences SET mode='inherit',home_instance_id=NULL",
-                false,
+                Input::Channel,
+                on_a.clone(),
+            ),
+            (
+                "an O channel whose configured home is B",
+                "SELECT 1",
+                Input::OChannel { home: "desk-B" },
+                on_b.clone(),
+            ),
+            (
+                "an O channel at home on A while /node says B",
+                "UPDATE channel_home_preferences SET mode='override',home_instance_id='desk-B'",
+                Input::OChannel { home: "desk-A" },
+                on_b,
+            ),
+            (
+                "routing that only observes keeps the text on the leader",
+                "SELECT 1",
+                Input::Observed,
                 on_a,
             ),
         ] {
             sqlx::raw_sql(change).execute(&pool).await.unwrap();
+            let _mode = matches!(input, Input::Observed).then(|| {
+                crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                    "ADK_INTAKE_ROUTING_MODE",
+                    "observe".as_ref(),
+                )
+            });
             for (node, reply) in ["desk-A", "desk-B"].into_iter().zip(replies) {
+                let _view = match input {
+                    Input::OChannel { home } => Some(o_channel_as_seen_by(node, home)),
+                    _ => None,
+                };
                 let mut rig = command_rig(node, false).await;
-                if thread {
+                if matches!(input, Input::Thread) {
                     rig.payload["type"] = json!(11);
                     rig.payload["parent_id"] = json!(COMMAND_CHANNEL.to_string());
                 }
