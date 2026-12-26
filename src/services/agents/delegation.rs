@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    AnswerAbsenceReason, DelegatedChannel, InputResult, TerminalDetails, lookup, origin_channels,
-    resolve_channel, start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, TerminalDetails, awaits_record, lookup,
+    origin_channels, resolve_channel, start_metadata_with_delegation, start_metadata_with_origin,
+    terminal_details,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -29,7 +30,6 @@ const RESULT_ORIGIN_PATTERN: &str = r"^dlg:[1-9][0-9]{0,19}:[0-9a-f]{16}:[A-Za-z
 const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
-const RECORD_GRACE: chrono::Duration = chrono::Duration::seconds(120);
 const RECHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 const LISTED_DAYS: i32 = 7;
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
@@ -1237,11 +1237,6 @@ struct PublishedBatch {
     staged: usize,
     withheld: usize,
     awaiting_record: usize,
-}
-
-fn awaits_record(receipt: &OriginReceipt, details: &TerminalDetails) -> bool {
-    details.answer_absence == Some(AnswerAbsenceReason::RecordMissing)
-        && chrono::Utc::now() - receipt.terminal_confirmed_at < RECORD_GRACE
 }
 
 type DueCard = (
