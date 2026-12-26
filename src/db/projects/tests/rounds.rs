@@ -271,6 +271,67 @@ async fn review_budget_deferred_late_pg() {
 }
 
 #[tokio::test]
+async fn pending_agent_names_the_user_and_keeps_the_wait_clock_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "reviewed").await;
+    let uid = lab.add("code", "fix", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
+    let review = lab.start(uid, "review", "").await;
+    let pending = async |reason: &str| {
+        let report = json!({"status":"pending","reason":reason,"check_after_s":600});
+        assert!(lab.report(&review, report).await.0);
+        let mut conn = lab.pool.acquire().await.unwrap();
+        let cards = board::items(&mut conn, "code", board::ItemFilter::default(), None, 1)
+            .await
+            .unwrap();
+        json!(cards[0].1)
+    };
+    let testing = pending("시험 결과 대기").await;
+    assert_eq!(testing["phases"][0]["kind"], "result");
+    let user = pending("사용자 답변 대기").await;
+    assert_eq!(user["phases"][0]["kind"], "user_reply");
+    assert_eq!(user["pending"]["text"], "사용자의 답변을 기다려요");
+    assert_ne!(testing["stage_entered_at"], user["stage_entered_at"]);
+    let again = pending("사용자의 답을 기다리는 중입니다").await;
+    assert_eq!(again["stage_entered_at"], user["stage_entered_at"]);
+    assert_eq!(
+        pending("사용자 답변 완료, 시험 결과 대기").await["phases"][0]["kind"],
+        "result"
+    );
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn review_history_explains_failed_checks_and_replaced_inputs_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "reviewed").await;
+    let uid = lab.add("code", "fix", &[]).await.unwrap().uid;
+    let marks =
+        |pass| json!({"status":"ok","criteria":[{"id":"done","pass":pass,"reason":"시간 초기화"}]});
+    lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
+    let idle = lab.start(uid, "review", "").await;
+    unstarted(&lab, &idle).await;
+    lab.finish(uid, "review", "", marks(false)).await;
+    lab.finish(uid, "make", "", made(json!({"doc": 2}))).await;
+    lab.finish(uid, "review", "", marks(true)).await;
+    let conflict =
+        json!({"status":"failed","failures":[{"class":"conflict","reasons":["main과 충돌"]}]});
+    lab.finish(uid, "merge", "", conflict).await;
+    lab.finish(uid, "make", "", made(json!({"doc": 3}))).await;
+    lab.finish(uid, "review", "", marks(true)).await;
+    let item = lab.view("code", "fix").await;
+    let review = item
+        .stages
+        .iter()
+        .find(|stage| stage.id == "review")
+        .unwrap();
+    assert_eq!(review.attempt, 3);
+    assert_eq!(review.state, "passed");
+    assert_eq!(review.retry_reasons, ["done: 시간 초기화", "main과 충돌"]);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_judge_answers_for_what_it_let_through_pg() {
     let lab = Lab::new().await;
     lab.project("code", "reviewed").await;

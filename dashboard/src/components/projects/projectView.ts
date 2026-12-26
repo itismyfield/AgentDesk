@@ -88,6 +88,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   judging: ["neutral", "판정 기다림", "Waiting for verdict"],
   needs: ["neutral", "앞선 일감 기다림", "Waiting for dependencies"],
   result: ["neutral", "시험 결과 기다림", "Waiting for test results"],
+  user_reply: ["warn", "사용자 답변 기다림", "Waiting for your reply"],
   approval: ["warn", "확인 기다림", "Awaiting approval"],
   asking: ["warn", "확인 기다림", "Awaiting confirmation"],
   coord: ["warn", "코디 확인 기다림", "Waiting for coordinator"],
@@ -123,6 +124,7 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
   if (status === "done" || status === "cancelled") return tr("더 할 일이 없어요", "Nothing left to do");
   if (status === "failed") return tr("다시 할지 취소할지 에이전트에게 알려 주세요", "Tell an agent whether to retry or cancel");
   if (waiting?.decision_request_id) return tr("답을 고르면 이어서 해요", "Continues once you answer");
+  if (pending?.reason === "user_reply") return tr("답변을 받으면 이어서 해요", "Continues when you reply");
   if (waiting) {
     const { at } = (waiting.condition ?? {}) as { at?: string };
     const when = at && [dayLabel(seoulDate(at), isKo), seoulTime(at)].join(" ");
@@ -162,6 +164,10 @@ export function stageState(stage: ProjectItemDetail["stages"][number], { status,
   if (over && UNSETTLED.includes(state)) return { tone: "neutral", text: tr("멈추는 중", "Stopping") };
   const active = phases.find((phase) => phase.stage === stage.id);
   if (active && UNSETTLED.includes(state)) return itemState({ phases: [active] }, tr);
+  if (state === "passed" && stage.attempt > 1) {
+    const count = ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"][stage.attempt] ?? stage.attempt;
+    return { tone: "ok", text: tr(`${count} 번 만에 통과`, `Passed after ${stage.attempt} attempts`) };
+  }
   const label = STAGE_LABELS[state] ?? (over ? STAGE_LABELS.stopped : ["neutral", "시작 전", "To start"]);
   return { tone: label[0], text: tr(label[1], label[2]) };
 }

@@ -203,7 +203,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
             </div>
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("일감", "items")} isKo={isKo}>
               {view === "timeline" ? <ProjectTimeline project={project} tr={tr} />
-                : view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
+                : view === "pipeline" ? <PipelineEditor projectId={id} counts={project.stage_counts} isKo={isKo} tr={tr} />
                 : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>
             {view === "pipeline" ? (
