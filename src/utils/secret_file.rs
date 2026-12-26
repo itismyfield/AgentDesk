@@ -111,7 +111,7 @@ pub(crate) fn replacement_target(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result<()> {
+pub fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result<()> {
     ensure_secret_parent(path)?;
     publish_private(&replacement_target(path)?, contents.as_ref())
 }

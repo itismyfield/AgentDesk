@@ -173,7 +173,7 @@ class PortableDocsExamplesTests(unittest.TestCase):
             self.assertIn("sha256sum --strict --check", quick_start)
         with self.subTest("Windows and Linux source alternative"):
             self.assertRegex(quick_start, r"If the matching archive is not available.*Build from Source")
-            self.assertRegex(quick_start, r"(?i)Windows:.*agentdesk\.exe init")
+            self.assertRegex(quick_start, r"(?i)Windows:.*agentdesk\.exe onboarding")
 
     def test_tui_relay_plan_uses_portable_channel_id_examples(self):
         text = self.read("docs/plans/tui-relay-e2e-stabilization.md")

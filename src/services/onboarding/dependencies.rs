@@ -265,12 +265,6 @@ pub async fn optional_statuses() -> Vec<OnboardingProgram> {
     .await
 }
 
-pub async fn programs(pg_ready: bool) -> Vec<OnboardingProgram> {
-    let mut result = vec![postgres_program(pg_ready)];
-    result.extend(optional_statuses().await);
-    result
-}
-
 pub fn install_hint(install: EngineInstall) -> &'static str {
     match install {
         Run(command) | Open(command) => command,

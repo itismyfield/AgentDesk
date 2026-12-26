@@ -1,24 +1,15 @@
 use std::{
-    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::config::{BotConfig, Config, DatabaseConfig, session_hosts::configure_onboarding_core};
-use crate::domain::provider::ProviderKind;
-use crate::utils::discord::parse_owner_id;
+use crate::config::Config;
 use crate::utils::secret_file::{
-    audit_or_harden_secret_file, write_secret_file, write_secret_file_preserving_parent_mode,
+    audit_or_harden_secret_file, replace_secret_file, write_secret_file_preserving_parent_mode,
 };
 
 pub fn has_existing_configuration(root: &Path) -> bool {
     onboarding_config_path(root).exists() || crate::runtime_layout::org_schema_path(root).exists()
-}
-
-pub fn database_defaults(root: &Path) -> DatabaseConfig {
-    load_onboarding_config(&onboarding_config_path(root))
-        .unwrap_or_default()
-        .database
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -44,132 +35,46 @@ pub struct InitChannel {
     pub role: String,
 }
 
-pub struct PrimaryBot<'a> {
-    pub guild_id: &'a str,
-    pub token: &'a str,
-    pub provider: &'a str,
-    pub owner_id: Option<&'a str>,
-    pub engine: Option<&'a str>,
+pub(super) fn default_shared_prompt() -> &'static str {
+    r#"<!-- profile: all -->
+## Communication
+- Respond in the user's language.
+- Discord 발신자는 `[User: NAME (ID: N)]` prefix로 구분한다.
+
+## Work Style
+- Plan briefly, verify before reporting done, fix bugs autonomously.
+- Check `GET /api/docs` or `GET /api/docs/{group}/{category}` before guessing ADK API calls.
+- ADK API 반복 시행착오는 `api-friction`으로 기록 (DB 직접 접근 우회 금지).
+<!-- /profile -->
+
+<!-- profile: full -->
+## Search Safety
+- `grep -r` 직접 사용 대신 `rg` 또는 Grep tool (.gitignore 존중).
+- 검색 범위는 필요한 하위 디렉터리로 한정.
+- 부득이 시 `--exclude-dir={target,node_modules,.git,dist,build,.next}` 필수.
+<!-- /profile -->
+
+<!-- profile: review-lite -->
+## Review 모드
+- 한국어로 소통. 코드/문서 검증 후 평가. raw 로그 덤프 금지.
+<!-- /profile -->
+"#
 }
 
-impl PrimaryBot<'_> {
-    pub(super) fn apply<'c>(&self, config: &'c mut Config) -> Result<&'c mut BotConfig, String> {
-        config.discord.guild_id = Some(self.guild_id.trim().to_string());
-        config.discord.owner_id = parse_owner_id(self.owner_id)?;
-        Ok(config
-            .discord
-            .upsert_provider_bot(false, self.token, self.provider))
-    }
+pub(super) fn default_agent_prompt(role_id: &str) -> String {
+    format!(
+        r#"# {}
 
-    pub fn write_artifacts(
-        &self,
-        root: &Path,
-        channels: &[InitChannel],
-        role_kinds: &BTreeMap<String, Option<OnboardingAgentKind>>,
-        org_name: &str,
-        database: &DatabaseConfig,
-        reconfigure: bool,
-    ) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
-        parse_owner_id(self.owner_id)?;
-        fs::create_dir_all(root)
-            .map_err(|e| format!("Failed to create directory {}: {e}", root.display()))?;
-        crate::runtime_layout::ensure_runtime_layout(root)
-            .map_err(|e| format!("Failed to prepare runtime layout {}: {e}", root.display()))?;
-        let org = crate::runtime_layout::org_schema_path(root);
-        let existing = if reconfigure && org.exists() {
-            fs::read_to_string(&org)
-                .map_err(|e| format!("Failed to read {}: {e}", org.display()))?
-        } else {
-            serde_yaml::to_string(&serde_json::json!({
-                "version": 1,
-                "name": org_name,
-                "prompts_root": "config",
-                "skills_root": "skills",
-                "agents": {},
-                "channels": { "by_id": {} }
-            }))
-            .map_err(|e| e.to_string())?
-        };
-        let yaml = merge_org_channels(&existing, channels)?;
-        let config = self.write_config(root, channels, role_kinds, database, reconfigure)?;
-        write_with_backup(&org, &yaml, reconfigure)
-            .map_err(|e| format!("Failed to write {}: {e}", org.display()))?;
+## identity
+- role: {}
+- mission: Assist with tasks in this channel
 
-        let compose = if database.enabled {
-            let path = root.join("docker-compose.postgres.yml");
-            Artifact::Compose
-                .write(&path, &postgres_compose_yaml(database), reconfigure)
-                .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
-            Some(path)
-        } else {
-            None
-        };
-        Ok((org, config, compose))
-    }
-
-    pub fn write_config(
-        &self,
-        root: &Path,
-        channels: &[InitChannel],
-        role_kinds: &BTreeMap<String, Option<OnboardingAgentKind>>,
-        database: &DatabaseConfig,
-        reconfigure: bool,
-    ) -> Result<PathBuf, String> {
-        let path = onboarding_config_path(root);
-        let mut config = load_onboarding_config(&path)?;
-        configure_onboarding_core(
-            &mut config,
-            self.engine,
-            crate::services::session_host::registry::onboarding_core,
-        )?;
-        let mut allowed = Vec::with_capacity(channels.len());
-        for channel in channels {
-            crate::utils::input_validation::validate_agent_id(&channel.role)?;
-            let id = channel
-                .id
-                .parse::<std::num::NonZeroU64>()
-                .map_err(|_| format!("invalid channel id '{}'", channel.id))?
-                .get();
-            allowed.push(id);
-            if let Some((agent, _, _)) =
-                crate::services::channel_roles::config_projection::find_channel_binding(
-                    &config,
-                    poise::serenity_prelude::ChannelId::new(id),
-                    Some(&channel.name),
-                )
-                && agent.id != channel.role
-            {
-                return Err(format!(
-                    "channel {} is already bound to role '{}', not '{}'",
-                    channel.id, agent.id, channel.role
-                ));
-            }
-        }
-        self.apply(&mut config)?.auth.allowed_channel_ids =
-            (!allowed.is_empty()).then_some(allowed);
-        config.database = database.clone();
-        for (role, kind) in role_kinds {
-            onboarding_agent(&mut config, role, self.provider, *kind)?;
-        }
-        for InitChannel { id, name, role } in channels {
-            let agent = onboarding_agent(&mut config, role, self.provider, None)?;
-            let bound = (agent.channels.get(self.provider)).and_then(|channel| channel.id.as_ref());
-            if !channels.iter().any(|c| c.id != *id && bound == Some(&c.id)) {
-                let channel = onboarding_channel(root, agent, self.provider, id, name)?;
-                agent.channels.insert(self.provider, channel);
-            }
-            if ProviderKind::from_str(self.provider) == Some(ProviderKind::Antigravity) {
-                connect_agy_channel(&mut config, id);
-            }
-        }
-        let rendered = crate::config::render_config_for_path(&path, &config)
-            .map_err(|e| format!("Failed to render config {}: {e:#}", path.display()))?;
-        Artifact::Secret
-            .write(&path, &rendered, reconfigure)
-            .map_err(|e| format!("Failed to write config {}: {e}", path.display()))?;
-
-        Ok(path)
-    }
+## working_rules
+- Follow the shared agent rules
+- Ask clarifying questions only when requirements are genuinely ambiguous
+"#,
+        role_id, role_id
+    )
 }
 
 pub(super) fn onboarding_agent_index(
@@ -284,7 +189,11 @@ pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id
     }
 }
 
-fn merge_org_channels(existing: &str, channels: &[InitChannel]) -> Result<String, String> {
+pub(super) fn merge_org_channels(
+    existing: &str,
+    channels: &[InitChannel],
+    provider: &str,
+) -> Result<String, String> {
     let schema = adk_runtime::services::org_catalog::parse_org_schema(existing)?;
     let mut value: serde_yaml::Value = serde_yaml::from_str(existing).map_err(|e| e.to_string())?;
     if !value.is_mapping()
@@ -322,8 +231,9 @@ fn merge_org_channels(existing: &str, channels: &[InitChannel]) -> Result<String
                 ));
             }
         } else {
-            value["channels"]["by_id"][id.as_str()]["agent"] =
-                serde_yaml::Value::String(role.clone());
+            let binding = &mut value["channels"]["by_id"][id.as_str()];
+            binding["agent"] = serde_yaml::Value::String(role.clone());
+            binding["provider"] = serde_yaml::Value::String(provider.into());
             changed = true;
         }
         if !schema.agents.contains_key(role) && value["agents"][role.as_str()].is_null() {
@@ -346,7 +256,7 @@ fn role_display_name(role: &str) -> String {
     }
 }
 
-fn postgres_compose_yaml(database: &crate::config::DatabaseConfig) -> String {
+pub(super) fn postgres_compose_yaml(database: &crate::config::DatabaseConfig) -> String {
     let password = database
         .password
         .clone()
@@ -359,13 +269,13 @@ fn postgres_compose_yaml(database: &crate::config::DatabaseConfig) -> String {
     ports:
       - "{port}:5432"
     environment:
-      POSTGRES_DB: "{dbname}"
-      POSTGRES_USER: "{user}"
-      POSTGRES_PASSWORD: "{password}"
+      POSTGRES_DB: {dbname}
+      POSTGRES_USER: {user}
+      POSTGRES_PASSWORD: {password}
     volumes:
       - agentdesk-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U {user} -d {dbname}"]
+      test: ["CMD", "pg_isready", "-U", {user}, "-d", {dbname}]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -374,21 +284,21 @@ volumes:
   agentdesk-postgres:
 "#,
         port = database.port,
-        dbname = database.dbname,
-        user = database.user,
-        password = password,
+        dbname = serde_json::json!(database.dbname.replace('$', "$$")),
+        user = serde_json::json!(database.user.replace('$', "$$")),
+        password = serde_json::json!(password.replace('$', "$$")),
     )
 }
 
-enum Artifact {
+pub(super) enum Artifact {
     Plain,
     Secret,
     Compose,
 }
 
 impl Artifact {
-    fn write(self, path: &Path, content: &str, reconfigure: bool) -> io::Result<()> {
-        if reconfigure && path.exists() {
+    pub(super) fn write(self, path: &Path, content: &str) -> io::Result<()> {
+        if path.exists() {
             if fs::read_to_string(path).unwrap_or_default() == content {
                 if !matches!(self, Self::Plain) {
                     audit_or_harden_secret_file(path, "init-secret-artifact");
@@ -398,7 +308,7 @@ impl Artifact {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bak");
             let backup = path.with_extension(format!("{ext}.bak"));
             if !backup.exists() {
-                let _ = fs::copy(path, &backup);
+                fs::copy(path, &backup)?;
                 if !matches!(self, Self::Plain) {
                     audit_or_harden_secret_file(&backup, "init-secret-artifact-backup");
                 }
@@ -406,14 +316,14 @@ impl Artifact {
         }
         match self {
             Self::Plain => fs::write(path, content),
-            Self::Secret => write_secret_file(path, content),
+            Self::Secret => replace_secret_file(path, content),
             Self::Compose => write_secret_file_preserving_parent_mode(path, content),
         }
     }
 }
 
-pub fn write_with_backup(path: &Path, content: &str, reconfigure: bool) -> io::Result<()> {
-    Artifact::Plain.write(path, content, reconfigure)
+pub fn write_with_backup(path: &Path, content: &str) -> io::Result<()> {
+    Artifact::Plain.write(path, content)
 }
 
 pub(super) fn onboarding_config_path(runtime_root: &Path) -> PathBuf {
@@ -442,7 +352,7 @@ mod tests {
             role: "assistant".into(),
         };
         assert_eq!(
-            merge_org_channels(existing, std::slice::from_ref(&same)).unwrap(),
+            merge_org_channels(existing, std::slice::from_ref(&same), "codex").unwrap(),
             existing
         );
         let new = InitChannel {
@@ -450,7 +360,7 @@ mod tests {
             name: "new".into(),
             role: "developer".into(),
         };
-        let yaml = merge_org_channels(existing, &[same, new]).unwrap();
+        let yaml = merge_org_channels(existing, &[same, new], "codex").unwrap();
         let parsed = adk_runtime::services::org_catalog::parse_org_schema(&yaml).unwrap();
         let bindings = parsed.channels.unwrap().by_id.unwrap();
         assert_eq!(bindings.len(), 2);
@@ -464,7 +374,7 @@ mod tests {
             name: "existing".into(),
             role: "developer".into(),
         };
-        assert!(merge_org_channels(existing, &[conflict]).is_err());
+        assert!(merge_org_channels(existing, &[conflict], "codex").is_err());
 
         let by_name = "version: 1\nagents:\n  123: {display_name: Numeric}\nchannels:\n  by_name:\n    enabled: true\n    mappings: {existing: {agent: '123'}}\n";
         let named = InitChannel {
@@ -472,6 +382,9 @@ mod tests {
             name: "existing".into(),
             role: "123".into(),
         };
-        assert_eq!(merge_org_channels(by_name, &[named]).unwrap(), by_name);
+        assert_eq!(
+            merge_org_channels(by_name, &[named], "codex").unwrap(),
+            by_name
+        );
     }
 }

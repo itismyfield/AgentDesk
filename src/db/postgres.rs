@@ -65,6 +65,9 @@ struct PoolConnectSettings {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PgConnectFailureKind {
+    Authentication,
+    MissingDatabase,
+    ConnectionRefused,
     PoolTimedOut,
     SchemaAhead,
     Other,
@@ -92,9 +95,18 @@ impl PgConnectFailure {
     }
 
     pub fn from_sqlx(context: &str, error: sqlx::Error) -> Self {
+        use PgConnectFailureKind::*;
         let kind = match &error {
-            sqlx::Error::PoolTimedOut => PgConnectFailureKind::PoolTimedOut,
-            _ => PgConnectFailureKind::Other,
+            sqlx::Error::Database(db) => match db.code().as_deref() {
+                Some("28P01" | "28000") => Authentication,
+                Some("3D000") => MissingDatabase,
+                _ => Other,
+            },
+            sqlx::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                ConnectionRefused
+            }
+            sqlx::Error::PoolTimedOut => PoolTimedOut,
+            _ => Other,
         };
         Self {
             kind,

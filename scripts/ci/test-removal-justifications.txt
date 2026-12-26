@@ -2228,6 +2228,9 @@ agentdesk cli::client::runtime_config::tests::* | removed | #11513: removed CLI-
 agentdesk cli::doctor::mailbox::tests::live_tmux_process_or_dispatch_still_suppresses_the_busy_mailbox_finding | removed | #9307: Renamed to live_tmux_or_process_still_suppresses_the_busy_mailbox_finding. 항상 비어 있던 dispatch 근거를 지우고 tmux·process 근거는 그대로 확인한다.
 agentdesk cli::doctor::orchestrator::disk_usage::runtime_hygiene_doctor_visits_each_directory_once | removed | #11492: Renamed to disk_usage_excludes_workspaces_only_from_thresholds. 내부 방문 횟수 대신 운영 용량과 상위 폴더 목록에서 제외 폴더가 빠지는지 검증한다.
 agentdesk cli::doctor::orchestrator::observation_tests::doctor_ignores_retired_rows_without_requesting_repair_pg | removed | #7651: the test wrote an inflight row and checked that doctor ignores it; the row type is deleted
+agentdesk cli::init::tests::cli_init_can_finish_without_installing_any_recommendation | removed | i11514-onboarding-cli (landing train): test removed by the item, justification row restored at assembly
+agentdesk cli::init::tests::cli_init_postgres_failure_explains_the_cause_without_credentials | removed | i11514-onboarding-cli (landing train): test removed by the item, justification row restored at assembly
+agentdesk cli::init::tests::cli_init_provider_indices_resolve_to_canonical_provider_ids | removed | i11514-onboarding-cli (landing train): test removed by the item, justification row restored at assembly
 agentdesk cli::intake_outbox::tests::* | removed | #11513: removed standalone operator audit TSV CLI
 agentdesk cli::json_output::tests::* | removed | #11513: removed CLI status JSON projection; health and session APIs remain
 agentdesk cli::o::removal_tests::* | removed | #11513: retired entire o command; top-level removed-command test checks its rejection
