@@ -557,7 +557,7 @@ async fn persist_native_turn_pg_on(
                      user_message = $6,
                      assistant_message = $7,
                      events_json = CAST($8 AS jsonb),
-                     duration_ms = $9,
+                     duration_ms = COALESCE((SELECT duration_ms FROM turns WHERE turn_id = $1), $9),
                      channel_context = channel_context AND $10,
                      record_ids = COALESCE(NULLIF($11::text[], '{}'), record_ids)
                  WHERE turn_id = $1 AND channel_id = $3 AND id = $12 AND xmin::text = $13",
@@ -616,7 +616,8 @@ where
             duration_ms,
             channel_context,
             record_ids
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb), $9, $10, $11::text[])
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb),
+            COALESCE((SELECT duration_ms FROM turns WHERE turn_id = $1), $9), $10, $11::text[])
          ON CONFLICT (turn_id) DO UPDATE SET
             session_key = EXCLUDED.session_key,
             channel_id = EXCLUDED.channel_id,
@@ -933,6 +934,67 @@ mod tests {
         assert_eq!(body, "next body");
         assert_eq!(events, serde_json::to_value(next_events)?);
         assert!(context);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_turn_reads_one_duration_from_either_table_in_any_store_order_pg() -> Result<()> {
+        use crate::db::turns::{
+            TerminalOutcome, TurnReceipt, completed_duration_ms, measure_turn_receipt,
+            record_turn_receipt,
+        };
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        let confirmed_at = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let started = (confirmed_at - chrono::Duration::seconds(5)).to_rfc3339();
+        let duration = completed_duration_ms(&started, confirmed_at);
+        let transcript = async |turn: &str, duration_ms: Option<i64>| {
+            let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
+            let entry = PersistSessionTranscript {
+                duration_ms,
+                ..entry(turn, "1", 0)
+            };
+            persist_native_completion_cas_db(Some(&pool), entry, &[], true, &expected).await
+        };
+        let statistics = async |turn: &str| {
+            let receipt = TurnReceipt {
+                turn_id: turn,
+                channel_id: "1",
+                agent_id: None,
+                provider: "antigravity",
+                session_key: None,
+                started_at: Some(&started),
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at,
+            };
+            record_turn_receipt(&pool, &receipt).await?;
+            measure_turn_receipt(&mut *pool.acquire().await?, &receipt).await?;
+            anyhow::Ok(())
+        };
+        transcript("discord:1:1", duration).await?;
+        statistics("discord:1:1").await?;
+        transcript("discord:1:1", Some(9_000)).await?;
+        statistics("discord:1:2").await?;
+        transcript("discord:1:2", None).await?;
+        transcript("discord:1:3", Some(7_000)).await?;
+        let rows: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT turn_id, s.duration_ms::BIGINT, t.duration_ms
+             FROM session_transcripts s FULL JOIN turns t USING (turn_id) ORDER BY turn_id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            [
+                ("discord:1:1".to_owned(), Some(5_000), Some(5_000)),
+                ("discord:1:2".to_owned(), Some(5_000), Some(5_000)),
+                ("discord:1:3".to_owned(), Some(7_000), None),
+            ]
+        );
         pool.close().await;
         db.drop().await;
         Ok(())

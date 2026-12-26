@@ -375,7 +375,6 @@ pub mod projection {
             use crate::services::api_friction::{
                 ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
             };
-            use crate::services::discord::metrics::recovered_turn_duration_ms;
             use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects, turn_role};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
@@ -464,7 +463,10 @@ pub mod projection {
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
                         events,
-                        duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
+                        duration_ms: crate::db::turns::completed_duration_ms(
+                            &row.started_at,
+                            receipt.confirmed_at,
+                        ),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
                         )),
