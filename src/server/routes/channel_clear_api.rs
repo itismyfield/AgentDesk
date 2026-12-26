@@ -9,7 +9,9 @@ use serde_json::json;
 use super::AppState;
 use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
+use crate::services::discord::commands::channel_settings::{ChannelSetting, SettingOutcome};
 use crate::services::discord::health::ChannelClearError;
+use poise::serenity_prelude::ChannelId;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,28 +26,16 @@ pub async fn clear_channel(
     principal: Option<Extension<RequestPrincipal>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Reply {
-    let channel_id = match respond::channel_id(&channel_id) {
-        Ok(id) => id,
+    let (channel_id, body) = match channel_request(&channel_id, body) {
+        Ok(request) => request,
         Err(reply) => return reply,
-    };
-    let body = match body {
-        Ok(Json(body)) => body,
-        Err(rejection) => {
-            return refusal(
-                StatusCode::BAD_REQUEST,
-                format!("invalid body: {rejection}"),
-            );
-        }
     };
     let reason = body.reason.trim().to_string();
     if reason.is_empty() {
         return refusal(StatusCode::BAD_REQUEST, "reason is required");
     }
     let Some(registry) = state.health_registry.as_ref() else {
-        return refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "health registry unavailable in this runtime",
-        );
+        return unavailable();
     };
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
@@ -71,4 +61,58 @@ pub async fn clear_channel(
         ),
         Err(ChannelClearError::Runtime(error)) => refusal(StatusCode::SERVICE_UNAVAILABLE, error),
     }
+}
+
+fn channel_request<T>(
+    id: &str,
+    body: Result<Json<T>, JsonRejection>,
+) -> Result<(ChannelId, T), Reply> {
+    let channel = respond::channel_id(id)?;
+    let Json(body) =
+        body.map_err(|error| refusal(StatusCode::BAD_REQUEST, format!("invalid body: {error}")))?;
+    Ok((channel, body))
+}
+
+fn unavailable() -> Reply {
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "health registry unavailable in this runtime",
+    )
+}
+
+pub async fn channel_settings(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<ChannelSetting>, JsonRejection>,
+) -> Reply {
+    if !state.config.cluster.runtime_profile.is_full() {
+        return refusal(StatusCode::FORBIDDEN, "Full server required");
+    }
+    let (channel, setting) = match channel_request(&id, body) {
+        Ok(request) => request,
+        Err(reply) => return reply,
+    };
+    let Some(registry) = state.health_registry.as_ref() else {
+        return unavailable();
+    };
+    let (provider, (outcome, notice)) = match registry.channel_settings(channel, setting).await {
+        Ok(result) => result,
+        Err(ChannelClearError::ProviderUnknown) => {
+            return refusal(StatusCode::BAD_REQUEST, "channel has no provider binding");
+        }
+        Err(ChannelClearError::Runtime(error)) => {
+            return refusal(StatusCode::SERVICE_UNAVAILABLE, error);
+        }
+    };
+    let status = match outcome {
+        SettingOutcome::Refused => StatusCode::CONFLICT,
+        SettingOutcome::Failed => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::OK,
+    };
+    let mut body = json!({"channel_id":channel.to_string(), "provider":provider.as_str(),
+                          "outcome":outcome, "notice":notice});
+    if !status.is_success() {
+        body["error"] = notice.into();
+    }
+    (status, Json(body))
 }

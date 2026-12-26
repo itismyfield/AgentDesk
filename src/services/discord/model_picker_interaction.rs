@@ -8,6 +8,7 @@ use crate::services::discord::model_catalog::is_default_picker_value;
 use crate::services::provider::ProviderKind;
 
 use super::commands::ProviderSettingsExt;
+use super::commands::channel_settings::{SettingOutcome, SettingOutcome::*, SettingResult, Target};
 use super::picker_components::{ephemeral_reply, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -59,23 +60,71 @@ pub(super) async fn persist_model_picker_notice(
     provider: &crate::services::provider::ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
-    shared.check_settings_owner(provider, channel).await?;
+    save_model(shared, token, channel, provider, next)
+        .await
+        .map(|(_, notice)| notice)
+        .map_err(|(_, error)| error)
+}
+
+impl Target<'_> {
+    pub(super) async fn set_model(self, value: String) -> SettingResult {
+        let provider = &self.shared.provider;
+        if !super::commands::provider_supports_model_override(provider) {
+            return (
+                Refused,
+                "Model override is unavailable for this channel’s provider.".into(),
+            );
+        }
+        let model = if value.trim() == "default" {
+            None
+        } else {
+            match validated_model(provider.clone(), value).await {
+                Ok(Ok(model)) => Some(model),
+                Ok(Err(reason)) => return (Refused, reason),
+                Err(error) => return (Failed, error.to_string()),
+            }
+        };
+        let save = save_model(self.shared, self.token, self.channel, provider, Some(model));
+        save.await
+            .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
+    }
+}
+
+fn validated_model(
+    provider: ProviderKind,
+    value: String,
+) -> tokio::task::JoinHandle<Result<String, String>> {
+    tokio::task::spawn_blocking(move || super::commands::validate_model_input(&provider, &value))
+}
+
+async fn save_model(
+    shared: &std::sync::Arc<super::SharedData>,
+    token: &str,
+    channel: serenity::ChannelId,
+    provider: &ProviderKind,
+    next: Option<Option<String>>,
+) -> Result<SettingResult, (SettingOutcome, std::io::Error)> {
+    shared
+        .check_settings_owner(provider, channel)
+        .await
+        .map_err(|error| (Refused, error))?;
     if next.is_some() && super::e2e_control::is_e2e_channel(channel) {
-        return Ok("E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into());
+        return Ok((
+            Refused,
+            "E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into(),
+        ));
     }
     let Some(model) = next else {
-        return Ok(model_picker_no_change_notice());
+        return Ok((Unchanged, model_picker_no_change_notice()));
     };
-    let Some(change) = super::commands::update_channel_model_override(
-        shared,
-        token,
-        channel,
-        provider,
-        model.clone(),
-    )
-    .await?
-    else {
-        return Ok(model_picker_no_change_notice());
+    let update = super::commands::update_channel_model_override;
+    let change = match update(shared, token, channel, provider, model.clone()).await {
+        Ok(Some(change)) => change,
+        Ok(None) => return Ok((Unchanged, model_picker_no_change_notice())),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err((Refused, error));
+        }
+        Err(error) => return Err((Failed, error)),
     };
     let saved = model.as_deref();
     let key = channel.get().to_string();
@@ -104,7 +153,7 @@ pub(super) async fn persist_model_picker_notice(
     {
         notice.push_str("\n상위 채널이나 설정 파일의 effort 대신 모델 이름의 등급으로 실행합니다.");
     }
-    Ok(notice)
+    Ok((Deferred, notice))
 }
 
 fn model_picker_change_notice(
@@ -244,9 +293,7 @@ pub(super) async fn handle_model_picker_interaction(
             let pending_model = if is_default_picker_value(&selected) {
                 Some(selected)
             } else {
-                let provider = provider.clone();
-                let validate = move || super::commands::validate_model_input(&provider, &selected);
-                let validated = match tokio::task::spawn_blocking(validate).await? {
+                let validated = match validated_model(provider.clone(), selected).await? {
                     Ok(model) => model,
                     Err(message) => {
                         return ephemeral_reply(ctx, component, message).await;

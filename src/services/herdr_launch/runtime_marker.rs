@@ -93,9 +93,6 @@ fn clear_owned(
     if !owned() {
         return Err("runtime marker execution or host differs".into());
     }
-    if crate::services::session_backend::process_session_pid(logical).is_some() {
-        return Err("runtime marker session vacancy is not proven".into());
-    }
     if !owned()
         || markers.iter().any(|(path, bytes)| {
             !read_runtime(path).is_ok_and(|current| current.as_deref() == Some(bytes.as_slice()))

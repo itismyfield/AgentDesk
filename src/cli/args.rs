@@ -70,6 +70,17 @@ pub(crate) enum Commands {
     #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
     #[command(
+        about = "Set one channel model or effort through the loopback Full server. Use default to reset"
+    )]
+    ChannelSettings {
+        #[arg(long)]
+        channel: std::num::NonZeroU64,
+        #[arg(long, required_unless_present = "effort", conflicts_with = "effort")]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    #[command(
         about = "Interrupt running turns and hold queues, routines, watches and projects on every node. Busy Claude and Codex sessions and their running commands end; conversations can continue after resuming."
     )]
     GlobalStop(GlobalStopArgs),
@@ -100,6 +111,11 @@ pub(crate) enum Commands {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    #[command(about = "루틴을 등록합니다")]
+    Routine {
+        #[command(subcommand)]
+        action: RoutineAction,
     },
     /// Call any API endpoint (curl replacement)
     Api(ApiArgs),
@@ -559,6 +575,7 @@ mod tests {
             let body: Value = serde_json::from_slice(&data).unwrap();
             tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()})).unwrap();
             match profile {
+                "settings" => (StatusCode::OK, r#"{"outcome":"deferred","notice":"next launch"}"#),
                 "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
                 error if error.starts_with('{') => (StatusCode::BAD_REQUEST, error),
                 _ if body["content"] == "truncated" => (StatusCode::OK, ""),
@@ -946,6 +963,48 @@ mod tests {
     }
 
     #[test]
+    fn routine_add_accepts_complete_options_and_never_posts_missing_text() {
+        run_isolated_cli_child();
+        let (_server, base, requests) = isolated_api("full");
+        let mut args = vec![
+            "agentdesk",
+            "routine",
+            "add",
+            "--script-ref",
+            "daily.js",
+            "--test",
+        ];
+        for (flag, text) in [
+            ("--name", "용어 정리"),
+            ("--description", "매일 아침 용어를 정리해요."),
+        ] {
+            let error = cli_error(isolated_cli(&base, &args));
+            assert!(error.contains(flag), "{error}");
+            assert!(requests.try_recv().is_err());
+            args.extend([flag, text]);
+        }
+        args.extend([
+            "--schedule",
+            "0 9 * * *",
+            "--agent-id",
+            "writer",
+            "--execution-mode",
+            "channel",
+        ]);
+        assert_cli_success(isolated_cli(&base, &args));
+        let posted: Vec<_> = requests.try_iter().collect();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0]["path"], "/api/routines");
+        assert_eq!(
+            posted[0]["body"],
+            serde_json::json!({
+                "name":"용어 정리", "description":"매일 아침 용어를 정리해요.", "is_test":true,
+                "script_ref":"daily.js","schedule":"0 9 * * *","agent_id":"writer","execution_mode":"channel"
+            })
+        );
+    }
+
+    #[test]
     fn send_loopback_preserves_source_bot_output_and_delivery_identity() {
         let (_server, base, requests) = isolated_api("full");
         let error = cli_error(invoke(
@@ -1012,6 +1071,29 @@ mod tests {
             assert_eq!(error.lines().count(), 1, "{command}: {error}");
             assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
         }
+    }
+
+    #[test]
+    fn remote_channel_settings_loopback_posts_one_change() {
+        run_isolated_cli_child();
+        let (_full, base, requests) = isolated_api("settings");
+        let command = "agentdesk --json channel-settings --channel 42";
+        for (field, value) in [("model", "opus"), ("effort", "default")] {
+            let reply = cli_json(invoke(&base, &format!("{command} --{field} {value}")));
+            assert_eq!(reply["outcome"], "deferred");
+            assert_eq!(reply["notice"], "next launch");
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request["path"], "/api/channels/42/settings");
+            assert_eq!(request["body"], serde_json::json!({(field):value}));
+        }
+        for suffix in ["", " --model opus --effort high", " --fast on"] {
+            let input = format!("{command}{suffix}");
+            assert!(Cli::try_parse_from(input.split_whitespace()).is_err());
+        }
+        let (_server, base, _requests) = isolated_api(r#"{"error":"unsupported effort"}"#);
+        let invalid = format!("{command} --effort unknown");
+        assert!(cli_error(invoke(&base, &invalid)).contains("unsupported effort"));
+        assert!(cli_error(invoke("http://192.0.2.1:1", &invalid)).contains("loopback"));
     }
 
     #[test]
@@ -1114,6 +1196,7 @@ mod tests {
             "docs",
             "guide",
             "force-kill",
+            "channel-settings",
             "global-stop",
             "intake-outbox",
             "discord",
@@ -1125,6 +1208,7 @@ mod tests {
             "agents",
             "diag",
             "config",
+            "routine",
             "api",
             "doctor",
             "release-migrate-postgres",

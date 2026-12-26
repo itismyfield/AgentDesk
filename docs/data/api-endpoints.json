@@ -3428,7 +3428,7 @@
   },
   {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
+    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run. The display name, saved description, Korean script_description fallback, is_test flag and schedule_timezone are separate from execution inputs.",
     "example": {
       "request": {
         "query": {
@@ -3438,7 +3438,9 @@
       "response": {
         "routines": [
           {
+            "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
             "id": "routine-1",
+            "is_test": false,
             "last_run": {
               "finished_at": "2026-10-31T03:00:04Z",
               "id": "run-1",
@@ -3446,7 +3448,11 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
+            "name": "오늘 요약",
             "post_prompt": true,
+            "schedule": "0 12 * * *",
+            "schedule_timezone": "Asia/Seoul",
+            "script_description": "오늘 소식을 요약해요.",
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -3705,7 +3711,10 @@
       "request": {
         "body": {
           "agent_id": "codex",
-          "name": "Daily Summary",
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
+          "is_test": false,
+          "name": "오늘 요약",
+          "schedule": "0 12 * * *",
           "script_ref": "daily-summary.js"
         }
       },
@@ -3714,15 +3723,21 @@
           "status": "skipped"
         },
         "routine": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
           "effective_execution_mode": "thread",
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
           "id": "routine-1",
+          "is_test": false,
+          "name": "오늘 요약",
           "post_prompt": true,
           "runner": {
             "kind": "quickjs",
             "script_ref": "daily-summary.js"
           },
+          "schedule": "0 12 * * *",
+          "schedule_timezone": "Asia/Seoul",
+          "script_description": "오늘 소식을 요약해요.",
           "script_ref": "daily-summary.js",
           "status": "enabled"
         }
@@ -3743,6 +3758,12 @@
         "location": "body",
         "required": false,
         "type": "object"
+      },
+      "description": {
+        "description": "Single line of plain text. Empty, omitted or null uses the script default.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "discord_thread_id": {
         "description": "Optional Discord log thread id, not the input target for agent actions",
@@ -3768,8 +3789,14 @@
         "required": false,
         "type": "boolean"
       },
+      "is_test": {
+        "description": "Group this routine with tests in the dashboard. Does not disable execution.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "name": {
-        "description": "Human-readable routine name; defaults to a short first line of prompt when provided",
+        "description": "Initial name used by ctx.routine.name and built-in instructions. Defaults to the script stem or a short first line of the supplied prompt.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3840,6 +3867,29 @@
   {
     "category": "routines",
     "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec.",
+    "example": {
+      "request": {
+        "body": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요."
+        },
+        "path": {
+          "id": "routine-1"
+        }
+      },
+      "response": {
+        "routine": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
+          "id": "routine-1",
+          "is_test": false,
+          "name": "오늘 요약",
+          "schedule": "0 12 * * *",
+          "schedule_timezone": "Asia/Seoul",
+          "script_description": "오늘 소식을 요약해요."
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
     "method": "PATCH",
     "params": {
       "agent_id": {
@@ -3853,6 +3903,12 @@
         "location": "body",
         "required": false,
         "type": "object|null"
+      },
+      "description": {
+        "description": "Single line of plain text. Empty or null uses the script default. Omit to leave unchanged.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "discord_thread_id": {
         "description": "Discord log thread id or null to clear it; agent input target is controlled by execution_mode",
@@ -3872,8 +3928,14 @@
         "required": true,
         "type": "string"
       },
+      "is_test": {
+        "description": "Group this routine with tests in the dashboard. Does not disable execution.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "name": {
-        "description": "New routine name",
+        "description": "Change the display name only. Blank, null or multiline names return 422.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -4210,6 +4272,50 @@
       }
     },
     "path": "/api/channels/{id}/clear"
+  },
+  {
+    "category": "queue",
+    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. CLI usage is agentdesk channel-settings --channel <id> --model opus or --effort default.",
+    "example": {
+      "request": {
+        "body": {
+          "effort": "ultra"
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "notice": "effort 설정을 저장했습니다: `ultra`. 다음 Claude TUI 기동부터 적용합니다.",
+        "outcome": "deferred",
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "effort": {
+        "description": "Supported effort level or default. Mutually exclusive with model.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Discord channel or thread ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "model": {
+        "description": "Model selector or default. Mutually exclusive with effort.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/settings"
   },
   {
     "category": "ops",
@@ -5091,7 +5197,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
-    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. Claude is found on Herdr, hc and rex, Codex on Herdr. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "body": {
@@ -5120,6 +5226,7 @@
         "adoption": {
           "endpoint": "default",
           "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "host": "herdr",
           "node": "node-b",
           "pane_id": "w1:p2",
           "parent_channel_id": "100000000000000001",
@@ -5137,7 +5244,7 @@
     "method": "POST",
     "params": {
       "endpoint": {
-        "description": "Herdr endpoint key; needed when the node has several",
+        "description": "Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5155,7 +5262,7 @@
         "type": "string"
       },
       "pane_id": {
-        "description": "Herdr pane id; exactly one of pane_id and session_id",
+        "description": "Herdr pane id, hc terminal address or rex `session|block`; exactly one of pane_id and session_id",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5193,6 +5300,7 @@
           {
             "endpoint": "default",
             "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "host": "herdr",
             "node": "node-b",
             "pane_id": "w1:p2",
             "parent_channel_id": "100000000000000001",
@@ -5240,6 +5348,7 @@
         "adoption": {
           "endpoint": "default",
           "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "host": "herdr",
           "node": "node-b",
           "pane_id": "w1:p2",
           "parent_channel_id": "100000000000000001",

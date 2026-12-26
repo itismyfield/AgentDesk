@@ -658,6 +658,8 @@ mod tests {
 
     fn stale_paused_routine_fixture() -> RoutineRecord {
         RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-abcdef123456".to_string(),
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
@@ -735,6 +737,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_error_preview() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
@@ -785,6 +789,8 @@ mod tests {
     #[test]
     fn run_outcome_message_redacts_secret_but_keeps_diagnostic_class() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: None,
             fallback_agent_id: None,
@@ -845,6 +851,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_result_summary_preview() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
@@ -891,6 +899,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_agent_attempt_metadata() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("codex".to_string()),
             fallback_agent_id: Some("claude".to_string()),
@@ -940,6 +950,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_agent_response_preview() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,

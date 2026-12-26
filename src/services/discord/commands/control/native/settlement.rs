@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
+use crate::services::codex_tui::execution_end::herdr as codex_end;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -21,6 +22,7 @@ use adk_discord::services::discord::{
     },
 };
 use poise::serenity_prelude::ChannelId;
+use tracing::warn;
 
 pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
@@ -170,7 +172,7 @@ pub(super) async fn commit_verified_clear_host(
     result: ClearHostResult,
     apply_memory: ApplyMemory,
 ) -> Result<(), String> {
-    let (discarded, superseded, deferred) = {
+    let (discarded, superseded, deferred, ended) = {
         let mut state = owner.lock().await;
         let clear = progress(&state, request)?;
         if clear.selector_result().is_none()
@@ -190,11 +192,24 @@ pub(super) async fn commit_verified_clear_host(
             .fence()
             .cancel_after_host()
             .then(|| clear.fence().clone());
-        if clear.host_result().is_none() {
-            ack(&mut state, ClearAck::Host(result)).await?;
-        }
-        (discarded, superseded, deferred)
+        let ended = if clear.host_result().is_none() {
+            ack(&mut state, ClearAck::Host(result.clone())).await?;
+            match result {
+                ClearHostResult::ExactEnd(host) if shared.provider == ProviderKind::Codex => {
+                    Some(host.execution)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        (discarded, superseded, deferred, ended)
     };
+    if let Some(execution) = ended
+        && let Err(error) = codex_end::record_clear(channel.get(), &execution)
+    {
+        warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
+    }
     if let Some(fence) = deferred {
         settle_episode(owner, &fence, true).await?;
     }
