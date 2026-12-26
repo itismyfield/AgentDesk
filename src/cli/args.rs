@@ -70,6 +70,17 @@ pub(crate) enum Commands {
     #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
     #[command(
+        about = "Set one channel model or effort through the loopback Full server. Use default to reset"
+    )]
+    ChannelSettings {
+        #[arg(long)]
+        channel: std::num::NonZeroU64,
+        #[arg(long, required_unless_present = "effort", conflicts_with = "effort")]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    #[command(
         about = "Interrupt running turns and hold queues, routines, watches and projects on every node. Busy Claude and Codex sessions and their running commands end; conversations can continue after resuming."
     )]
     GlobalStop(GlobalStopArgs),
@@ -564,6 +575,7 @@ mod tests {
             let body: Value = serde_json::from_slice(&data).unwrap();
             tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()})).unwrap();
             match profile {
+                "settings" => (StatusCode::OK, r#"{"outcome":"deferred","notice":"next launch"}"#),
                 "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
                 error if error.starts_with('{') => (StatusCode::BAD_REQUEST, error),
                 _ if body["content"] == "truncated" => (StatusCode::OK, ""),
@@ -1062,6 +1074,29 @@ mod tests {
     }
 
     #[test]
+    fn remote_channel_settings_loopback_posts_one_change() {
+        run_isolated_cli_child();
+        let (_full, base, requests) = isolated_api("settings");
+        let command = "agentdesk --json channel-settings --channel 42";
+        for (field, value) in [("model", "opus"), ("effort", "default")] {
+            let reply = cli_json(invoke(&base, &format!("{command} --{field} {value}")));
+            assert_eq!(reply["outcome"], "deferred");
+            assert_eq!(reply["notice"], "next launch");
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request["path"], "/api/channels/42/settings");
+            assert_eq!(request["body"], serde_json::json!({(field):value}));
+        }
+        for suffix in ["", " --model opus --effort high", " --fast on"] {
+            let input = format!("{command}{suffix}");
+            assert!(Cli::try_parse_from(input.split_whitespace()).is_err());
+        }
+        let (_server, base, _requests) = isolated_api(r#"{"error":"unsupported effort"}"#);
+        let invalid = format!("{command} --effort unknown");
+        assert!(cli_error(invoke(&base, &invalid)).contains("unsupported effort"));
+        assert!(cli_error(invoke("http://192.0.2.1:1", &invalid)).contains("loopback"));
+    }
+
+    #[test]
     fn force_kill_loopback_requires_full_and_encodes_session_as_one_segment() {
         run_isolated_cli_child();
         let args = "agentdesk --json force-kill --session-key codex/h/host:fixture?x=y#z%";
@@ -1161,6 +1196,7 @@ mod tests {
             "docs",
             "guide",
             "force-kill",
+            "channel-settings",
             "global-stop",
             "intake-outbox",
             "discord",

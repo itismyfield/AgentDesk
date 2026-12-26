@@ -1,7 +1,9 @@
 use super::super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, test_support::record,
+    HostedExecution, HostedLocation, HostedObservation, HostedOwner, HostedRecord, HostedState,
+    test_support::record,
 };
+use crate::services::discord::herdr_terminate::root_replaced;
 use crate::services::discord::mailbox_snapshot;
 use crate::services::discord::recovery_engine::herdr_reader::{
     PASSES, reconnect_restarted_herdr_with_shared,
@@ -112,13 +114,17 @@ impl RetiredCodex {
     }
 
     async fn current(&self) -> HostedRecord {
+        self.row().await.record
+    }
+
+    async fn row(&self) -> HostedObservation {
         match load_hosted_execution_pg(
             self.rig.shared.pg_pool.as_ref().unwrap(),
             HostedLookupKey::SessionKey(&self.key),
         )
         .await
         {
-            HostedLookup::Found(row) => row.record,
+            HostedLookup::Found(row) => row,
             other => panic!("canonical retired row disappeared: {other:?}"),
         }
     }
@@ -206,13 +212,24 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
         );
     });
     let passes = PASSES.with(std::cell::Cell::get);
-    {
+    let row = runtime.block_on(fixture.row());
+    let cleanups = || root_replaced::CLEANUPS.with(std::cell::Cell::get);
+    let cleaned = cleanups();
+    let reconciled = &rig.shared.restart.reconcile_done;
+    for (done, attempted) in [(false, 0), (false, 0), (true, 1), (true, 1)] {
+        reconciled.store(done, Ordering::Release);
         let _entered = runtime.enter();
         reconnect_restarted_herdr_with_shared(&rig.shared, &provider);
+        assert_eq!(cleanups() - cleaned, attempted, "reconciled={done}");
+        assert_eq!(
+            root_replaced::result_for_test(&row),
+            done.then_some(root_replaced::Recovery::Retired),
+            "reconciled={done}"
+        );
     }
     assert_eq!(
         PASSES.with(std::cell::Cell::get),
-        passes + 1,
+        passes + 4,
         "the public restart pass ran"
     );
     runtime.block_on(async {

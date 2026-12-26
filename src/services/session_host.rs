@@ -136,8 +136,8 @@ pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
     HostSessionRef, HostStatusObservation, HostedRuntimeLocator, InterruptOutcome, LiveSetting,
-    Osc7501Record, Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck,
-    TerminateOutcome,
+    Osc7501Record, Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingError, SettingRequest,
+    SubmitAck, TerminateOutcome,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker, stored_host_kind};
 pub use resolve::{HostWitness, SessionTargetEvidence};

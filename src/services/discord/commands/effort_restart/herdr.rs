@@ -3,6 +3,8 @@ use std::sync::Arc;
 use futures::FutureExt;
 use poise::serenity_prelude::ChannelId;
 
+use super::super::channel_settings::{SettingOutcome::*, SettingResult};
+use super::super::tui_passthrough::effort_saved;
 use super::intent;
 use super::intent::{Step, cancel_pending};
 #[derive(Debug, PartialEq, Eq)]
@@ -17,7 +19,9 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex::herdr_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
-use crate::services::discord::herdr_terminate::http_force::{Released, terminate_for_http};
+use crate::services::discord::herdr_terminate::http_force::{
+    Released, terminate_for_http_with_transition,
+};
 use crate::services::discord::herdr_terminate::{OperatorTerminate, RetiredExclusion};
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 
@@ -29,34 +33,27 @@ pub(in crate::services::discord) async fn notice(
     channel: ChannelId,
     provider: &ProviderKind,
     level: &'static str,
-) -> String {
+    idle_only: bool,
+) -> SettingResult {
     let target = match live(shared, provider, channel).await {
         Ok(target) => target,
-        Err(reason) => return format!("effort를 바꾸지 않았습니다: {reason}"),
+        Err(reason) => return (Refused, format!("effort를 바꾸지 않았습니다: {reason}")),
     };
-    let key = channel.get().to_string();
-    let saved = shared
-        .settings
-        .read()
-        .await
-        .channel_effort_levels
-        .get(&key)
-        .cloned();
-    if saved
-        .as_deref()
-        .unwrap_or(super::super::effort_capability::DEFAULT_EFFORT)
-        == level
     {
-        return format!("effort 설정이 이미 `{level}`입니다. 바꾼 설정이 없습니다.");
+        let settings = shared.settings.read().await;
+        let current = settings.channel_effort_levels.get(&channel.to_string());
+        let default = super::super::effort_capability::DEFAULT_EFFORT;
+        if current.map_or(default, String::as_str) == level {
+            return effort_saved(Ok(false), level, "");
+        }
     }
     let Some(target) = target else {
         let save = super::super::config::update_channel_effort;
-        return match save(shared, token, channel, provider, level).await {
-            Ok(_) => format!(
-                "effort 설정을 저장했습니다: `{level}`. 실행 중인 TUI가 없어 다음 기동부터 적용합니다."
-            ),
-            Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
-        };
+        return effort_saved(
+            save(shared, token, channel, provider, level).await,
+            level,
+            "실행 중인 TUI가 없어 다음 기동부터 적용합니다.",
+        );
     };
     let save = Save {
         shared: shared.clone(),
@@ -65,25 +62,32 @@ pub(in crate::services::discord) async fn notice(
         channel,
         level,
     };
-    let (restart, stored) = restart(shared, provider, channel, (*target, save)).await;
+    let (restart, stored) = restart(shared, provider, channel, (*target, save), idle_only).await;
     let said = format!("effort 설정을 저장했습니다: `{level}`.");
     match (restart, stored) {
-        (Restart::Kept(reason), _) => {
-            format!("effort를 바꾸지 않았습니다: 지금은 재기동하지 못했습니다({reason}).")
-        }
-        (restart, Some(Err(error))) => format!(
-            "기존 TUI는 종료했지만 effort 설정을 저장하지 못했습니다: {error}. 같은 세션은 이전 값으로 이어집니다.{}",
-            match restart {
-                Restart::Restarted {
-                    continues: true, ..
-                }
-                | Restart::Admitting => {
-                    " 중단한 작업은 자동으로 이어갑니다."
-                }
-                _ => "",
-            }
+        (Restart::Kept(reason), _) => (
+            Refused,
+            format!("effort를 바꾸지 않았습니다: 지금은 재기동하지 못했습니다({reason})."),
         ),
-        (restart, _) => super::super::tui_passthrough::restart_notice(&said, provider, restart),
+        (restart, Some(Err(error))) => (
+            Failed,
+            format!(
+                "기존 TUI는 종료했지만 effort 설정을 저장하지 못했습니다: {error}. 같은 세션은 이전 값으로 이어집니다.{}",
+                match restart {
+                    Restart::Restarted {
+                        continues: true, ..
+                    }
+                    | Restart::Admitting => {
+                        " 중단한 작업은 자동으로 이어갑니다."
+                    }
+                    _ => "",
+                }
+            ),
+        ),
+        (restart, _) => (
+            Deferred,
+            super::super::tui_passthrough::restart_notice(&said, provider, restart),
+        ),
     }
 }
 
@@ -140,6 +144,7 @@ async fn restart(
     provider: &ProviderKind,
     channel: ChannelId,
     (target, save): (Target, Save),
+    idle_only: bool,
 ) -> (Restart, Option<Result<(), String>>) {
     let Ok(gate) = Gate::begin(shared, channel) else {
         return (
@@ -167,6 +172,9 @@ async fn restart(
         Ok(turn) => turn,
         Err(reason) => return kept(format!("진행 중인 턴을 특정하지 못했습니다({reason})")),
     };
+    if idle_only && turn.is_some() {
+        return kept("진행 중인 턴이 끝난 뒤 다시 시도해 주세요".into());
+    }
     if intent::stored(shared, channel)
         .await
         .is_some_and(|intent| intent.pending().is_some())
@@ -176,6 +184,14 @@ async fn restart(
     if !intent::owner_takes(shared, provider, channel).await {
         return kept("이 채널의 입력 경로는 즉시 재기동을 지원하지 않습니다".into());
     }
+    let transition = if idle_only {
+        let Ok(guard) = shared.session_transition_locks.acquire(channel).await else {
+            return kept("세션 전환 중입니다".into());
+        };
+        Some((shared.clone(), guard))
+    } else {
+        None
+    };
     let episode = match &turn {
         Some(turn) => match turn.nonce() {
             Some(nonce) => Some(nonce.to_string()),
@@ -202,11 +218,12 @@ async fn restart(
     };
     let pool = target.pool.clone();
     let ended = (request, expected);
-    let (result, saved) = terminate_for_http(
+    let (result, saved) = terminate_for_http_with_transition(
         registry.as_ref(),
         target.pool,
         ended,
         "effort_restart",
+        transition,
         move |held| postlude(held, pool, save).boxed(),
     )
     .await;

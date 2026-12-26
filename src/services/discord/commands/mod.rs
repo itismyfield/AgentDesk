@@ -47,6 +47,33 @@ mod tool_call;
 mod tui_passthrough;
 mod usage_footer;
 
+pub(crate) mod channel_settings {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub(crate) enum ChannelSetting {
+        Model(String),
+        Effort(String),
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "lowercase")]
+    pub(crate) enum SettingOutcome {
+        Applied,
+        Deferred,
+        Unchanged,
+        Refused,
+        Failed,
+    }
+
+    pub(crate) type SettingResult = (SettingOutcome, String);
+
+    pub(in crate::services::discord) struct Target<'a> {
+        pub shared: &'a std::sync::Arc<super::super::SharedData>,
+        pub token: &'a str,
+        pub channel: poise::serenity_prelude::ChannelId,
+    }
+}
+
 pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
 pub(super) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
 pub(super) const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";

@@ -78,7 +78,7 @@ pub(in crate::services::discord) async fn recover(
         .map_err(Retry)?;
     let proof = registry::prove(row).await.map_err(classify)?;
     no_turn(mailbox).await?;
-    let done = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
+    let done = registry::retire_proven(pool, row, record, &proof)
         .await
         .map_err(classify)?;
     let missing = matches!(proof.reading, PaneReading::Missing);

@@ -7,7 +7,7 @@ use super::HerdrMutation;
 use super::herdr_gate::HerdrTarget;
 use super::model::{
     HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation, InterruptOutcome,
-    LiveSetting, Osc7501State, SettingApplied, SettingRequest, SubmitAck,
+    LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest, SubmitAck,
 };
 use super::registry::{CoreExecution, Execution, execution_host};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
@@ -257,7 +257,7 @@ pub fn apply_setting<G>(
     pane: &dyn HostedRun,
     request: &SettingRequest<'_>,
     acquire_idle: impl Fn() -> Option<G>,
-) -> Result<SettingApplied, String> {
+) -> Result<SettingApplied, SettingError> {
     let logical = request.logical_key;
     let (mut applied, sent_at, was, shared) = wait(request.timeout, || {
         ready_pane(pane, logical)?;
@@ -279,7 +279,7 @@ pub fn apply_setting<G>(
                 }
             };
             if let Err(reason) = (request.current)() {
-                return Ok(Err(reason));
+                return Ok(Err(SettingError::NotSent(reason)));
             }
             ready_pane(pane, logical)?;
             let applied = SettingApplied {
@@ -290,7 +290,14 @@ pub fn apply_setting<G>(
             };
             let shared = shared_settings(pane.nonce());
             let sent_at = seconds(SystemTime::now())?;
-            let sent = command.map_or(Ok(()), |command| pane.enter(&command).into_legacy());
+            let sent = command.map_or(Ok(()), |command| {
+                let run = pane.enter(&command);
+                let why = match run.unsent() {
+                    true => SettingError::NotSent,
+                    false => SettingError::Unconfirmed,
+                };
+                run.into_legacy().map_err(why)
+            });
             Ok(sent.map(|()| (applied, sent_at, was, shared)))
         })
         .ok_or(BUSY)?
@@ -308,7 +315,8 @@ pub fn apply_setting<G>(
             Some(seen) if *seen == written => Ok(report),
             seen => Err(format!("{at} 불일치: `{seen:?}`")),
         }
-    })?;
+    })
+    .map_err(SettingError::Unconfirmed)?;
     let model = report["model"]["id"].as_str().unwrap_or_default();
     let path: &[&str] = match applied.setting {
         LiveSetting::Effort(_) => &["modelSettings", model, "effortLevel"],

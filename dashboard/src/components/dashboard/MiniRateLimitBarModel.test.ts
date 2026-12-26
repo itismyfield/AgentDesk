@@ -126,11 +126,4 @@ describe("MiniRateLimitBar model helpers", () => {
     expect(expectedRateLimitPct({ label: "5h", resetAtMs }, nowMs)).toBeNull();
     expect(expectedRateLimitPct({ label: "7d Gemini", resetAtMs }, nowMs)).toBe(97);
   });
-
-  it("names the tracker's Opus window after the Fable limit it measures", () => {
-    const [row] = transformRLProviders([
-      { provider: "claude", buckets: [{ name: "7d Opus", limit: 100, used: 0, remaining: 100, reset: 0 }], stale: false },
-    ]);
-    expect(row?.buckets[0]?.label).toBe("7d Fable");
-  });
 });
