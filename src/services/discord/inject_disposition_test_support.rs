@@ -1,4 +1,5 @@
 use super::*;
+pub use crate::services::tui_prompt_dedupe::terminal_sources::{age, order_slots, table_built};
 
 std::thread_local! {
     static READS: std::cell::RefCell<HashMap<PathBuf, usize>> = Default::default();
@@ -23,26 +24,6 @@ pub fn reads(provider: &ProviderKind) -> usize {
 
 pub fn ring_file(provider: &ProviderKind) -> PathBuf {
     ring_path(provider).expect("runtime root")
-}
-
-pub fn table_built() -> bool {
-    TABLE.get().is_some()
-}
-
-pub fn age(provider: &ProviderKind, message: u64, by: Duration) {
-    let Some(table) = TABLE.get() else {
-        return;
-    };
-    let mut tables = lock_table(table);
-    if let Some(table) = tables.get_mut(provider.as_str()) {
-        let back = |at: Instant| at.checked_sub(by).expect("aged instant");
-        if let Some(entry) = table.terminal.get_mut(&message) {
-            entry.2 = back(entry.2);
-        }
-        for slot in table.order.iter_mut().filter(|slot| slot.0 == message) {
-            slot.1 = back(slot.1);
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -96,15 +77,4 @@ pub fn calls(message: u64) -> Vec<&'static str> {
     let calls = CALLS.lock().unwrap();
     let mine = calls.iter().filter(|(_, id)| *id == message);
     mine.map(|(call, _)| *call).collect()
-}
-
-pub fn order_slots(provider: &ProviderKind, message: u64) -> usize {
-    let Some(table) = TABLE.get() else {
-        return 0;
-    };
-    let tables = lock_table(table);
-    let Some(table) = tables.get(provider.as_str()) else {
-        return 0;
-    };
-    table.order.iter().filter(|slot| slot.0 == message).count()
 }

@@ -10,23 +10,19 @@ use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::provider::{CancelToken, ProviderKind};
 
 // #3293: non-creating registry lookup + operator-gated idle-entry purge.
-mod active_source_dedup;
 mod actor_lifetime;
 mod claim_observation;
 mod clear_channel;
-mod clear_fence;
 mod closed_verdict;
-mod dispatch_cleanup;
-mod dispatch_reservation;
 pub mod effort_intent;
 mod episode_identity;
-mod front_requeue;
 mod headless_start;
 mod herdr_user_stop;
 #[cfg(unix)]
 mod http_terminate;
 mod inbound_order;
 mod incarnation;
+#[cfg(test)]
 mod injected_inputs;
 mod intervention;
 mod lease_release;
@@ -41,10 +37,7 @@ pub mod native_settlement;
 pub use http_terminate::{Expected, HttpTerminate, Released};
 pub use mailbox_observation::MailboxObservationFailure;
 pub mod checked_purge;
-mod overflow;
 mod pending_queue_persistence;
-mod queue_cancellation;
-mod queue_enqueue;
 pub mod queued_head;
 mod recovery_kickoff;
 #[cfg(test)]
@@ -60,66 +53,33 @@ mod retired_exclusion;
 pub mod retry_prompt_codec;
 mod source_generation;
 mod turn_finished_signal;
-use active_source_dedup::{
-    intervention_has_active_source, intervention_sources_all_match_active,
-    purge_active_source_from_queue, strip_source_message_id_from_intervention,
-};
 pub use actor_lifetime::RecoveryDoneSignal;
 pub use claim_observation::ClaimObservation;
 #[cfg(any(test, feature = "test-support"))]
 pub use claim_observation::RECENT_CLAIMS_CAP;
-pub use dispatch_reservation::{
-    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, VALVE_CLEARED_DISPATCH_MARKER_GRACE, is_queue_unread,
-};
-use dispatch_reservation::{
-    abandon_pending_dispatch_reservation, absorb_disk_queue, absorb_disk_queue_error,
-    clear_pending_user_dispatch, clear_stale_pending_dispatch_reservation,
-    consume_pending_dispatch_marker_if_matches, hydrate_pending_queue_from_disk_if_present,
-    merge_pending_dispatch_marker_into_state, merge_restored_queue_items,
-    pending_dispatch_lease_is_orphaned, reconcile_pending_dispatch_marker_before_take_next,
-    record_valve_cleared_pending_dispatch, set_pending_user_dispatch,
-    settle_pending_dispatch_on_claim,
-};
 pub use episode_identity::TokenFinish;
-use episode_identity::{matching_cancel_token, persist_queue_or_restore};
+use episode_identity::matching_cancel_token;
 pub use headless_start::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
 };
-#[cfg(test)]
-use inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER;
 pub use inbound_order::TurnAdmissionOrder;
-use inbound_order::{claim_yields, pause_inbound_stall_for_turn};
 pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment};
 use lease_release::release_active_turn_anchor;
-use overflow::drain_head_overflow;
-#[cfg(any(test, feature = "test-support"))]
-use pending_queue_persistence::load_channel_pending_queue;
-pub use pending_queue_persistence::queued_recovery::{read_channel_queue, v2_held_sources};
-#[cfg(any(test, feature = "test-support"))]
-pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
-    PendingDispatchMarker, PendingQueueItem, boot_queue_channels, channel_queue_files_present,
-    cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention,
-    load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
-    load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
-    pending_queue_file_path, pending_queue_item_to_intervention, persisted_holds_input,
-    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
-    warn_legacy_pending_queue_files,
+    PendingQueueItem, channel_queue_files_present,
+    cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention, pending_queue_file_path,
+    pending_queue_item_to_intervention,
+};
+pub use pending_queue_persistence::{
+    boot_queue_channels, persisted_holds_input, read_catalog, read_channel_queue,
+    report_queue_recovery, v2_held_sources,
 };
 #[cfg(test)]
 use pending_queue_persistence::{
     cleanup_stale_pending_queue_tmp_files_in_dir, cleanup_stale_pending_queue_tmp_files_under_root,
 };
-use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
-use queue_cancellation::{
-    cancel_soft_intervention_by_primary_message_id, dequeue_next_soft_intervention,
-    has_soft_intervention,
-};
-use queue_enqueue::enqueue_behind;
-#[cfg(any(test, feature = "test-support"))]
-pub use queue_enqueue::enqueue_intervention;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::BindingIntent;
 #[cfg(unix)]
@@ -137,12 +97,6 @@ pub use queued_head::{
 pub mod restart_operation;
 /// An owner's queue front: its slot's ticket and the original.
 pub type OwnerFront = (Option<String>, PendingQueueItem);
-#[derive(Clone, Debug)]
-pub enum TakeHeadCondition {
-    #[cfg(any(test, feature = "test-support"))]
-    Unchecked,
-    Observed(Option<QueueIdentity>),
-}
 pub use recovery_kickoff::RecoveryKickoffResult;
 use recovery_kickoff::kickoff_refusal;
 pub use reply_results::{
@@ -157,7 +111,6 @@ use turn_finished_signal::{
 };
 
 pub const MAX_INTERVENTIONS_PER_CHANNEL: usize = 30;
-pub const INTERVENTION_DEDUP_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueExitKind {
@@ -182,26 +135,6 @@ impl QueueExitEvent {
     }
 }
 
-fn prune_interventions(queue: &mut Vec<Intervention>) -> Vec<QueueExitEvent> {
-    prune_interventions_at(queue, Instant::now())
-}
-
-fn prune_interventions_at(queue: &mut Vec<Intervention>, now: Instant) -> Vec<QueueExitEvent> {
-    // #3177: queued user messages are never age-evicted. A busy turn can hold a
-    // reply in the queue well past the old 10-minute TTL, and silently dropping
-    // it (the previous `Expired` retain) lost real user input. Only the
-    // MAX_INTERVENTIONS_PER_CHANNEL overflow cap still bounds the queue.
-    let _ = now;
-    drain_head_overflow(queue)
-}
-
-fn intervention_age_since(last: &Intervention, current: &Intervention) -> Duration {
-    current
-        .created_at
-        .checked_duration_since(last.created_at)
-        .unwrap_or_default()
-}
-
 fn join_source_text_segments(segments: &[SourceMessageTextSegment]) -> String {
     let mut text = String::new();
     for segment in segments {
@@ -214,60 +147,6 @@ fn join_source_text_segments(segments: &[SourceMessageTextSegment]) -> String {
         text.push_str(&segment.text);
     }
     text
-}
-
-fn ensure_source_text_segments(intervention: &mut Intervention) {
-    intervention.source_text_segments = intervention.source_text_segments();
-}
-
-fn ensure_source_message_ids(intervention: &mut Intervention) {
-    if intervention.source_message_ids.is_empty() {
-        intervention
-            .source_message_ids
-            .push(intervention.message_id);
-    }
-    intervention.source_message_queued_generations =
-        intervention.source_message_queued_generations();
-    ensure_source_text_segments(intervention);
-}
-
-fn push_unique_message_ids(
-    existing: &mut Vec<MessageId>,
-    incoming: impl IntoIterator<Item = MessageId>,
-) {
-    for message_id in incoming {
-        if !existing.contains(&message_id) {
-            existing.push(message_id);
-        }
-    }
-}
-
-fn push_unique_source_message_queued_generations(
-    existing: &mut Vec<SourceMessageQueuedGeneration>,
-    incoming: impl IntoIterator<Item = SourceMessageQueuedGeneration>,
-) {
-    for incoming in incoming {
-        if !existing
-            .iter()
-            .any(|owner| owner.message_id == incoming.message_id)
-        {
-            existing.push(incoming);
-        }
-    }
-}
-
-fn push_unique_source_text_segments(
-    existing: &mut Vec<SourceMessageTextSegment>,
-    incoming: impl IntoIterator<Item = SourceMessageTextSegment>,
-) {
-    for incoming in incoming {
-        if !existing
-            .iter()
-            .any(|segment| segment.message_id == incoming.message_id)
-        {
-            existing.push(incoming);
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -291,26 +170,6 @@ impl QueuePersistenceContext {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct HydratePendingQueueResult {
-    pub absorbed: usize,
-    pub queue_len_after: usize,
-    pub persistence_error: Option<String>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn load_channel_pending_queue_for_tests(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> (Vec<Intervention>, Option<ChannelId>) {
-    load_channel_pending_queue(provider, token_hash, channel_id)
-}
-
-pub use clear_fence::DispatchLease;
-type DispatchReleased = Box<dyn FnOnce(std::sync::Weak<DispatchLease>) + Send + Sync>;
-type QueueWake = Box<dyn FnOnce() + Send + Sync>;
-
 #[derive(Clone, Default)]
 pub struct ChannelMailboxSnapshot {
     pub cancel_token: Option<Arc<CancelToken>>,
@@ -323,22 +182,11 @@ pub struct ChannelMailboxSnapshot {
     /// gate treat a background turn as non-blocking while preserving a distinct
     /// monitor marker for reclaim policy.
     pub active_turn_kind: ActiveTurnKind,
-    pub intervention_queue: Vec<Intervention>,
-    /// The V2 owner's waiting depth and whether it holds any input; `None` without a V2 owner.
     pub v2_queue: Option<(usize, bool)>,
     #[cfg(unix)]
     pub v2_front: Option<queued_head::v2_types::FrontState>,
-    pub pending_user_dispatch: Option<MessageId>,
-    /// #5191 — the reserved head's absorbed inbound ids (see the same-named
-    /// field on `ChannelMailboxState`). Recovery dedup must union these with
-    /// the primary across the dequeue→claim window.
-    pub pending_user_dispatch_source_ids: Vec<MessageId>,
-    /// #6035 — see the same-named field on `ChannelMailboxState`.
     pub active_absorbed_source_ids: Vec<MessageId>,
     pub claim_observation: ClaimObservation,
-    pub pending_user_dispatch_orphaned_at: Option<Instant>,
-    pub pending_user_dispatch_lease_held_by_caller: bool,
-    pub recently_valve_cleared_dispatch: Option<(MessageId, Instant)>,
     pub recovery_started_at: Option<Instant>,
     /// #1031: wall-clock instant the current active turn began (UTC). Set by
     /// the mailbox actor whenever `cancel_token` transitions from `None` to
@@ -349,9 +197,18 @@ pub struct ChannelMailboxSnapshot {
 }
 
 impl ChannelMailboxSnapshot {
-    /// The waiting (undelivered) depth of the queue that owns this channel's input: V2, else V1.
+    /// The snapshot of a channel with no registered actor.
+    pub fn no_actor(channel_id: ChannelId) -> Self {
+        Self {
+            claim_observation: ClaimObservation::no_actor(channel_id),
+            ..Self::default()
+        }
+    }
+}
+
+impl ChannelMailboxSnapshot {
     pub fn queue_depth(&self) -> usize {
-        self.v2_queue.map_or(self.intervention_queue.len(), |q| q.0)
+        self.v2_queue.map_or(0, |q| q.0)
     }
 }
 
@@ -395,51 +252,21 @@ enum_labels!(
     /// path A / B / C classification instead of code-only inference.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum EnqueueRefusalReason {
-        /// The incoming source message is already the mailbox's active user turn.
-        /// Re-enqueuing it would let the deferred drain dispatch the same user input
-        /// again after the active turn finishes.
-        AlreadyActiveTurn => "already_active_turn",
-        /// #6035 — the active turn's merged head absorbed every source; not dispatch evidence.
-        AbsorbedByActiveTurn => "absorbed_by_active_turn",
         /// A claim since the classifying snapshot may speak for a source.
         ClaimedSinceObservation => "claimed_since_observation",
         /// The incoming `message_id` is already present in some queued entry's
         /// `source_message_ids` — duplicate insert from a re-entry or rehydrated
         /// queue.
         SourceIdAlreadyQueued => "source_id_already_queued",
-        /// A front-restored source is already reserved for dispatch or active.
-        /// Re-inserting it would execute the same message again after that turn.
-        SourceIdPendingOrActive => "source_id_pending_or_active",
         /// An explicit clear discarded at least one of this input's original sources.
         SupersededByClear => "superseded_by_clear",
-        /// The queue's last entry matches the incoming intervention on
-        /// `(author_id, text, reply_context, has_reply_boundary)` within
-        /// `INTERVENTION_DEDUP_WINDOW` — rapid-resend dedup.
-        LastItemDedup => "last_item_dedup",
         /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
         /// closed or oneshot dropped). Surfaced only at the handle layer.
         ActorUnreachable => "actor_unreachable",
-        MailboxClosed => "mailbox_closed",
         RecoveryQueueFull => "recovery_queue_full",
     }
     pub fn as_str(self) -> &'static str
 );
-
-pub struct EnqueueInterventionResult {
-    pub enqueued: bool,
-    /// True when the incoming intervention was folded into the previous queue
-    /// entry via `Intervention::merges_with` (text concatenated, source IDs
-    /// accumulated). Callers use this to surface a different reaction emoji
-    /// for merged messages so users can tell merged from standalone entries.
-    pub merged: bool,
-    /// #2728: identifies which guard in `enqueue_intervention` (or the
-    /// handle-layer actor fallback) produced the refusal. Persistence failures
-    /// are reported in `persistence_error` instead so adding that path does not
-    /// expand the externally matched refusal enum.
-    pub refusal_reason: Option<EnqueueRefusalReason>,
-    pub queue_exit_events: Vec<QueueExitEvent>,
-    pub persistence_error: Option<String>,
-}
 
 /// A legacy first match or a user's selection, whose primary must name one original.
 #[derive(Clone, Debug)]
@@ -470,15 +297,6 @@ pub struct CancelQueuedMessageResult {
     // Uniform queue-mutation persistence-result surface; no consumer yet.
     // See `FinishTurnResult`.
     #[allow(dead_code)]
-    pub persistence_error: Option<String>,
-}
-
-pub use queue_cancellation::TakeNextSoftResult;
-
-pub struct RequeueInterventionResult {
-    pub enqueued: bool,
-    pub refusal_reason: Option<EnqueueRefusalReason>,
-    pub queue_exit_events: Vec<QueueExitEvent>,
     pub persistence_error: Option<String>,
 }
 
@@ -686,35 +504,6 @@ impl ChannelMailboxHandle {
             })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn take_next_soft(&self, persistence: QueuePersistenceContext) -> TakeNextSoftResult {
-        self.take_soft_matching(persistence, None).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn take_soft_matching(
-        &self,
-        persistence: QueuePersistenceContext,
-        primary_message_id: Option<MessageId>,
-    ) -> TakeNextSoftResult {
-        self.take_soft_matching_or_refused(
-            persistence,
-            primary_message_id,
-            TakeHeadCondition::Unchecked,
-            || {},
-        )
-        .await
-        .unwrap_or(TakeNextSoftResult {
-            selection_stale: false,
-            intervention: None,
-            dispatch_lease: None,
-            has_more: false,
-            queue_len_after: 0,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
-    }
-
     pub async fn cancel_queued_primary_message(
         &self,
         target: impl Into<QueuedCancelTarget>,
@@ -777,55 +566,6 @@ impl ChannelMailboxHandle {
             .unwrap_or_default()
     }
 
-    // #3864: test-only queue seeding; production uses the race-safe merge.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn replace_queue(
-        &self,
-        queue: Vec<Intervention>,
-        persistence: QueuePersistenceContext,
-    ) {
-        let _ = self
-            .request(|reply| ChannelMailboxMsg::ReplaceQueue {
-                queue,
-                persistence,
-                reply,
-            })
-            .await;
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn hydrate_pending_queue_from_disk(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> HydratePendingQueueResult {
-        self.hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-            .unwrap_or_default()
-    }
-
-    /// #3864: actor-serialized dedup/merge/persist of restored queue items.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn merge_restored_queue_items(
-        &self,
-        items: Vec<Intervention>,
-        persistence: QueuePersistenceContext,
-    ) -> HydratePendingQueueResult {
-        self.merge_restored_queue_items_or_refused(items, persistence)
-            .await
-            .unwrap_or_default()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn merge_restored_dispatch_marker(
-        &self,
-        marker: Intervention,
-        persistence: QueuePersistenceContext,
-    ) -> HydratePendingQueueResult {
-        self.merge_restored_dispatch_marker_or_refused(marker, persistence)
-            .await
-            .unwrap_or_default()
-    }
-
     pub async fn restart_drain(&self, persistence: QueuePersistenceContext) -> RestartDrainResult {
         self.request(|reply| ChannelMailboxMsg::RestartDrain { persistence, reply })
             .await
@@ -839,23 +579,6 @@ impl ChannelMailboxHandle {
     pub async fn age_active_turn_for_test(&self, age: Duration) {
         let _ = self
             .request(|reply| ChannelMailboxMsg::AgeActiveTurnForTest { age, reply })
-            .await;
-    }
-
-    /// Wind both inbound waits back by `age`: the dequeue→claim reservation and
-    /// the #5937 free-slot stall clock. Both are `Instant`-based thresholds no
-    /// test can reach by waiting.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn age_inbound_waits_for_test(&self, age: Duration) {
-        let _ = self
-            .request(|reply| ChannelMailboxMsg::AgeInboundWaitsForTest { age, reply })
-            .await;
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn age_valve_cleared_dispatch_for_test(&self, age: Duration) {
-        let _ = self
-            .request(|reply| ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply })
             .await;
     }
 }
@@ -984,38 +707,9 @@ enum ChannelMailboxMsg {
     ClearRecoveryMarker {
         reply: closed_verdict::VerdictReply<()>,
     },
-    Enqueue {
-        intervention: Intervention,
-        persistence: QueuePersistenceContext,
-        observed: Option<ClaimObservation>,
-        history: bool,
-        reply: oneshot::Sender<EnqueueInterventionResult>,
-    },
     HasPendingSoftQueue {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<HasPendingSoftQueueResult>,
-    },
-    DispatchDropped(std::sync::Weak<DispatchLease>),
-    TakeNextSoft {
-        on_drop: DispatchReleased,
-        wake: QueueWake,
-        persistence: QueuePersistenceContext,
-        primary_message_id: Option<MessageId>,
-        head_condition: TakeHeadCondition,
-        reply: closed_verdict::VerdictReply<TakeNextSoftResult>,
-    },
-    RequeueFront {
-        intervention: Intervention,
-        persistence: QueuePersistenceContext,
-        dispatch_lease: Option<Arc<DispatchLease>>,
-        preserve_marker: bool,
-        reply: oneshot::Sender<RequeueInterventionResult>,
-    },
-    AbandonPendingDispatch {
-        user_message_id: MessageId,
-        dispatch_lease: Option<Arc<DispatchLease>>,
-        persistence: QueuePersistenceContext,
-        reply: oneshot::Sender<bool>,
     },
     CancelQueuedPrimaryMessage {
         target: QueuedCancelTarget,
@@ -1076,41 +770,6 @@ enum ChannelMailboxMsg {
     /// The forced Herdr cancel's purge, refused unless the queue is still the one it captured.
     #[cfg(unix)]
     PurgeQueueIfUnchanged(checked_purge::CheckedPurgeRequest),
-    /// The forced Herdr cancel's capture, after the actor absorbed its own queue file.
-    #[cfg(unix)]
-    CaptureOwnQueue(checked_purge::OwnCaptureRequest),
-    /// #3864: blind queue overwrite. Production restore now uses
-    /// `MergeRestoredQueueItems` (in-actor, race-immune); `ReplaceQueue` has no
-    /// production caller and survives ONLY as a `#[cfg(test)]` queue-seeding
-    /// primitive used across the queue / turn_finalizer / turn_orchestrator
-    /// test modules.
-    #[cfg(any(test, feature = "test-support"))]
-    ReplaceQueue {
-        queue: Vec<Intervention>,
-        persistence: QueuePersistenceContext,
-        reply: oneshot::Sender<()>,
-    },
-    HydratePendingQueueFromDisk {
-        persistence: QueuePersistenceContext,
-        reply: closed_verdict::VerdictReply<HydratePendingQueueResult>,
-    },
-    /// #3864: merge SIGTERM-restored disk queue items into the LIVE queue
-    /// inside the actor, in one serialized step. Unlike `ReplaceQueue` — a
-    /// blind overwrite that loses any `Enqueue` landing between an
-    /// out-of-actor snapshot and the replace — this reads, dedups,
-    /// front-inserts and persists atomically, so a live reconcile-window
-    /// enqueue can never be dropped (same race-immunity as
-    /// `HydratePendingQueueFromDisk`, #1683).
-    MergeRestoredQueueItems {
-        items: Vec<Intervention>,
-        persistence: QueuePersistenceContext,
-        reply: closed_verdict::VerdictReply<HydratePendingQueueResult>,
-    },
-    MergeRestoredDispatchMarker {
-        marker: Intervention,
-        persistence: QueuePersistenceContext,
-        reply: closed_verdict::VerdictReply<HydratePendingQueueResult>,
-    },
     RestartDrain {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<RestartDrainResult>,
@@ -1122,22 +781,11 @@ enum ChannelMailboxMsg {
         age: Duration,
         reply: oneshot::Sender<()>,
     },
-    #[cfg(any(test, feature = "test-support"))]
-    AgeInboundWaitsForTest {
-        age: Duration,
-        reply: oneshot::Sender<()>,
-    },
-    #[cfg(any(test, feature = "test-support"))]
-    AgeValveClearedDispatchForTest {
-        age: Duration,
-        reply: oneshot::Sender<()>,
-    },
     CloseIfIdle {
         purge: Box<registry_purge::IdlePurge>,
         reply: oneshot::Sender<registry_purge::MailboxPurgeOutcome>,
     },
-    /// Busy-turn injection order; see `injected_inputs.rs`.
-    Injection(injected_inputs::InjectionMsg),
+    Injection(queued_head::HeadMsg),
 }
 
 /// #3167 — priority class of the mailbox active-turn slot. Lets the external-input
@@ -1172,41 +820,8 @@ struct ChannelMailboxState {
     /// terminal-output relay or self-paced TUI loop turns. Reset to default
     /// wherever the active-turn anchor is cleared.
     active_turn_kind: ActiveTurnKind,
-    intervention_queue: Vec<Intervention>,
-    /// #3167 BLOCKER-2 — reservation that closes the dequeue→claim starvation
-    /// window. `TakeNextSoft` REMOVES the queued head before the dequeued
-    /// UserOrAgent turn actually claims the slot (the claim happens later, in
-    /// `intake_turn`, after async kickoff cleanup). During that window the
-    /// `intervention_queue` is empty, so a `Background` `TryStartTurn` would
-    /// otherwise acquire the freed slot AHEAD of the in-flight user turn. While
-    /// `Some`, a `Background` start yields exactly as it does for a non-empty
-    /// queue. Set when `TakeNextSoft` hands out a head for dispatch; cleared
-    /// when a `UserOrAgent` turn claims the slot, when the reserved id is
-    /// re-enqueued/requeued (dispatch failed → queue-non-empty then covers it),
-    /// or by the bounded safety valve below.
-    pending_user_dispatch: Option<MessageId>,
-    /// #5191 — EVERY inbound id the reserved head speaks for, not just the
-    /// primary. A merged intervention keeps the newest message as
-    /// `pending_user_dispatch` but still answers for the ids it absorbed
-    /// (`Intervention::source_message_ids`), and `queued_message_ids()` already
-    /// unions both while the entry sits in the queue. Without this the union
-    /// COLLAPSES to the primary the moment the head is popped, re-exposing the
-    /// absorbed ids to the catch-up recovery scan for the whole dequeue→claim
-    /// window. Set and cleared strictly alongside `pending_user_dispatch` so
-    /// the two can never disagree.
-    pending_user_dispatch_source_ids: Vec<MessageId>,
-    /// #6035 — ids the active turn's merged head absorbed (set on claim, cleared on release).
     active_absorbed_source_ids: Vec<MessageId>,
     claim_log: claim_observation::ClaimLog,
-    pending_user_dispatch_lease: Option<std::sync::Weak<DispatchLease>>,
-    pending_user_dispatch_persistence: Option<QueuePersistenceContext>,
-    pending_user_dispatch_original: Option<Intervention>,
-    pending_user_dispatch_wake: Option<QueueWake>,
-    pending_user_dispatch_orphaned_at: Option<Instant>,
-    inbound_stall_ends_at: Option<Instant>,
-    /// Which head `RequeueFront` keeps returning unclaimed; see `inbound_order.rs`.
-    inbound_restore_streak: inbound_order::HeadRestoreStreak,
-    recently_valve_cleared_dispatch: Option<(MessageId, Instant)>,
     last_persistence: Option<QueuePersistenceContext>,
     recovery_started_at: Option<Instant>,
     /// #3297 r2 — purge tombstone set by `CloseIfIdle`; see `registry_purge.rs`.
@@ -1220,8 +835,31 @@ struct ChannelMailboxState {
     turn_started_instant: Option<Instant>,
     /// Which persisted episode a recovery re-mint may still re-open.
     remint_fence: remint_fence::FenceCell,
-    /// The queue snapshot's head reservation and submitted sources; see `queued_head.rs`.
     queued_head: queued_head::HeadLedger,
+}
+
+impl ChannelMailboxState {
+    fn injected_owns(
+        &self,
+        persistence: Option<&QueuePersistenceContext>,
+        message: MessageId,
+    ) -> bool {
+        let provider = persistence
+            .or(self.last_persistence.as_ref())
+            .map(|context| &context.provider);
+        crate::services::tui_prompt_dedupe::terminal_sources::terminal(
+            provider,
+            message,
+            Instant::now(),
+        )
+        .is_some()
+    }
+
+    pub(super) fn record_claim(&mut self) {
+        let mut ids: Vec<MessageId> = self.active_user_message_id.into_iter().collect();
+        ids.extend(self.active_absorbed_source_ids.iter().copied());
+        self.claim_log.record(ids);
+    }
 }
 
 impl ChannelMailboxState {
@@ -1263,10 +901,7 @@ impl ChannelMailboxState {
 
     fn finish_status(&self) -> FinishTurnResult {
         FinishTurnResult {
-            has_pending: self
-                .intervention_queue
-                .iter()
-                .any(|item| item.mode == InterventionMode::Soft),
+            has_pending: self.v2_len().is_some_and(|count| count > 0),
             mailbox_online: true,
             ..Default::default()
         }
@@ -1277,37 +912,15 @@ fn finalize_turn_state(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: Option<&QueuePersistenceContext>,
-    preserve_queue: bool,
 ) -> FinishTurnResult {
     let removed_token = release_active_turn_anchor(
         state,
         channel_id,
         persistence.map(|context| &context.provider),
     );
-    if preserve_queue || state.intervention_queue.is_empty() {
-        return FinishTurnResult {
-            removed_token,
-            ..state.finish_status()
-        };
-    }
-    let previous = persistence.map(|_| state.intervention_queue.clone());
-    let pending = has_soft_intervention(&mut state.intervention_queue);
-    if let Some((context, queue)) = persistence.zip(previous)
-        && let Err(error) =
-            persist_queue_or_restore(state, channel_id, context, queue, "finish_turn")
-    {
-        return FinishTurnResult {
-            removed_token,
-            persistence_error: Some(error),
-            ..state.finish_status()
-        };
-    }
     FinishTurnResult {
         removed_token,
-        has_pending: pending.has_pending,
-        mailbox_online: true,
-        queue_exit_events: pending.queue_exit_events,
-        persistence_error: None,
+        ..state.finish_status()
     }
 }
 
@@ -1411,68 +1024,36 @@ fn purge_queue(
     clear_cancelled_active_anchor: bool,
     reply: oneshot::Sender<PurgeQueueResult>,
 ) {
-    let cleared_active_anchor = clear_cancelled_active_anchor && state.active_cancelled();
-    let allowed = queued_head::refuse_destructive(state, channel_id, &persistence).and_then(|()| {
-        if cleared_active_anchor {
-            state.permit_ordinary_release()
-        } else {
-            Ok(())
+    let released = clear_cancelled_active_anchor && state.active_cancelled();
+    let error = if state.queued_head.v2.is_some() {
+        Some("checked owner purge required".to_string())
+    } else {
+        match read_channel_queue(&persistence.provider, &persistence.token_hash, channel_id) {
+            Ok(None) if released => state.permit_ordinary_release().err(),
+            Ok(None) => None,
+            Ok(Some(_)) => Some("queue purge owner unavailable".to_string()),
+            Err(error) => Some(error),
         }
-    });
-    if let Err(error) = allowed {
+    };
+    if let Some(error) = error {
         tracing::warn!(%channel_id, %error, "mailbox purge refused");
         let _ = reply.send(PurgeQueueResult {
             queued_head_refused: true,
             own_files_removed: Some(0),
-            queue_len_after: state.intervention_queue.len(),
+            queue_len_after: state.v2_len().unwrap_or_default(),
             ..Default::default()
         });
         return;
     }
-    if cleared_active_anchor {
+    if released {
         release_active_turn_anchor(state, channel_id, Some(&persistence.provider));
-    }
-    state.last_persistence = Some(persistence.clone());
-    let disk_files_removed =
-        remove_channel_pending_queue_files_all_tokens(&persistence.provider, channel_id);
-    let own_files_present =
-        channel_queue_files_present(&persistence.provider, &persistence.token_hash, channel_id);
-    let previous_queue = state.intervention_queue.clone();
-    let keep = queued_head::protected_len(state, channel_id, &persistence);
-    let drained = state.intervention_queue.drain(keep..).count();
-    let purge_persisted = persist_queue_or_restore(
-        state,
-        channel_id,
-        &persistence,
-        previous_queue,
-        "purge_queue",
-    )
-    .is_ok();
-    let drained = if purge_persisted { drained } else { 0 };
-    if purge_persisted {
-        state.discard_dispatch();
-        if let Err(error) = pending_queue_persistence::remove_channel_pending_dispatch_marker(
-            &persistence.provider,
-            &persistence.token_hash,
-            channel_id,
-        ) {
-            tracing::warn!(%channel_id, %error, "cannot purge pending dispatch marker");
-        }
-    }
-    if cleared_active_anchor {
         mark_turn_finished_signal_done(channel_id);
     }
     let _ = reply.send(PurgeQueueResult {
-        drained,
-        disk_files_removed,
-        cleared_active_anchor,
-        own_files_removed: if purge_persisted {
-            own_files_present
-        } else {
-            Some(0)
-        },
-        queue_len_after: state.intervention_queue.len(),
-        queued_head_refused: false,
+        cleared_active_anchor: released,
+        own_files_removed: Some(0),
+        queue_len_after: state.v2_len().unwrap_or_default(),
+        ..Default::default()
     });
 }
 
@@ -1550,40 +1131,21 @@ fn input_mailbox_step(
             let idle = state.cancel_token.is_none()
                 && !refused_released_episode
                 && !state.remint_fence.refuses_discarded(&[user_message_id]);
+            let admission_order = if turn_kind.is_background() {
+                TurnAdmissionOrder::BehindQueue
+            } else {
+                admission_order
+            };
             let yields = idle
                 && (queued_head::blocks_claims(
                     &mut state,
                     (channel_id, persistence.as_ref()),
                     (user_message_id.get(), admission_order, owner_front.as_ref()),
-                ) || claim_yields(&mut state, turn_kind, user_message_id, admission_order));
-            let mut queue_exit_events = Vec::new();
-            let mut persistence_error = None;
+                ) || state.injected_owns(persistence.as_ref(), user_message_id));
             let can_start = idle && !yields;
-            if can_start && turn_kind == ActiveTurnKind::UserOrAgent {
-                let previous_queue = state.intervention_queue.clone();
-                queue_exit_events =
-                    purge_active_source_from_queue(&mut state.intervention_queue, user_message_id);
-                if !queue_exit_events.is_empty()
-                    && let Some(persistence) = persistence.as_ref()
-                    && let Err(error) = persist_queue_or_restore(
-                        &mut state,
-                        channel_id,
-                        persistence,
-                        previous_queue,
-                        "try_start_turn_active_source_purge",
-                    )
-                {
-                    queue_exit_events.clear();
-                    persistence_error = Some(error);
-                } else {
-                    persistence_error =
-                        settle_pending_dispatch_on_claim(&mut state, channel_id, user_message_id)
-                            .err();
-                }
-            }
             let _ = reply.send(TryStartTurnResult {
                 refused_released_episode,
-                started: if !can_start || persistence_error.is_some() {
+                started: if !can_start {
                     false
                 } else {
                     reset_turn_finished_signal(channel_id);
@@ -1598,6 +1160,26 @@ fn input_mailbox_step(
                     // dequeue gates can treat a background turn as
                     // non-blocking.
                     state.active_turn_kind = turn_kind;
+                    state.active_absorbed_source_ids.clear();
+                    if let (Some(front), Some(owner)) =
+                        (owner_front.as_ref(), state.queued_head.v2.as_ref())
+                    {
+                        for item in std::iter::once(front.1.clone()).chain(owner.followers()) {
+                            for id in
+                                std::iter::once(item.message_id).chain(item.source_message_ids)
+                            {
+                                let id = MessageId::new(id);
+                                if id != user_message_id
+                                    && !state.active_absorbed_source_ids.contains(&id)
+                                {
+                                    state.active_absorbed_source_ids.push(id);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(context) = persistence {
+                        state.last_persistence = Some(context);
+                    }
                     state.record_claim();
                     state.recovery_started_at = None;
                     state.turn_started_at = Some(Utc::now());
@@ -1605,8 +1187,8 @@ fn input_mailbox_step(
                     true
                 },
                 absorbed_source_ids: state.active_absorbed_source_ids.clone(),
-                queue_exit_events,
-                persistence_error,
+                queue_exit_events: Vec::new(),
+                persistence_error: None,
             });
         }
         ChannelMailboxMsg::RecoveryKickoff {
@@ -1643,309 +1225,38 @@ fn input_mailbox_step(
             state.recovery_started_at = None;
             let _ = reply.send(());
         }
-        ChannelMailboxMsg::Enqueue {
-            mut intervention,
-            persistence,
-            observed,
-            history,
-            reply,
-        } => {
-            state.last_persistence = Some(persistence.clone());
-            ensure_source_message_ids(&mut intervention);
-            // Intentional pre-hydrate guard: a pure self-requeue of the
-            // active message is never durable work, so it must not prune,
-            // hydrate, or otherwise mutate queue state before refusal.
-            if let Some(reason) = state.enqueue_refusal(&intervention, observed) {
-                let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
-                return state;
-            }
-            let hydrate_result =
-                hydrate_pending_queue_from_disk_if_present(&mut state, channel_id, &persistence);
-            if let Some(error) = hydrate_result.persistence_error {
-                let _ = reply.send(EnqueueInterventionResult {
-                    enqueued: false,
-                    merged: false,
-                    refusal_reason: None,
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                });
-                return state;
-            }
-            if queued_head::all_sources_submitted(&state, &intervention) {
-                let reason = EnqueueRefusalReason::AlreadyActiveTurn;
-                let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
-                return state;
-            }
-            if observed.is_some() && state.intervention_queue.len() >= MAX_INTERVENTIONS_PER_CHANNEL
-            {
-                let reason = EnqueueRefusalReason::RecoveryQueueFull;
-                let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
-                return state;
-            }
-            let previous_queue = state.intervention_queue.clone();
-            let reserved_front = queued_head::holds_front(&state);
-            let mut enqueue_result = enqueue_behind(
-                &mut state.intervention_queue,
-                intervention,
-                state.active_user_message_id,
-                Some((&persistence.provider, channel_id)),
-                reserved_front,
-                history,
-            );
-            if enqueue_result.enqueued
-                && let Err(error) = persist_queue_or_restore(
-                    &mut state,
-                    channel_id,
-                    &persistence,
-                    previous_queue,
-                    "enqueue",
-                )
-            {
-                enqueue_result = EnqueueInterventionResult {
-                    enqueued: false,
-                    merged: false,
-                    refusal_reason: None,
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                };
-            }
-            let _ = reply.send(enqueue_result);
-        }
         ChannelMailboxMsg::HasPendingSoftQueue { persistence, reply } => {
-            state.last_persistence = Some(persistence.clone());
-            let previous_len = state.intervention_queue.len();
-            let previous_queue = state.intervention_queue.clone();
-            let mut pending_result = has_soft_intervention(&mut state.intervention_queue);
-            if state.intervention_queue.len() != previous_len
-                && let Err(error) = persist_queue_or_restore(
-                    &mut state,
-                    channel_id,
-                    &persistence,
-                    previous_queue,
-                    "has_pending_soft_queue",
-                )
-            {
-                pending_result = HasPendingSoftQueueResult {
-                    has_pending: state
-                        .intervention_queue
-                        .iter()
-                        .any(|item| item.mode == InterventionMode::Soft),
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                };
-            }
-            let _ = reply.send(pending_result);
-        }
-        ChannelMailboxMsg::DispatchDropped(lease) => {
-            if state
-                .pending_user_dispatch_lease
-                .as_ref()
-                .is_some_and(|saved| saved.ptr_eq(&lease))
-            {
-                state.wake_after_release(|state| {
-                    dispatch_reservation::release_unclaimed(state, channel_id)
-                });
-            }
-        }
-        ChannelMailboxMsg::TakeNextSoft {
-            on_drop,
-            wake,
-            persistence,
-            primary_message_id,
-            head_condition,
-            reply,
-        } => {
-            state.last_persistence = Some(persistence.clone());
-            if let Some(withheld) = queued_head::withhold_take(&mut state, channel_id, &persistence)
-            {
-                let _ = reply.send(withheld);
-                return state;
-            }
-            let _ = clear_stale_pending_dispatch_reservation(&mut state, channel_id);
-            if let Some(result) = reconcile_pending_dispatch_marker_before_take_next(
-                &mut state,
-                channel_id,
-                &persistence,
-            ) {
-                let _ = reply.send(result);
-                return state;
-            }
-            // Recovery may change the physical head after the selector's snapshot.
-            let selection_stale = match head_condition {
-                TakeHeadCondition::Observed(expected) => {
-                    state.intervention_queue.first().map(QueueIdentity::of) != expected
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                TakeHeadCondition::Unchecked => false,
+            let result =
+                read_channel_queue(&persistence.provider, &persistence.token_hash, channel_id);
+            let (has_pending, persistence_error) = match result {
+                Ok(None) => (false, None),
+                Ok(Some(snapshot)) if !snapshot.holds_input() => (false, None),
+                Ok(Some(_)) => (true, Some("queue owner unavailable".into())),
+                Err(error) => (true, Some(error)),
             };
-            if selection_stale {
-                let _ = reply.send(TakeNextSoftResult::stale(&state.intervention_queue));
-                return state;
-            }
-            let previous_queue = state.intervention_queue.clone();
-            let next_result =
-                dequeue_next_soft_intervention(&mut state.intervention_queue, primary_message_id);
-            let queue_len_after = state.intervention_queue.len();
-            let marker_error = if let Some(intervention) = next_result.intervention.as_ref() {
-                save_channel_pending_dispatch_marker(
-                    &persistence.provider,
-                    &persistence.token_hash,
-                    channel_id,
-                    intervention,
-                    persistence.dispatch_role_override,
-                )
-                .err()
-            } else {
-                None
-            };
-            let result = if let Some(error) = marker_error {
-                state.intervention_queue = previous_queue;
-                log_queue_persistence_rollback(
-                    "take_next_soft_marker",
-                    channel_id,
-                    &persistence,
-                    &error,
-                );
-                TakeNextSoftResult {
-                    selection_stale: false,
-                    intervention: None,
-                    dispatch_lease: None,
-                    has_more: state
-                        .intervention_queue
-                        .iter()
-                        .any(|item| item.mode == InterventionMode::Soft),
-                    queue_len_after: state.intervention_queue.len(),
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                }
-            } else if let Err(error) = persist_queue_or_restore(
-                &mut state,
-                channel_id,
-                &persistence,
-                previous_queue,
-                "take_next_soft",
-            ) {
-                // Persistence failed → `persist_queue_or_restore` rolled
-                // the dequeue back (head re-inserted); no dispatch happens,
-                // so do NOT set the reservation. The marker remains the
-                // durable backstop for this head until the queue-without-head
-                // write succeeds.
-                TakeNextSoftResult {
-                    selection_stale: false,
-                    intervention: None,
-                    dispatch_lease: None,
-                    has_more: state
-                        .intervention_queue
-                        .iter()
-                        .any(|item| item.mode == InterventionMode::Soft),
-                    queue_len_after: state.intervention_queue.len(),
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                }
-            } else {
-                // #3167 BLOCKER-2 — a head was handed out for dispatch but
-                // the slot is not claimed until `intake_turn` runs. Reserve
-                // the window so a Background start cannot slip in ahead.
-                if let Some(head) = next_result.intervention.as_ref() {
-                    let dispatch_lease = set_pending_user_dispatch(&mut state, head, on_drop, wake);
-                    TakeNextSoftResult {
-                        selection_stale: false,
-                        intervention: next_result.intervention,
-                        dispatch_lease: Some(dispatch_lease),
-                        has_more: next_result.has_more,
-                        queue_len_after,
-                        queue_exit_events: next_result.queue_exit_events,
-                        persistence_error: None,
-                    }
-                } else {
-                    TakeNextSoftResult {
-                        selection_stale: false,
-                        intervention: next_result.intervention,
-                        dispatch_lease: None,
-                        has_more: next_result.has_more,
-                        queue_len_after,
-                        queue_exit_events: next_result.queue_exit_events,
-                        persistence_error: None,
-                    }
-                }
-            };
-            let _ = reply.send(result);
-        }
-        ChannelMailboxMsg::RequeueFront {
-            intervention,
-            persistence,
-            dispatch_lease,
-            preserve_marker,
-            reply,
-        } => {
-            let result = front_requeue::restore_dequeued(
-                &mut state,
-                channel_id,
-                intervention,
-                persistence,
-                dispatch_lease,
-                preserve_marker,
-            );
-            let _ = reply.send(result);
-        }
-        ChannelMailboxMsg::AbandonPendingDispatch {
-            user_message_id,
-            dispatch_lease,
-            persistence,
-            reply,
-        } => {
-            state.last_persistence = Some(persistence);
-            let authorized = dispatch_lease.as_ref().is_none_or(|lease| {
-                state.pending_user_dispatch == Some(user_message_id)
-                    && state
-                        .pending_user_dispatch_lease
-                        .as_ref()
-                        .is_some_and(|stored| std::ptr::eq(Arc::as_ptr(lease), stored.as_ptr()))
+            let _ = reply.send(HasPendingSoftQueueResult {
+                has_pending,
+                persistence_error,
+                queue_exit_events: Vec::new(),
             });
-            let released = authorized
-                && state.wake_after_release(|state| {
-                    abandon_pending_dispatch_reservation(
-                        state,
-                        channel_id,
-                        user_message_id,
-                        "abandon_pending_dispatch",
-                    )
-                    .is_ok()
-                });
-            let _ = reply.send(released);
         }
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
-            target,
-            persistence,
-            reply,
+            persistence, reply, ..
         } => {
-            state.last_persistence = Some(persistence.clone());
-            let previous_queue = state.intervention_queue.clone();
-            let mut cancel_result = match target {
-                QueuedCancelTarget::FirstMatch(id) | QueuedCancelTarget::SingleSelection(id) => {
-                    cancel_soft_intervention_by_primary_message_id(
-                        &mut state.intervention_queue,
-                        id,
-                    )
-                }
-                QueuedCancelTarget::Origin(_) => CancelQueuedMessageResult::default(),
+            let persistence_error = match read_channel_queue(
+                &persistence.provider,
+                &persistence.token_hash,
+                channel_id,
+            ) {
+                Ok(None) => None,
+                Ok(Some(snapshot)) if !snapshot.holds_input() => None,
+                Ok(Some(_)) => Some("queue owner unavailable".into()),
+                Err(error) => Some(error),
             };
-            if cancel_result.removed.is_some() || !cancel_result.queue_exit_events.is_empty() {
-                if let Err(error) = persist_queue_or_restore(
-                    &mut state,
-                    channel_id,
-                    &persistence,
-                    previous_queue,
-                    "cancel_queued_primary_message",
-                ) {
-                    cancel_result = CancelQueuedMessageResult {
-                        removed: None,
-                        queue_exit_events: Vec::new(),
-                        persistence_error: Some(error),
-                    };
-                }
-            }
-            let _ = reply.send(cancel_result);
+            let _ = reply.send(CancelQueuedMessageResult {
+                persistence_error,
+                ..Default::default()
+            });
         }
         ChannelMailboxMsg::FinishTurn { persistence, reply } => {
             episode_identity::finish_turn(&mut state, channel_id, Some(persistence), reply);
@@ -1968,7 +1279,6 @@ fn input_mailbox_step(
                 &mut state,
                 channel_id,
                 persistence.as_ref(),
-                false,
             ));
             mark_turn_finished_signal_done(channel_id);
         }
@@ -2002,98 +1312,14 @@ fn input_mailbox_step(
         }
         #[cfg(unix)]
         ChannelMailboxMsg::PurgeQueueIfUnchanged(request) => request.run(&mut state, channel_id),
-        #[cfg(unix)]
-        ChannelMailboxMsg::CaptureOwnQueue(request) => request.run(&mut state, channel_id),
-        #[cfg(any(test, feature = "test-support"))]
-        ChannelMailboxMsg::ReplaceQueue {
-            queue,
-            persistence,
-            reply,
-        } => {
-            state.last_persistence = Some(persistence.clone());
-            let previous_queue = state.intervention_queue.clone();
-            state.intervention_queue = queue;
-            let _ = persist_queue_or_restore(
-                &mut state,
-                channel_id,
-                &persistence,
-                previous_queue,
-                "replace_queue",
-            );
-            let _ = reply.send(());
-        }
-        ChannelMailboxMsg::HydratePendingQueueFromDisk { persistence, reply } => {
-            // #1683: read the disk queue inside the mailbox actor so
-            // a dequeue that removes the file cannot race with a stale
-            // out-of-actor disk snapshot and reinsert an already
-            // processed item.
-            let result =
-                hydrate_pending_queue_from_disk_if_present(&mut state, channel_id, &persistence);
-            let _ = reply.send(result);
-        }
-        ChannelMailboxMsg::MergeRestoredQueueItems {
-            items,
-            persistence,
-            reply,
-        } => {
-            let result = merge_restored_queue_items(&mut state, channel_id, items, persistence);
-            let _ = reply.send(result);
-        }
-        ChannelMailboxMsg::MergeRestoredDispatchMarker {
-            mut marker,
-            persistence,
-            reply,
-        } => {
-            state.last_persistence = Some(persistence.clone());
-            let Some((current_marker, _)) = load_channel_pending_dispatch_marker(
-                &persistence.provider,
-                &persistence.token_hash,
-                channel_id,
-            ) else {
-                let _ = reply.send(HydratePendingQueueResult {
-                    absorbed: 0,
-                    queue_len_after: state.intervention_queue.len(),
-                    persistence_error: None,
-                });
-                return state;
-            };
-            if current_marker.message_id != marker.message_id {
-                let _ = reply.send(HydratePendingQueueResult {
-                    absorbed: 0,
-                    queue_len_after: state.intervention_queue.len(),
-                    persistence_error: None,
-                });
-                return state;
-            }
-            marker = current_marker;
-            if state.pending_user_dispatch.is_some() {
-                let _ = reply.send(HydratePendingQueueResult {
-                    absorbed: 0,
-                    queue_len_after: state.intervention_queue.len(),
-                    persistence_error: None,
-                });
-                return state;
-            }
-            let absorbed = absorb_disk_queue(&mut state, channel_id, &persistence);
-            if absorbed.persistence_error.is_some() {
-                let _ = reply.send(absorbed);
-                return state;
-            }
-            let result = merge_pending_dispatch_marker_into_state(
-                &mut state,
-                channel_id,
-                marker,
-                persistence,
-                "merge_restored_dispatch_marker",
-            );
-            let _ = reply.send(result);
-        }
         ChannelMailboxMsg::RestartDrain { persistence, reply } => {
-            let _ = reply.send(dispatch_reservation::restart_drain_legacy(
-                &mut state,
-                channel_id,
-                &persistence,
-            ));
+            let persistence_error =
+                read_channel_queue(&persistence.provider, &persistence.token_hash, channel_id)
+                    .err();
+            let _ = reply.send(RestartDrainResult {
+                queued_count: 0,
+                persistence_error,
+            });
         }
         #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::TurnFixture(fixture) => fixture.apply(&mut state, channel_id),
@@ -2109,30 +1335,10 @@ fn input_mailbox_step(
             }
             let _ = reply.send(());
         }
-        #[cfg(any(test, feature = "test-support"))]
-        ChannelMailboxMsg::AgeInboundWaitsForTest { age, reply } => {
-            let ends_at = |window: Duration| Some(Instant::now() + window.saturating_sub(age));
-            if state.pending_user_dispatch.is_some() {
-                state.pending_user_dispatch_orphaned_at =
-                    ends_at(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER);
-            }
-            if state.inbound_stall_ends_at.is_some() {
-                state.inbound_stall_ends_at = ends_at(inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER);
-            }
-            let _ = reply.send(());
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply } => {
-            if let Some((message_id, _)) = state.recently_valve_cleared_dispatch {
-                let left = VALVE_CLEARED_DISPATCH_MARKER_GRACE.saturating_sub(age);
-                state.recently_valve_cleared_dispatch = Some((message_id, Instant::now() + left));
-            }
-            let _ = reply.send(());
-        }
         msg @ ChannelMailboxMsg::CloseIfIdle { .. } => {
             registry_purge::answer_close_if_idle(&mut state, channel_id, msg)
         }
-        ChannelMailboxMsg::Injection(msg) => injected_inputs::step(&mut state, channel_id, msg),
+        ChannelMailboxMsg::Injection(msg) => queued_head::step(&mut state, channel_id, msg),
     }
     state
 }
@@ -2193,1035 +1399,9 @@ mod guarded_finish_cutoff_tests {
 
 #[cfg(test)]
 mod actor_hydrate_regression_tests {
-    use super::test_support::TEST_ENV_LOCK;
-    pub(super) use super::test_support::make_intervention;
     use super::*;
-    use std::path::{Path, PathBuf};
-    use std::sync::MutexGuard;
     use std::sync::atomic::Ordering;
     use std::time::SystemTime;
-
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
-    struct EnvGuard;
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-        }
-    }
-
-    fn queue_file_path(
-        root: &Path,
-        provider: &ProviderKind,
-        token_hash: &str,
-        channel_id: ChannelId,
-    ) -> PathBuf {
-        root.join("runtime")
-            .join("discord_pending_queue")
-            .join(provider.as_str())
-            .join(token_hash)
-            .join(format!("{}.json", channel_id.get()))
-    }
-
-    fn marker_file_path(
-        root: &Path,
-        provider: &ProviderKind,
-        token_hash: &str,
-        channel_id: ChannelId,
-    ) -> PathBuf {
-        root.join("runtime")
-            .join("discord_pending_queue")
-            .join(provider.as_str())
-            .join(token_hash)
-            .join(format!("{}.dispatch", channel_id.get()))
-    }
-
-    fn make_intervention_with_sources(
-        message_id: u64,
-        source_ids: &[u64],
-        text: &str,
-        created_at: Instant,
-    ) -> Intervention {
-        Intervention {
-            source_message_ids: source_ids.iter().copied().map(MessageId::new).collect(),
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            ..make_intervention(message_id, text, created_at)
-        }
-    }
-
-    fn lock_test_env() -> MutexGuard<'static, ()> {
-        TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Drive an async body to completion on a fresh current-thread runtime.
-    /// Used by the env-locked queue tests so the `lock_test_env()` guard is
-    /// held across a *synchronous* `block_on` rather than across an `.await` —
-    /// keeping the global `AGENTDESK_ROOT_DIR` env stable for the duration
-    /// WITHOUT a `#[allow(clippy::await_holding_lock)]` site (#3034 ratchet).
-    fn run_async<F: std::future::Future>(fut: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(fut)
-    }
-
-    #[test]
-    fn try_start_turn_purges_prequeued_same_source_from_memory_and_disk() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let registry = ChannelMailboxRegistry::default();
-            let channel_id = ChannelId::new(4_107_201);
-            let handle = registry.handle(channel_id);
-            let provider = ProviderKind::Claude;
-            let token_hash = "try_start_active_source_purge";
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let message_id = MessageId::new(4_107_202);
-
-            let enqueue = handle
-                .enqueue(
-                    make_intervention(message_id.get(), "catch-up copy", Instant::now()),
-                    persistence.clone(),
-                )
-                .await;
-            assert!(enqueue.enqueued);
-
-            let started = handle
-                .try_start_turn_kinded_with_persistence(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(4_107),
-                    message_id,
-                    ActiveTurnKind::UserOrAgent,
-                    TurnAdmissionOrder::Immediate,
-                    persistence.clone(),
-                )
-                .await;
-
-            assert!(
-                started.started,
-                "live try_start_turn must win the idle slot"
-            );
-            assert_eq!(started.queue_exit_events.len(), 1);
-            assert_eq!(
-                started.queue_exit_events[0].intervention.source_message_ids,
-                vec![message_id],
-            );
-            assert!(
-                handle.snapshot().await.intervention_queue.is_empty(),
-                "active source must not remain queued in memory"
-            );
-            assert!(
-                load_channel_pending_queue(&provider, token_hash, channel_id)
-                    .0
-                    .is_empty(),
-                "active source must not remain queued on disk"
-            );
-        });
-    }
-
-    #[test]
-    fn try_start_turn_strips_active_source_from_merged_tail() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let registry = ChannelMailboxRegistry::default();
-            let channel_id = ChannelId::new(4_107_211);
-            let handle = registry.handle(channel_id);
-            let provider = ProviderKind::Claude;
-            let token_hash = "try_start_active_source_strip_tail";
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let active_id = MessageId::new(4_107_212);
-            let tail_id = MessageId::new(4_107_213);
-
-            let enqueue = handle
-                .enqueue(
-                    make_intervention_with_sources(
-                        tail_id.get(),
-                        &[active_id.get(), tail_id.get()],
-                        "active copy\ntail copy",
-                        Instant::now(),
-                    ),
-                    persistence.clone(),
-                )
-                .await;
-            assert!(enqueue.enqueued);
-
-            let started = handle
-                .try_start_turn_kinded_with_persistence(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(4_107),
-                    active_id,
-                    ActiveTurnKind::UserOrAgent,
-                    TurnAdmissionOrder::Immediate,
-                    persistence.clone(),
-                )
-                .await;
-
-            assert!(started.started);
-            assert_eq!(started.queue_exit_events.len(), 1);
-            assert_eq!(
-                started.queue_exit_events[0].intervention.source_message_ids,
-                vec![active_id],
-                "queue-exit feedback is scoped to the active source only"
-            );
-            let snapshot = handle.snapshot().await;
-            assert_eq!(snapshot.intervention_queue.len(), 1);
-            assert_eq!(
-                snapshot.intervention_queue[0].source_message_ids,
-                vec![tail_id],
-                "merged tail must remain queued without the active source id"
-            );
-            assert_eq!(snapshot.intervention_queue[0].message_id, tail_id);
-            assert_eq!(
-                snapshot.intervention_queue[0].text, "tail copy",
-                "merged tail text must not retain the active source body"
-            );
-            assert!(
-                !snapshot.intervention_queue[0].text.contains("active copy"),
-                "active source body must be stripped from the queued tail text"
-            );
-
-            let (persisted, _) = load_channel_pending_queue(&provider, token_hash, channel_id);
-            assert_eq!(persisted.len(), 1);
-            assert_eq!(persisted[0].source_message_ids, vec![tail_id]);
-            assert_eq!(persisted[0].text, "tail copy");
-        });
-    }
-
-    /// One tick past the fail-open window; no test can reach it by waiting.
-    const PAST_STALL_WINDOW: Duration =
-        Duration::from_secs(INBOUND_ORDER_FAIL_OPEN_AFTER.as_secs() + 1);
-
-    /// Env-locked scratch runtime root for the #5937 ordering tests. Destructure
-    /// as `(lock, tmp, env)`: bindings drop in reverse, so the env var and the
-    /// directory are gone before the lock lets the next test in.
-    fn locked_root() -> (MutexGuard<'static, ()>, tempfile::TempDir, EnvGuard) {
-        let lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        (lock, tmp, EnvGuard)
-    }
-
-    /// One channel of a scratch registry, with the provider and owner every
-    /// #5937 ordering test shares; only the channel id and token differ.
-    struct OrderFixture {
-        _registry: ChannelMailboxRegistry,
-        handle: ChannelMailboxHandle,
-        persistence: QueuePersistenceContext,
-        owner: UserId,
-    }
-
-    impl OrderFixture {
-        fn new(channel_id: u64, token_hash: &str) -> Self {
-            let registry = ChannelMailboxRegistry::default();
-            Self {
-                handle: registry.handle(ChannelId::new(channel_id)),
-                _registry: registry,
-                persistence: QueuePersistenceContext::new(&ProviderKind::Claude, token_hash, None),
-                owner: UserId::new(5_937),
-            }
-        }
-
-        /// Distinct bodies, because one author resending identical text inside
-        /// `INTERVENTION_DEDUP_WINDOW` is a rapid resend the queue refuses.
-        async fn enqueue(&self, message_id: MessageId) {
-            let text = format!("queued {}", message_id.get());
-            let queued = make_intervention(message_id.get(), &text, Instant::now());
-            let result = self.handle.enqueue(queued, self.persistence.clone()).await;
-            assert!(result.enqueued, "the ordering assertions need this queued");
-        }
-
-        /// Claim the slot the way Discord text intake does: behind queued work.
-        async fn claim(&self, message_id: MessageId) -> bool {
-            self.claim_ordered(message_id, TurnAdmissionOrder::BehindQueue)
-                .await
-        }
-
-        async fn claim_ordered(&self, message_id: MessageId, order: TurnAdmissionOrder) -> bool {
-            self.handle
-                .try_start_turn_kinded_with_persistence(
-                    Arc::new(CancelToken::new()),
-                    self.owner,
-                    message_id,
-                    ActiveTurnKind::UserOrAgent,
-                    order,
-                    self.persistence.clone(),
-                )
-                .await
-                .started
-        }
-
-        /// Dispatch the queued head the way the idle-queue drain does: take it,
-        /// then claim the slot for it.
-        async fn drain_one(&self) -> MessageId {
-            let taken = self.handle.take_next_soft(self.persistence.clone()).await;
-            let head = taken.intervention.expect("queued head must be promotable");
-            let _lease = taken.dispatch_lease;
-            assert!(self.claim(head.message_id).await, "the head IS the drain");
-            head.message_id
-        }
-
-        async fn queue_len(&self) -> usize {
-            self.handle.snapshot().await.intervention_queue.len()
-        }
-
-        async fn reservation(&self) -> Option<MessageId> {
-            self.handle.snapshot().await.pending_user_dispatch
-        }
-    }
-
-    #[test]
-    fn claimed_merged_head_is_not_restored_by_an_unrelated_enqueue() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let channel = ChannelId::new(8_997_101);
-            let f = OrderFixture::new(channel.get(), "claimed-merged");
-            for id in [101, 102] {
-                let mut item = make_intervention(id, &format!("input {id}"), Instant::now());
-                item.merge_consecutive = true;
-                assert!(f.handle.enqueue(item, f.persistence.clone()).await.enqueued);
-            }
-            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
-            let head = taken.intervention.unwrap();
-            let _lease = taken.dispatch_lease.unwrap();
-            assert_eq!(head.message_id, MessageId::new(102));
-            assert_eq!(
-                head.source_message_ids,
-                [MessageId::new(101), MessageId::new(102)]
-            );
-            ChannelMailboxRegistry::fail_next_marker_settle(channel);
-            assert!(f.claim(head.message_id).await);
-            f.enqueue(MessageId::new(103)).await;
-
-            let (disk, _) = load_channel_pending_queue_checked(
-                &f.persistence.provider,
-                &f.persistence.token_hash,
-                channel,
-            )
-            .unwrap();
-            let ids: Vec<_> = disk.iter().map(|item| item.message_id.get()).collect();
-            assert_eq!(ids, [103]);
-        });
-    }
-
-    #[test]
-    fn cancelled_return_is_not_recovered_from_a_failed_marker_removal() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let channel = ChannelId::new(8_997_201);
-            let f = OrderFixture::new(channel.get(), "cancelled-return");
-            let id = MessageId::new(201);
-            f.enqueue(id).await;
-            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
-            let lease = taken.dispatch_lease.unwrap();
-            ChannelMailboxRegistry::fail_next_marker_settle(channel);
-            let returned = f
-                .handle
-                .restore_dequeued_head(
-                    taken.intervention.unwrap(),
-                    f.persistence.clone(),
-                    lease.clone(),
-                )
-                .await;
-            assert!(returned.enqueued && returned.persistence_error.is_none());
-            drop(lease);
-            let cancelled = f
-                .handle
-                .cancel_queued_primary_message(
-                    QueuedCancelTarget::SingleSelection(id),
-                    f.persistence.clone(),
-                )
-                .await;
-            assert!(cancelled.removed.is_some() && cancelled.persistence_error.is_none());
-            let (disk, _) = load_channel_pending_queue_checked(
-                &f.persistence.provider,
-                &f.persistence.token_hash,
-                channel,
-            )
-            .unwrap();
-            assert!(disk.is_empty());
-
-            let again = f.handle.take_next_soft(f.persistence).await;
-            assert!(again.persistence_error.is_none());
-            assert!(again.intervention.is_none());
-        });
-    }
-
-    /// #5937 — three consecutive injections must reach the agent in fire order.
-    /// ALPHA holds the slot, BRAVO queues behind it, and CHARLIE arrives after
-    /// the slot frees but before the drain promotes BRAVO. Without the inbound
-    /// order gate CHARLIE takes the idle slot and is delivered ahead of BRAVO.
-    #[test]
-    fn consecutive_inbound_messages_reach_the_agent_in_fire_order() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_101, "inbound_order_fire_order");
-            let alpha = MessageId::new(5_937_201);
-            let bravo = MessageId::new(5_937_202);
-            let charlie = MessageId::new(5_937_203);
-
-            assert!(
-                f.claim(alpha).await,
-                "an idle slot and an empty queue admit"
-            );
-            assert!(
-                !f.claim(bravo).await,
-                "BRAVO arrives while ALPHA holds the slot"
-            );
-            f.enqueue(bravo).await;
-            f.handle.finish_turn(f.persistence.clone()).await;
-            assert!(!f.claim(charlie).await, "CHARLIE must not overtake BRAVO");
-            f.enqueue(charlie).await;
-
-            let mut delivered = vec![alpha];
-            for _ in 0..2 {
-                delivered.push(f.drain_one().await);
-                f.handle.finish_turn(f.persistence.clone()).await;
-            }
-            assert_eq!(delivered, vec![alpha, bravo, charlie], "fire order wins");
-            assert_eq!(
-                f.queue_len().await,
-                0,
-                "each message delivered exactly once"
-            );
-        });
-    }
-
-    /// #5937 — the order gate must not stall the drain it protects. During the
-    /// dequeue-to-claim window the queue is already empty and only the pending
-    /// dispatch reservation records the promoted head: an arrival then must
-    /// wait, and the head itself must still be admitted.
-    #[test]
-    fn dequeued_head_claims_the_slot_while_later_arrivals_wait() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_111, "inbound_order_head_exempt");
-            let head = MessageId::new(5_937_211);
-            let latecomer = MessageId::new(5_937_212);
-            f.enqueue(head).await;
-
-            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
-            let _lease = taken.dispatch_lease;
-            assert_eq!(f.reservation().await, Some(head), "the head is promoted");
-            assert_eq!(
-                f.queue_len().await,
-                0,
-                "the dequeue-to-claim window empties it"
-            );
-
-            assert!(
-                !f.claim(latecomer).await,
-                "an arrival waits behind the head"
-            );
-            assert!(f.claim(head).await, "the promoted head must claim the slot");
-        });
-    }
-
-    /// #5937 — a queued message can be older than `INBOUND_ORDER_FAIL_OPEN_AFTER`
-    /// simply because it waited out a long turn or a parked capped retry. Age
-    /// alone is not a wedged drain, so it must not release later arrivals; the
-    /// stall clock is unit-tested in `inbound_order`, which can wind it back.
-    #[test]
-    fn aged_backlog_does_not_overtake_while_the_drain_progresses() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_121, "inbound_order_aged_backlog");
-            let aged = MessageId::new(5_937_221);
-            let arrival = MessageId::new(5_937_222);
-            let long_waited = Instant::now()
-                .checked_sub(PAST_STALL_WINDOW)
-                .expect("test clock must reach past the fail-open window");
-            f.handle
-                .replace_queue(
-                    vec![make_intervention(aged.get(), "aged", long_waited)],
-                    f.persistence.clone(),
-                )
-                .await;
-
-            assert!(!f.claim(arrival).await, "message age is not drain stall");
-            assert_eq!(f.drain_one().await, aged, "the aged message goes first");
-        });
-    }
-
-    /// #5937 — an `Immediate` claim (recovery, reaper, healing) may take an idle
-    /// slot, but it does not own the dequeue→claim reservation a queued head is
-    /// holding. Erasing it would let the next arrival overtake that head.
-    #[test]
-    fn immediate_claim_preserves_a_foreign_pending_dispatch_reservation() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_141, "inbound_order_foreign_reservation");
-            let head = MessageId::new(5_937_241);
-            let healer = MessageId::new(5_937_242);
-            let latecomer = MessageId::new(5_937_243);
-            f.enqueue(head).await;
-
-            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
-            let _lease = taken.dispatch_lease;
-            assert_eq!(f.reservation().await, Some(head), "the head is promoted");
-            assert!(
-                f.claim_ordered(healer, TurnAdmissionOrder::Immediate).await,
-                "an immediate claim still takes an idle slot"
-            );
-            f.handle.finish_turn(f.persistence.clone()).await;
-
-            assert_eq!(f.reservation().await, Some(head), "reservation survives");
-            assert!(!f.claim(latecomer).await, "the head still owns the slot");
-            assert!(f.claim(head).await, "the promoted head must still claim");
-        });
-    }
-
-    /// #5937 — only inbound intake is ordered. Recovery, reaper and healing
-    /// claims are not queue traffic and keep taking an idle slot immediately.
-    #[test]
-    fn immediate_admission_still_takes_an_idle_slot_ahead_of_the_queue() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_131, "inbound_order_immediate");
-            f.enqueue(MessageId::new(5_937_231)).await;
-            let healer = MessageId::new(5_937_232);
-            assert!(
-                f.claim_ordered(healer, TurnAdmissionOrder::Immediate).await,
-                "immediate admission is unchanged by the inbound order gate"
-            );
-        });
-    }
-
-    /// #5937 × #4270 — the hosted-TUI defer hands the promoted head back with
-    /// `restore_dequeued_head`, which ends a drain round rather than wedging
-    /// one. That window must be discounted, or the next arrival fails open and
-    /// overtakes the head now sitting at the queue front again.
-    #[test]
-    fn a_restored_dequeued_head_discounts_the_inbound_stall_window() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_151, "inbound_order_restore_discount");
-            let head = MessageId::new(5_937_251);
-            let arrival = MessageId::new(5_937_252);
-            let latecomer = MessageId::new(5_937_253);
-            f.enqueue(head).await;
-
-            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
-            let promoted = taken.intervention.expect("head must be promotable");
-            let lease = taken.dispatch_lease.expect("promotion holds a lease");
-            assert!(!f.claim(arrival).await, "the arrival arms the stall clock");
-            f.handle.age_inbound_waits_for_test(PAST_STALL_WINDOW).await;
-
-            let restored = f
-                .handle
-                .restore_dequeued_head(promoted, f.persistence.clone(), lease)
-                .await;
-            assert!(restored.enqueued, "the deferred head returns to the front");
-            assert_eq!(f.reservation().await, None, "the restore frees the slot");
-
-            assert!(
-                !f.claim(latecomer).await,
-                "the deferred window is discounted"
-            );
-            assert_eq!(
-                f.drain_one().await,
-                head,
-                "the head is still delivered first"
-            );
-        });
-    }
-
-    /// #5937 — the discount must not disarm the fail-open it protects. A head
-    /// that never claims and is never restored is a real wedge: after
-    /// `INBOUND_ORDER_FAIL_OPEN_AFTER` the next arrival must retire the dead
-    /// reservation and take the slot rather than wait behind it forever.
-    #[test]
-    fn a_reservation_nobody_restores_still_fails_open_after_the_window() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let f = OrderFixture::new(5_937_161, "inbound_order_wedge_fail_open");
-            let head = MessageId::new(5_937_261);
-            let arrival = MessageId::new(5_937_262);
-            let latecomer = MessageId::new(5_937_263);
-            f.enqueue(head).await;
-
-            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
-            // Holding the lease keeps the reservation live, so the fail-open
-            // below is the stall clock expiring, not orphan-lease detection.
-            let _lease = taken.dispatch_lease.expect("promotion holds a lease");
-            assert!(!f.claim(arrival).await, "the arrival arms the stall clock");
-            f.handle.age_inbound_waits_for_test(PAST_STALL_WINDOW).await;
-
-            assert!(
-                f.claim(latecomer).await,
-                "a dead head must not wedge the channel"
-            );
-            assert_eq!(
-                f.reservation().await,
-                None,
-                "failing open retires the wedge"
-            );
-        });
-    }
-
-    /// `Clear` releases the same anchor `FinishTurn` does; a persist that fails once still
-    /// commits the clear, reports the retry, and leaves no drain waiting behind it.
-    #[test]
-    fn a_cleared_turn_that_held_the_slot_discounts_the_window_it_occupied() {
-        let (_lock, _tmp, _env_guard) = locked_root();
-        run_async(async {
-            let token_hash = "inbound_order_clear_discount";
-            let channel_id = ChannelId::new(5_937_171);
-            let f = OrderFixture::new(channel_id.get(), token_hash);
-            let arrival = MessageId::new(5_937_272);
-            let holder = MessageId::new(5_937_273);
-            let latecomer = MessageId::new(5_937_274);
-            f.enqueue(MessageId::new(5_937_271)).await;
-            assert!(!f.claim(arrival).await, "the arrival arms the stall clock");
-            assert!(
-                f.claim_ordered(holder, TurnAdmissionOrder::Immediate).await,
-                "a recovery turn takes the idle slot"
-            );
-            f.handle.age_active_turn_for_test(PAST_STALL_WINDOW).await;
-            f.handle.age_inbound_waits_for_test(PAST_STALL_WINDOW).await;
-
-            // The clear's empty-snapshot write fails once and lands on its retry.
-            pending_queue_persistence::save_fault::fail_next(channel_id);
-            let cleared = f.handle.clear(f.persistence.clone()).await;
-
-            assert_eq!(cleared.persistence.retried, ["queue_publish"]);
-            assert!(cleared.persistence.failed.is_empty());
-            assert!(
-                cleared.removed_token.is_some(),
-                "the anchor is released anyway"
-            );
-            assert_eq!(
-                cleared.discarded_message_ids,
-                [holder, MessageId::new(5_937_271), MessageId::new(5_937_271)],
-                "the released turn and the queued input are discarded"
-            );
-            assert_eq!(f.queue_len().await, 0, "a failed write restores nothing");
-            assert!(
-                f.claim(latecomer).await,
-                "nothing queued is left ahead of it"
-            );
-        });
-    }
-
-    #[test]
-    fn legacy_multiline_merged_row_strip_keeps_body_lines_in_head_segment() {
-        let head_id = MessageId::new(4_107_214);
-        let tail_id = MessageId::new(4_107_215);
-        let legacy_text = "l1\nl2\nb";
-        let mut intervention = make_intervention_with_sources(
-            tail_id.get(),
-            &[head_id.get(), tail_id.get()],
-            legacy_text,
-            Instant::now(),
-        );
-
-        let segments = intervention.source_text_segments();
-        assert_eq!(segments.len(), 2);
-        assert_eq!(segments[0].message_id, head_id);
-        assert_eq!(segments[0].text.as_str(), legacy_text);
-        assert_eq!(segments[1].message_id, tail_id);
-        assert_eq!(segments[1].text.as_str(), "");
-
-        strip_source_message_id_from_intervention(&mut intervention, tail_id);
-
-        assert_eq!(intervention.source_message_ids, vec![head_id]);
-        assert_eq!(intervention.text, legacy_text);
-        assert!(
-            intervention.text.contains("l2"),
-            "legacy fallback must not drop a body line when stripping a tail source"
-        );
-        assert!(
-            intervention.text.contains("b"),
-            "ambiguous legacy text stays lossless by remaining on the head source"
-        );
-    }
-
-    #[test]
-    fn remove_channel_pending_queue_files_all_tokens_only_removes_target_channel() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(2708);
-        let other_channel_id = ChannelId::new(2709);
-        let first = queue_file_path(tmp.path(), &provider, "token-a", channel_id);
-        let second = queue_file_path(tmp.path(), &provider, "token-b", channel_id);
-        let first_dispatch = marker_file_path(tmp.path(), &provider, "token-a", channel_id);
-        let other = queue_file_path(tmp.path(), &provider, "token-a", other_channel_id);
-        for path in [&first, &second, &first_dispatch, &other] {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "[]").unwrap();
-        }
-
-        let removed = remove_channel_pending_queue_files_all_tokens(&provider, channel_id);
-
-        assert_eq!(removed, 3);
-        assert!(!first.exists());
-        assert!(!second.exists());
-        assert!(!first_dispatch.exists());
-        assert!(other.exists());
-    }
-
-    // SAFETY (await_holding_lock): the test-env Mutex is held across awaits to
-    // serialize tests that mutate the process-global `AGENTDESK_ROOT_DIR` env;
-    // releasing before the awaits would race concurrent tests. Test-only.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn hydrate_from_disk_does_not_reinsert_after_actor_dequeue_removed_file() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        let provider = ProviderKind::Claude;
-        let token_hash = "mailbox-hydrate-after-dequeue";
-        let channel_id = ChannelId::new(45);
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-        let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-
-        handle
-            .replace_queue(
-                vec![make_intervention(10, "already-processed", Instant::now())],
-                persistence.clone(),
-            )
-            .await;
-        let path = queue_file_path(tmp.path(), &provider, token_hash, channel_id);
-        assert!(path.exists(), "queue file must exist before dequeue");
-
-        let taken = handle.take_next_soft(persistence.clone()).await;
-        assert_eq!(
-            taken.intervention.as_ref().map(|item| item.message_id),
-            Some(MessageId::new(10))
-        );
-        assert_eq!(taken.queue_len_after, 0);
-        assert!(
-            !path.exists(),
-            "actor dequeue must remove the disk file once the queue is empty"
-        );
-
-        let hydrate = handle.hydrate_pending_queue_from_disk(persistence).await;
-        assert_eq!(
-            hydrate.absorbed, 0,
-            "#1683: actor-local disk hydrate must see the removed file, not reinsert a stale pre-dequeue snapshot"
-        );
-        assert_eq!(hydrate.queue_len_after, 0);
-        assert!(handle.snapshot().await.intervention_queue.is_empty());
-    }
-
-    /// #3864 PRIMARY regression: a live reconcile-window `Enqueue` that lands
-    /// before the SIGTERM restore merge must be PRESERVED, not overwritten.
-    /// The old out-of-actor snapshot→build→`ReplaceQueue` RMW blind-replaced
-    /// the queue and silently dropped the live message from BOTH memory and
-    /// disk; the in-actor merge front-inserts the restored item ahead of the
-    /// live one and persists both atomically.
-    ///
-    /// Sync test driving the actor via `run_async`/`block_on` so the env lock
-    /// guard is not held across an `.await` (no await_holding_lock site).
-    #[test]
-    fn merge_restored_items_preserves_concurrent_live_enqueue() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "merge-restored-preserves-live";
-            let channel_id = ChannelId::new(3864001);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            // The boot read found A on disk; the live Enqueue absorbs it first.
-            let a = [make_intervention(100, "restored", Instant::now())];
-            save_channel_queue(&provider, token_hash, channel_id, &a, None).unwrap();
-
-            // Live reconcile-window message B lands first (actor `Enqueue`).
-            let live = handle
-                .enqueue(
-                    make_intervention(200, "live-during-reconcile", Instant::now()),
-                    persistence.clone(),
-                )
-                .await;
-            assert!(live.enqueued, "live reconcile-window enqueue must succeed");
-
-            // SIGTERM-restored item A is merged AFTER (loaded out-of-actor,
-            // handed to the actor as items). It must NOT clobber the live B.
-            let result = handle
-                .merge_restored_queue_items(a.to_vec(), persistence.clone())
-                .await;
-            assert_eq!(result.absorbed, 0, "the Enqueue absorbed restored A");
-            assert_eq!(result.queue_len_after, 2);
-            assert!(result.persistence_error.is_none());
-
-            // In memory: [A, B] — restored (older) front-inserted ahead of live.
-            let queue = handle.snapshot().await.intervention_queue;
-            let ids: Vec<u64> = queue.iter().map(|i| i.message_id.get()).collect();
-            assert_eq!(
-                ids,
-                vec![100, 200],
-                "merge must keep the live enqueue and front-insert the restored item"
-            );
-
-            // On disk: the same [A, B] (the old ReplaceQueue would persist only [A]).
-            let (disk, _override) = load_channel_pending_queue(&provider, token_hash, channel_id);
-            let disk_ids: Vec<u64> = disk.iter().map(|i| i.message_id.get()).collect();
-            assert_eq!(
-                disk_ids,
-                vec![100, 200],
-                "both the restored and the live item must be durably persisted"
-            );
-        });
-    }
-
-    /// #3864 order: multiple restored items keep their original order and are
-    /// all front-inserted ahead of the (newer) live queue item.
-    #[test]
-    fn merge_restored_items_front_inserts_in_order_ahead_of_live() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "merge-restored-order";
-            let channel_id = ChannelId::new(3864002);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let restored = vec![
-                make_intervention(100, "restored-older", Instant::now()),
-                make_intervention(200, "restored-newer", Instant::now()),
-            ];
-            save_channel_queue(&provider, token_hash, channel_id, &restored, None).unwrap();
-            handle
-                .enqueue(
-                    make_intervention(300, "live", Instant::now()),
-                    persistence.clone(),
-                )
-                .await;
-            let result = handle
-                .merge_restored_queue_items(restored, persistence.clone())
-                .await;
-            assert_eq!(result.absorbed, 0, "the Enqueue absorbed both first");
-            let ids: Vec<u64> = handle
-                .snapshot()
-                .await
-                .intervention_queue
-                .iter()
-                .map(|i| i.message_id.get())
-                .collect();
-            assert_eq!(
-                ids,
-                vec![100, 200, 300],
-                "restored items keep order and sit ahead of the live item"
-            );
-        });
-    }
-
-    /// #3864 thorough dedup: a restored item whose ids are fully covered by a
-    /// live queued item's `source_message_ids` is skipped. The old
-    /// `message_id`-only dedup would re-add it (its `message_id` is NOT a live
-    /// head `message_id`, only a live SOURCE id), creating a duplicate.
-    #[test]
-    fn merge_restored_items_skips_overlapping_source_ids() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "merge-restored-dedup";
-            let channel_id = ChannelId::new(3864003);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-
-            // Live queue holds a MERGED item: head message_id 300, source {300, 301}.
-            handle
-                .replace_queue(
-                    vec![make_intervention_with_sources(
-                        300,
-                        &[300, 301],
-                        "live-merged",
-                        Instant::now(),
-                    )],
-                    persistence.clone(),
-                )
-                .await;
-
-            // Restored item carries head message_id 301 (a live SOURCE id, not a
-            // live head id) with source {301} — fully covered by the live item.
-            let result = handle
-                .merge_restored_queue_items(
-                    vec![make_intervention_with_sources(
-                        301,
-                        &[301],
-                        "restored-duplicate",
-                        Instant::now(),
-                    )],
-                    persistence.clone(),
-                )
-                .await;
-            assert_eq!(
-                result.absorbed, 0,
-                "restored item fully covered by a live item's source ids must be skipped"
-            );
-            let queue = handle.snapshot().await.intervention_queue;
-            assert_eq!(queue.len(), 1, "no duplicate must be inserted");
-            assert_eq!(queue[0].message_id.get(), 300);
-        });
-    }
-
-    #[test]
-    fn merge_restored_items_strips_known_source_from_partial_overlap() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "merge-restored-partial-dedup";
-            let channel_id = ChannelId::new(3864005);
-            let source_a = MessageId::new(3864006);
-            let source_b = MessageId::new(3864007);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-
-            handle
-                .replace_queue(
-                    vec![make_intervention(
-                        source_a.get(),
-                        "standalone-a",
-                        Instant::now(),
-                    )],
-                    persistence.clone(),
-                )
-                .await;
-
-            let restored = make_intervention_with_sources(
-                source_b.get(),
-                &[source_a.get(), source_b.get()],
-                "restored-a\nrestored-b",
-                Instant::now(),
-            );
-            // The file still holds both sources, as the boot read saw it.
-            let mut disk = handle.snapshot().await.intervention_queue;
-            disk.push(restored.clone());
-            save_channel_queue(&provider, token_hash, channel_id, &disk, None).unwrap();
-            let result = handle
-                .merge_restored_queue_items(vec![restored], persistence.clone())
-                .await;
-
-            assert_eq!(result.absorbed, 1);
-            assert_eq!(result.queue_len_after, 2);
-            let queue = handle.snapshot().await.intervention_queue;
-            assert_eq!(queue.len(), 2);
-            assert_eq!(queue[0].source_message_ids, vec![source_b]);
-            assert_eq!(queue[0].message_id, source_b);
-            assert_eq!(queue[0].text, "restored-b");
-            assert!(
-                !queue[0].text.contains("restored-a"),
-                "known source A must be stripped from the restored merged item"
-            );
-            assert_eq!(queue[1].source_message_ids, vec![source_a]);
-            assert_eq!(queue[1].text, "standalone-a");
-
-            let (disk, _) = load_channel_pending_queue(&provider, token_hash, channel_id);
-            assert_eq!(disk.len(), 2);
-            assert_eq!(disk[0].source_message_ids, vec![source_b]);
-            assert_eq!(disk[0].text, "restored-b");
-            assert_eq!(disk[1].source_message_ids, vec![source_a]);
-        });
-    }
-
-    /// #3864 persist-failure rollback: when the merge's durable persist fails,
-    /// the actor rolls the in-memory queue back. The live enqueue survives (it
-    /// was persisted by its own `Enqueue` and lives in the rolled-back-to
-    /// previous queue), and the failure is surfaced via `persistence_error`
-    /// instead of being silently dropped.
-    #[cfg(unix)]
-    #[test]
-    fn merge_restored_items_persist_failure_rolls_back_and_keeps_live() {
-        use std::os::unix::fs::PermissionsExt;
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "merge-restored-persist-fail";
-            let channel_id = ChannelId::new(3864004);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-
-            // Live message B persists successfully (dir writable).
-            let live = handle
-                .enqueue(
-                    make_intervention(200, "live", Instant::now()),
-                    persistence.clone(),
-                )
-                .await;
-            assert!(live.enqueued);
-            // Restored A is still in the file the merge reads.
-            let restored = make_intervention(100, "restored", Instant::now());
-            let live_b = make_intervention(200, "live", Instant::now());
-            let disk = [restored.clone(), live_b];
-            save_channel_queue(&provider, token_hash, channel_id, &disk, None).unwrap();
-            let path = queue_file_path(tmp.path(), &provider, token_hash, channel_id);
-            assert!(path.exists());
-            let dir = path.parent().unwrap().to_path_buf();
-
-            // Make the channel's persistence dir read-only so the merge's atomic
-            // write (tmp create + rename) fails.
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-            let result = handle
-                .merge_restored_queue_items(vec![restored], persistence.clone())
-                .await;
-            // Restore perms before any assertion can early-return (and before drop).
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-            assert!(
-                result.persistence_error.is_some(),
-                "merge persist failure must be surfaced"
-            );
-            assert_eq!(result.absorbed, 0, "rolled back → nothing absorbed");
-
-            // In memory: rolled back to just the live B (restored A dropped).
-            let ids: Vec<u64> = handle
-                .snapshot()
-                .await
-                .intervention_queue
-                .iter()
-                .map(|i| i.message_id.get())
-                .collect();
-            assert_eq!(ids, vec![200], "rollback keeps the live enqueue");
-
-            // On disk: the file as it was (atomic write never clobbered it).
-            let (disk, _override) = load_channel_pending_queue(&provider, token_hash, channel_id);
-            let disk_ids: Vec<u64> = disk.iter().map(|i| i.message_id.get()).collect();
-            assert_eq!(disk_ids, [100, 200], "live enqueue stays durably persisted");
-        });
-    }
 
     #[tokio::test]
     async fn cancel_active_turn_if_current_ignores_stale_watchdog_token() {
@@ -3683,23 +1863,175 @@ mod actor_hydrate_regression_tests {
 // starved behind a continuously-cycling background turn.
 #[cfg(test)]
 mod active_turn_kind_tests {
-    use super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
     use super::*;
     use std::sync::atomic::Ordering;
 
-    // #3167 BLOCKER-3 — serialize every test in this module that mutates the
-    // process-global `AGENTDESK_ROOT_DIR` env (the durable-queue persistence
-    // root) via the SINGLE crate-wide `test_support::TEST_ENV_LOCK` shared by
-    // ALL env-touching test modules in this file (per-module locks do not
-    // serialize cross-module). A RAII `EnvGuard` removes the var on drop.
-    // Without this, `background_start_yields_to_queued_backlog` (and the new
-    // reservation tests) clobbered the var under the default parallel
-    // `cargo test --lib`, contaminating other modules' tests → spurious failures.
-    struct EnvGuard;
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-        }
+    #[test]
+    fn background_start_yields_to_queued_backlog() {
+        use queued_head::root_test_support::{ctx, human, root, run};
+        let _root = root();
+        run(async {
+            let registry = ChannelMailboxRegistry::default();
+            let start = |handle: &ChannelMailboxHandle, id, kind| {
+                handle.try_start_turn_kinded_with_persistence(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(1),
+                    MessageId::new(id),
+                    kind,
+                    TurnAdmissionOrder::Immediate,
+                    ctx(),
+                )
+            };
+            let empty = registry.handle(ChannelId::new(3_167_201));
+            assert!(start(&empty, 11, ActiveTurnKind::Background).await.started);
+            let channel = ChannelId::new(3_167_202);
+            let backlog = registry.handle(channel);
+            test_support::admit_v2_fixture(&backlog, channel, human(101, 7, "queued"), &ctx())
+                .await
+                .unwrap();
+            assert!(
+                !start(&backlog, 22, ActiveTurnKind::Background)
+                    .await
+                    .started
+            );
+            assert!(!backlog.has_active_turn().await.unwrap());
+            assert!(
+                start(&backlog, 33, ActiveTurnKind::UserOrAgent)
+                    .await
+                    .started
+            );
+            assert_eq!(backlog.try_snapshot().await.unwrap().queue_depth(), 1);
+        });
+    }
+
+    #[test]
+    fn background_yields_during_dequeue_to_claim_window() {
+        use queued_head::root_test_support::{ctx, human, root, run};
+        let _root = root();
+        run(async {
+            let channel = ChannelId::new(3_167_211);
+            let handle = ChannelMailboxRegistry::default().handle(channel);
+            test_support::admit_v2_fixture(&handle, channel, human(102, 7, "queued"), &ctx())
+                .await
+                .unwrap();
+            let front = handle
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    assert!(owner.grant_front(&front)?);
+                    Ok(front)
+                })
+                .await
+                .unwrap();
+            let refused = handle
+                .try_start_turn_kinded_with_persistence(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(1),
+                    MessageId::new(23),
+                    ActiveTurnKind::Background,
+                    TurnAdmissionOrder::Immediate,
+                    ctx(),
+                )
+                .await;
+            assert!(!refused.started);
+            assert!(!handle.has_active_turn().await.unwrap());
+            let claimed = handle
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    owner
+                        .claim_turn(front.1.message_id, &front)
+                        .ok_or("grant was lost".into())
+                })
+                .await
+                .unwrap();
+            assert!(
+                handle
+                    .try_start_owner_front(
+                        (Arc::new(CancelToken::new()), UserId::new(7)),
+                        claimed,
+                        ctx()
+                    )
+                    .await
+                    .started
+            );
+            assert_eq!(
+                handle.try_snapshot().await.unwrap().active_user_message_id,
+                Some(MessageId::new(102))
+            );
+        });
+    }
+
+    #[test]
+    fn queued_user_message_survives_loop_injection_preemption() {
+        use queued_head::root_test_support::{ctx, human, root, run};
+        let _root = root();
+        run(async {
+            let channel = ChannelId::new(3_903_100);
+            let handle = ChannelMailboxRegistry::default().handle(channel);
+            assert!(
+                handle
+                    .try_start_turn_kinded_with_persistence(
+                        Arc::new(CancelToken::new()),
+                        UserId::new(1),
+                        MessageId::new(7_001),
+                        ActiveTurnKind::Background,
+                        TurnAdmissionOrder::Immediate,
+                        ctx()
+                    )
+                    .await
+                    .started
+            );
+            test_support::admit_v2_fixture(&handle, channel, human(7_100, 7, "user"), &ctx())
+                .await
+                .unwrap();
+            assert!(handle.has_active_turn().await.unwrap());
+            assert!(!handle.has_blocking_active_turn().await.unwrap());
+            assert!(handle.cancel_active_background_turn_if_current().await);
+            assert!(handle.finish_turn(ctx()).await.has_pending);
+            assert!(!handle.has_active_turn().await.unwrap());
+            let claimed = handle
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    assert_eq!(front.1.message_id, 7_100);
+                    assert!(owner.grant_front(&front)?);
+                    owner
+                        .claim_turn(front.1.message_id, &front)
+                        .ok_or("grant was lost".into())
+                })
+                .await
+                .unwrap();
+            assert!(
+                handle
+                    .try_start_owner_front(
+                        (Arc::new(CancelToken::new()), UserId::new(7)),
+                        claimed.clone(),
+                        ctx()
+                    )
+                    .await
+                    .started
+            );
+            handle
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let number = owner.claim_number();
+                    owner
+                        .complete_claimed_locally((&claimed, number), 0)
+                        .map_err(String::from)?;
+                    assert!(owner.front().is_none());
+                    assert!(owner.snapshot.items.is_empty());
+                    assert!(
+                        owner
+                            .complete_claimed_locally((&claimed, number), 0)
+                            .is_err()
+                    );
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(!handle.finish_turn(ctx()).await.has_pending);
+            assert_eq!(handle.try_snapshot().await.unwrap().queue_depth(), 0);
+        });
     }
 
     #[tokio::test]
@@ -3843,34 +2175,6 @@ mod active_turn_kind_tests {
         );
     }
 
-    fn test_intervention(message_id: u64) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: format!("msg-{message_id}"),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
-
-    fn test_persistence() -> QueuePersistenceContext {
-        QueuePersistenceContext::new(&ProviderKind::Claude, "background-supersede-test", None)
-    }
-
-    // #3167 BLOCKER-1 — the atomic, kind-guarded supersede cancels ONLY a
-    // background turn. A real user/agent turn (or an idle slot) is never
-    // cancelled, which is what closes the TOCTOU window: a stale supersede that
-    // arrives after the background turn finalized and a real user turn started
-    // must NOT abort that real turn.
     #[tokio::test]
     async fn cancel_active_background_turn_if_current_cancels_only_background() {
         let registry = ChannelMailboxRegistry::default();
@@ -3929,88 +2233,6 @@ mod active_turn_kind_tests {
         );
     }
 
-    // #3167 BLOCKER-2 — a Background start yields to a queued backlog. Once a
-    // user/dispatch intervention is queued, no new Background turn may
-    // re-acquire the freed slot ahead of it (starvation/livelock fix). A
-    // UserOrAgent start is unaffected by queue contents.
-    //
-    // SAFETY (await_holding_lock): `TEST_ENV_LOCK` is held across awaits to
-    // serialize tests that mutate the process-global `AGENTDESK_ROOT_DIR`;
-    // releasing before the awaits would race concurrent tests. Test-only.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn background_start_yields_to_queued_backlog() {
-        // `enqueue` durably persists the queue; point the persistence root at a
-        // throwaway tempdir so the enqueue succeeds deterministically (the real
-        // home dir / a stale tempdir leaked by another test would make this
-        // flaky). #3167 BLOCKER-3: serialize the env mutation under the parallel
-        // default `cargo test --lib` (NOT --test-threads=1).
-        let _lock = lock_test_env();
-        let _env_guard = EnvGuard;
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-
-        let registry = ChannelMailboxRegistry::default();
-
-        // Empty queue → Background start acquires the slot (returns true).
-        let empty = registry.handle(ChannelId::new(3_167_201));
-        assert!(
-            empty
-                .try_start_turn_kinded(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(1),
-                    MessageId::new(11),
-                    ActiveTurnKind::Background,
-                )
-                .await,
-            "with an empty queue a Background turn may start"
-        );
-
-        // Non-empty queue → Background start REFUSES (returns false, no slot).
-        let backlog = registry.handle(ChannelId::new(3_167_202));
-        let enqueued = backlog
-            .enqueue(test_intervention(101), test_persistence())
-            .await;
-        assert!(enqueued.enqueued, "fixture intervention must enqueue");
-        assert!(
-            !backlog
-                .try_start_turn_kinded(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(2),
-                    MessageId::new(22),
-                    ActiveTurnKind::Background,
-                )
-                .await,
-            "a Background turn must NOT acquire the slot ahead of a queued backlog"
-        );
-        assert!(
-            !backlog.has_active_turn().await.unwrap(),
-            "the slot must stay free so the kickoff can drain the queued user"
-        );
-
-        // UserOrAgent start is UNAFFECTED by a queued backlog.
-        let user = registry.handle(ChannelId::new(3_167_203));
-        let enqueued = user
-            .enqueue(test_intervention(201), test_persistence())
-            .await;
-        assert!(enqueued.enqueued);
-        assert!(
-            user.try_start_turn(
-                Arc::new(CancelToken::new()),
-                UserId::new(3),
-                MessageId::new(33)
-            )
-            .await,
-            "a real user/agent turn must still start even with a queued backlog"
-        );
-        assert!(user.has_active_turn().await.unwrap());
-        // `EnvGuard` removes `AGENTDESK_ROOT_DIR` on drop.
-    }
-
-    // #3167 BLOCKER-1 — a SECOND supersede against an already-cancelling
-    // background slot is a no-op and returns `false`. This is what stops the
-    // caller's immediate re-kick from hot-looping while the background finalizer
-    // drains the slot.
     #[tokio::test]
     async fn cancel_active_background_turn_if_current_second_call_is_noop_false() {
         let registry = ChannelMailboxRegistry::default();
@@ -4046,573 +2268,195 @@ mod active_turn_kind_tests {
             "repeated supersede of an already-cancelling slot stays false"
         );
     }
+}
 
-    // #3167 BLOCKER-2 — the dequeue→claim window. `TakeNextSoft` removes the
-    // queued head BEFORE the dequeued user turn claims the slot, leaving an
-    // EMPTY queue. A Background start arriving in that window must still yield
-    // because the `pending_user_dispatch` reservation is live.
-    //
-    // SAFETY (await_holding_lock): see `background_start_yields_to_queued_backlog`.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn background_yields_during_dequeue_to_claim_window() {
-        let _lock = lock_test_env();
-        let _env_guard = EnvGuard;
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
+#[cfg(test)]
+mod no_ttl_evict_tests {
+    use super::*;
+    use queued_head::root_test_support::{ctx, root};
+    use queued_head::v2::source_admission::{Admitted, Custody};
 
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(ChannelId::new(3_167_401));
-
-        // Queue one user intervention, then dequeue it for dispatch. After the
-        // dequeue the queue is EMPTY but the reservation is set.
-        assert!(
-            handle
-                .enqueue(test_intervention(101), test_persistence())
-                .await
-                .enqueued
-        );
-        let taken = handle.take_next_soft(test_persistence()).await;
-        assert!(
-            taken.intervention.is_some(),
-            "the queued head must be dequeued for dispatch"
-        );
-        assert_eq!(
-            taken.queue_len_after, 0,
-            "the queue is EMPTY after the dequeue — only the reservation guards the window"
-        );
-
-        // A Background start in this window must YIELD even though the queue is
-        // empty (this is the BLOCKER-2 starvation fix).
-        assert!(
-            !handle
-                .try_start_turn_kinded(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(2),
-                    MessageId::new(22),
-                    ActiveTurnKind::Background,
-                )
-                .await,
-            "Background must yield during the dequeue→claim window (reservation held, queue empty)"
-        );
-        assert!(
-            !handle.has_active_turn().await.unwrap(),
-            "the slot must stay free so the dequeued user can claim it"
-        );
-
-        // The reserved user turn now claims the slot → reservation cleared.
-        assert!(
-            handle
-                .try_start_turn(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(2),
-                    MessageId::new(101)
-                )
-                .await,
-            "the dequeued UserOrAgent turn claims the slot"
-        );
-        // Release and prove the reservation is GONE: a Background start with an
-        // empty queue now succeeds.
-        let _ = handle.hard_stop().await;
-        assert!(
-            handle
-                .try_start_turn_kinded(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(3),
-                    MessageId::new(33),
-                    ActiveTurnKind::Background,
-                )
-                .await,
-            "after the user claim cleared the reservation, Background may start again"
-        );
-    }
-
-    // #3167 BLOCKER-2 — a failed dispatch requeues the reserved head; that
-    // clears the reservation (the now non-empty queue covers the Background
-    // gate) and resets the valve counter.
-    //
-    // SAFETY (await_holding_lock): see `background_start_yields_to_queued_backlog`.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn requeue_of_reserved_head_clears_reservation() {
-        let _lock = lock_test_env();
-        let _env_guard = EnvGuard;
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(ChannelId::new(3_167_403));
-
-        let intervention = test_intervention(301);
-        assert!(
-            handle
-                .enqueue(intervention.clone(), test_persistence())
-                .await
-                .enqueued
-        );
-        let taken = handle.take_next_soft(test_persistence()).await;
-        assert!(taken.intervention.is_some());
-        assert_eq!(taken.queue_len_after, 0);
-
-        // Dispatch failed → requeue the reserved head. The reservation is now
-        // cleared, but the queue is non-empty so Background still yields.
-        handle.requeue_front(intervention, test_persistence()).await;
-        assert!(
-            !handle
-                .try_start_turn_kinded(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(4),
-                    MessageId::new(44),
-                    ActiveTurnKind::Background,
-                )
-                .await,
-            "Background still yields — now because the queue is non-empty, not the reservation"
-        );
-        assert!(!handle.has_active_turn().await.unwrap());
-    }
-
-    // #3903 — a genuine user message queued behind a `/loop`/system-injection
-    // turn must NOT be lost. The live incident: a queued user reply lost the
-    // start-turn race to a `/loop` auto-check (a Background turn), so it was
-    // re-enqueued behind the injection. The race-loss drain-scheduling guard
-    // (`race_loss.rs`) keyed on `has_active_turn` (ANY turn) and therefore
-    // skipped scheduling the deferred drain while the Background injection held
-    // the slot — and the injection's own finalize never re-kicks the user
-    // queue, so the message stranded until an external fetch surfaced it.
-    //
-    // This test pins the two invariants the fix relies on:
-    //   1. the scheduling DISCRIMINATOR — a Background injection makes
-    //      `has_active_turn()` true (the old guard skips → bug) but
-    //      `has_blocking_active_turn()` false (the new guard schedules → fix);
-    //   2. the END-TO-END outcome — once the injection turn completes, the
-    //      queued user message is dequeued exactly once (not lost, not doubled).
-    //
-    // #3034: hold the test-env lock across a SYNCHRONOUS `block_on` (not across
-    // an `.await` inside an async fn) so the global `AGENTDESK_ROOT_DIR` stays
-    // stable for the durable-queue persistence WITHOUT an
-    // `#[allow(clippy::await_holding_lock)]` site (matches the `run_async`
-    // pattern in `actor_hydrate_regression_tests`).
     #[test]
-    fn queued_user_message_survives_loop_injection_preemption() {
-        let _lock = lock_test_env();
-        let _env_guard = EnvGuard;
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let registry = ChannelMailboxRegistry::default();
-                let handle = registry.handle(ChannelId::new(3_903_001));
-
-                // A `/loop` auto-check is injected and claims the slot as a
-                // Background turn (mirrors `synthetic_start.rs`
-                // `try_start_turn_kinded(Background)`).
-                let loop_token = Arc::new(CancelToken::new());
-                assert!(
-                    handle
-                        .try_start_turn_kinded(
-                            loop_token.clone(),
-                            UserId::new(1),
-                            MessageId::new(7_001),
-                            ActiveTurnKind::Background,
-                        )
-                        .await,
-                    "the /loop injection claims the idle slot as a Background turn"
-                );
-
-                // The genuine user reply lost the start-turn race and is queued
-                // behind the injection.
-                let user_msg = test_intervention(7_100);
-                assert!(
-                    handle
-                        .enqueue(user_msg.clone(), test_persistence())
-                        .await
-                        .enqueued,
-                    "the genuine user message is queued behind the injection"
-                );
-
-                // Invariant 1 — the scheduling discriminator. The OLD race-loss
-                // guard (`!has_active_turn`) would be FALSE here and skip the
-                // drain (the #3903 bug); the NEW guard
-                // (`!has_blocking_active_turn`) is TRUE and schedules it.
-                assert!(
-                    handle.has_active_turn().await.unwrap(),
-                    "the Background injection holds the slot for has_active_turn — old guard skipped the drain"
-                );
-                assert!(
-                    !handle.has_blocking_active_turn().await.unwrap(),
-                    "#3903: a Background injection is non-blocking, so the new guard schedules the rescue drain"
-                );
-
-                // The deferred drain supersedes the non-blocking injection
-                // (`#3167` `cancel_active_background_turn_if_current`) and the
-                // injection's finalizer releases the slot.
-                assert!(
-                    handle.cancel_active_background_turn_if_current().await,
-                    "the drain cancels ONLY the Background injection to free the slot for the user"
-                );
-                let finish = handle.finish_turn(test_persistence()).await;
-                assert!(
-                    finish.has_pending,
-                    "the queued user message is still pending after the injection finalizes"
-                );
-                assert!(!handle.has_active_turn().await.unwrap(), "the slot is now free");
-
-                // Invariant 2 — exactly-once delivery. The drain dequeues the
-                // queued user message and the dispatched user turn claims the
-                // slot.
-                let taken = handle.take_next_soft(test_persistence()).await;
-                let dequeued = taken.intervention.expect(
-                    "the queued user message must be dequeued after the injection completes",
-                );
-                assert_eq!(
-                    dequeued.message_id,
-                    MessageId::new(7_100),
-                    "the genuine user message is the one delivered — not lost"
-                );
-                assert_eq!(
-                    taken.queue_len_after, 0,
-                    "no duplicate copy is left in the queue"
-                );
-                assert!(
-                    handle
-                        .try_start_turn(
-                            Arc::new(CancelToken::new()),
-                            UserId::new(2),
-                            MessageId::new(7_100),
-                        )
-                        .await,
-                    "the dispatched user turn claims the slot and clears the dequeue reservation"
-                );
-
-                // Not doubled — after the user turn finishes there is nothing
-                // left to re-deliver.
-                let finish = handle.finish_turn(test_persistence()).await;
-                assert!(
-                    !finish.has_pending,
-                    "the user message was delivered exactly once — the queue is drained"
-                );
-                let drained = handle.take_next_soft(test_persistence()).await;
-                assert!(
-                    drained.intervention.is_none(),
-                    "a second dequeue yields nothing — no double-processing"
-                );
-            });
+    fn very_old_intervention_survives_prune() {
+        let _root = root();
+        let channel = ChannelId::new(4_260_101);
+        let (path, namespace) = v2_queue(&ctx(), channel).unwrap();
+        let mut owner = queued_head::v2::Owner::adopt(path.clone(), namespace.clone()).unwrap();
+        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "author_id":7,"message_id":76,"source_message_ids":[76],
+            "channel_id":channel.get(),"queued_generation":5,"text":"old input",
+            "created_at_wall_time_ms":1
+        }))
+        .unwrap();
+        assert_eq!(
+            Custody::new(&original).advance(&mut owner).unwrap(),
+            Admitted::Queued
+        );
+        drop(owner);
+        let reopened = queued_head::v2::Owner::adopt(path, namespace).unwrap();
+        let front = reopened.front().expect("an old input remains a front");
+        assert_eq!(front.1.message_id, 76);
+        assert_eq!(front.1.created_at_wall_time_ms, Some(1));
+        assert_eq!(reopened.snapshot.items.len(), 1);
     }
 }
 
-// #2728 — verify the refusal_reason field correctly tags each of the
-// three false-return paths in `enqueue_intervention` / the handle layer.
-// Without this signal callers could only infer the path from code
-// archaeology (cf. the adk-cc 07:27 KST 2026-05-20 incident).
 #[cfg(test)]
 mod enqueue_refusal_reason_tests {
     use super::*;
+    use queued_head::root_test_support::{ctx, human, root, run};
+    use queued_head::v2::source_admission::{AdmitError, Admitted};
 
-    fn intervention(message_id: u64, text: &str, created_at: Instant) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at,
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+    fn item(channel: ChannelId, intervention: &Intervention) -> PendingQueueItem {
+        pending_queue_persistence::pending_queue_item_from_intervention(
+            intervention,
+            channel,
+            None,
+            std::time::SystemTime::now(),
+            Instant::now(),
+        )
     }
 
-    fn intervention_with_sources(
-        message_id: u64,
-        source_ids: &[u64],
-        text: &str,
-        created_at: Instant,
-    ) -> Intervention {
-        Intervention {
-            source_message_ids: source_ids.iter().copied().map(MessageId::new).collect(),
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            ..intervention(message_id, text, created_at)
-        }
+    fn same_input(a: &PendingQueueItem, b: &PendingQueueItem) -> bool {
+        a.author_id == b.author_id
+            && a.message_id == b.message_id
+            && a.source_message_ids == b.source_message_ids
+            && a.text == b.text
     }
 
-    #[test]
-    fn source_id_already_queued_is_tagged() {
-        let now = Instant::now();
-        let mut queue = vec![intervention(1, "hello", now)];
-        let incoming = intervention(1, "hello again", now);
-        let result = enqueue_intervention(&mut queue, incoming, None);
-        assert!(!result.enqueued);
-        assert_eq!(
-            result.refusal_reason,
-            Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
+    async fn start(channel: ChannelId, message: u64) -> ChannelMailboxHandle {
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let (path, namespace) = v2_queue(&ctx(), channel).unwrap();
+        handle.v2_adopt(path, namespace).await.unwrap();
+        assert!(
+            handle
+                .try_start_turn_kinded_with_persistence(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(7),
+                    MessageId::new(message),
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::Immediate,
+                    ctx()
+                )
+                .await
+                .started
         );
-    }
-
-    #[test]
-    fn last_item_dedup_is_tagged() {
-        let now = Instant::now();
-        let mut queue = vec![intervention(1, "same text", now)];
-        let incoming = intervention(2, "same text", now);
-        let result = enqueue_intervention(&mut queue, incoming, None);
-        assert!(!result.enqueued);
-        assert_eq!(
-            result.refusal_reason,
-            Some(EnqueueRefusalReason::LastItemDedup),
-        );
-    }
-
-    #[test]
-    fn active_turn_source_id_is_tagged() {
-        let now = Instant::now();
-        let mut queue = Vec::new();
-        let incoming = intervention(7, "already running", now);
-
-        let result = enqueue_intervention(&mut queue, incoming, Some(MessageId::new(7)));
-
-        assert!(!result.enqueued);
-        assert_eq!(
-            result.refusal_reason,
-            Some(EnqueueRefusalReason::AlreadyActiveTurn),
-        );
-        assert!(queue.is_empty());
+        handle
     }
 
     #[test]
     fn active_turn_partial_source_id_is_stripped_and_tail_enqueued() {
-        let now = Instant::now();
-        let mut queue = Vec::new();
-        let active_id = MessageId::new(7);
-        let tail_id = MessageId::new(8);
-        let incoming =
-            intervention_with_sources(tail_id.get(), &[active_id.get(), tail_id.get()], "M+N", now);
-
-        let result = enqueue_intervention(&mut queue, incoming, Some(active_id));
-
-        assert!(result.enqueued);
-        assert_eq!(result.refusal_reason, None);
-        assert_eq!(queue.len(), 1);
-        assert_eq!(
-            queue[0].source_message_ids,
-            vec![tail_id],
-            "partial active-source matches preserve the undelivered tail instead of refusing all"
-        );
-        assert_eq!(queue[0].message_id, tail_id);
+        let _root = root();
+        run(async {
+            let channel = ChannelId::new(4_107_001);
+            let handle = start(channel, 71).await;
+            let mut incoming = human(72, 7, "active\nnew");
+            incoming.source_message_ids = vec![MessageId::new(71), MessageId::new(72)];
+            incoming.source_message_queued_generations = incoming
+                .source_message_ids
+                .iter()
+                .map(|id| SourceMessageQueuedGeneration::user_instruction(*id, 5))
+                .collect();
+            incoming.source_text_segments = vec![
+                SourceMessageTextSegment::new(MessageId::new(71), "active"),
+                SourceMessageTextSegment::new(MessageId::new(72), "new"),
+            ];
+            let original = item(channel, &incoming);
+            let first = handle
+                .v2_resume_ticket_at_head(
+                    original.clone(),
+                    "partial-active".into(),
+                    same_input,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(first.0, Admitted::Queued);
+            let retry = handle
+                .v2_resume_ticket_at_head(
+                    original,
+                    "partial-active".into(),
+                    same_input,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(retry.0, Admitted::Duplicate);
+            handle
+                .v2_request(|slot| {
+                    let owner = slot.as_ref().unwrap();
+                    assert_eq!(owner.snapshot.items.len(), 1);
+                    let tail = &owner.snapshot.items[0];
+                    assert_eq!(tail.source_message_ids, [72]);
+                    assert_eq!(tail.message_id, 72);
+                    assert_eq!(tail.text, "new");
+                    assert_eq!(owner.snapshot.admission_receipts.len(), 1);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        });
     }
 
-    #[tokio::test]
-    async fn mailbox_enqueue_refuses_active_turn_source_id() {
-        let registry = ChannelMailboxRegistry::default();
-        let channel_id = ChannelId::new(4_107_001);
-        let handle = registry.handle(channel_id);
-        let active_msg_id = MessageId::new(4_107_101);
-
-        assert!(
-            handle
-                .try_start_turn(Arc::new(CancelToken::new()), UserId::new(1), active_msg_id,)
-                .await
-        );
-
-        let result = handle
-            .enqueue(
-                intervention(active_msg_id.get(), "already running", Instant::now()),
-                QueuePersistenceContext::new(
-                    &ProviderKind::Claude,
-                    "already-active-turn-test",
-                    None,
-                ),
-            )
-            .await;
-
-        assert!(!result.enqueued);
-        assert_eq!(
-            result.refusal_reason,
-            Some(EnqueueRefusalReason::AlreadyActiveTurn),
-        );
-        assert!(handle.snapshot().await.intervention_queue.is_empty());
+    #[test]
+    fn mailbox_enqueue_refuses_active_turn_source_id() {
+        let _root = root();
+        run(async {
+            let channel = ChannelId::new(4_107_002);
+            let handle = start(channel, 73).await;
+            let original = item(channel, &human(73, 7, "already running"));
+            let refusal = handle
+                .v2_resume_ticket_at_head(original, "active-only".into(), same_input, false, None)
+                .await;
+            assert!(matches!(refusal, Err(AdmitError::ClaimedSinceObservation)));
+            assert!(handle.has_active_turn().await.unwrap());
+            assert_eq!(handle.try_snapshot().await.unwrap().queue_depth(), 0);
+        });
     }
 
     #[test]
     fn upload_bearing_interventions_are_not_deduped_by_empty_text() {
-        let now = Instant::now();
-        let mut first = intervention(1, "", now);
-        first.pending_uploads = vec!["[File uploaded] one.png → /tmp/one.png (1 bytes)".into()];
-        let mut second = intervention(2, "", now);
-        second.pending_uploads = vec!["[File uploaded] two.png → /tmp/two.png (2 bytes)".into()];
-        let mut queue = vec![first];
-
-        let result = enqueue_intervention(&mut queue, second, None);
-
-        assert!(result.enqueued);
-        assert_eq!(result.refusal_reason, None);
-        assert_eq!(queue.len(), 2);
-    }
-
-    #[test]
-    fn refusal_reason_absent_on_success() {
-        let now = Instant::now();
-        let mut queue: Vec<Intervention> = Vec::new();
-        let incoming = intervention(1, "first", now);
-        let result = enqueue_intervention(&mut queue, incoming, None);
-        assert!(result.enqueued);
-        assert_eq!(result.refusal_reason, None);
-    }
-}
-
-// #3177: queued user messages must never be age-evicted. The old
-// `prune_interventions_at` dropped anything older than `INTERVENTION_TTL`
-// (10 min) as `QueueExitKind::Expired`, silently losing user input when a turn
-// stayed busy. These tests pin the new behaviour: arbitrarily old items survive
-// prune, and only the MAX_INTERVENTIONS_PER_CHANNEL overflow cap still trims the
-// queue (as `Overflow` since #4260 dual r1).
-#[cfg(test)]
-mod no_ttl_evict_tests {
-    use super::front_requeue::requeue_intervention_front;
-    use super::*;
-
-    fn intervention_at(message_id: u64, created_at: Instant) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: format!("msg-{message_id}"),
-            mode: InterventionMode::Soft,
-            created_at,
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn very_old_intervention_survives_prune() {
-        let ancient = Instant::now();
-        // Far past the old 10-minute TTL. Forward from `ancient` because a Windows
-        // `Instant` starts at boot, so a young runner cannot subtract an hour.
-        let now = ancient + Duration::from_secs(60 * 60);
-        let mut queue = vec![intervention_at(1, ancient)];
-
-        let exits = prune_interventions_at(&mut queue, now);
-
-        assert_eq!(
-            queue.len(),
-            1,
-            "an hour-old intervention must remain queued (no age eviction)"
-        );
-        assert_eq!(queue[0].message_id, MessageId::new(1));
-        assert!(
-            exits.is_empty(),
-            "no QueueExitEvent should be produced for an old-but-under-cap queue"
-        );
-    }
-
-    #[test]
-    fn overflow_cap_still_evicts_oldest_as_overflow() {
-        let now = Instant::now();
-        let mut queue: Vec<Intervention> = (0..(MAX_INTERVENTIONS_PER_CHANNEL as u64 + 3))
-            .map(|i| intervention_at(i + 1, now))
-            .collect();
-
-        let exits = prune_interventions_at(&mut queue, now);
-
-        assert_eq!(
-            queue.len(),
-            MAX_INTERVENTIONS_PER_CHANNEL,
-            "overflow cap must bound the queue"
-        );
-        assert_eq!(exits.len(), 3, "the 3 oldest must be evicted");
-        assert!(
-            exits.iter().all(|e| e.kind == QueueExitKind::Overflow),
-            "capacity eviction must be Overflow (#4260 dual r1), never Superseded/Expired"
-        );
-        // The evicted ones are the oldest (lowest message ids).
-        assert_eq!(exits[0].intervention.message_id, MessageId::new(1));
-        assert_eq!(exits[2].intervention.message_id, MessageId::new(3));
-    }
-
-    #[test]
-    fn soft_probe_surfaces_overflow_exit_events() {
-        let now = Instant::now();
-        let mut queue: Vec<Intervention> = (0..(MAX_INTERVENTIONS_PER_CHANNEL as u64 + 2))
-            .map(|i| intervention_at(i + 1, now))
-            .collect();
-
-        let probe = has_soft_intervention(&mut queue);
-
-        assert_eq!(
-            queue.len(),
-            MAX_INTERVENTIONS_PER_CHANNEL,
-            "overflow cap must still bound the queue"
-        );
-        assert_eq!(
-            probe.queue_exit_events.len(),
-            2,
-            "the 2 oldest evicted entries must surface as exit events, not vanish"
-        );
-        assert!(
-            probe
-                .queue_exit_events
-                .iter()
-                .all(|e| e.kind == QueueExitKind::Overflow),
-            "capacity eviction must carry the Overflow provenance"
-        );
-        assert_eq!(
-            probe.queue_exit_events[0].intervention.message_id,
-            MessageId::new(1),
-            "the oldest (lowest id) must be the first evicted"
-        );
-    }
-
-    /// #4260 dual r1 (codex#2 = opus#1): provenance separation. Capacity
-    /// eviction (head + requeue tail) is `Overflow`; the benign producers —
-    /// cancel, and by extension the Clear full drain / active-source purge
-    /// (both construct `Superseded` directly) — must NOT be `Overflow`, or the
-    /// sink would false-DLQ + false-⏏-notify every queue clear.
-    #[test]
-    fn requeue_tail_drain_is_overflow_and_cancel_is_not() {
-        let now = Instant::now();
-        // Tail drain on front-requeue: fill to cap, then requeue one at front.
-        let mut queue: Vec<Intervention> = (0..(MAX_INTERVENTIONS_PER_CHANNEL as u64))
-            .map(|i| intervention_at(i + 2, now))
-            .collect();
-        let result =
-            requeue_intervention_front(&mut queue, intervention_at(1, now), None, None, None);
-        assert_eq!(
-            result.queue_exit_events.len(),
-            1,
-            "one tail entry must be evicted"
-        );
-        assert_eq!(
-            result.queue_exit_events[0].kind,
-            QueueExitKind::Overflow,
-            "requeue tail drain is a capacity evict — Overflow"
-        );
-
-        // Cancel produces Cancelled, never Overflow.
-        let mut queue = vec![intervention_at(9, now)];
-        let result = cancel_soft_intervention_by_primary_message_id(&mut queue, MessageId::new(9));
-        assert!(result.removed.is_some());
-        assert!(
-            result
-                .queue_exit_events
-                .iter()
-                .all(|e| e.kind == QueueExitKind::Cancelled),
-            "user cancel must stay Cancelled"
-        );
+        let _root = root();
+        run(async {
+            let channel = ChannelId::new(4_107_003);
+            let handle = ChannelMailboxRegistry::default().handle(channel);
+            let (path, namespace) = v2_queue(&ctx(), channel).unwrap();
+            handle.v2_adopt(path, namespace).await.unwrap();
+            for (id, path) in [(74, "one.png"), (75, "two.png")] {
+                let mut input = human(id, 7, "");
+                input.pending_uploads = vec![format!("[File uploaded] {path}")];
+                assert_eq!(
+                    handle
+                        .v2_admit_ticket(item(channel, &input), format!("upload-{id}"))
+                        .await
+                        .unwrap(),
+                    Admitted::Queued
+                );
+            }
+            handle
+                .v2_request(|slot| {
+                    let owner = slot.as_ref().unwrap();
+                    assert_eq!(owner.snapshot.items.len(), 2);
+                    assert_eq!(
+                        owner
+                            .snapshot
+                            .items
+                            .iter()
+                            .map(|i| i.message_id)
+                            .collect::<Vec<_>>(),
+                        [74, 75]
+                    );
+                    assert_ne!(
+                        owner.snapshot.items[0].pending_uploads,
+                        owner.snapshot.items[1].pending_uploads
+                    );
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        });
     }
 }
 
@@ -4659,1237 +2503,32 @@ mod persistence_tests {
             .join(format!("{}.json", channel_id.get()))
     }
 
-    fn marker_file_path(
-        root: &Path,
-        provider: &ProviderKind,
-        token_hash: &str,
-        channel_id: ChannelId,
-    ) -> PathBuf {
-        root.join("runtime")
-            .join("discord_pending_queue")
-            .join(provider.as_str())
-            .join(token_hash)
-            .join(format!("{}.dispatch", channel_id.get()))
-    }
-
-    fn read_saved_items(
-        root: &Path,
-        provider: &ProviderKind,
-        token_hash: &str,
-        channel_id: ChannelId,
-    ) -> Vec<PendingQueueItem> {
-        let path = queue_file_path(root, provider, token_hash, channel_id);
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-    }
-
     fn make_intervention(message_id: u64, text: &str) -> Intervention {
-        Intervention {
-            author_id: UserId::new(100),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
+        super::test_support::make_intervention(message_id, text, Instant::now())
+    }
+
+    fn save_owner_items(
+        provider: &ProviderKind,
+        token: &str,
+        channel: ChannelId,
+        items: &[Intervention],
+    ) -> queued_head::compat::SnapshotRead {
+        let persistence = QueuePersistenceContext::new(provider, token, None);
+        let (path, namespace) = v2_queue(&persistence, channel).unwrap();
+        let mut owner = queued_head::v2::Owner::adopt(path, namespace).unwrap();
+        for item in items {
+            let item = pending_queue_persistence::pending_queue_item_from_intervention(
+                item,
+                channel,
+                None,
+                std::time::SystemTime::now(),
+                Instant::now(),
+            );
+            assert!(owner.enqueue_fixture(&item).unwrap());
         }
-    }
-
-    fn run_async<F: std::future::Future>(fut: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        read_channel_queue(provider, token, channel)
             .unwrap()
-            .block_on(fut)
-    }
-
-    #[test]
-    fn take_next_soft_writes_pending_dispatch_marker_with_head() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-take";
-            let channel_id = ChannelId::new(4_024_210);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_211, "head");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-
-            let taken = handle.take_next_soft(persistence).await;
-
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-            assert!(
-                taken.dispatch_lease.is_some(),
-                "dequeued dispatches must return a caller-held lease"
-            );
-            let marker_path = marker_file_path(tmp.path(), &provider, token_hash, channel_id);
-            let marker: PendingQueueItem =
-                serde_json::from_str(&std::fs::read_to_string(marker_path).unwrap()).unwrap();
-            assert_eq!(marker.message_id, head.message_id.get());
-            assert_eq!(marker.text, "head");
-        });
-    }
-
-    #[test]
-    fn requeue_front_restores_head_and_clears_pending_dispatch_marker() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-requeue";
-            let channel_id = ChannelId::new(4_024_220);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_221, "head");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let mut taken = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = taken
-                .dispatch_lease
-                .take()
-                .expect("dequeued head should carry a dispatch lease");
-            let intervention = taken.intervention.take().expect("head should be dequeued");
-            let marker_path = marker_file_path(tmp.path(), &provider, token_hash, channel_id);
-            assert!(marker_path.exists());
-
-            let requeue = handle
-                .restore_dequeued_head(intervention, persistence, dispatch_lease.clone())
-                .await;
-
-            assert!(requeue.persistence_error.is_none());
-            assert!(
-                !marker_path.exists(),
-                "successful requeue-front consumes the pending dispatch marker"
-            );
-            let saved = read_saved_items(tmp.path(), &provider, token_hash, channel_id);
-            assert_eq!(saved.len(), 1);
-            assert_eq!(saved[0].message_id, head.message_id.get());
-        });
-    }
-
-    #[test]
-    fn try_start_consumes_only_matching_pending_dispatch_marker() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-claim-identity";
-            let channel_id = ChannelId::new(4_024_222);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let marker_a = make_intervention(4_024_223, "marker-a");
-            save_channel_pending_dispatch_marker(
-                &provider, token_hash, channel_id, &marker_a, None,
-            )
-            .unwrap();
-            handle.replace_queue(Vec::new(), persistence.clone()).await;
-
-            assert!(
-                handle
-                    .try_start_turn(
-                        Arc::new(CancelToken::new()),
-                        UserId::new(7),
-                        MessageId::new(4_024_224),
-                    )
-                    .await,
-                "foreign turn C should claim the idle slot"
-            );
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "foreign claim must not consume marker A"
-            );
-            let _ = handle.finish_turn(persistence.clone()).await;
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "foreign finish must not consume marker A"
-            );
-
-            assert!(
-                handle
-                    .try_start_turn(
-                        Arc::new(CancelToken::new()),
-                        UserId::new(7),
-                        marker_a.message_id,
-                    )
-                    .await,
-                "matching turn A should claim after C finishes"
-            );
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "matching claim consumes marker A"
-            );
-        });
-    }
-
-    #[test]
-    fn finish_turn_consumes_matching_pending_dispatch_marker_backstop() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-finish-backstop";
-            let channel_id = ChannelId::new(4_024_225);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let marker = make_intervention(4_024_226, "marker");
-            handle.replace_queue(Vec::new(), persistence.clone()).await;
-            let reserved = make_intervention(4_024_225, "reserved");
-            handle
-                .replace_queue(vec![reserved.clone()], persistence.clone())
-                .await;
-            let taken = handle.take_next_soft(persistence.clone()).await;
-            assert!(taken.dispatch_lease.is_some());
-            assert!(
-                handle
-                    .try_start_turn(
-                        Arc::new(CancelToken::new()),
-                        UserId::new(7),
-                        reserved.message_id
-                    )
-                    .await,
-                "matching reserved turn should claim the idle slot"
-            );
-            let _ = handle.finish_turn(persistence.clone()).await;
-
-            handle
-                .restore_active_turn(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(7),
-                    marker.message_id,
-                )
-                .await;
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-
-            let finish = handle.finish_turn(persistence).await;
-
-            assert!(finish.removed_token.is_some());
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "finish backstop consumes the marker for its own active turn"
-            );
-        });
-    }
-
-    #[test]
-    fn boot_load_is_read_only_and_actor_restores_marker_into_empty_queue_front() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-empty";
-            let channel_id = ChannelId::new(4_024_230);
-            let marker = make_intervention(4_024_231, "marker head");
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-
-            let (loaded, _) = load_channel_pending_queue(&provider, token_hash, channel_id);
-            assert!(
-                loaded.is_empty(),
-                "queue loader must not import marker rows"
-            );
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "boot scan must leave marker deletion to the actor"
-            );
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-            assert_eq!(markers.len(), 1);
-            assert_eq!(markers[0].intervention.message_id, marker.message_id);
-
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 1);
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "actor merge deletes marker after queue persist succeeds"
-            );
-            let saved = read_saved_items(tmp.path(), &provider, token_hash, channel_id);
-            assert_eq!(saved[0].message_id, marker.message_id.get());
-        });
-    }
-
-    #[test]
-    fn boot_marker_merge_skips_when_live_marker_was_consumed_after_scan() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-consumed-window";
-            let channel_id = ChannelId::new(4_024_232);
-            let marker = make_intervention(4_024_233, "marker consumed");
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-            std::fs::remove_file(marker_file_path(
-                tmp.path(),
-                &provider,
-                token_hash,
-                channel_id,
-            ))
-            .unwrap();
-
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "absent live marker must remain absent and must not be imported"
-            );
-        });
-    }
-
-    #[test]
-    fn boot_marker_merge_skips_when_live_marker_was_replaced_after_scan() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-replaced-window";
-            let channel_id = ChannelId::new(4_024_234);
-            let stale_marker = make_intervention(4_024_235, "stale marker");
-            let live_marker = make_intervention(4_024_236, "live replacement");
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            save_channel_pending_dispatch_marker(
-                &provider,
-                token_hash,
-                channel_id,
-                &stale_marker,
-                None,
-            )
-            .unwrap();
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-            save_channel_pending_dispatch_marker(
-                &provider,
-                token_hash,
-                channel_id,
-                &live_marker,
-                None,
-            )
-            .unwrap();
-
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            let marker: PendingQueueItem = serde_json::from_str(
-                &std::fs::read_to_string(marker_file_path(
-                    tmp.path(),
-                    &provider,
-                    token_hash,
-                    channel_id,
-                ))
-                .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(
-                marker.message_id,
-                live_marker.message_id.get(),
-                "newer live marker must remain untouched when stale boot copy is skipped"
-            );
-        });
-    }
-
-    #[test]
-    fn hydrate_drops_marker_that_matches_active_turn_without_importing() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-active-hydrate";
-            let channel_id = ChannelId::new(4_024_242);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let marker = make_intervention(4_024_243, "active marker");
-            handle.replace_queue(Vec::new(), persistence.clone()).await;
-            handle
-                .restore_active_turn(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(7),
-                    marker.message_id,
-                )
-                .await;
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-
-            let hydrate = handle.hydrate_pending_queue_from_disk(persistence).await;
-
-            assert_eq!(hydrate.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "hydrate must consume an active-turn duplicate marker instead of importing it"
-            );
-        });
-    }
-
-    #[test]
-    fn boot_actor_drops_marker_when_identity_already_queued() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-duplicate";
-            let channel_id = ChannelId::new(4_024_240);
-            let queued = make_intervention(4_024_241, "queued");
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            handle
-                .replace_queue(vec![queued.clone()], persistence.clone())
-                .await;
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &queued, None)
-                .unwrap();
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 0);
-            assert_eq!(handle.snapshot().await.intervention_queue.len(), 1);
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "duplicate marker must be dropped instead of duplicating the queue"
-            );
-        });
-    }
-
-    #[test]
-    fn boot_actor_drops_marker_that_matches_active_turn() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-active";
-            let channel_id = ChannelId::new(4_024_244);
-            let marker = make_intervention(4_024_245, "active marker");
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            handle.replace_queue(Vec::new(), persistence.clone()).await;
-            handle
-                .restore_active_turn(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(7),
-                    marker.message_id,
-                )
-                .await;
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "boot marker recovery must consume active-turn duplicate markers"
-            );
-        });
-    }
-
-    #[test]
-    fn boot_actor_drops_marker_that_matches_recovery_restored_inflight() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-recovery-active";
-            let channel_id = ChannelId::new(4_024_255);
-            let marker = make_intervention(4_024_256, "recovery active marker");
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            handle.replace_queue(Vec::new(), persistence.clone()).await;
-            let recovery = handle
-                .recovery_kickoff(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(7),
-                    Some(marker.message_id),
-                )
-                .await;
-            assert!(recovery.activated_turn());
-            save_channel_pending_dispatch_marker(&provider, token_hash, channel_id, &marker, None)
-                .unwrap();
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "boot marker merge after inflight restore must consume the active duplicate"
-            );
-        });
-    }
-
-    #[test]
-    fn boot_marker_merge_bails_out_while_dispatch_reservation_is_live() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-boot-reserved";
-            let channel_id = ChannelId::new(4_024_257);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_258, "reserved head");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let taken = handle.take_next_soft(persistence.clone()).await;
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-            let markers = load_pending_dispatch_markers(&provider, token_hash);
-
-            let result = handle
-                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
-                .await;
-
-            assert_eq!(result.absorbed, 0);
-            assert!(
-                handle.snapshot().await.pending_user_dispatch == Some(head.message_id),
-                "boot merge must not clear the live dequeue reservation"
-            );
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "same-id boot marker must remain as the backstop while the reservation is live"
-            );
-        });
-    }
-
-    #[test]
-    fn take_next_soft_restores_marker_only_head_before_dequeue() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-take-restore";
-            let channel_id = ChannelId::new(4_024_246);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let marker_a = make_intervention(4_024_247, "marker only");
-            let queued_b = make_intervention(4_024_248, "queued b");
-            handle
-                .replace_queue(vec![queued_b.clone()], persistence.clone())
-                .await;
-            save_channel_pending_dispatch_marker(
-                &provider, token_hash, channel_id, &marker_a, None,
-            )
-            .unwrap();
-
-            let taken = handle.take_next_soft(persistence).await;
-
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(marker_a.message_id),
-                "marker-only A is restored to the front before queued B is dequeued"
-            );
-            let saved = read_saved_items(tmp.path(), &provider, token_hash, channel_id);
-            assert_eq!(saved.len(), 1);
-            assert_eq!(saved[0].message_id, queued_b.message_id.get());
-            let marker: PendingQueueItem = serde_json::from_str(
-                &std::fs::read_to_string(marker_file_path(
-                    tmp.path(),
-                    &provider,
-                    token_hash,
-                    channel_id,
-                ))
-                .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(
-                marker.message_id,
-                marker_a.message_id.get(),
-                "dequeued restored head gets a fresh pending-dispatch marker"
-            );
-        });
-    }
-
-    #[test]
-    fn requeue_front_rejects_pending_source_and_preserves_reservation_4797() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "requeue-front-pending-4797";
-            let channel_id = ChannelId::new(4_797_201);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_797_202, "pending A");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let taken = handle.take_next_soft(persistence.clone()).await;
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-
-            let result = handle.requeue_front(head.clone(), persistence).await;
-
-            assert!(!result.enqueued);
-            assert_eq!(
-                result.refusal_reason,
-                Some(EnqueueRefusalReason::SourceIdPendingOrActive)
-            );
-            let snapshot = handle.snapshot().await;
-            assert!(snapshot.intervention_queue.is_empty());
-            assert_eq!(snapshot.pending_user_dispatch, Some(head.message_id));
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "pending duplicate refusal must preserve the dispatch marker"
-            );
-        });
-    }
-
-    #[test]
-    fn requeue_front_rejects_active_source_4797() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "requeue-front-active-4797";
-            let channel_id = ChannelId::new(4_797_203);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_797_204, "active A");
-            assert!(
-                handle
-                    .try_start_turn(
-                        Arc::new(CancelToken::new()),
-                        head.author_id,
-                        head.message_id
-                    )
-                    .await
-            );
-
-            let result = handle.requeue_front(head.clone(), persistence).await;
-
-            assert!(!result.enqueued);
-            assert_eq!(
-                result.refusal_reason,
-                Some(EnqueueRefusalReason::SourceIdPendingOrActive)
-            );
-            let snapshot = handle.snapshot().await;
-            assert!(snapshot.intervention_queue.is_empty());
-            assert_eq!(snapshot.active_user_message_id, Some(head.message_id));
-        });
-    }
-
-    fn merged_intervention(primary: u64, source: u64) -> Intervention {
-        let mut intervention = make_intervention(primary, "merged retry");
-        intervention.source_message_ids = vec![MessageId::new(source), MessageId::new(primary)];
-        intervention
-    }
-
-    #[test]
-    fn requeue_front_rejects_merged_source_pending_4797() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(4_797_205);
-            let persistence = QueuePersistenceContext::new(&provider, "merged-pending", None);
-            let handle = ChannelMailboxRegistry::default().handle(channel_id);
-            let source = make_intervention(4_797_206, "source A");
-            handle
-                .replace_queue(vec![source.clone()], persistence.clone())
-                .await;
-            let _taken = handle.take_next_soft(persistence.clone()).await;
-
-            let result = handle
-                .requeue_front(
-                    merged_intervention(4_797_207, source.message_id.get()),
-                    persistence,
-                )
-                .await;
-
-            assert!(!result.enqueued);
-            assert_eq!(
-                result.refusal_reason,
-                Some(EnqueueRefusalReason::SourceIdPendingOrActive)
-            );
-            assert_eq!(
-                handle.snapshot().await.pending_user_dispatch,
-                Some(source.message_id)
-            );
-        });
-    }
-
-    #[test]
-    fn requeue_front_rejects_merged_source_active_4797() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(4_797_208);
-            let persistence = QueuePersistenceContext::new(&provider, "merged-active", None);
-            let handle = ChannelMailboxRegistry::default().handle(channel_id);
-            let source_id = MessageId::new(4_797_209);
-            assert!(
-                handle
-                    .try_start_turn(Arc::new(CancelToken::new()), UserId::new(1), source_id)
-                    .await
-            );
-
-            let result = handle
-                .requeue_front(merged_intervention(4_797_210, source_id.get()), persistence)
-                .await;
-
-            assert!(!result.enqueued);
-            assert_eq!(
-                result.refusal_reason,
-                Some(EnqueueRefusalReason::SourceIdPendingOrActive)
-            );
-        });
-    }
-
-    #[test]
-    fn requeue_front_rejects_merged_source_queued_4797() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(4_797_211);
-            let persistence = QueuePersistenceContext::new(&provider, "merged-queued", None);
-            let handle = ChannelMailboxRegistry::default().handle(channel_id);
-            let source = make_intervention(4_797_212, "queued A");
-            handle
-                .replace_queue(vec![source.clone()], persistence.clone())
-                .await;
-
-            let result = handle
-                .requeue_front(
-                    merged_intervention(4_797_213, source.message_id.get()),
-                    persistence,
-                )
-                .await;
-
-            assert!(!result.enqueued);
-            assert_eq!(
-                result.refusal_reason,
-                Some(EnqueueRefusalReason::SourceIdAlreadyQueued)
-            );
-            assert_eq!(handle.snapshot().await.intervention_queue.len(), 1);
-        });
-    }
-
-    #[test]
-    fn take_next_soft_returns_busy_while_dispatch_reservation_is_live() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-single-slot";
-            let channel_id = ChannelId::new(4_024_249);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_250, "head");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-
-            let first = handle.take_next_soft(persistence.clone()).await;
-            let second = handle.take_next_soft(persistence).await;
-
-            assert_eq!(
-                first.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-            assert!(second.intervention.is_none());
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "busy reservation keeps the marker as the durable backstop"
-            );
-        });
-    }
-
-    #[test]
-    fn live_dispatch_lease_blocks_orphan_self_heal_even_after_threshold() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-live-lease";
-            let channel_id = ChannelId::new(4_024_266);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_267, "slow live dispatch");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let taken = handle.take_next_soft(persistence.clone()).await;
-            assert!(taken.dispatch_lease.is_some());
-            handle
-                .age_inbound_waits_for_test(
-                    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(60),
-                )
-                .await;
-
-            let second = handle.take_next_soft(persistence).await;
-
-            assert!(second.intervention.is_none());
-            assert_eq!(
-                handle.snapshot().await.pending_user_dispatch,
-                Some(head.message_id)
-            );
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "live slow dispatch keeps its marker backstop without being stolen"
-            );
-        });
-    }
-
-    #[test]
-    fn abandon_pending_dispatch_consumes_marker_and_next_head_dispatches() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-abandon";
-            let channel_id = ChannelId::new(4_024_259);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let dropped = make_intervention(4_024_260, "stale dispatch");
-            let next = make_intervention(4_024_261, "next dispatch");
-            handle
-                .replace_queue(vec![dropped.clone(), next.clone()], persistence.clone())
-                .await;
-
-            let first = handle.take_next_soft(persistence.clone()).await;
-            assert!(first.dispatch_lease.is_some());
-            assert_eq!(
-                first.intervention.as_ref().map(|item| item.message_id),
-                Some(dropped.message_id)
-            );
-            handle
-                .abandon_pending_dispatch(dropped.message_id, persistence.clone())
-                .await;
-            let second = handle.take_next_soft(persistence).await;
-
-            assert_eq!(
-                second.intervention.as_ref().map(|item| item.message_id),
-                Some(next.message_id),
-                "abandoning the dropped head must let the next queued head dispatch"
-            );
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "the next dispatched head receives its own durable marker"
-            );
-        });
-    }
-
-    #[test]
-    fn stale_dispatch_reservation_self_heals_from_marker_on_next_take() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-stale-reservation";
-            let channel_id = ChannelId::new(4_024_262);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_263, "task died before claim");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let first = handle.take_next_soft(persistence.clone()).await;
-            assert_eq!(
-                first.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-            drop(first);
-            handle
-                .age_inbound_waits_for_test(
-                    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1),
-                )
-                .await;
-
-            let healed = handle.take_next_soft(persistence).await;
-
-            assert_eq!(
-                healed.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id),
-                "stale reservation should restore the marker head and dequeue it again"
-            );
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "the re-dispatched head gets a fresh marker backstop"
-            );
-        });
-    }
-
-    #[test]
-    fn valve_cleared_marker_is_not_imported_until_grace_expires() {
-        import_valve_cleared_marker_aged_past_its_windows_by(Duration::from_secs(1));
-    }
-
-    #[test]
-    fn valve_cleared_marker_grace_expires_at_an_age_no_host_uptime_reaches() {
-        assert!(Instant::now().checked_sub(Duration::MAX).is_none());
-        import_valve_cleared_marker_aged_past_its_windows_by(Duration::MAX);
-    }
-
-    fn import_valve_cleared_marker_aged_past_its_windows_by(past: Duration) {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-valve-grace";
-            let channel_id = ChannelId::new(4_024_264);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_265, "valve-cleared head");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let taken = handle.take_next_soft(persistence.clone()).await;
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-            let token = Arc::new(CancelToken::new());
-            let claim = MessageId::new(9_000);
-            let yielding = handle
-                .try_start_turn_kinded_with_persistence(
-                    token.clone(),
-                    UserId::new(1),
-                    claim,
-                    ActiveTurnKind::UserOrAgent,
-                    TurnAdmissionOrder::BehindQueue,
-                    persistence.clone(),
-                )
-                .await;
-            assert!(!yielding.started);
-            handle
-                .age_inbound_waits_for_test(
-                    inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER.saturating_add(past),
-                )
-                .await;
-            let fail_open = handle
-                .try_start_turn_kinded_with_persistence(
-                    token,
-                    UserId::new(1),
-                    claim,
-                    ActiveTurnKind::UserOrAgent,
-                    TurnAdmissionOrder::BehindQueue,
-                    persistence.clone(),
-                )
-                .await;
-            assert!(fail_open.started);
-            drop(taken);
-            assert_eq!(handle.snapshot().await.pending_user_dispatch, None);
-
-            let within_grace = handle
-                .hydrate_pending_queue_from_disk(persistence.clone())
-                .await;
-            assert_eq!(within_grace.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(
-                marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "within grace the marker stays durable but is not imported"
-            );
-
-            handle
-                .age_valve_cleared_dispatch_for_test(
-                    VALVE_CLEARED_DISPATCH_MARKER_GRACE.saturating_add(past),
-                )
-                .await;
-            let after_grace = handle.hydrate_pending_queue_from_disk(persistence).await;
-
-            assert_eq!(after_grace.absorbed, 1);
-            assert_eq!(handle.snapshot().await.intervention_queue.len(), 1);
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "after grace the marker imports exactly once and is consumed"
-            );
-        });
-    }
-
-    #[test]
-    fn take_next_soft_unreadable_queue_keeps_queue_and_writes_no_marker() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-persist-fail";
-            let channel_id = ChannelId::new(4_024_250);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_251, "head");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-
-            let queue_path = queue_file_path(tmp.path(), &provider, token_hash, channel_id);
-            std::fs::remove_file(&queue_path).unwrap();
-            std::fs::create_dir(&queue_path).unwrap();
-
-            let taken = handle.take_next_soft(persistence).await;
-
-            assert!(taken.intervention.is_none());
-            assert!(taken.dispatch_lease.is_none());
-            assert!(taken.persistence_error.is_some());
-            assert_eq!(handle.snapshot().await.intervention_queue.len(), 1);
-            assert_eq!(
-                handle.snapshot().await.intervention_queue[0].message_id,
-                head.message_id
-            );
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "an unreadable queue file stops the take before any head is dequeued"
-            );
-        });
-    }
-
-    /// The queue read and marker save succeed but the final queue write fails, as a tail
-    /// replacement and as an empty-tail unlink: the head stays queued behind its durable marker.
-    #[test]
-    fn take_next_soft_final_persist_failure_restores_head_and_keeps_marker() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-final-persist-fail";
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            for (channel, ids) in [
-                (4_024_254, vec![4_024_255, 4_024_256]),
-                (4_024_257, vec![4_024_258]),
-            ] {
-                let channel_id = ChannelId::new(channel);
-                let handle = registry.handle(channel_id);
-                let queue: Vec<Intervention> = ids
-                    .iter()
-                    .map(|id| make_intervention(*id, "queued"))
-                    .collect();
-                handle.replace_queue(queue, persistence.clone()).await;
-                let ids_of = |queue: &[Intervention]| -> Vec<u64> {
-                    queue.iter().map(|item| item.message_id.get()).collect()
-                };
-                let disk_ids =
-                    || ids_of(&load_channel_pending_queue(&provider, token_hash, channel_id).0);
-                let marker_id = || {
-                    load_channel_pending_dispatch_marker(&provider, token_hash, channel_id)
-                        .map(|(marker, _)| marker.message_id.get())
-                };
-
-                pending_queue_persistence::save_fault::fail_next(channel_id);
-                let taken = handle.take_next_soft(persistence.clone()).await;
-
-                assert!(taken.intervention.is_none(), "{channel}");
-                assert!(taken.dispatch_lease.is_none(), "{channel}");
-                assert!(taken.queue_exit_events.is_empty(), "{channel}");
-                assert!(taken.persistence_error.is_some(), "{channel}");
-                let snapshot = handle.snapshot().await;
-                assert_eq!(
-                    ids_of(&snapshot.intervention_queue),
-                    ids,
-                    "{channel} memory"
-                );
-                assert_eq!(snapshot.pending_user_dispatch, None, "{channel}");
-                assert_eq!(disk_ids(), ids, "{channel} disk");
-                assert_eq!(marker_id(), Some(ids[0]), "{channel} marker");
-
-                let retried = handle.take_next_soft(persistence.clone()).await;
-                assert_eq!(
-                    retried.intervention.map(|item| item.message_id.get()),
-                    Some(ids[0])
-                );
-                assert!(retried.dispatch_lease.is_some() && retried.persistence_error.is_none());
-                assert_eq!(disk_ids(), ids[1..], "{channel} disk after retry");
-                assert_eq!(marker_id(), Some(ids[0]), "{channel} marker after retry");
-            }
-        });
-    }
-
-    #[test]
-    fn purge_queue_clears_live_dispatch_reservation_and_marker() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        run_async(async {
-            let provider = ProviderKind::Claude;
-            let token_hash = "dispatch-marker-purge";
-            let channel_id = ChannelId::new(4_024_252);
-            let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-            let registry = ChannelMailboxRegistry::default();
-            let handle = registry.handle(channel_id);
-            let head = make_intervention(4_024_253, "purged draft");
-            handle
-                .replace_queue(vec![head.clone()], persistence.clone())
-                .await;
-            let taken = handle.take_next_soft(persistence.clone()).await;
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(head.message_id)
-            );
-            assert!(marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists());
-
-            let purge = handle.purge_queue(persistence.clone(), false).await;
-            let hydrate = handle.hydrate_pending_queue_from_disk(persistence).await;
-            let boot_queues = load_pending_queues(&provider, token_hash);
-            let boot_markers = load_pending_dispatch_markers(&provider, token_hash);
-
-            assert_eq!(
-                purge.drained, 0,
-                "dequeued reservation already left no queued item"
-            );
-            assert!(
-                !marker_file_path(tmp.path(), &provider, token_hash, channel_id).exists(),
-                "purge must delete the live pending-dispatch marker"
-            );
-            assert_eq!(hydrate.absorbed, 0);
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(!boot_queues.contains_key(&channel_id));
-            assert!(boot_markers.is_empty());
-        });
-    }
-
-    // SAFETY (await_holding_lock): `TEST_ENV_LOCK` serializes env-mutating tests
-    // and must stay held across the awaits to prevent concurrent env clobbering.
-    // Test-only.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn enqueue_rolls_back_when_pending_queue_persistence_fails() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-        std::fs::write(tmp.path().join("runtime"), "not-a-directory").unwrap();
-
-        let provider = ProviderKind::Codex;
-        let token_hash = "unwritable-pending-queue";
-        let channel_id = ChannelId::new(2_867_001);
-        let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-        let direct_error = save_channel_queue(
-            &provider,
-            token_hash,
-            channel_id,
-            &[make_intervention(2_867_002, "must persist")],
-            None,
-        )
-        .expect_err("direct pending queue write must surface persistence failure");
-        assert!(
-            direct_error.contains("create_dir_all") || direct_error.contains("Not a directory")
-        );
-
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-        let result = handle
-            .enqueue(
-                make_intervention(2_867_003, "must not be accepted without disk"),
-                persistence,
-            )
-            .await;
-
-        assert!(!result.enqueued);
-        assert_eq!(result.refusal_reason, None);
-        assert!(result.persistence_error.is_some());
-        let snapshot = handle.snapshot().await;
-        assert!(
-            snapshot.intervention_queue.is_empty(),
-            "mailbox must roll back non-durable queued work"
-        );
+            .unwrap()
     }
 
     #[test]
@@ -5919,21 +2558,19 @@ mod persistence_tests {
             pending_uploads: Vec::new(),
         };
 
-        save_channel_queue(&provider, token_hash, channel_id, &[intervention], None).unwrap();
-
-        let path = tmp
-            .path()
-            .join("runtime")
-            .join("discord_pending_queue")
-            .join(provider.as_str())
-            .join(token_hash)
-            .join(format!("{}.json", channel_id.get()));
-        let saved: Vec<PendingQueueItem> =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert!(saved[0].author_is_bot);
-
-        let loaded = load_pending_queues(&provider, token_hash);
-        assert!(loaded[&channel_id][0].author_is_bot);
+        let saved = save_owner_items(&provider, token_hash, channel_id, &[intervention]);
+        assert!(saved.items[0].author_is_bot);
+        let restored = read_channel_queue(&provider, token_hash, channel_id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            pending_queue_item_to_intervention(
+                restored.items[0].clone(),
+                std::time::SystemTime::now(),
+                Instant::now()
+            )
+            .author_is_bot
+        );
     }
 
     #[test]
@@ -5950,21 +2587,27 @@ mod persistence_tests {
             "[File uploaded] report.pdf → /runtime/discord_uploads/1/report.pdf (123 bytes)".into(),
         ];
 
-        save_channel_queue(
+        let saved = save_owner_items(
             &provider,
             token_hash,
             channel_id,
             std::slice::from_ref(&intervention),
-            None,
         )
-        .unwrap();
-
-        let saved = read_saved_items(tmp.path(), &provider, token_hash, channel_id);
+        .into_items();
         assert_eq!(saved[0].pending_uploads, intervention.pending_uploads);
 
-        let loaded = load_pending_queues(&provider, token_hash);
+        let stored = read_channel_queue(&provider, token_hash, channel_id)
+            .unwrap()
+            .unwrap()
+            .into_items()
+            .remove(0);
+        let loaded = pending_queue_item_to_intervention(
+            stored,
+            std::time::SystemTime::now(),
+            Instant::now(),
+        );
         assert_eq!(
-            loaded[&channel_id][0].pending_uploads, intervention.pending_uploads,
+            loaded.pending_uploads, intervention.pending_uploads,
             "queued attachment-only turns must carry their own upload context"
         );
     }
@@ -5988,16 +2631,13 @@ mod persistence_tests {
             SourceMessageQueuedGeneration::new(source_b, 72),
         ];
 
-        save_channel_queue(
+        let saved = save_owner_items(
             &provider,
             token_hash,
             channel_id,
             std::slice::from_ref(&intervention),
-            None,
         )
-        .unwrap();
-
-        let saved = read_saved_items(tmp.path(), &provider, token_hash, channel_id);
+        .into_items();
         assert_eq!(saved[0].source_message_queued_generations.len(), 2);
         assert_eq!(
             saved[0].source_message_queued_generations[0].message_id,
@@ -6017,8 +2657,17 @@ mod persistence_tests {
             72
         );
 
-        let loaded = load_pending_queues(&provider, token_hash);
-        let loaded_sources = loaded[&channel_id][0].source_message_queued_generations();
+        let stored = read_channel_queue(&provider, token_hash, channel_id)
+            .unwrap()
+            .unwrap()
+            .into_items()
+            .remove(0);
+        let loaded_sources = pending_queue_item_to_intervention(
+            stored,
+            std::time::SystemTime::now(),
+            Instant::now(),
+        )
+        .source_message_queued_generations();
         assert_eq!(
             loaded_sources
                 .iter()
@@ -6035,7 +2684,7 @@ mod persistence_tests {
     }
 
     #[test]
-    fn pending_queue_legacy_single_generation_sources_restore_with_defaulted_owner_list() {
+    fn retired_v1_source_generation_array_is_not_migrated_or_overwritten() {
         let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
         let _env_guard = EnvGuard::set_root(tmp.path());
@@ -6062,149 +2711,26 @@ mod persistence_tests {
         ]);
         std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
 
-        let loaded = load_pending_queues(&provider, token_hash);
-        let loaded_sources = loaded[&channel_id][0].source_message_queued_generations();
-        assert_eq!(
-            loaded_sources
-                .iter()
-                .map(|source| (source.message_id, source.queued_generation))
-                .collect::<Vec<_>>(),
-            vec![(source_a, 81), (source_b, 81)]
-        );
-    }
-
-    // SAFETY (await_holding_lock): `TEST_ENV_LOCK` serializes env-mutating tests
-    // and must stay held across the awaits. Test-only.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn restart_drain_all_reports_pending_queue_persistence_errors() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let _env_guard = EnvGuard::set_root(tmp.path());
-
-        let provider = ProviderKind::Claude;
-        let token_hash = "mailbox-restart-drain-failure";
-        let channel_id = ChannelId::new(143);
-        let registry = ChannelMailboxRegistry::default();
-
-        registry
-            .handle(channel_id)
-            .replace_queue(
-                vec![make_intervention(1, "queued item")],
-                QueuePersistenceContext::new(&provider, token_hash, None),
-            )
-            .await;
-
-        std::fs::remove_dir_all(tmp.path().join("runtime")).unwrap();
-        std::fs::write(tmp.path().join("runtime"), "not-a-directory").unwrap();
-
-        let drain = registry.restart_drain_all(&provider, token_hash).await;
-
-        assert_eq!(drain.queued_count, 0);
-        assert_eq!(drain.persistence_errors.len(), 1);
-        assert_eq!(drain.persistence_errors[0].channel_id, channel_id);
-        assert!(
-            drain.persistence_errors[0].error.contains("create_dir_all")
-                || drain.persistence_errors[0]
-                    .error
-                    .contains("Not a directory")
-        );
+        let before = std::fs::read(&path).unwrap();
+        assert!(read_channel_queue(&provider, token_hash, channel_id).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
 
-// #2706: PurgeQueue regression guards. Kept in a plain `#[cfg(test)]` module so
-// they run under the default `cargo test` invocation. The older SQLite-only
-// mailbox harness was removed, so queue-only purge coverage must live in the
-// normal test build.
 #[cfg(test)]
 mod purge_queue_tests {
     use std::sync::Arc;
-    use std::time::Instant;
 
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::test_support::lock_test_env;
     use crate::services::turn_orchestrator::{
-        CancelToken, ChannelMailboxRegistry, Intervention, InterventionMode,
-        QueuePersistenceContext,
+        CancelToken, ChannelMailboxRegistry, QueuePersistenceContext,
     };
 
-    fn make_intervention(message_id: u64, text: &str, created_at: Instant) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at,
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
-
-    // PurgeQueue empties the intervention queue without touching the
-    // active cancel_token, so a turn that entered the mailbox between
-    // force-kill and the purge survives.
-    //
-    // #3167 BLOCKER-3 — this test PERSISTS to (and reads back from) the default
-    // `AGENTDESK_ROOT_DIR`; hold the shared env lock so a concurrent
-    // env-mutating test cannot redirect the persistence root mid-run (the
-    // `drained == 3` assertion was the observed flake). SAFETY
-    // (await_holding_lock): the lock must stay held across the awaits to
-    // serialize against env mutators. Test-only.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn purge_queue_drains_queue_without_disturbing_active_turn() {
-        let _env_lock = lock_test_env();
-        let provider = ProviderKind::Claude;
-        let registry = ChannelMailboxRegistry::default();
-        let channel_id = ChannelId::new(2706);
-        let handle = registry.handle(channel_id);
-        let persistence = QueuePersistenceContext::new(&provider, "mailbox-purge-2706", None);
-        let now = Instant::now();
-
-        handle
-            .replace_queue(
-                vec![
-                    make_intervention(20, "first", now),
-                    make_intervention(21, "second", now),
-                    make_intervention(22, "third", now),
-                ],
-                persistence.clone(),
-            )
-            .await;
-
-        let active_token = Arc::new(CancelToken::new());
-        handle
-            .restore_active_turn(active_token.clone(), UserId::new(7), MessageId::new(70))
-            .await;
-
-        let purge = handle.purge_queue(persistence, false).await;
-        assert_eq!(purge.drained, 3);
-        assert!(!purge.cleared_active_anchor);
-
-        let snapshot = handle.snapshot().await;
-        assert!(snapshot.intervention_queue.is_empty());
-
-        // Active turn (its token and ownership) must survive the queue purge.
-        let surviving = handle.cancel_token().await.unwrap();
-        assert!(surviving.is_some());
-        assert!(Arc::ptr_eq(&surviving.unwrap(), &active_token));
-    }
-
-    // purge_queue is a no-op on an empty mailbox.
-    // #3167 BLOCKER-3: shares the env lock (persists to the default root).
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn purge_queue_is_idempotent_on_empty_mailbox() {
-        let _env_lock = lock_test_env();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(2707);
@@ -6216,17 +2742,16 @@ mod purge_queue_tests {
         let drained_second = handle.purge_queue(persistence, false).await;
         assert_eq!(drained_first.drained, 0);
         assert_eq!(drained_second.drained, 0);
-        assert!(handle.snapshot().await.intervention_queue.is_empty());
+        assert_eq!(handle.snapshot().await.queue_depth(), 0);
+        assert!(!drained_first.queued_head_refused && !drained_second.queued_head_refused);
     }
 
     // #3029(D): a force purge (clear_cancelled_active_anchor=true) against an
     // already-cancelled active turn releases the anchor so the next dispatch
     // is not blocked by a stale cancel_token / active_user_message_id.
-    // #3167 BLOCKER-3: shares the env lock (persists to the default root).
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn force_purge_clears_cancelled_active_anchor() {
-        let _env_lock = lock_test_env();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(30290);
@@ -6257,11 +2782,9 @@ mod purge_queue_tests {
     // #3029(D) / #2706: a force purge must NOT clear the anchor of a fresh,
     // *uncancelled* turn that raced into the actor after the force-kill —
     // otherwise force=true would collaterally cancel the new turn.
-    // #3167 BLOCKER-3: shares the env lock (persists to the default root).
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn force_purge_preserves_uncancelled_active_anchor() {
-        let _env_lock = lock_test_env();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(30291);
@@ -6289,35 +2812,14 @@ mod purge_queue_tests {
 #[cfg(test)]
 mod finish_cancelled_turn_tests {
     use std::sync::Arc;
-    use std::time::Instant;
 
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::test_support::TEST_ENV_LOCK;
     use crate::services::turn_orchestrator::{
-        CancelToken, ChannelMailboxRegistry, Intervention, InterventionMode,
-        QueuePersistenceContext, save_channel_queue,
+        CancelToken, ChannelMailboxRegistry, pending_queue_file_path,
     };
-
-    fn make_intervention(message_id: u64, text: &str) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
 
     // SAFETY (await_holding_lock): `TEST_ENV_LOCK` serializes env-mutating tests
     // and must stay held across the awaits. Test-only.
@@ -6340,17 +2842,10 @@ mod finish_cancelled_turn_tests {
         let channel_id = ChannelId::new(2_997_001);
         let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(channel_id);
-        let persistence = QueuePersistenceContext::new(&provider, token_hash, None);
-
-        handle.replace_queue(Vec::new(), persistence).await;
-        save_channel_queue(
-            &provider,
-            token_hash,
-            channel_id,
-            &[make_intervention(30, "disk-only queued prompt")],
-            None,
-        )
-        .expect("seed disk-only pending queue");
+        let path = pending_queue_file_path(&provider, token_hash, channel_id).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let before = br#"[{"author_id":7,"message_id":30,"text":"disk-only queued prompt"}]"#;
+        std::fs::write(&path, before).unwrap();
 
         let token = Arc::new(CancelToken::new());
         token
@@ -6376,10 +2871,8 @@ mod finish_cancelled_turn_tests {
         let snapshot = handle.snapshot().await;
         assert!(snapshot.cancel_token.is_none());
         assert!(snapshot.active_user_message_id.is_none());
-        assert!(
-            snapshot.intervention_queue.is_empty(),
-            "finish_cancelled_turn must not hydrate disk-only pending queues",
-        );
+        assert!(snapshot.v2_queue.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};

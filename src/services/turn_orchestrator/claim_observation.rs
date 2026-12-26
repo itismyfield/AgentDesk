@@ -8,12 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dashmap::DashMap;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use super::active_source_dedup::active_turn_enqueue_refusal;
-use super::{
-    ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxSnapshot, ChannelMailboxState,
-    EnqueueInterventionResult, EnqueueRefusalReason, Intervention, QueuePersistenceContext,
-};
-
 /// Claims retained after an observation. More claims than this since a
 /// snapshot refuses its enqueue rather than guessing what was evicted.
 pub const RECENT_CLAIMS_CAP: usize = 64;
@@ -52,23 +46,13 @@ impl Default for ClaimObservation {
 }
 
 impl ClaimObservation {
-    fn no_actor(channel_id: ChannelId) -> Self {
+    pub(super) fn no_actor(channel_id: ChannelId) -> Self {
         // Epoch first: a purge between the two reads can only make it refuse.
         let purge_epoch = purge_epoch(channel_id);
         let minted = NEXT_INCARNATION.load(Ordering::SeqCst);
         Self::NoActor {
             minted,
             purge_epoch,
-        }
-    }
-}
-
-impl ChannelMailboxSnapshot {
-    /// The snapshot of a channel with no registered actor.
-    pub fn no_actor(channel_id: ChannelId) -> Self {
-        Self {
-            claim_observation: ClaimObservation::no_actor(channel_id),
-            ..Self::default()
         }
     }
 }
@@ -111,7 +95,7 @@ impl ClaimLog {
         }
     }
 
-    fn record(&mut self, ids: Vec<MessageId>) {
+    pub(super) fn record(&mut self, ids: Vec<MessageId>) {
         self.seq += 1;
         self.recent.push_back((self.seq, ids));
         if self.recent.len() > RECENT_CLAIMS_CAP {
@@ -120,7 +104,7 @@ impl ClaimLog {
     }
 
     /// Whether a claim after `observed` may have spoken for any of `sources`.
-    fn claimed_since(&self, observed: ClaimObservation, sources: &[MessageId]) -> bool {
+    pub(super) fn claimed_since(&self, observed: ClaimObservation, sources: &[MessageId]) -> bool {
         let since = match observed {
             ClaimObservation::Actor {
                 incarnation,
@@ -143,76 +127,5 @@ impl ClaimLog {
         oldest > since + 1
             || (self.recent.iter())
                 .any(|(seq, ids)| *seq > since && ids.iter().any(|id| sources.contains(id)))
-    }
-}
-
-impl ChannelMailboxState {
-    /// Called after every claim that sets `active_user_message_id`; records the set
-    /// `AbsorbedByActiveTurn` refuses, so a restored absorbed set must precede it.
-    pub(super) fn record_claim(&mut self) {
-        let mut ids: Vec<MessageId> = self.active_user_message_id.into_iter().collect();
-        ids.extend(self.active_absorbed_source_ids.iter().copied());
-        self.claim_log.record(ids);
-    }
-
-    /// Refuses injected, cleared, reserved or active input before hydrate, then checks the claim CAS.
-    pub(super) fn enqueue_refusal(
-        &self,
-        intervention: &Intervention,
-        observed: Option<ClaimObservation>,
-    ) -> Option<EnqueueRefusalReason> {
-        let injected = super::injected_inputs::enqueue_refusal(self, intervention);
-        injected
-            .or_else(|| {
-                super::clear_fence::refuses(self, intervention)
-                    .then_some(EnqueueRefusalReason::SupersededByClear)
-            })
-            .or_else(|| {
-                (self.pending_user_dispatch == Some(intervention.message_id)
-                    || self
-                        .pending_user_dispatch_source_ids
-                        .contains(&intervention.message_id))
-                .then_some(EnqueueRefusalReason::SourceIdPendingOrActive)
-            })
-            .or_else(|| active_turn_enqueue_refusal(self, intervention))
-            .or_else(|| {
-                let sources = &intervention.source_message_ids;
-                observed
-                    .filter(|observed| self.claim_log.claimed_since(*observed, sources))
-                    .map(|_| EnqueueRefusalReason::ClaimedSinceObservation)
-            })
-    }
-}
-
-impl ChannelMailboxHandle {
-    /// Live-intake enqueue (no CAS); production goes through the registry.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn enqueue(
-        &self,
-        intervention: Intervention,
-        persistence: QueuePersistenceContext,
-    ) -> EnqueueInterventionResult {
-        self.enqueue_ordered(intervention, persistence, None, false)
-            .await
-    }
-
-    pub async fn enqueue_ordered(
-        &self,
-        intervention: Intervention,
-        persistence: QueuePersistenceContext,
-        observed: Option<ClaimObservation>,
-        history: bool,
-    ) -> EnqueueInterventionResult {
-        self.request(|reply| ChannelMailboxMsg::Enqueue {
-            intervention,
-            persistence,
-            observed,
-            history,
-            reply,
-        })
-        .await
-        .unwrap_or_else(|_| {
-            EnqueueInterventionResult::refused(EnqueueRefusalReason::ActorUnreachable, Vec::new())
-        })
     }
 }

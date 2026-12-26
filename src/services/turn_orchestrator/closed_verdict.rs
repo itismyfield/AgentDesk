@@ -1,14 +1,12 @@
 //! For these arms an empty answer reads as "nothing to do", so a [`VerdictReply`] lets callers tell
 //! a purge-closed (or dead) actor's refusal apart and stop before any follow-up.
 
-use poise::serenity_prelude::MessageId;
 use tokio::sync::oneshot;
 
 use super::clear_channel::ActivePolicy;
 use super::{
-    ChannelMailboxHandle, ChannelMailboxMsg, ClearChannelResult, HydratePendingQueueResult,
-    Intervention, MailboxUnreachable, QueuePersistenceContext, TakeHeadCondition,
-    TakeNextSoftResult,
+    ChannelMailboxHandle, ChannelMailboxMsg, ClearChannelResult, MailboxUnreachable,
+    QueuePersistenceContext,
 };
 
 /// Why the actor did not carry out a request.
@@ -52,30 +50,6 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    pub async fn take_soft_matching_or_refused(
-        &self,
-        persistence: QueuePersistenceContext,
-        primary_message_id: Option<MessageId>,
-        head_condition: TakeHeadCondition,
-        wake: impl FnOnce() + Send + Sync + 'static,
-    ) -> Result<TakeNextSoftResult, MailboxRefusal> {
-        let sender = self.sender.downgrade();
-        let on_drop = Box::new(move |lease| {
-            if let Some(mailbox) = sender.upgrade() {
-                let _ = mailbox.send(ChannelMailboxMsg::DispatchDropped(lease));
-            }
-        });
-        self.request_verdict(|reply| ChannelMailboxMsg::TakeNextSoft {
-            on_drop,
-            wake: Box::new(wake),
-            persistence,
-            primary_message_id,
-            head_condition,
-            reply,
-        })
-        .await
-    }
-
     pub async fn clear_or_refused(
         &self,
         persistence: QueuePersistenceContext,
@@ -100,43 +74,6 @@ impl ChannelMailboxHandle {
         self.request_verdict(|reply| ChannelMailboxMsg::Clear {
             persistence,
             active,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn hydrate_pending_queue_from_disk_or_refused(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> Result<HydratePendingQueueResult, MailboxRefusal> {
-        self.request_verdict(|reply| ChannelMailboxMsg::HydratePendingQueueFromDisk {
-            persistence,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn merge_restored_queue_items_or_refused(
-        &self,
-        items: Vec<Intervention>,
-        persistence: QueuePersistenceContext,
-    ) -> Result<HydratePendingQueueResult, MailboxRefusal> {
-        self.request_verdict(|reply| ChannelMailboxMsg::MergeRestoredQueueItems {
-            items,
-            persistence,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn merge_restored_dispatch_marker_or_refused(
-        &self,
-        marker: Intervention,
-        persistence: QueuePersistenceContext,
-    ) -> Result<HydratePendingQueueResult, MailboxRefusal> {
-        self.request_verdict(|reply| ChannelMailboxMsg::MergeRestoredDispatchMarker {
-            marker,
-            persistence,
             reply,
         })
         .await

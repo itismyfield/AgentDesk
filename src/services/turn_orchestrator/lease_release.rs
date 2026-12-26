@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{ActiveTurnKind, ChannelMailboxState, pause_inbound_stall_for_turn};
+use super::{ActiveTurnKind, ChannelMailboxState};
 use crate::services::provider::{CancelToken, ProviderKind};
 
 /// Rendering only, never the discriminator: `ProviderKind::Unsupported::as_str`
@@ -23,7 +23,7 @@ pub(super) fn release_active_turn_anchor(
     channel_id: ChannelId,
     provider: Option<&ProviderKind>,
 ) -> Option<Arc<CancelToken>> {
-    let (removed_token, held) = detach_active_turn_anchor(state);
+    let (removed_token, _) = detach_active_turn_anchor(state);
     tracing::debug!(
         channel_id = channel_id.get(),
         provider_measured = provider.is_some(),
@@ -31,7 +31,6 @@ pub(super) fn release_active_turn_anchor(
         released_token = removed_token.is_some(),
         "active-turn anchor release ran without consulting progress evidence"
     );
-    pause_inbound_stall_for_turn(state, held);
     removed_token
 }
 

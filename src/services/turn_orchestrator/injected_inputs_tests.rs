@@ -1,5 +1,6 @@
-use super::*;
-use crate::services::discord::inject_disposition::InjectionOutcome;
+use super::super::queued_head::v2::source_admission::{AdmitError, Admitted};
+use super::super::*;
+use crate::services::tui_prompt_dedupe::terminal_sources::{self as disposition, InjectionOutcome};
 
 fn item(id: u64) -> Intervention {
     Intervention {
@@ -39,7 +40,23 @@ async fn an_injected_message_is_neither_enqueued_nor_started_again() {
         observed,
         Instant::now(),
     );
-    let refused = handle.enqueue(item(6_845_202), context()).await;
+    handle.v2_ensure_channel(&context(), channel).await.unwrap();
+    let pending = |input: &Intervention| {
+        pending_queue_persistence::pending_queue_item_from_intervention(
+            input,
+            channel,
+            None,
+            std::time::SystemTime::now(),
+            Instant::now(),
+        )
+    };
+    let refused = handle
+        .v2_admit_ticket(pending(&item(6_845_202)), "delivered-source".into())
+        .await;
+    assert!(matches!(
+        refused,
+        Ok(Admitted::Duplicate) | Err(AdmitError::SourceAlreadyKnown)
+    ));
     let token = Arc::new(CancelToken::new());
     let start = handle.try_start_turn_kinded_with_persistence(
         token,
@@ -55,15 +72,22 @@ async fn an_injected_message_is_neither_enqueued_nor_started_again() {
     merged
         .source_message_ids
         .insert(0, MessageId::new(6_845_202));
-    let merged = handle.enqueue(merged, context()).await;
-    let observed = (
-        refused.enqueued,
-        refused.refusal_reason,
-        started,
-        snapshot.cancel_token.is_some(),
-        snapshot.intervention_queue.len(),
-        merged.enqueued,
-    );
-    let refusal = Some(EnqueueRefusalReason::AlreadyActiveTurn);
-    assert_eq!(observed, (false, refusal, false, false, 0, true));
+    let admitted = handle
+        .v2_admit_ticket(pending(&merged), "merged-source".into())
+        .await;
+    assert!(matches!(
+        admitted,
+        Ok(Admitted::Queued | Admitted::RetainedOpaque)
+    ));
+    assert!(!started);
+    assert!(snapshot.cancel_token.is_none());
+    assert_eq!(snapshot.queue_depth(), 0);
+    let held = handle
+        .v2_request(|slot| {
+            let snapshot = &slot.as_ref().ok_or("owner unavailable")?.snapshot;
+            Ok(snapshot.held_sources().owed)
+        })
+        .await
+        .unwrap();
+    assert!(held.contains(&6_845_203));
 }
