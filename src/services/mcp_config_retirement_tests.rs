@@ -100,13 +100,6 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
                 .unwrap_err()
                 .contains("memento")
         );
-        let abandoned = home.join(".codex/config.toml.lock");
-        std::fs::create_dir(&abandoned).unwrap();
-        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
-        std::fs::File::open(&abandoned)
-            .unwrap()
-            .set_modified(long_ago)
-            .unwrap();
         sync_codex_mcp_servers(&config).unwrap();
 
         let bearer = format!("Bearer {key}");
@@ -170,4 +163,23 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         let calls = std::fs::read_to_string(calls).unwrap_or_default();
         assert!(!calls.contains("mcp") && !calls.contains(&key), "{calls}");
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_left_by_a_killed_process_does_not_block_config_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config.toml");
+    let update = || {
+        let next = |_: &str| Ok(Some("saved".to_string()));
+        crate::utils::secret_file::update_private_config(&config, Duration::from_millis(200), next)
+    };
+    let lock = temp.path().join("config.toml.lock");
+    std::fs::create_dir(&lock).unwrap();
+    assert!(update().is_err());
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let held = std::fs::File::open(&lock).unwrap();
+    held.set_modified(long_ago).unwrap();
+    assert!(update().unwrap());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "saved");
 }
