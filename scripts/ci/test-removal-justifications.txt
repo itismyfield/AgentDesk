@@ -160,6 +160,8 @@
 # Python VerifiedSupervisorWiringTests.test_home_cycle_does_not_start_standby_on_changed_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python VerifiedSupervisorWiringTests.test_home_cycle_reaps_each_gateway_but_keeps_one_owned_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python VerifiedSupervisorWiringTests.test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Vitest fetchDashboardBootstrap > propagates a server error from the initial agent list | removed | #10102: replaced by isolates a server error from the initial agent list; null distinguishes failure from an empty roster without rejecting the shell.
+# Vitest dashboard bootstrap > shows a retry when the first load fails instead of spinning forever | removed | #10102: replaced by mounts the shell and home when the initial agent list is unavailable; retry is now local to the agent list.
 adk-base domain::lifecycle::tests::* | removed | #7651: 값을 읽던 곳이 옛 중계 본체와 행뿐이라 enum·토큰 필드를 함께 지웠다
 adk-discord services::discord::a2ui::tests::a2ui_fence_only_reply_has_one_notice | removed | Refs #8603 removes inline fence notices. Explicit publications use marked text chunks tested by oversize_surface_posts_fallback.
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_top_level_creates_in_order | removed | Refs #8603 removes inline fence detection in favor of explicit JSON publication.

@@ -17,6 +17,7 @@ import { applySessionOverlay, mergeAgentStatus } from "./session-overlay";
 interface WorkspaceContextValue {
   /** Agents with live session state folded into `status`. */
   agents: Agent[];
+  agentsFailed: boolean;
   sessions: DispatchedSession[];
   setSessions: React.Dispatch<React.SetStateAction<DispatchedSession[]>>;
   /** The first session list failed to load; sessions seen since then still count. */
@@ -31,7 +32,7 @@ interface WorkspaceContextValue {
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 interface WorkspaceProviderProps {
-  initialAgents: Agent[];
+  initialAgents: Agent[] | null;
   initialSessions?: DispatchedSession[] | null;
   pushNotification: (msg: string, level: "info" | "success" | "warning" | "error") => void;
   language?: string | null;
@@ -45,7 +46,8 @@ export function WorkspaceProvider({
   language,
   children,
 }: WorkspaceProviderProps) {
-  const [agents, setAgents] = useState<Agent[]>(initialAgents);
+  const [agents, setAgents] = useState<Agent[]>(initialAgents ?? []);
+  const [agentsFailed, setAgentsFailed] = useState(initialAgents === null);
   const [sessions, setSessions] = useState<DispatchedSession[]>(initialSessions ?? []);
   const [sessionsFailed, setSessionsFailed] = useState(initialSessions === null);
   const seededSessionsRef = useRef(initialSessions !== undefined);
@@ -74,8 +76,15 @@ export function WorkspaceProvider({
   useEffect(() => { agentsRef.current = sessionAwareAgents; }, [sessionAwareAgents]);
 
   const refreshAgents = useCallback(() => {
-    api.getAgents().then(setAgents).catch(() => {});
+    api.getAgents({ suppressErrorToast: true, maxRetries: 0 }).then((next) => {
+      setAgents(next);
+      setAgentsFailed(false);
+    }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (agentsFailed) return pollWhileVisible(refreshAgents, 30_000);
+  }, [agentsFailed, refreshAgents]);
 
   const refreshSessions = useCallback(() => {
     api.getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
@@ -177,6 +186,7 @@ export function WorkspaceProvider({
   const contextValue = useMemo<WorkspaceContextValue>(
     () => ({
       agents: sessionAwareAgents,
+      agentsFailed,
       sessions,
       setSessions,
       sessionsFailed,
@@ -185,7 +195,7 @@ export function WorkspaceProvider({
       refreshAgents,
       refreshSessions,
     }),
-    [sessionAwareAgents, sessions, sessionsFailed, visibleDispatchedSessions, refreshAgents, refreshSessions],
+    [sessionAwareAgents, sessions, agentsFailed, sessionsFailed, visibleDispatchedSessions, refreshAgents, refreshSessions],
   );
 
   return (
@@ -204,4 +214,9 @@ export function useWorkspace(): WorkspaceContextValue {
 /** The agent roster inside WorkspaceProvider, or null for components rendered outside it. */
 export function useWorkspaceAgents(): Agent[] | null {
   return useContext(WorkspaceContext)?.agents ?? null;
+}
+
+export function useWorkspaceAgentsRetry(): (() => void) | null {
+  const ctx = useContext(WorkspaceContext);
+  return ctx?.agentsFailed ? ctx.refreshAgents : null;
 }
