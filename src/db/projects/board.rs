@@ -6,7 +6,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::{Control, ProjectStatus, StopMode};
+use super::{Activity, Control, ProjectStatus, StopMode};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::domain::pipeline::{ItemStatus, Owner};
@@ -128,6 +128,39 @@ pub struct ProjectCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     board: Option<Vec<Column>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    controls: Option<ProjectControls>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectControls {
+    event_seq: i64,
+    sessions: i64,
+    unsettled: i64,
+    unknown: i64,
+    external: i64,
+    graph_denied: Option<String>,
+    edit_denied: Option<String>,
+    can_start: bool,
+    can_resume: bool,
+    stop_modes: Vec<StopMode>,
+    tasks: Vec<ProjectTaskState>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectTaskState {
+    id: String,
+    title: String,
+    revision: i64,
+    status: ItemStatus,
+    waiting: Option<String>,
+    run_state: Option<String>,
+    retryable: bool,
+    depends_on: Vec<String>,
+    ready_after: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -332,7 +365,7 @@ pub async fn project(
     conn: &mut PgConnection,
     id: &str,
     sync_minutes: u64,
-) -> Read<Option<ProjectCard>> {
+) -> super::error::Result<Option<ProjectCard>> {
     let by = ProjectFilter {
         id: Some(id),
         ..ProjectFilter::default()
@@ -346,8 +379,9 @@ pub async fn project(
          WHERE p.id = $1",
     )
     .bind(id)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
+    card.controls = Some(controls(conn, id).await?);
     let column = |id: &str, name: &str, kind: &str| Column {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -363,6 +397,64 @@ pub async fn project(
     }
     (card.description, card.board) = (Some(description), Some(board));
     Ok(Some(card))
+}
+
+async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<ProjectControls> {
+    let project = super::find(conn, id).await?;
+    let activity = Activity::read(conn, id).await?;
+    let quiet = activity.quiet().is_ok();
+    let can_resume = project.control == Control::Stopped && quiet;
+    let event_seq =
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq),0) FROM project_events WHERE project_id=$1")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let rows: Vec<Json<ProjectTaskState>> = sqlx::query_scalar(listed!(
+        "SELECT jsonb_build_object('id', i.id, 'title', i.title, 'revision', i.revision,
+            'status', i.status, 'run_state', r.state,
+            'waiting', COALESCE(i.waiting->>'text', i.status_reason->'waiting'->0->>'reason',
+                                array_to_string(d.unmet, ', ')),
+            'retryable', $2::boolean AND i.status='failed' AND EXISTS (
+                SELECT 1 FROM stage_runs s WHERE s.item_uid=i.uid AND s.outcome='stopped' AND s.revoked_at IS NULL),
+            'depends_on', COALESCE(d.needs, '{}'),
+            'ready_after', CASE WHEN i.status='waiting' AND cardinality(d.unmet)=1
+                AND (i.hold_condition IS NULL OR i.hold_condition->>'kind'='item_released'
+                     AND i.hold_condition->>'uid'=d.uids[1])
+                AND i.waiting->>'decision_request_id' IS NULL THEN d.unmet[1] END)
+         FROM listed i LEFT JOIN LATERAL (
+             SELECT array_agg(p.id ORDER BY p.id) AS needs,
+                    array_agg(p.id) FILTER (WHERE p.released_at IS NULL) AS unmet,
+                    array_agg(p.uid::text) FILTER (WHERE p.released_at IS NULL) AS uids
+             FROM project_item_deps e JOIN project_items p ON p.uid=e.depends_on_uid
+             WHERE e.item_uid=i.uid) d ON true
+         LEFT JOIN LATERAL (SELECT state FROM stage_runs WHERE item_uid=i.uid AND state <> 'settled'
+             ORDER BY state='unknown' DESC, state='started' DESC, reserved_at LIMIT 1) r ON true
+         WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
+    )).bind(id).bind(can_resume).fetch_all(conn).await?;
+    let denied = |check: super::error::Result<()>| {
+        check
+            .err()
+            .map(|e| e.context["reason"].as_str().unwrap_or_default().to_owned())
+    };
+    Ok(ProjectControls {
+        event_seq,
+        sessions: activity.sessions,
+        unsettled: activity.unsettled,
+        unknown: activity.unknown,
+        external: activity.external,
+        graph_denied: denied(activity.edit(&project, true)),
+        edit_denied: denied(activity.edit(&project, false)),
+        can_start: project.status == ProjectStatus::Planned
+            && project.control == Control::Running
+            && quiet,
+        can_resume,
+        stop_modes: [StopMode::Immediate, StopMode::Finish]
+            .into_iter()
+            .filter(|_| project.status == ProjectStatus::Active)
+            .filter(|mode| project.allows_stop(*mode, activity.sessions > 0))
+            .collect(),
+        tasks: rows.into_iter().map(|row| row.0).collect(),
+    })
 }
 
 pub async fn sources(
