@@ -38,6 +38,9 @@ fn scan_root(path: &Path) -> io::Result<(u64, Children)> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        if DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str()) {
+            continue;
+        }
         match entry.metadata() {
             Ok(metadata) if metadata.is_dir() => {
                 pending.push((children.len(), entry.path()));
@@ -67,10 +70,10 @@ fn scan_root(path: &Path) -> io::Result<(u64, Children)> {
             pending.extend(dirs.into_iter().map(|dir| (child, dir)));
         }
     }
-    let raw = children
+    let total = children
         .iter()
         .fold(0u64, |n, (_, size)| n.saturating_add(*size));
-    Ok((raw, children))
+    Ok((total, children))
 }
 
 pub(super) fn check_disk_usage() -> Check {
@@ -90,46 +93,25 @@ pub(super) fn check_disk_usage() -> Check {
         Some(path) => {
             let tmpl = base.with_path(path.display().to_string());
             match scan_root(&path) {
-                Ok((raw, mut children)) => {
-                    let excluded = |name: &str| DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name);
-                    let excluded_bytes = children
-                        .iter()
-                        .filter(|(name, _)| excluded(name))
-                        .fold(0u64, |n, (_, size)| n.saturating_add(*size));
-                    let total = raw.saturating_sub(excluded_bytes);
+                Ok((total, mut children)) => {
                     let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
                     let actual = format!("{:.1} MB", mb(total));
                     children.sort_by(|left, right| right.1.cmp(&left.1));
                     let top_children = children
                         .into_iter()
                         .take(5)
-                        .map(|(name, size)| {
-                            json!({
-                                "name": name,
-                                "mb": mb(size),
-                                "excluded_from_threshold": excluded(&name)
-                            })
-                        })
+                        .map(|(name, size)| json!({"name": name, "mb": mb(size)}))
                         .collect::<Vec<_>>();
                     let measured = tmpl.with_evidence(json!({
                         "runtime_root": path.display().to_string(),
                         "total_bytes": total,
-                        "raw_total_bytes": raw,
-                        "excluded_bytes": excluded_bytes,
                         "excluded_root_children": DISK_USAGE_EXCLUDED_ROOT_CHILDREN,
                         "warn_threshold_bytes": DISK_WARN_BYTES,
                         "fail_threshold_bytes": DISK_FAIL_BYTES,
                         "top_children": top_children
                     }));
                     let root = path.display();
-                    let detail = if excluded_bytes > 0 {
-                        let excluded_mb = mb(excluded_bytes);
-                        format!(
-                            "{actual} operational usage in {root} ({excluded_mb:.1} MB excluded: workspaces/worktrees)"
-                        )
-                    } else {
-                        format!("{actual} recursively in {root}")
-                    };
+                    let detail = format!("{actual} recursively in {root}");
                     let over_limit = |check: Check, limit: u64| {
                         check
                             .with_expected_actual(format!("< {:.1} MB", mb(limit)), &actual)
