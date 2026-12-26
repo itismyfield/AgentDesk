@@ -176,7 +176,7 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             let context = world.request(&question).await.context;
             assert!(turn.prompt.contains("src/check.rs"));
             assert!(context.contains("입력/출력 기준 누락"));
-            for hidden in ["src/a.rs", "file://", "sig=demo-only", "Users"] {
+            for hidden in ["src/a.rs", "file://", "sig=demo-only", "drafts"] {
                 assert!(!context.contains(hidden), "{context}");
             }
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 1);
