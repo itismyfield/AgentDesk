@@ -29,8 +29,8 @@ stateDiagram-v2
 | `TransientWriter` | `src/services/discord/runtime_bootstrap/o_writer_host.rs:422` |
 | `TransientLevel` | `src/services/discord/router/intake_dispatch/boot_custody.rs:94`, `:148` |
 | `TransientRedelivery` | `src/services/discord/router/intake_gate.rs:261` and `src/services/discord/queue_io/input_owner/ingress.rs:463` |
-| `TransientDeadline`, `TransientNotice` | `src/services/discord/router/intake_dispatch/boot_custody.rs:54`, `:70`, `:167` |
-| `TransientClearNotice` | `clear_notice` in `src/services/discord/router/intake_dispatch/boot_custody.rs` uses the journaled message ID or the marked reservation and retries deletion until Discord acknowledges it. An unmarked legacy reservation has no identifiable message to delete. |
+| `TransientDeadline`, `TransientNotice` | `src/services/discord/router/intake_dispatch/boot_custody.rs::retry` and `deliver_notice` consult `discord/mailbox_ops.rs::mailbox_custody_pending` before posting. A committed native membership receipt for the exact attempt and full original group ends displayed custody even while its input is still stored in the V2 head or native retention. |
+| `TransientClearNotice` | `clear_notice` in `src/services/discord/router/intake_dispatch/boot_custody.rs` rechecks that same displayed custody predicate, including when resuming a journal. It uses the journaled message ID or the marked reservation and retries deletion until Discord acknowledges it. An unmarked legacy reservation has no identifiable message to delete. |
 
 Recovered V2 queues resume notice cleanup for the busy head and each claimed follower, and for the original released after an acknowledged permanent writer refusal. Discord's missing-channel and forbidden responses end cleanup with a durable `DeleteUnavailable` outcome. A notice may remain visible when Discord denies deletion. The TLC model assumes access to the notice.
 | `TransientStartupFailed` | `host_channel` in `src/services/tui_o/writer/host.rs` records the failure, then `retry` in `src/services/discord/router/intake_dispatch/boot_custody.rs` logs it and wakes the held input. |

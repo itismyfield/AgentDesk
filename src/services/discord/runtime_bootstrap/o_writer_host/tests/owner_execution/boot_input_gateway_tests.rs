@@ -761,7 +761,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
     const CASE: &str =
         "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
-    const HELD: &str = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+    const HELD: &str = "서버를 다시 켜는 중이라 잠시 뒤에 전달할게요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0,
