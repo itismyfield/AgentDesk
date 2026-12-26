@@ -63,8 +63,24 @@ export const listWaitingItems = (id: string, signal?: AbortSignal) =>
 export const getProjectItem = async (id: string, item: string) =>
   (await request(`${at(id)}/items/${encodeURIComponent(item)}`, { ...QUIET, shareInflight: false }, "ProjectItemResponse")).item;
 
-export const getPipeline = async (id: string, signal?: AbortSignal) =>
-  (await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse")).pipeline;
+export type Choice = { value: string; label: string; description: string };
+export type Metric = Choice & { boolean: boolean; unit: string; zero?: string };
+export type Action = Choice & { measures?: Metric[]; failures?: Choice[]; outputs?: Record<string, string> };
+export type Candidate = { provider: string; model?: string; level?: string; lane?: string; agent?: string; effort?: string; rework?: boolean };
+export type Role = Choice & { models: (Choice & { provider: string; by: Candidate })[] };
+export type PipelineOptions = {
+  actions: Action[];
+  roles: Role[];
+  stages: Choice[];
+  failures: Choice[];
+  operators: Choice[];
+  booleans: Choice[];
+};
+
+export async function getPipeline(id: string, signal?: AbortSignal) {
+  const { pipeline, options } = await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse");
+  return { ...pipeline, options: options as PipelineOptions | undefined };
+}
 
 export const listPipelineRevisions = async (id: string, signal?: AbortSignal) =>
   (await request(`${at(id)}/pipeline/revisions`, { ...QUIET, signal }, "PipelineRevisionsResponse")).revisions;

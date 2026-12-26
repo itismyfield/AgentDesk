@@ -1190,7 +1190,8 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
 async fn a_refused_save_leaves_the_revision_pg() {
     let site = Site::open().await;
     let project = json!({"id":"doc","workspace_id":"lab","name":"문서"});
-    let definition = pipeline("checked");
+    let mut definition = pipeline("checked");
+    definition["roles"] = pipeline("reviewed")["roles"].clone();
     site.done(
         "POST",
         "/projects",
@@ -1199,6 +1200,54 @@ async fn a_refused_save_leaves_the_revision_pg() {
     .await;
     let path = "/projects/doc/pipeline";
     let save = json!({"definition":definition,"expected_revision":1,"reason":"검증"});
+    let read = site.get(path).await;
+    let options = &read["options"];
+    let tools = &site.config.workspaces["lab"].tools;
+    let actions = options["actions"].as_array().unwrap();
+    let values = |rows: &Value| -> Vec<String> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert!(
+                    row["description"]
+                        .as_str()
+                        .unwrap()
+                        .chars()
+                        .any(|c| ('가'..='힣').contains(&c))
+                );
+                row["value"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    let mut expected = vec![String::new()];
+    expected.extend(
+        tools
+            .iter()
+            .filter(|(_, t)| t.lane.is_empty())
+            .map(|(id, _)| id.clone()),
+    );
+    assert_eq!(values(&options["actions"]), expected);
+    for action in &actions[1..] {
+        let tool = &tools[action["value"].as_str().unwrap()];
+        assert_eq!(values(&action["measures"]), tool.measures);
+        assert_eq!(values(&action["failures"]), tool.fail_classes);
+        assert!(action.get("argv").is_none());
+    }
+    assert_eq!(values(&options["roles"]), ["judge"]);
+    assert_eq!(options["roles"][0]["models"][0]["provider"], "Codex");
+    assert_eq!(values(&options["stages"]), ["make", "check", "ship"]);
+    assert_eq!(values(&options["operators"]), ["==", "<=", ">="]);
+    let mut cycle = save.clone();
+    cycle["definition"]["stages"][0]["needs"] = json!(["ship"]);
+    let refused = site
+        .send("PUT", path, cycle)
+        .await
+        .refused(422, "pipeline_invalid");
+    let problem = &refused["context"]["problems"][0];
+    assert_eq!(problem["code"], "cycle");
+    assert!(problem["at"].as_str().unwrap().starts_with("stages."));
+    assert!(problem["detail"].as_str().unwrap().contains("ship"));
     for (field, value) in [
         ("/stages/0/run/tool", json!("absent")),
         ("/stages/1/pass/0/measure", json!("absent")),
@@ -1239,6 +1288,47 @@ async fn a_refused_save_leaves_the_revision_pg() {
     let result = site.get(path).await;
     assert_eq!(result["pipeline"]["revision"], 1);
     assert_eq!(result["pipeline"]["definition"], definition);
+    site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_replaced_model_stays_offered_while_its_lane_is_registered_pg() {
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard(lock);
+    let mut source = serde_yaml::from_str(FIXTURE).unwrap();
+    world::also_codex(&mut source);
+    let site = Site::of(&source).await;
+    let (lane, thread) = (world::headless(), world::thread());
+    let unused = json!({"lane": "lane", "provider": "claude", "model": "opus"});
+    let mut definition = pipeline("reviewed");
+    definition["roles"]["judge"] = json!([lane, thread]);
+    definition["roles"]["judge"][0]["level"] = json!("top");
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서"});
+    let body = json!({"project": project, "pipeline": definition});
+    site.done("POST", "/projects", body).await;
+    let path = "/projects/doc/pipeline";
+    definition["roles"]["judge"] = json!([world::codex(), world::codex()]);
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "교체"});
+    site.done("PUT", path, save).await;
+    let models = async || site.get(path).await["options"]["roles"][0]["models"].take();
+    let offers = |models: &Value, by: &Value| {
+        let mut listed = models.as_array().unwrap().iter();
+        listed.any(|model| model["by"] == *by)
+    };
+    let listed = models().await;
+    for by in [&lane, &thread, &unused, &world::codex()] {
+        assert!(offers(&listed, by), "{by} is not in {listed}");
+    }
+
+    let mut config = (*site.config).clone();
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.tools.get_mut("lane").unwrap().lane = vec!["codex".to_owned()];
+    crate::config_live_reload::install(config);
+    let listed = models().await;
+    for (by, offered) in [(&lane, false), (&unused, false), (&thread, true)] {
+        assert_eq!(offers(&listed, by), offered, "{by} in {listed}");
+    }
     site.close().await;
 }
 

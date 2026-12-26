@@ -1,5 +1,6 @@
 pub(super) mod artifacts;
 pub(super) mod items;
+mod pipeline_options;
 pub(super) mod runs;
 #[cfg(test)]
 mod tests;
@@ -353,7 +354,7 @@ pub async fn create(
     let body = strict_body(body)?;
     let definition = match (body.pipeline, body.pipeline_from) {
         (Some(definition), None) => definition,
-        (None, Some(from)) => current(&scope, &from).await?.definition,
+        (None, Some(from)) => current(&scope, &from).await?.0.definition,
         _ => {
             let rule = "pipeline과 pipeline_from 가운데 하나만 적으세요.";
             return Err(error(invalid("pipeline_missing", rule)));
@@ -405,16 +406,19 @@ pub async fn patch(
     Ok(Json(ProjectResponse { project }))
 }
 
-async fn current(scope: &Scope, id: &str) -> AppResult<pipelines::Revision> {
+async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, String)> {
     let project = scope.project(id).await?;
     let current = pipelines::get(&mut *scope.conn().await?, id, project.pipeline_revision).await;
-    current.map_err(error)
+    Ok((current.map_err(error)?, project.workspace_id))
 }
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PipelineResponse {
     pipeline: pipelines::Revision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    options: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -424,9 +428,15 @@ pub struct PipelineRevisionsResponse {
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
-    Ok(Json(PipelineResponse {
-        pipeline: current(&scope, &id).await?,
-    }))
+    let (pipeline, workspace) = current(&scope, &id).await?;
+    let saved = pipelines::candidates(&scope.pool, &id).await;
+    let saved = saved.map_err(error)?;
+    let options = scope
+        .config
+        .workspaces
+        .get(&workspace)
+        .map(|ws| pipeline_options::list(&ws.tools, &pipeline.definition, &saved));
+    Ok(Json(PipelineResponse { pipeline, options }))
 }
 
 pub async fn revisions(
@@ -442,7 +452,10 @@ pub async fn revision(
     Path((id, n)): Path<(String, i64)>,
 ) -> AppResult<Json<PipelineResponse>> {
     let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    json_result(found.map(|pipeline| PipelineResponse { pipeline }))
+    json_result(found.map(|pipeline| PipelineResponse {
+        pipeline,
+        options: None,
+    }))
 }
 
 #[derive(Deserialize)]

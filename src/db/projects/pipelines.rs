@@ -63,6 +63,14 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
+pub async fn candidates(pool: &PgPool, project: &str) -> Result<Vec<Value>> {
+    let saved = sqlx::query_scalar(
+        "SELECT DISTINCT jsonb_path_query(definition, '$.roles.*[*]') - 'level' - 'rework'
+         FROM project_pipeline_revisions WHERE project_id = $1",
+    );
+    Ok(saved.bind(project).fetch_all(pool).await?)
+}
+
 #[derive(Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineSaveResponse"))]

@@ -101,7 +101,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
                   <ProjectRunEvidence key={JSON.stringify([detail!.uid, stage.id, stage.key, stage.run_id])} item={detail!} stage={stage} tr={tr}>
                     <StatusDot tone={tone} />
                     <span className="min-w-0 flex-1 truncate">{[project.board?.find((known) => known.id === stage.id)?.name ?? stage.id, stage.key].filter(Boolean).join(" · ")}</span>
-                    <Cap className="shrink-0">{[text, stage.duration_ms != null && formatDurationMs(stage.duration_ms, language === "ko"), stage.attempt > 1 && stage.duration_ms != null && tr(`${stage.attempt}번째`, `attempt ${stage.attempt}`)].filter(Boolean).join(" · ")}</Cap>
+                    <Cap className="shrink-0">{[text, stage.duration_ms != null && formatDurationMs(stage.duration_ms, language === "ko")].filter(Boolean).join(" · ")}</Cap>
                   </ProjectRunEvidence>
                 );
               })}
