@@ -43,34 +43,78 @@ pub(crate) async fn submit(
     report: &Value,
     owner: &str,
 ) -> Result<Value, ProjectError> {
-    if let Some(project) = report["rule_review"].as_str() {
-        return rules(pool, config, project, id, (token, owner), report, actor).await;
+    let denied = || conflict("token_mismatch", "이 점검을 맡은 쪽만 제출할 수 있습니다.");
+    if crate::db::global_stop::current(pool).await?.is_some() {
+        return Err(denied());
     }
     let mut tx = pool.begin().await?;
-    let uid = runs::get(pool, id).await?.item_uid;
-    let mut open = runs::open(&mut tx, uid, false, &config.workspaces).await?;
-    let denied = || conflict("token_mismatch", "이 점검을 맡은 쪽만 제출할 수 있습니다.");
-    let index = open
-        .case
-        .runs
-        .iter()
-        .position(|r| r.id == id && r.open())
-        .ok_or_else(denied)?;
-    let run = &open.case.runs[index];
-    let review = &run.evidence["limit_review"];
     sqlx::query("SELECT 1 FROM agents WHERE id=$1 FOR SHARE")
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let (provider, channel) = parent_of(&mut *tx, actor, None)
+    let route = parent_of(&mut *tx, actor, None)
         .await
         .map_err(|_| denied())?;
-    if !open.admits(run)
-        || asker(config, &open.project) != actor
-        || review["recipient"] != json!([actor, provider, channel])
-        || review["token"] != digest(&token)
-        || crate::db::global_stop::current(pool).await?.is_some()
-    {
+    let recipient = json!([actor, route.0, route.1]);
+    let valid = |p: &projects::Project, r: &Value| {
+        p.live()
+            && asker(config, p) == actor
+            && r["recipient"] == recipient
+            && r["token"] == digest(&token)
+    };
+    let spec = &report["decision"];
+    let post = |keys, images| ask_for_run(pool, (actor, route.1), id, spec, owner, keys, images);
+    if let Some(project) = report["rule_review"].as_str() {
+        let mut p = projects::lock(&mut tx, project).await?;
+        let pending = events::pending_rules(&mut tx, project, true).await?;
+        let ours = |r: &&Value| r["review"] == id.to_string() && valid(&p, r);
+        let mut review = pending.iter().find(ours).ok_or_else(denied)?.clone();
+        let mut kind = "rule_answer";
+        if let Some(left) = review["proposals"].as_array() {
+            if review["revision"] != p.pipeline_revision {
+                return Err(conflict(
+                    "pipeline_revision_conflict",
+                    "정의가 바뀌었습니다.",
+                ));
+            }
+            if spec.is_null() {
+                return Err(approval(&review));
+            }
+            let mut keys: Vec<_> = (1..=left.len()).map(|i| format!("change-{i}")).collect();
+            keys.push("keep".to_owned());
+            let request = post(keys, None).await?;
+            if review["request"].is_string() {
+                return Ok(json!({"accepted":true,"request_id":request}));
+            }
+            review["request"] = json!(request);
+        } else {
+            review["proposals"] = report["proposals"].clone();
+            let left = apply(pool, &mut tx, config, &mut p, actor, &review).await?;
+            if !left.is_empty() {
+                kind = "rule_proposed";
+                review["revision"] = json!(p.pipeline_revision);
+                review["proposals"] = json!(left);
+            }
+        }
+        events::record(&mut tx, p.at(), kind, actor, review.clone()).await?;
+        tx.commit().await?;
+        if kind == "rule_proposed" {
+            return Err(approval(&review));
+        }
+        return Ok(
+            json!({"accepted":true,"revision":p.pipeline_revision,"request_id":review["request"]}),
+        );
+    }
+    let uid = runs::get(pool, id).await?.item_uid;
+    let mut open = runs::open(&mut tx, uid, false, &config.workspaces).await?;
+    let runs = &open.case.runs;
+    let index = runs
+        .iter()
+        .position(|r| r.id == id && r.open())
+        .ok_or_else(denied)?;
+    let run = &runs[index];
+    let review = &run.evidence["limit_review"];
+    if !open.admits(run) || !valid(&open.project, review) {
         return Err(denied());
     }
     if report["choice"] == "retry" {
@@ -108,16 +152,7 @@ pub(crate) async fn submit(
         }
     }
 
-    let request = ask_for_run(
-        pool,
-        (actor, channel),
-        id,
-        &report["decision"],
-        owner,
-        keys,
-        Some(images),
-    )
-    .await?;
+    let request = post(keys, Some(images)).await?;
     let posted = |fresh: &mut Open| {
         fresh.case.runs[index].evidence["limit_review"]["escalation"] = json!(request);
         Ok(())
@@ -125,79 +160,6 @@ pub(crate) async fn submit(
     runs::change_open(&mut tx, &mut open, actor, posted).await?;
     tx.commit().await?;
     Ok(json!({"accepted":true,"request_id":request}))
-}
-
-async fn rules(
-    pool: &PgPool,
-    config: &Config,
-    project: &str,
-    id: Uuid,
-    (token, owner): (Option<&str>, &str),
-    report: &Value,
-    actor: &str,
-) -> Result<Value, ProjectError> {
-    let mut tx = pool.begin().await?;
-    let mut p = projects::lock(&mut tx, project).await?;
-    let pending = events::pending_rules(&mut tx, project, true).await?;
-    let denied = || conflict("token_mismatch", "이 점검을 맡은 쪽만 제출할 수 있습니다.");
-    let mut review = pending
-        .into_iter()
-        .find(|r| {
-            r["review"] == id.to_string() && r["actor"] == actor && r["token"] == digest(&token)
-        })
-        .ok_or_else(denied)?;
-    let route = parent_of(&mut *tx, actor, None)
-        .await
-        .map_err(|_| denied())?;
-    if !p.live()
-        || asker(config, &p) != actor
-        || review["route"] != json!(route)
-        || crate::db::global_stop::current(pool).await?.is_some()
-    {
-        return Err(denied());
-    }
-    if review["revision"] != p.pipeline_revision {
-        return Err(conflict(
-            "pipeline_revision_conflict",
-            "정의가 바뀌었습니다.",
-        ));
-    }
-    let mut kind = "rule_answer";
-    if let Some(left) = review["proposals"].as_array() {
-        if report["decision"].is_null() {
-            return Err(approval(&review));
-        }
-        let mut keys: Vec<_> = (1..=left.len()).map(|i| format!("change-{i}")).collect();
-        keys.push("keep".to_owned());
-        let request = ask_for_run(
-            pool,
-            (actor, route.1),
-            id,
-            &report["decision"],
-            owner,
-            keys,
-            None,
-        )
-        .await?;
-        if review["request"].is_string() {
-            return Ok(json!({"accepted":true,"request_id":request}));
-        }
-        review["request"] = json!(request);
-    } else {
-        review["proposals"] = report["proposals"].clone();
-        let left = apply(pool, &mut tx, config, &mut p, actor, &review).await?;
-        if !left.is_empty() {
-            kind = "rule_proposed";
-            review["revision"] = json!(p.pipeline_revision);
-            review["proposals"] = json!(left);
-        }
-    }
-    events::record(&mut tx, p.at(), kind, actor, review.clone()).await?;
-    tx.commit().await?;
-    if kind == "rule_proposed" {
-        return Err(approval(&review));
-    }
-    Ok(json!({"accepted":true,"revision":p.pipeline_revision,"request_id":review["request"]}))
 }
 
 fn approval(review: &Value) -> ProjectError {
@@ -244,10 +206,7 @@ async fn ask_for_run(
     for (i, key) in keys.into_iter().enumerate() {
         let row = &given[i];
         if !row["key"].is_null() && row["key"] != key {
-            return Err(invalid(
-                "decision_key",
-                "선택지 순서와 key를 바꿀 수 없습니다.",
-            ));
+            return Err(invalid("decision_key", "선택지 key가 다릅니다."));
         }
         options.push(AskOption {
             label: field(row, "label")?,
@@ -258,10 +217,7 @@ async fn ask_for_run(
         });
     }
     if !requester::well_formed(owner) {
-        return Err(invalid(
-            "decision_owner",
-            "제출 명령으로 소유 권한을 보내세요.",
-        ));
+        return Err(invalid("decision_owner", "소유 권한이 없습니다."));
     }
     let stage_run_id = pictures.as_ref().map(|_| id);
     let images = tokio::task::spawn_blocking(move || {
@@ -273,19 +229,14 @@ async fn ask_for_run(
     });
     let ask = Ask {
         agent_id: agent.to_owned(),
-        target: None,
         record_only: true,
-        multiple: false,
-        provider_hint: None,
-        recipient: None,
         request_ref: id.to_string(),
-        idempotency_key: None,
         title,
         context,
         images: images.await.map_err(|e| invalid("image", e.to_string()))?,
         options,
-        campaign_wait: None,
         stage_run_id,
+        ..Default::default()
     };
     let (request, _, _) =
         store(pool, &ask, (channel, channel), owner)
@@ -308,6 +259,7 @@ pub(crate) async fn close_brief(pool: &PgPool, config: &Config) -> anyhow::Resul
         "SELECT q.request_id,a.project_id,a.actor,a.payload FROM project_events a
          JOIN decision_requests q ON q.request_id=(a.payload->>'request')::uuid AND q.request_ref=a.payload->>'review'
          WHERE a.kind='rule_answer' AND q.record_only AND q.closed_at IS NULL AND q.forum_deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM decision_input_events e WHERE e.request_id=q.request_id AND e.kind='selection')
            AND a.payload->'proposals'->0->>'path' ~ '^/stages/[0-9]+/run/brief$'
            AND jsonb_array_length(a.payload->'proposals')=1 FOR UPDATE OF q")
         .fetch_optional(&mut *tx).await?;

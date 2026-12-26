@@ -75,7 +75,7 @@ rule_approval_required가 오면 남은 proposals 순서대로 선택지를 쓰�
 {definition}"#
         );
         review["review"] = json!(id);
-        review["route"] = json!(route);
+        review["recipient"] = json!([who, route.0, route.1]);
         review["token"] = json!(digest(&token));
         events::record(&mut tx, project.at(), "rule_review", who, review).await?;
         let claim = (pool.clone(), project.clone(), route.clone(), who.to_owned());
@@ -117,12 +117,7 @@ pub async fn apply(
         .get(&p.workspace_id)
         .ok_or_else(|| projects::missing("workspace", &p.workspace_id))?;
     let proposals = &review["proposals"];
-    let bad = || {
-        invalid(
-            "invalid_proposals",
-            "한 곳씩 고치는 수정안과 이유를 최대 4개까지 내세요.",
-        )
-    };
+    let bad = || invalid("invalid_proposals", "수정안과 이유를 최대 4개까지 내세요.");
     let mut base = pipelines::get(tx, &p.id, p.pipeline_revision).await?;
     let mut edits = pipelines::proposals(tx, &base, proposals).await?;
     if proposals.as_array().map(Vec::len) != Some(edits.len()) {
@@ -162,17 +157,8 @@ pub async fn apply(
             "{result} · {} → {} — {}",
             edit["before"], edit["value"], edit["reason"]
         );
-        pipelines::save_locked(
-            tx,
-            p.clone(),
-            (base.revision, false),
-            &def,
-            actor,
-            &why,
-            true,
-        )
-        .await?;
-        p.pipeline_revision += 1;
+        let at = (base.revision, false);
+        pipelines::save_locked(tx, p, at, &def, actor, &why, true).await?;
     }
     Ok(left)
 }

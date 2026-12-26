@@ -137,7 +137,9 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 let cap = super::decision::ask(&root, &scope, |cap| Ok(cap.to_owned()))?;
                 body["owner"] = json!(crate::services::discord::decisions::requester::hash(&cap));
                 let sent = post(&body);
-                if let Ok((200..=299, reply)) = &sent {
+                if let Ok((200..=299, reply)) = &sent
+                    && reply["request_id"].is_string()
+                {
                     super::decision::remember(&root, &scope, reply, Some(&cap))?;
                 }
                 sent

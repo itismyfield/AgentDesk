@@ -82,15 +82,15 @@ pub async fn save(
     why: &str,
 ) -> Result<Saved> {
     let mut tx = pool.begin().await?;
-    let p = lock(&mut tx, project).await?;
-    let saved = save_locked(&mut tx, p, wanted, source, actor, why, false).await?;
+    let mut p = lock(&mut tx, project).await?;
+    let saved = save_locked(&mut tx, &mut p, wanted, source, actor, why, false).await?;
     tx.commit().await?;
     Ok(saved)
 }
 
 pub async fn save_locked(
     tx: &mut PgConnection,
-    mut project: Project,
+    project: &mut Project,
     (expected, dry_run): (i64, bool),
     definition: &Value,
     actor: &str,
@@ -122,8 +122,8 @@ pub async fn save_locked(
             return Err(conflict("rule_approval_required", rule));
         }
         project.pipeline_revision += 1;
-        revise(tx, &project, definition, actor, reason).await?;
-        write(tx, &project).await?;
+        revise(tx, project, definition, actor, reason).await?;
+        write(tx, project).await?;
         let saved = json!({"revision": project.pipeline_revision, "reason": reason});
         record(tx, project.at(), "pipeline_saved", actor, saved).await?;
     }

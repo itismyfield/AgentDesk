@@ -105,7 +105,7 @@ impl Engine {
         run: &Run,
         admit: impl FnOnce(&str) -> bool,
     ) -> Result<()> {
-        let (pool, id) = (&self.pool, run.id);
+        let (pool, id, spaces) = (&self.pool, run.id, &config.workspaces);
         let who = asker(config, &open.project);
         let route = match agent::parent_of(pool, who, None).await {
             Ok(route) => route,
@@ -130,7 +130,7 @@ impl Engine {
                     }
                     Ok(())
                 };
-                runs::change(pool, &config.workspaces, run.item_uid, false, ACTOR, done).await?;
+                runs::change(pool, spaces, run.item_uid, false, ACTOR, done).await?;
             }
             return Ok(());
         }
@@ -147,15 +147,7 @@ impl Engine {
             current.evidence["limit_review"] = json!({"origin":origin,"recipient":recipient,"token":digest(&token),"topic":ask.question});
             Ok(Some(current.clone()))
         };
-        let (pending, _) = runs::change(
-            pool,
-            &config.workspaces,
-            run.item_uid,
-            false,
-            ACTOR,
-            reserve,
-        )
-        .await?;
+        let (pending, _) = runs::change(pool, spaces, run.item_uid, false, ACTOR, reserve).await?;
         let Some(pending) = pending else {
             return Ok(());
         };
@@ -170,14 +162,8 @@ impl Engine {
             json!(ask)
         );
         let title = work::title(open, run);
-        let start = self.review(
-            &route,
-            (id, who, token),
-            origin.clone(),
-            &title,
-            task,
-            claim,
-        );
+        let turn = (id, who, token);
+        let start = self.review(&route, turn, origin.clone(), &title, task, claim);
         let thread = match start.await {
             Ok(thread) => thread,
             Err(error) => {

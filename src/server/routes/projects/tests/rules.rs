@@ -382,13 +382,17 @@ async fn question(pool: &sqlx::PgPool) -> Uuid {
     ids[0]
 }
 
-async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
+async fn publish(pool: &sqlx::PgPool, id: Uuid) {
     assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
     let posted = PublicationOutcome::Disabled {
         thread_id: 2,
         message_id: 3,
     };
     assert!(settle_publication(pool, id, posted).await.unwrap());
+}
+
+async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
+    publish(pool, id).await;
     let dashboard = DashboardState::new(Some(pool.clone()), Some(1));
     let choose = Router::new()
         .route("/{id}", axum::routing::post(decision_inbox::select))
@@ -547,5 +551,54 @@ async fn self_rule_asking_agent_can_close_with_the_submission_receipt_pg() {
         load(pool, id).await.unwrap().unwrap().conclusion.as_deref(),
         Some("유지하기로 했습니다.")
     );
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
+    use crate::services::discord::decisions;
+    let world = setup(false, false).await;
+    let pool = &world.site.pool;
+    let review = format!("project-rule:{}", Uuid::new_v4());
+    let actor = "lab-agent";
+    let ask = serde_json::from_value(json!({
+        "agent_id":actor,"record_only":true,"ref":review,"title":"설명 수정",
+        "options":[{"label":"수정"},{"label":"유지"}]
+    }))
+    .unwrap();
+    let owner = crate::domain::pipeline::digest(&Uuid::new_v4());
+    let (id, _, _) = decisions::store(pool, &ask, (4242, 4242), &owner)
+        .await
+        .unwrap();
+    publish(pool, id).await;
+    let path = "/stages/1/run/brief";
+    let value = "설계 누락을 확인한다";
+    let legacy = json!({"review":review,"revision":1,"request":id,
+        "proposals":[{"path":path,"value":value,"reason":"확인 범위 명시"}]});
+    let mut conn = pool.acquire().await.unwrap();
+    let project = crate::db::projects::find(&mut conn, "code").await.unwrap();
+    events::record(&mut conn, project.at(), "rule_answer", actor, legacy)
+        .await
+        .unwrap();
+    drop(conn);
+    for _ in 0..2 {
+        decisions::project::close_brief(pool, &world.site.config)
+            .await
+            .unwrap();
+    }
+    let saved = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["definition"].pointer(path), Some(&json!(value)));
+    let closed = load(pool, id).await.unwrap().unwrap();
+    let why = closed.conclusion.unwrap();
+    assert!(why.contains("설명"));
+    let messages: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1")
+            .bind(format!("decision:{id}"))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains(&why));
     world.site.close().await;
 }

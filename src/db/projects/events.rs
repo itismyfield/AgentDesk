@@ -77,7 +77,7 @@ pub async fn pending_rules(db: &mut PgConnection, id: &str, guard: bool) -> Resu
             SELECT DISTINCT ON (payload->>'review') payload,actor,kind FROM project_events
             WHERE project_id=$1 AND kind IN ('rule_review','rule_proposed','rule_answer','rule_selected')
             ORDER BY payload->>'review',seq DESC)
-         SELECT r.payload || jsonb_build_object('actor',r.actor,'chosen',e.option_ordinals[1]-1)
+         SELECT r.payload || jsonb_build_object('actor',CASE WHEN $2 THEN r.actor ELSE coalesce(e.actor_user_id,r.actor) END,'chosen',e.option_ordinals[1]-1)
          FROM latest r LEFT JOIN decision_requests q ON q.request_id=(r.payload->>'request')::uuid
          LEFT JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
          WHERE $2 AND r.kind IN ('rule_review','rule_proposed')

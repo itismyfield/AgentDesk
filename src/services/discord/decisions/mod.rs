@@ -23,7 +23,7 @@ pub(crate) struct Target {
     pub channel_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct Ask {
     pub agent_id: String,
     #[serde(default)]
