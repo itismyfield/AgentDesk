@@ -429,6 +429,30 @@ mod tests {
     }
 
     #[test]
+    fn runtime_guide_topics_open_offline() {
+        let prompt = std::fs::read_to_string(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+                .join("prompts/agentdesk-runtime-guide.md"),
+        )
+        .unwrap();
+        let topics: Vec<_> = prompt
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|code| code.strip_prefix("agentdesk guide "))
+            .filter(|topic| *topic != "<topic>")
+            .collect();
+        let index = crate::cli::guide::render(None, false).unwrap();
+        for topic in ["automation", "decisions"] {
+            assert!(topics.contains(&topic), "missing runtime shortcut {topic}");
+            assert!(index.contains(&format!("`agentdesk guide {topic}`")));
+        }
+        for topic in topics {
+            crate::cli::guide::render(Some(topic), false).unwrap();
+        }
+    }
+
+    #[test]
     fn guide_api_serializes_each_parameter_directly_from_the_registry() {
         use crate::server::routes::docs::{
             GROUP_NAMES, all_endpoints, categories_for_group, effective_category,

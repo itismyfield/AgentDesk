@@ -11,32 +11,21 @@ use crate::{
     },
 };
 
-const TOPICS: [(&str, &str); 10] = [
-    (
-        "commands",
-        "Session controls in your own channel (alias: session)",
-    ),
-    (
-        "bots",
-        "Who can start a turn, and which bot is notification-only",
-    ),
-    (
-        "send-to-agent",
-        "Message another agent and state whether a reply is expected",
-    ),
-    (
-        "ask-external",
-        "Ask an allowed external agent and read its answer in this turn",
-    ),
-    ("queue", "Queued inputs, holds, and restart recovery"),
-    ("formatting", "Discord formatting and KST timestamps"),
-    (
-        "api-friction",
-        "Report a missing or misleading API contract",
-    ),
-    ("ops", "Keep orchestration state under its normal owner"),
-    ("cards", "Post an interactive Discord card"),
-    ("files", "Send files using the installed CLI contract"),
+const TOPICS: [(&str, &str); 14] = [
+    ("automation", "알림 예약, 루틴 등록, 조건 감시와 중지"),
+    ("decisions", "사용자에게 선택지를 보내고 답 받기"),
+    ("discord", "채널과 스레드의 글 읽기"),
+    ("agents", "다른 에이전트의 현재 작업 확인"),
+    ("commands", "내 채널에서 세션 제어하기 (별칭 session)"),
+    ("bots", "턴을 시작하는 봇과 알림 전용 봇 구별하기"),
+    ("send-to-agent", "회신 여부를 정해 다른 에이전트에 전달하기"),
+    ("ask-external", "허용된 외부 에이전트에게 묻고 답 받기"),
+    ("queue", "대기·보류 중인 입력과 재시작 후 처리 확인하기"),
+    ("formatting", "Discord 서식과 KST 시각 표기"),
+    ("api-friction", "빠졌거나 잘못 안내된 API 신고하기"),
+    ("ops", "서비스 상태 점검과 운영 절차 확인하기"),
+    ("cards", "Discord에 대화형 카드 보내기"),
+    ("files", "Discord에 파일 보내기"),
 ];
 
 #[derive(Serialize)]
@@ -63,6 +52,26 @@ struct Guide<'a> {
 
 fn operation(topic: &str) -> Option<String> {
     let body = match topic {
+        "automation" => {
+            r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. 요청한 사람이 조회하고 멈출 수 있도록 requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
+
+내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 다음 두 종류는 `one_shot`을 true로 설정한다.
+- 빌드 완료는 `script_ref`에 `builtin/watch-build`, `check_input`에 `{"repo":"owner/repo","run_id":123}`을 넣는다. 인증된 gh가 필요하다.
+- 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
+
+파일이 생길 때까지 기다렸다가 작업을 이어가는 예다. 실행 노드와 대체 노드의 루틴 디렉터리에 두 파일을 준비한다. 아래 경로와 작업 내용을 실제 요청에 맞춘다.
+- ready.js에 `agentdesk.routines.register({name:"파일 대기",metadata:{check:{wake_on_check:true,entrypoint:"checks/ready.sh",prompt:"/absolute/path/to/result를 읽고 이어서 작업해"}}})`
+- 실행 가능한 checks/ready.sh에 첫 줄 `#!/bin/sh`, 다음 줄 `test -f /absolute/path/to/result`. 종료 코드 0일 때만 깨운다.
+
+에이전트와 채널 ID를 바꿔 등록한다. `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","script_ref":"ready.js","schedule":"@every 1m","execution_mode":"channel","wake_on_check":true,"one_shot":true}'`"#
+        }
+        "decisions" => {
+            r#"`ask.json`에 본인 에이전트 ID, 현재 채널 또는 스레드 ID, 요청별 `ref`, 질문, 선택지를 넣는다.
+
+`{"agent_id":"ID","target":{"channel_id":"123"},"ref":"report-format","title":"결과를 어떻게 받을까요?","options":[{"label":"표"},{"label":"요약문"}]}`
+
+`agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다."#
+        }
         "commands" | "session" => {
             "From an external Claude or Codex session, use `agentdesk bind [channel]` to resume in a new thread after exit without permission prompts. Use `agentdesk unbind [thread]` to disconnect after the current answer or `agentdesk bindings` to list registrations. Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Use `/tool-call detail` (default) for existing cards, `/tool-call minimal` to hide inner REPL calls (REPL counts cover only calls in the same batch), `/tool-call off` to hide tool cards, and `/tool-call status` to see the current level. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
         }
@@ -185,12 +194,18 @@ fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
                     GROUP_NAMES.contains(group) && category_to_group(category) == *group
                 })
                 .map(|(_, category)| category),
+            None if topic == "automation" => Some("routines"),
+            None if topic == "decisions" => Some("agents"),
             None if !topic.contains('/') => Some(topic),
             None => None,
         };
         if let Some(category) = category {
             page.body = operation(topic);
             page.endpoints = endpoints_for_category(all_endpoints(), category);
+            if topic == "decisions" {
+                page.endpoints
+                    .retain(|doc| doc.path.starts_with("/api/decisions"));
+            }
             if topic == "api-friction" {
                 page.marker_contract = Some(api_friction_markers_body());
             }
