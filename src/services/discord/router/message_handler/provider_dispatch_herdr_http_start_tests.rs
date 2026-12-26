@@ -92,9 +92,13 @@ async fn call_target(
     if origin.is_empty() {
         body.as_object_mut().unwrap().remove("origin_id");
     }
+    post_json(app, &format!("/agents/busy-entry/turn/{endpoint}"), body).await
+}
+
+async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("POST")
-        .uri(format!("/agents/busy-entry/turn/{endpoint}"))
+        .uri(uri)
         .header("content-type", "application/json")
         .extension(crate::server::routes::auth::loopback_peer())
         .body(Body::from(body.to_string()))
@@ -496,6 +500,70 @@ fn start_after_restart(
         );
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
+}
+
+pub(super) async fn scheduled_prompt(fx: &Fixture, intake: &Intake, app: &Router) {
+    use crate::services::routines::{
+        RoutineScriptLoader, RoutineStore, test_support::run_due_tick,
+    };
+
+    intake
+        .shared
+        .settings
+        .write()
+        .await
+        .allowed_channel_ids
+        .push(CHANNEL);
+    let registry = HealthRegistry::new();
+    registry
+        .register("claude".into(), intake.shared.clone())
+        .await;
+    let (status, created) = post_json(
+        app,
+        "/routines",
+        json!({"agent_id":"busy-entry", "prompt":INPUT, "next_due_at":"2000-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+        Arc::new(fx.pool.clone()),
+        "UTC",
+        256 * 1024,
+    );
+    let loader = RoutineScriptLoader::new().unwrap();
+    let (_, runs) = run_due_tick(&store, &loader, Some(&registry), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].routine_id,
+        created["routine"]["id"].as_str().unwrap()
+    );
+    assert_eq!(runs[0].status, "succeeded", "{:?}", runs[0].error);
+}
+
+#[test]
+fn scheduled_prompt_reuses_the_live_session_once_pg() {
+    let fx = Fixture::new("routine-live", None);
+    let (nonce, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    answer_input(&fx, &intake, &started);
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        scheduled_prompt(&fx, &intake, &app).await;
+        completed(&intake, 1).await;
+    });
+    let sends = fx.rig.sends();
+    assert_eq!(sends.len(), before + 2);
+    assert_eq!(sends[before]["pane_id"], PANE);
+    let pasted = sends[before]["text"].as_str().unwrap();
+    assert_eq!(pasted.matches(INPUT).count(), 1);
+    assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    assert!(matches!(fx.record(), HostedRecord::Known(row)
+        if row.state == HostedState::Bound && row.execution_nonce == nonce));
 }
 
 #[test]
