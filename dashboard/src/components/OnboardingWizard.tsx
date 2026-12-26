@@ -112,7 +112,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const newChannelCount = channelAssignments.filter((assignment) => !assignment.channelId).length;
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = Boolean(required && !required.includes("confirm_rerun_overwrite"));
-  const completionReady = required?.length === 0 && Boolean(engineSetup?.ready) && !checkingProviders &&
+  const completionReady = ownerIdValid && required?.length === 0 && Boolean(engineSetup?.ready) && !checkingProviders &&
     providerBotsReady && commandReady && notifyReady && providersReady;
 
   const setRailItemRef = useCallback((stepNumber: number, node: HTMLDivElement | null) => {

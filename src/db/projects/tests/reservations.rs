@@ -1,5 +1,44 @@
 use super::*;
 
+#[tokio::test]
+async fn deployment_frees_files_until_implementation_restarts_pg() {
+    let mut lab = Lab::new().await;
+    lab.pipelines["code"] = json!({"pipeline":"code","release_after":"merge","stages":[
+        {"id":"make","name":"구현","run":{"tool":"write"},"outputs":{"doc":"data"}},
+        {"id":"merge","name":"병합","needs":["make"],"run":{"tool":"merge"},"outputs":{"main":"data"}},
+        {"id":"ship","name":"배포","needs":["merge"],"run":{"tool":"join"},"outputs":{"done":"data"},"on_fail":"make"}
+    ]});
+    lab.project("code", "code").await;
+    let add = async |number: i64, input: Value| {
+        let item = json!({"id":format!("issue-{number}"), "title":"구현", "priority":"1",
+            "repo":"org/repo", "issue_number":number, "input":input,
+            "acceptance":[{"id":"done","text":"된다"}]});
+        let item = serde_json::from_value(item).unwrap();
+        let item = items::create(&lab.pool, "code", item, ME).await.unwrap();
+        item.uid
+    };
+    let files = json!({"target_files":["src/a.rs"]});
+    let issue = add(1, json!({})).await;
+    let a = add(2, files.clone()).await;
+    let b = add(3, files.clone()).await;
+    let c = add(4, files).await;
+    let run = lab.start(issue, "make", "").await;
+    assert!(lab.plan(issue).await.1.is_empty());
+    assert!(lab.plan(a).await.1.is_empty());
+    assert!(lab.report(&run, made(json!({"doc":0}))).await.0);
+    lab.finish(a, "make", "", made(json!({"doc":1}))).await;
+    lab.finish(a, "merge", "", made(json!({"main":1}))).await;
+    let ship = lab.start(a, "ship", "").await;
+    assert_eq!(lab.plan(b).await.1.len(), 1);
+    lab.finish(b, "make", "", made(json!({"doc":2}))).await;
+    let failed =
+        json!({"status":"failed","failures":[{"class":"default","reasons":["배포 실패"]}]});
+    assert!(lab.report(&ship, failed).await.0);
+    lab.start(a, "make", "").await;
+    assert!(lab.plan(c).await.1.is_empty());
+    lab.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn planners_and_branches_that_race_start_each_stage_once_pg() {
     let lab = Lab::new().await;

@@ -230,19 +230,6 @@ impl ExistingMutationPermit {
         Ok(Self(current))
     }
 
-    pub(crate) fn issue_adopted(
-        endpoint: &HerdrLaunchEndpoint,
-        nonce: &str,
-        current: ServerWitness,
-        evidence: &ExistingMutationEvidence,
-    ) -> Result<Self, Unverified> {
-        let grant = evidence.grant.as_ref().ok_or(Unverified::Identity)?;
-        match grant.witness_for(endpoint, nonce)? == &current {
-            true => Ok(Self(current)),
-            false => Err(Unverified::Identity),
-        }
-    }
-
     pub(crate) fn witness(&self) -> &ServerWitness {
         &self.0
     }

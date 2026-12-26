@@ -21,7 +21,7 @@ export const ONBOARDING_WIZARD_STYLES = {
   labelStyle: "block text-[13px] leading-5 font-medium text-[var(--fg)]",
   actionRow: "flex flex-wrap items-center justify-end gap-2",
   borderLight: "var(--line-soft)",
-  borderInput: "var(--line)",
+  borderInput: "var(--th-input-border)",
 };
 
 type OnboardingWizardLayoutProps = Record<string, any>;

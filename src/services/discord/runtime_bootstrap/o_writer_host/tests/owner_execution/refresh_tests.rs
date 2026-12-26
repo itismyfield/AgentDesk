@@ -968,7 +968,7 @@ mod bind_window {
         let window = Window::open(&cwd, &[("AGENTDESK_BINDING_CONTEXT", &context.path)]);
         let bind = async || {
             let request = AdoptRequest {
-                pid: Some(window.tool),
+                pid: window.tool,
                 ..Default::default()
             };
             let refused = external_adopt::adopt(health.as_ref(), &pool, request).await;

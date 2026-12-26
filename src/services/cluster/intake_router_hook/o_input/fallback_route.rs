@@ -1,5 +1,5 @@
 use crate::db::channel_custody_lock;
-use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState, external};
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, adoption, cleanup, custody, fallback::Target, plan, snapshot,
 };
@@ -10,13 +10,13 @@ pub(super) async fn route(
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
     let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
-    let external = match external_home(pool, &id).await {
-        Ok(Some(None)) => {
+    match external_unbound(pool, &id).await {
+        Ok(true) => {
             return Some(IntakeRouterDecision::Blocked {
                 reason: IntakeBlockedReason::ExternalSessionUnbound,
             });
         }
-        Ok(external) => external.flatten(),
+        Ok(false) => {}
         Err(error) => {
             let reason = match IntakeBlockedReason::postgres("external adoption", error) {
                 IntakeBlockedReason::RoutingDependencyFailed { detail } => {
@@ -27,7 +27,6 @@ pub(super) async fn route(
             return Some(IntakeRouterDecision::Blocked { reason });
         }
     };
-    let adopted = external.is_some();
     let (policy, pair, fixed) = match placements(
         pool,
         &id,
@@ -35,7 +34,6 @@ pub(super) async fn route(
         ctx.channel_id,
         ctx.policy_channel_id,
         ctx.leader_instance_id,
-        external,
     )
     .await
     {
@@ -46,7 +44,7 @@ pub(super) async fn route(
             });
         }
     };
-    match switch(pool, ctx, &id, &policy, pair, (fixed, adopted)).await {
+    match switch(pool, ctx, &id, &policy, pair, fixed).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::postgres("input fallback", error),
@@ -54,21 +52,9 @@ pub(super) async fn route(
     }
 }
 
-async fn external_home(
-    pool: &PgPool,
-    id: &OwnerIdentity,
-) -> Result<Option<Option<(String, String)>>, sqlx::Error> {
-    if external::detached(pool, id.raw_channel_id()).await? {
-        return Ok(Some(None));
-    }
-    let row = external::load_external_by_thread_pg(pool, id.raw_channel_id()).await?;
-    Ok(row.map(|row| match row.record {
-        HostedRecord::Known(record) if record.state == HostedState::Bound => {
-            let parent = record.external()?.parent_channel_id.clone();
-            (record.owner.provider == id.provider()).then_some((parent, record.owner.owner_node))
-        }
-        _ => None,
-    }))
+async fn external_unbound(pool: &PgPool, id: &OwnerIdentity) -> Result<bool, sqlx::Error> {
+    Ok(external::detached(pool, id.raw_channel_id()).await?
+        || external::has_external_session_pg(pool, id.raw_channel_id()).await?)
 }
 
 async fn placements(
@@ -78,11 +64,7 @@ async fn placements(
     channel: &str,
     policy: &str,
     gateway: &str,
-    external: Option<(String, String)>,
 ) -> Result<Option<(String, [String; 2], bool)>, sqlx::Error> {
-    if let Some((parent, node)) = external {
-        return Ok(Some((parent, [node.clone(), node], true)));
-    }
     let fixed = match channel
         .parse()
         .ok()
@@ -113,26 +95,15 @@ pub(crate) async fn routine_target(
     new_thread: bool,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
     let id = OwnerIdentity::new(provider, channel);
-    let external = match external_home(pool, &id).await? {
-        Some(None) => return Ok(Some(None)),
-        external => external.flatten(),
-    };
-    let adopted = external.is_some();
+    if external_unbound(pool, &id).await? {
+        return Ok(Some(None));
+    }
     let Some((policy, pair, fixed)) =
-        placements(pool, &id, provider, channel, channel, gateway, external).await?
+        placements(pool, &id, provider, channel, channel, gateway).await?
     else {
         return Ok(None);
     };
-    let (ctx, _) = policy_context(
-        pool,
-        provider,
-        channel,
-        &policy,
-        gateway,
-        pair,
-        (fixed, adopted),
-    )
-    .await?;
+    let (ctx, _) = policy_context(pool, provider, channel, &policy, gateway, pair, fixed).await?;
     let mut tx = pool.begin().await?;
     let shared = snapshot::read_without_custody(&mut tx, &id, &ctx).await?;
     if fixed && shared.availability[0] != owner_record::fallback::Availability::Available {
@@ -216,7 +187,7 @@ async fn policy_context(
     policy: &str,
     gateway: &str,
     pair: [String; 2],
-    (fixed, adopted): (bool, bool),
+    fixed: bool,
 ) -> Result<(snapshot::Context, (String, Vec<String>)), sqlx::Error> {
     let (agent, labels) = agent_id_and_preferred_labels(pool, policy)
         .await?
@@ -227,9 +198,9 @@ async fn policy_context(
         pair,
         fixed,
         gateway: Some(gateway.into()),
-        auth_profile: (!adopted).then(|| {
-            crate::services::cluster::readiness::expected_auth_profile(provider, channel, &agent)
-        }),
+        auth_profile: Some(crate::services::cluster::readiness::expected_auth_profile(
+            provider, channel, &agent,
+        )),
         lease_seconds: i64::try_from(worker_heartbeat_lease_secs()).unwrap_or(i64::MAX),
     };
     Ok((context, (agent, labels)))
@@ -241,7 +212,7 @@ async fn switch(
     id: &OwnerIdentity,
     policy: &str,
     pair: [String; 2],
-    (fixed, adopted): (bool, bool),
+    fixed: bool,
 ) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
     if let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
         return Ok(fixed.then(|| required_block("O home session binding is unverified".into())));
@@ -253,7 +224,7 @@ async fn switch(
         policy,
         ctx.leader_instance_id,
         pair,
-        (fixed, adopted),
+        fixed,
     )
     .await?;
     let mut tx = pool.begin().await?;
@@ -267,7 +238,7 @@ async fn switch(
             ))));
         }
     };
-    if (adopted || ctx.has_nonportable_uploads)
+    if ctx.has_nonportable_uploads
         && target == ctx.leader_instance_id
         && shared
             .owner
@@ -294,13 +265,6 @@ async fn switch(
         .and_then(|agents| agents.iter().find(|a| a["id"] == payload.agent_id))
     {
         payload.execution_requirements = agent["requirements"].clone();
-    }
-    if adopted {
-        let Some(plan) = plan::build(&shared)? else {
-            return Ok(Some(required_block("adopted session has no route".into())));
-        };
-        let outcome = custody::forward_adopted(pool, &payload, &plan).await?;
-        return Ok(Some(adopted_decision(target, outcome)));
     }
     let pending = custody::stage(
         pool,
@@ -359,29 +323,5 @@ fn forwarded(target: String, pending: i64) -> IntakeRouterDecision {
         target_instance_id: target,
         outbox_id: pending,
         basis: IntakeRoutingBasis::NodeOverride,
-    }
-}
-
-fn adopted_decision(
-    target: String,
-    outcome: owner_record::AdmissionOutcome,
-) -> IntakeRouterDecision {
-    use owner_record::AdmissionOutcome::*;
-    let resolved_owner = ResolvedSessionOwner::LiveForeign;
-    match outcome {
-        Inserted { outbox_id } => forwarded(target, outbox_id),
-        IdempotentHit { .. } | SkippedDuplicate { .. } => {
-            IntakeRouterDecision::SkippedDuplicate { resolved_owner }
-        }
-        DeferredOpenRoute {
-            existing_outbox_id,
-            existing_target_instance_id,
-        } => IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: existing_target_instance_id,
-            open_route_status: None,
-            open_route_id: Some(existing_outbox_id),
-            open_route_age_secs: None,
-            resolved_owner,
-        },
     }
 }

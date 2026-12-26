@@ -17,8 +17,6 @@ pub enum AdoptRefusal {
     ThreadHasInput,
     #[error("the thread belongs to a routine")]
     RoutineThread,
-    #[error("the pane is already bound to a thread")]
-    SourceBound,
     #[error("the provider session is already bound to a channel")]
     SessionBound,
     #[error("this node already keeps output state for the thread")]
@@ -29,8 +27,6 @@ pub enum AdoptRefusal {
     NotAThread,
     #[error("the thread could not be read again")]
     ThreadUnreadable,
-    #[error("the server admission could not be stored")]
-    AdmissionUnstored,
     #[error("the adoption record is incomplete")]
     Incomplete,
 }
@@ -42,82 +38,14 @@ impl AdoptRefusal {
             Self::ThreadHasOwner => "thread_has_owner",
             Self::ThreadHasInput => "thread_has_input",
             Self::RoutineThread => "routine_thread",
-            Self::SourceBound => "source_already_bound",
             Self::SessionBound => "session_already_bound",
             Self::ThreadHasOutput => "thread_has_output",
             Self::ThreadClosed => "thread_closed",
             Self::NotAThread => "not_a_thread",
             Self::ThreadUnreadable => "channel_unreadable",
-            Self::AdmissionUnstored => "server_policy_unverified",
             Self::Incomplete => "adoption_incomplete",
         }
     }
-}
-
-pub struct AdoptRow<'a> {
-    pub session_key: &'a str,
-    pub agent_id: Option<&'a str>,
-    pub cwd: &'a str,
-    pub record: &'a HostedExecution,
-}
-
-pub fn source_key(location: &HostedLocation) -> String {
-    [
-        location.execution_node.as_str(),
-        &location.socket_addr,
-        &location.pane_id,
-    ]
-    .join("\u{1f}")
-}
-
-async fn lock_source(tx: &mut Transaction<'_, Postgres>, source: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('adk_external_source:' || $1::text, 9055))",
-    )
-    .bind(source)
-    .execute(&mut **tx)
-    .await
-    .map(drop)
-}
-
-pub async fn hold_bound_pg(
-    pool: &PgPool,
-    record: &HostedExecution,
-) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
-    let (Some(adoption), Some(location)) = (record.external(), &record.location) else {
-        return Ok(None);
-    };
-    let identity = OwnerIdentity::new(&record.owner.provider, &record.owner.channel_id);
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
-    sqlx::query("SET LOCAL lock_timeout = '2s'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock_shared(hashtextextended('adk_external_source:' || $1::text, 9055))",
-    )
-    .bind(source_key(location))
-    .execute(&mut *tx)
-    .await?;
-    let stored: Option<Value> = sqlx::query_scalar(
-        "SELECT s.hosted_execution FROM sessions s
-         JOIN intake_session_owners o ON o.raw_channel_id = s.channel_id
-         WHERE s.channel_id = $1 AND s.external_source_key IS NOT NULL
-           AND o.provider = $2 AND o.owner_instance_id = $3 AND o.generation = $4
-           AND o.status = 'active'",
-    )
-    .bind(identity.raw_channel_id())
-    .bind(identity.provider())
-    .bind(&location.execution_node)
-    .bind(adoption.owner_generation)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let bound = matches!(
-        HostedRecord::decode(stored.as_ref()),
-        HostedRecord::Known(now) if *now == *record && now.state == HostedState::Bound
-    );
-    Ok(bound.then_some(tx))
 }
 
 pub async fn lock_thread_claim(
@@ -152,34 +80,14 @@ pub async fn detached(pool: &PgPool, thread: &str) -> sqlx::Result<bool> {
     .await
 }
 
-pub async fn load_external_by_thread_pg<'e>(
+pub async fn has_external_session_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     thread_id: &str,
-) -> Result<Option<HostedObservation>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
-         FROM sessions WHERE channel_id = $1 AND hosted_execution -> 'ownership' IS NOT NULL",
-    )
-    .bind(thread_id)
-    .fetch_optional(executor)
-    .await?;
-    row.as_ref().map(observe_listed).transpose()
-}
-
-pub async fn list_external_pg(
-    pool: &PgPool,
-    states: &[&str],
-) -> Result<Vec<HostedObservation>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
-         FROM sessions
-         WHERE hosted_execution -> 'ownership' IS NOT NULL AND hosted_execution ->> 'state' = ANY($1)
-         ORDER BY id",
-    )
-    .bind(states)
-    .fetch_all(pool)
-    .await?;
-    rows.iter().map(observe_listed).collect()
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL)")
+        .bind(thread_id)
+        .fetch_one(executor)
+        .await
 }
 
 async fn thread_refusal(
@@ -211,114 +119,42 @@ async fn thread_refusal(
     .find_map(|(held, refusal)| held.then_some(refusal)))
 }
 
-pub async fn adopt_external_pg(
-    pool: &PgPool,
-    row: AdoptRow<'_>,
-    usable: impl Future<Output = Result<(), AdoptRefusal>> + Send,
-) -> Result<Result<i64, AdoptRefusal>, sqlx::Error> {
-    let record = row.record;
-    let (Some(adoption), Some(location), true) = (
-        record.external(),
-        &record.location,
-        record.state == HostedState::Bound && record.is_consistent(),
-    ) else {
-        return Ok(Err(AdoptRefusal::Incomplete));
-    };
-    let owner = &record.owner;
-    let thread = owner.channel_id.as_str();
-    let identity = OwnerIdentity::new(&owner.provider, thread);
-    let provider = ProviderKind::from_str(&owner.provider);
-    let source = source_key(location);
-    let session = normalized_provider_session(&adoption.provider_session_id);
-    let payload = serde_json::to_value(record).map_err(|e| sqlx::Error::Encode(e.into()))?;
-
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
-    channel_custody_lock::lock(&mut tx, &identity).await?;
-    lock_thread_claim(&mut tx, thread).await?;
-    lock_source(&mut tx, &source).await?;
-    lock_provider_session(&mut tx, &session).await?;
-    if let Some(refusal) = thread_refusal(&mut tx, thread).await? {
-        return Ok(Err(refusal));
-    }
-    if sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM sessions
-             WHERE hosted_execution ->> 'state' IN ('pending', 'bound')
-               AND hosted_execution #>> '{location,execution_node}' = $1
-               AND hosted_execution #>> '{location,socket_addr}' = $2
-               AND hosted_execution #>> '{location,pane_id}' = $3)",
-    )
-    .bind(&location.execution_node)
-    .bind(&location.socket_addr)
-    .bind(&location.pane_id)
-    .fetch_one(&mut *tx)
-    .await?
-    {
-        return Ok(Err(AdoptRefusal::SourceBound));
-    }
-    if provider_session_bound_elsewhere_pg(&mut *tx, None, provider.as_ref(), &session).await? {
-        return Ok(Err(AdoptRefusal::SessionBound));
-    }
-    if let Err(refusal) = usable.await {
-        return Ok(Err(refusal));
-    }
-    let id = insert_thread(
-        &mut tx,
-        owner,
-        (row.session_key, row.agent_id, row.cwd),
-        &session,
-        Some((payload, &source, adoption.owner_generation)),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(Ok(id))
-}
-
 async fn insert_thread(
     tx: &mut Transaction<'_, Postgres>,
     owner: &HostedOwner,
-    (session_key, agent_id, cwd): (&str, Option<&str>, &str),
+    session_key: &str,
+    cwd: &str,
     session: &str,
-    pane: Option<(Value, &str, i64)>,
-) -> sqlx::Result<i64> {
+) -> sqlx::Result<()> {
     let thread = &owner.channel_id;
     let identity = OwnerIdentity::new(&owner.provider, thread);
-    let (payload, source, generation) =
-        pane.map_or((None, None, 1), |(p, s, g)| (Some(p), Some(s), g));
     sqlx::query(
         "INSERT INTO intake_session_owners
              (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
-         VALUES ($1, $2, $3, $4, 'active', TRUE)",
+         VALUES ($1, $2, $3, 1, 'active', TRUE)",
     )
     .bind(identity.provider())
     .bind(identity.raw_channel_id())
     .bind(&owner.owner_node)
-    .bind(generation)
     .execute(&mut **tx)
     .await?;
-    sqlx::query_scalar(
+    sqlx::query(
         "INSERT INTO sessions
-             (session_key, instance_id, agent_id, provider, status, cwd, thread_channel_id,
+             (session_key, instance_id, provider, status, cwd, thread_channel_id,
               channel_id, identity_kind, discord_token_hash, claude_session_id,
-              raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat,
-              hosted_execution, external_source_key)
-         VALUES ($1, $2, $3, $4, 'idle', $5, $6, $6, 'discord_channel', $7, $8, $8, NOW(), NOW(), $9, $10)
-         RETURNING id",
+              raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat)
+         VALUES ($1, $2, $3, 'idle', $4, $5, $5, 'discord_channel', $6, $7, $7, NOW(), NOW())",
     )
     .bind(session_key)
     .bind(&owner.owner_node)
-    .bind(agent_id)
     .bind(&owner.provider)
     .bind(cwd)
     .bind(thread)
     .bind(&owner.discord_token_hash)
     .bind(session)
-    .bind(payload)
-    .bind(source)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
+    .map(drop)
 }
 
 pub async fn register(
@@ -345,83 +181,12 @@ pub async fn register(
     if let Err(refusal) = usable.await {
         return Ok(Err(refusal));
     }
-    insert_thread(tx, owner, (key, None, cwd), &native, None).await?;
+    insert_thread(tx, owner, key, cwd, &native).await?;
     sqlx::query("INSERT INTO external_threads(thread_id,bind_state) VALUES ($1,'registered')")
         .bind(thread)
         .execute(&mut **tx)
         .await?;
     Ok(Ok(()))
-}
-
-pub async fn retire_external_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    observed: &HostedObservation,
-    execution_nonce: &str,
-) -> Result<HostedCasOutcome, HostedTransitionError> {
-    let HostedRecord::Known(record) = &observed.record else {
-        return Err(HostedTransitionError::UnknownRecord);
-    };
-    let (Some(adoption), Some(location)) = (record.external(), &record.location) else {
-        return Err(HostedTransitionError::NotAllowed(Some(record.state)));
-    };
-    if record.execution_nonce != execution_nonce {
-        return Err(HostedTransitionError::NonceMismatch);
-    }
-    if record.state != HostedState::Bound {
-        return Err(HostedTransitionError::NotAllowed(Some(record.state)));
-    }
-    let next = HostedExecution {
-        state: HostedState::Retired,
-        ..(**record).clone()
-    };
-    let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
-    let payload = serde_json::to_value(&next)
-        .map_err(|error| HostedTransitionError::Database(error.to_string()))?;
-    let identity = OwnerIdentity::new(&record.owner.provider, &record.owner.channel_id);
-    channel_custody_lock::lock(tx, &identity)
-        .await
-        .map_err(database)?;
-    lock_thread_claim(tx, identity.raw_channel_id())
-        .await
-        .map_err(database)?;
-    lock_source(tx, &source_key(location))
-        .await
-        .map_err(database)?;
-    let updated = sqlx::query(
-        "UPDATE sessions
-         SET hosted_execution = $2, external_source_key = NULL, claude_session_id = NULL,
-             raw_provider_session_id = NULL, raw_provider_transcript_len_watermark = 0,
-             raw_provider_transcript_watermark_session_id = NULL,
-             raw_provider_transcript_growth_proven = FALSE,
-             status = 'disconnected'
-         WHERE id = $1 AND hosted_execution::TEXT IS NOT DISTINCT FROM $3::JSONB::TEXT",
-    )
-    .bind(observed.session_id)
-    .bind(payload)
-    .bind(observed.raw.clone())
-    .execute(&mut **tx)
-    .await
-    .map_err(database)?;
-    if updated.rows_affected() != 1 {
-        return Ok(HostedCasOutcome::Stale);
-    }
-    let released = sqlx::query(
-        "UPDATE intake_session_owners SET status = 'released', updated_at = NOW()
-         WHERE provider = $1 AND raw_channel_id = $2 AND generation = $3
-           AND owner_instance_id = $4 AND status = 'active'",
-    )
-    .bind(identity.provider())
-    .bind(identity.raw_channel_id())
-    .bind(adoption.owner_generation)
-    .bind(&location.execution_node)
-    .execute(&mut **tx)
-    .await
-    .map_err(database)?;
-    if released.rows_affected() != 1 {
-        return Ok(HostedCasOutcome::Stale);
-    }
-    cancel_open(tx, &identity).await.map_err(database)?;
-    Ok(HostedCasOutcome::Written)
 }
 
 async fn cancel_open(
