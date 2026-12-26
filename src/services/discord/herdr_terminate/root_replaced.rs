@@ -93,20 +93,15 @@ thread_local! {
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS, fixture_cache};
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
     static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
-    let access = |store: &Cache| {
-        use_it(
-            &mut store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    let access = |_: &Cache| access(&root_replaced_hook_tests::cache_store());
-    access(&CACHE)
+    use_it(
+        &mut CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 pub fn prune(rows: &[HostedObservation]) {
     cache(|entries| {

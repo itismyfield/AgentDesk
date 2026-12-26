@@ -8,18 +8,11 @@ mod transition_log;
 pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall};
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
-fn with_stall_log<R>(read: impl FnOnce(&TransitionLog) -> R) -> R {
-    static STALL_LOG: std::sync::LazyLock<TransitionLog> =
-        std::sync::LazyLock::new(TransitionLog::default);
-    #[cfg(test)]
-    thread_local! { static LOCAL: TransitionLog = Default::default(); }
-    #[cfg(test)]
-    let read = |_: &TransitionLog| LOCAL.with(read);
-    read(&STALL_LOG)
-}
+static STALL_LOG: std::sync::LazyLock<TransitionLog> =
+    std::sync::LazyLock::new(TransitionLog::default);
 
 pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
-    with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
+    STALL_LOG.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -246,7 +239,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         });
         (stall.as_str(), reason)
     });
-    let transition = with_stall_log(|log| log.record(&key, state, tokio::time::Instant::now()));
+    let transition = STALL_LOG.record(&key, state, tokio::time::Instant::now());
     if transition.warns() {
         let previous = match transition {
             Transition::Changed(previous) => previous,
