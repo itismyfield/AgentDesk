@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::cluster::intake_router_hook::{self as hook, SessionOwnerResolution as Owner};
+use crate::services::cluster::{
+    intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
+};
 use crate::services::session_forwarding::{
     self as forwarding, ForwardCallerContext, ForwardResolution,
 };
@@ -35,16 +37,22 @@ pub(super) async fn route(
         row.ok_or_else(|| failure(StatusCode::FORBIDDEN, "invalid_card_input"))?;
     let local = context.cluster_instance_id.as_deref();
     if handoff && owner.is_none() {
-        let id = ["provider", "channel_id"].map(|key| body[key].as_str().unwrap_or(""));
-        let (node, ttl) = (local.unwrap_or(""), context.config.cluster.lease_ttl_secs);
-        let found = hook::resolve_session_owner(pool, id[0], id[1], node, ttl, false).await;
-        owner = match found.map_err(|_| unavailable())? {
-            Owner::NoOwner => None,
-            Owner::LiveLocal { instance_id, .. } | Owner::LiveForeign { instance_id, .. } => {
-                Some(instance_id)
-            }
-            _ => return Err(unavailable()),
-        };
+        let candidates = sqlx::query_scalar(
+            "SELECT DISTINCT BTRIM(instance_id) FROM sessions
+             WHERE COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1::jsonb->>'channel_id'
+               AND LOWER(BTRIM(provider))=LOWER(BTRIM($1->>'provider'))
+               AND (agent_id=$2 OR agent_id IS NULL) AND BTRIM(instance_id)<>''
+               AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted')",
+        )
+        .bind(body)
+        .bind(agent)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| unavailable())?;
+        let nodes = list_worker_nodes(pool, context.config.cluster.lease_ttl_secs);
+        owner = SessionOwnerResolution::for_handoff(candidates, local.unwrap_or_default(), nodes)
+            .await
+            .map_err(|_| unavailable())?;
     }
     forwarding::enforce_receiver_fence(headers, owner.as_deref(), local)?;
     if owner.is_some() && local.is_none_or(|id| id.trim().is_empty()) {
