@@ -1,5 +1,5 @@
 use super::{CHANNEL_ID, RelayE2eHarness};
-use crate::services::discord::{ProviderKind, kickoff_idle_queue_channel, router};
+use crate::services::discord::{ProviderKind, queue_io};
 
 pub(super) const FALLBACK: &str = "p4c1f-registered";
 
@@ -22,15 +22,11 @@ pub(super) fn register_channel(harness: &RelayE2eHarness) {
     crate::config_live_reload::install(validated);
 }
 
-pub(super) async fn kick_off(harness: &RelayE2eHarness) -> bool {
-    let deps = router::IntakeDeps {
-        http: &harness.ctx.http,
-        cache: Some(&harness.ctx.cache),
-        ctx_for_chained_dispatch: Some(&harness.ctx),
-        shared: &harness.shared,
-        token: &harness.data.token,
-    };
-    let channel = harness.channel_id;
-    let outcome = kickoff_idle_queue_channel(&deps, &ProviderKind::Claude, channel).await;
-    outcome.started
+pub(super) fn kick_off(harness: &RelayE2eHarness) {
+    queue_io::schedule_deferred_idle_queue_kickoff_immediate(
+        harness.shared.clone(),
+        ProviderKind::Claude,
+        harness.channel_id,
+        "registered_bootstrap",
+    );
 }

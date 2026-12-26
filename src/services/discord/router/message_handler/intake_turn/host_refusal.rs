@@ -5,10 +5,10 @@ pub(super) async fn admitted_owner_uploads(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     (provider, channel): (&ProviderKind, Option<&serenity::Channel>),
-    (channel_id, original_channel_id, queued_drain): (ChannelId, ChannelId, bool),
+    (channel_id, original_channel_id): (ChannelId, ChannelId),
     owner: Option<&super::super::OwnerTurn>,
     (uploads, agy_ready): (PendingUploads, Option<bool>),
-) -> Result<Option<PendingUploads>, Error> {
+) -> Result<PendingUploads, Error> {
     use super::super::headless_turn::planned_session_key;
     use crate::services::discord::session_runtime::is_actual_thread_kind;
     use crate::services::turn_host::HerdrRefusal;
@@ -35,7 +35,7 @@ pub(super) async fn admitted_owner_uploads(
         })
     };
     let Some(refusal) = refusal else {
-        return Ok(Some(uploads));
+        return Ok(uploads);
     };
     #[cfg(unix)]
     if let Some(owner) = owner {
@@ -43,8 +43,8 @@ pub(super) async fn admitted_owner_uploads(
     }
     tracing::warn!(channel_id = channel_id.get(), "{refusal}");
     let restore = super::super::super::super::admin_host_guard::return_intake_input;
-    if queued_drain {
-        return Err(hold_queued_uploads(uploads));
+    if owner.is_some() {
+        return Err(refusal.to_string().into());
     }
     let notice = if *provider == ProviderKind::Antigravity
         && matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
@@ -63,10 +63,8 @@ pub(super) async fn admitted_owner_uploads(
     let (mut taken, cleared) = take(shared, original_channel_id).await;
     taken.extend(uploads);
     let input = (taken, Some(cleared));
-    if !restore(shared, original_channel_id, input).await {
-        return Err(notice.into());
-    }
-    Ok(None)
+    restore(shared, original_channel_id, input).await;
+    Err(notice.into())
 }
 
 pub(super) async fn notify(
@@ -81,27 +79,4 @@ pub(super) async fn notify(
     {
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
-}
-
-#[cfg(unix)]
-pub(super) async fn restore_expiry_uploads(
-    shared: &SharedData,
-    channel: ChannelId,
-    uploads: PendingUploads,
-) {
-    super::super::super::super::admin_host_guard::return_intake_input(
-        shared,
-        channel,
-        (uploads, None),
-    )
-    .await;
-}
-
-pub(super) fn hold_queued_uploads(uploads: PendingUploads) -> Error {
-    Box::new(
-        super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {
-            held_channel: None,
-            owned_uploads: uploads,
-        },
-    )
 }

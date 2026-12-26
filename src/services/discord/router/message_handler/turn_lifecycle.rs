@@ -244,10 +244,15 @@ mod tests {
         let persistence = crate::services::discord::queue_dispatch::persistence_context(
             &shared, &provider, channel_id,
         );
-        shared
-            .mailbox(channel_id)
-            .replace_queue(vec![queued_user_intervention(queued)], persistence.clone())
-            .await;
+        let mailbox = shared.mailbox(channel_id);
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel_id,
+            queued_user_intervention(queued),
+            &persistence,
+        )
+        .await
+        .unwrap();
 
         let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
             &shared,
@@ -263,6 +268,21 @@ mod tests {
             !started,
             "text intake must not take the idle slot ahead of a queued inbound message"
         );
+        let originals = mailbox
+            .v2_request(|slot| {
+                Ok(slot
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .items
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap();
+        assert_eq!(originals, [queued.get()]);
+        assert!(mailbox.snapshot().await.cancel_token.is_none());
         assert!(
             shared.pg_pool.is_none(),
             "this test drives the no-pool branch of the production entry point"

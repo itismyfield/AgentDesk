@@ -22,7 +22,7 @@ mod unwind {
             .join(&shared.token_hash)
             .join(format!("{channel}.json"));
         mailbox
-            .v2_adopt(queue, shared.token_hash.clone())
+            .v2_adopt(queue, format!("claude/{}", shared.token_hash))
             .await
             .unwrap();
         let item: PendingQueueItem = serde_json::from_value(serde_json::json!({"author_id":7,"message_id":MESSAGE,"channel_id":channel.get(),"queued_generation":1,"text":"exact original"})).unwrap();

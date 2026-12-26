@@ -96,7 +96,6 @@ fn intake_with(
         channel_id: h.channel_id,
         user_msg_id: MessageId::new(message),
         source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: MessageId::new(message),
         request_owner: UserId::new(USER_ID),
         request_owner_name: "fixture".into(),
         user_text: text.into(),

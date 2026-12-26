@@ -15,13 +15,11 @@ mod adk_thread;
 use super::agy_recorded;
 mod claim_bootstrap;
 mod host_refusal;
-mod placeholder_handoff;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
 #[cfg(unix)]
 use replay_start::SetupError;
-mod runtime_transition;
 pub(in crate::services::discord) mod session_preparation;
 mod worker_entry;
 
@@ -59,7 +57,6 @@ pub(super) async fn handle_text_message(
             channel_id,
             user_msg_id,
             source_message_ids,
-            busy_followup_retry_user_msg_id,
             request_owner,
             request_owner_name: request_owner_name_owned,
             user_text: user_text_owned,
@@ -75,9 +72,7 @@ pub(super) async fn handle_text_message(
             preserve_on_cancel,
         } = request;
         let verified_human_origin = prompt_origin.verified_human() && !turn_kind.is_background_trigger();
-        let verified_single_human_origin = verified_human_origin && (source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id]);
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
-        let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
         let channel_lookup = adk_runtime::services::discord_http::admitted(channel_id.to_channel(http)).await.ok();
@@ -136,12 +131,16 @@ pub(super) async fn handle_text_message(
         };
         #[cfg(not(unix))]
         let agy_ready = None;
-        let inbound = (channel_id, channel_id, _queued_drain);
+        let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
-        let Some(preloaded_uploads) = admitted.await? else {
-            return Ok(IntakeExecution::Executed);
-        };
+        let preloaded_uploads = admitted.await?;
+        if owner.is_none() && matches!(
+            pre_admission_control::route(&settings_provider, !preloaded_uploads.is_empty(), user_text),
+            pre_admission_control::PreAdmissionRoute::Continue
+        ) {
+            return Err("input owner unavailable".into());
+        }
         let session_info = {
             let mut data = shared.core.lock().await;
             load_session_runtime_state(&mut data.sessions, channel_id)
@@ -372,31 +371,29 @@ pub(super) async fn handle_text_message(
             Err(adk_thread::Mismatch::KeepFront(reason)) => {
                 #[cfg(unix)]
                 if let Some(owner) = owner {
-                    owner.defer_before_submit(&reason);
+                    owner.hold_before_submit(&reason).await;
                     return Ok(IntakeExecution::Executed);
-                }
-                if _queued_drain {
-                    return Err(host_refusal::hold_queued_uploads(pending_uploads));
                 }
                 return Err(reason.into());
             }
         };
-        let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
-            (http, shared, token, &provider),
-            channel_id,
-            (request_owner, user_msg_id, user_text),
-            (&reply_context, has_reply_boundary, merge_consecutive),
-            &mut pending_uploads,
-            (
-                preserve_on_cancel,
-                verified_single_human_origin,
-                (_queued_drain, route),
-            ),
-            (session_id, memento_context_loaded, current_path),
-        )
-        .await?
-        else {
-            return Ok(IntakeExecution::Executed);
+        let transition = try_intake_runtime_transition_after_redirect(
+            shared, channel_id, (session_id, memento_context_loaded, current_path),
+        ).await;
+        let intake_runtime_transition = match transition {
+            Ok(transition) => transition,
+            Err(error) => {
+                race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
+                #[cfg(unix)]
+                if let Some(owner) = owner {
+                    owner.hold_before_submit("intake_session_transition_busy").await;
+                    crate::services::discord::queue_io::kick_after_transition(
+                        shared, &provider, channel_id, channel_id, "intake_session_transition_busy",
+                    );
+                    return Ok(IntakeExecution::Deferred);
+                }
+                return Err(error.into());
+            }
         };
         let reason = if intake_runtime_transition.state.0.is_some() {
             "runtime_cached_provider_session"
@@ -446,38 +443,23 @@ pub(super) async fn handle_text_message(
             (count, cleared)
         };
         session.cleared = taken_cleared;
-        let release = owner.is_none().then(|| {
-            crate::services::discord::queue_io::QueueReleaseWatch::observe(shared, &provider, channel_id)
-        });
-        let queued = (_queued_drain && owner.is_none())
-            .then_some((user_msg_id, source_message_ids.as_slice()));
+        let taken = Some((taken_upload_count, taken_cleared));
+        if owner.is_none() {
+            race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, false).await?;
+            return Err("input owner unavailable".into());
+        }
         let resumed = session
-            .resume((shared, &provider, channel_id), intake_runtime_transition.guard(), None, queued)
+            .resume((shared, &provider, channel_id), intake_runtime_transition.guard(), None)
             .await;
         if let Err(reason) = resumed {
+            race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, true).await?;
+            drop(intake_runtime_transition);
             #[cfg(unix)]
             if let Some(owner) = owner {
-                pending_uploads.truncate(taken_upload_count);
-                host_refusal::restore_expiry_uploads(shared, channel_id, pending_uploads).await;
-                drop(intake_runtime_transition);
-                owner.defer_expiry(reason).await;
-                return Ok(IntakeExecution::Executed);
+                owner.hold_before_submit(reason).await;
+                return Ok(IntakeExecution::Deferred);
             }
-            drop(intake_runtime_transition);
-            #[cfg(not(unix))]
-            let _ = (reason, taken_upload_count);
-            let release = super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads, release)?;
-            race_loss::handle_race_loss_enqueue(
-                http, shared, token, &provider, channel_id,
-                request_owner, user_msg_id, user_text, &reply_context,
-                has_reply_boundary, merge_consecutive, &pending_uploads,
-                preserve_on_cancel, verified_single_human_origin, race_loss::QueuedIntakeCause::ExpiryDeferred,
-                route,
-            ).await?;
-            if let Some(release) = release {
-                release.arm("session_expiry_released");
-            }
-            return Ok(IntakeExecution::Executed);
+            return Err(reason.into());
         }
         #[cfg(unix)]
         let (owner, _) = match super::provider_dispatch::OwnerTurn::early(
@@ -487,6 +469,7 @@ pub(super) async fn handle_text_message(
         ).await {
             Ok(owner) => owner,
             Err(()) => {
+                race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, true).await?;
                 return Ok(IntakeExecution::Executed);
             }
         };
@@ -529,28 +512,13 @@ pub(super) async fn handle_text_message(
         .await;
 
         if !started {
-            super::super::intake_dispatch::hand_back_race_lost(
-                _queued_drain && owner.is_none(), &mut pending_uploads, None,
-            )?;
-            return race_loss::handle_race_loss_enqueue(
-                http,
-                shared,
-                token,
-                &provider,
-                channel_id,
-                request_owner,
-                user_msg_id,
-                user_text,
-                &reply_context,
-                has_reply_boundary,
-                merge_consecutive,
-                &pending_uploads,
-                preserve_on_cancel,
-                verified_single_human_origin,
-                race_loss::QueuedIntakeCause::RaceLoss,
-                route,
-            )
-            .await.map(|_| IntakeExecution::Executed);
+            race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
+            #[cfg(unix)]
+            if let Some(owner) = owner {
+                owner.hold_before_submit("turn_claim_lost").await;
+                return Ok(IntakeExecution::Deferred);
+            }
+            return Err("input owner claim unavailable".into());
         }
         Box::pin(async move {
         let _turn_start_attempt = if add_turn_pending {
@@ -561,14 +529,6 @@ pub(super) async fn handle_text_message(
             None
         };
 
-        placeholder_handoff::refresh_bound_busy_notice(
-            http,
-            shared,
-            &provider,
-            channel_id,
-            busy_followup_retry_user_msg_id,
-        )
-        .await;
         #[cfg(unix)]
         let recorded_candidate =
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
@@ -587,12 +547,9 @@ pub(super) async fn handle_text_message(
             user_text.to_string(),
         );
         turn.intake_outbox_id = intake_outbox_id;
-        let _ = super::super::intake_dispatch::QUEUED_START_ORIGINS
-            .try_with(|origins| turn.input_origin_ids.extend(origins.iter().cloned()));
         turn.input_origin_ids
             .extend(crate::services::discord::decision_drain::approved_origin(user_text));
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
-        turn.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
         turn.followup_reply_context = prepared_prompt.context.encode();
         turn.followup_has_reply_boundary = has_reply_boundary;
         turn.followup_merge_consecutive = merge_consecutive;
@@ -635,7 +592,7 @@ pub(super) async fn handle_text_message(
             Ok(prepared) => prepared,
             Err(refused) => {
                 use crate::services::discord::mailbox_finish::{release_unstarted_turn, unwind_unstarted_turn};
-                if _queued_drain && !owned {
+                if owned {
                     release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 } else {
                     unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
@@ -657,7 +614,7 @@ pub(super) async fn handle_text_message(
             Ok(running) => running,
             #[cfg(unix)]
             Err(refused) => {
-                let SetupRefused { turn, elapsed, error, owner } = refused;
+                let SetupRefused { turn, error, owner } = refused;
                 let deferred = match owner {
                     Some(owner) => {
                         replay_start::settle_owner_setup(
@@ -665,9 +622,7 @@ pub(super) async fn handle_text_message(
                         ).await;
                         Ok(IntakeExecution::Deferred)
                     }
-                    None => replay_start::defer_unsettled_setup(
-                        http, shared, &turn, &cancel_token, elapsed, error,
-                    ).await,
+                    None => replay_start::stop_unowned_setup(http, shared, &turn, &cancel_token, error).await,
                 };
                 if recorded_selected {
                     clear_view("agy_recorded_preflight").await;
@@ -830,7 +785,6 @@ impl Selection {
         (shared, provider, channel): (&Arc<SharedData>, &ProviderKind, ChannelId),
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
-        queued: Option<(MessageId, &[MessageId])>,
     ) -> Result<(), &'static str> {
         let mut restore = super::input_payload::SessionRestore {
             selector_generation: self.generation,
@@ -854,7 +808,6 @@ impl Selection {
                 logical: self.tmux.as_deref(),
                 transition,
                 current: claimed,
-                queued,
             };
             let selected = (
                 &mut self.session_id,
@@ -937,7 +890,6 @@ pub(super) enum Running {
 #[cfg(unix)]
 pub(super) struct SetupRefused {
     pub turn: ExecutionContext,
-    pub elapsed: std::time::Duration,
     pub error: SetupError,
     pub owner: Option<OwnerTurn>,
 }
@@ -1248,7 +1200,6 @@ impl TurnStart<'_> {
         let host: TurnHost = existing().await;
         #[cfg(unix)]
         let (recorded, host): (_, TurnHost) = if *provider == ProviderKind::Antigravity {
-            let attempted = std::time::Instant::now();
             let handoff = match self.recorded {
                 Some(candidate) => {
                     candidate.stamp_target(&mut turn);
@@ -1270,12 +1221,7 @@ impl TurnStart<'_> {
                 Ok((handoff, host)) => (Some(handoff), host),
                 Err(error) => {
                     tracing::warn!(channel_id = channel.get(), %error, "agy recorded handoff refused before start");
-                    return Err(SetupRefused {
-                        turn,
-                        elapsed: attempted.elapsed(),
-                        error,
-                        owner,
-                    });
+                    return Err(SetupRefused { turn, error, owner });
                 }
             }
         } else {

@@ -58,7 +58,7 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
                     };
                     let expiry = ["expired_herdr_row_changed", "expired_herdr_start_pending"];
                     if let Some(reason) = expiry.get(reads.fetch_add(1, Ordering::SeqCst)) {
-                        owner.defer_expiry(reason).await;
+                        owner.hold_before_submit(reason).await;
                     } else {
                         owner.complete_locally().await;
                         sent.send(front.1).unwrap();

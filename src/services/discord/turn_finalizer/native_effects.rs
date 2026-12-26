@@ -503,9 +503,10 @@ impl<'a> NativeEffectPorts<'a> {
         use crate::services::discord::turn_completion_events::publish_queue_eligible_completion_event;
         let channel = ChannelId::new(channel);
         if let Some(mailbox) = self.shared.mailbox_peek(channel)
-            && mailbox.try_snapshot().await.is_ok_and(|current| {
-                current.cancel_token.is_none() && current.pending_user_dispatch.is_none()
-            })
+            && mailbox
+                .try_snapshot()
+                .await
+                .is_ok_and(|current| current.cancel_token.is_none())
         {
             publish_queue_eligible_completion_event(self.shared, channel, message);
         }

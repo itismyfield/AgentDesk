@@ -101,14 +101,15 @@ fn restarted_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> 
 }
 
 fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> ReconnectCounts {
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::queue_io::input_owner::{admission::Admission, ingress};
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::router::message_handler::OwnerTurn;
     use crate::services::discord::session_transition::SessionTransitionLease;
-    use crate::services::discord::{
-        ChannelId, mailbox_snapshot, mailbox_take_next_automatic_intervention,
-    };
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
     use poise::serenity_prelude::{MessageId, UserId};
-    let shared = restarted_runtime(fx);
+    let mut shared = restarted_runtime(fx);
+    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
     forget_launched_process(fx, nonce);
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
@@ -133,15 +134,18 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
             merge_consecutive: false,
             pending_uploads: Vec::new(),
         };
-        let context =
-            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(101, "질문"), intervention(102, "next")],
-                context,
-            )
-            .await;
+        let handle = shared.mailbox(channel);
+        handle
+            .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
+            .await
+            .unwrap();
+        for item in [intervention(101, "질문"), intervention(102, "next")] {
+            let original = ingress::original(&provider, channel, None, &item).unwrap();
+            assert!(matches!(
+                original.admit(&handle).await,
+                Admission::Accepted(_)
+            ));
+        }
     };
     if queue_first {
         fx.rt.block_on(queue());
@@ -150,15 +154,20 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
             fx.rt
                 .block_on(first_input_waits(&shared, &provider, channel))
         );
-        let snapshot = fx.rt.block_on(mailbox_snapshot(&shared, channel));
-        assert_eq!(
-            snapshot
-                .intervention_queue
-                .iter()
-                .map(|input| input.message_id.get())
-                .collect::<Vec<_>>(),
-            [101, 102]
-        );
+        let ids = fx
+            .rt
+            .block_on(shared.mailbox(channel).v2_request(|slot| {
+                Ok(slot
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .items
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>())
+            }))
+            .unwrap();
+        assert_eq!(ids, [101, 102]);
         fx.rt.block_on(tokio::task::yield_now());
         assert_eq!(
             fx.rig.sends().len(),
@@ -187,26 +196,33 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
     if !queue_first {
         fx.rt.block_on(queue());
     }
-    let taken = fx.rt.block_on(mailbox_take_next_automatic_intervention(
-        &shared, &provider, channel,
-    ));
-    let original = taken
-        .intervention
-        .as_ref()
-        .expect("the exact reattach released the original");
+    assert!(
+        !fx.rt
+            .block_on(first_input_waits(&shared, &provider, channel))
+    );
+    let (owner, settled) = fx
+        .rt
+        .block_on(OwnerTurn::claimed_for_test(&shared, channel));
     assert_eq!(
-        (original.message_id.get(), original.text.as_str()),
+        (owner.front().1.message_id, owner.front().1.text.as_str()),
         (101, "질문")
     );
-    let snapshot = fx.rt.block_on(mailbox_snapshot(&shared, channel));
-    assert_eq!(
-        snapshot
-            .intervention_queue
-            .iter()
-            .map(|input| input.message_id.get())
-            .collect::<Vec<_>>(),
-        [102]
-    );
+    fx.rt.block_on(owner.complete_locally());
+    assert_eq!(fx.rt.block_on(settled).unwrap(), Ok(()));
+    let ids = fx
+        .rt
+        .block_on(shared.mailbox(channel).v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .items
+                .iter()
+                .map(|item| item.message_id)
+                .collect::<Vec<_>>())
+        }))
+        .unwrap();
+    assert_eq!(ids, [102]);
     reconnect_counts()
 }
 
@@ -273,7 +289,7 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         record_discord_channel_read, record_thread_child, test_override::force_channels,
     };
     use crate::services::tui_prompt_dedupe::herdr_listing;
-    use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+    use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 
     for unresolved in [false, true] {
         let tag = if unresolved {

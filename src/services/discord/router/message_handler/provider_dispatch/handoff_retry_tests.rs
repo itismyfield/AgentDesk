@@ -18,6 +18,7 @@ mod held_once_tests {
     const PORT_DISCOVERY_AGENT: &str = "Go-http-client/1.1";
 
     async fn failing_rest(
+        suffix: &'static str,
         on_first_post: impl FnOnce() + Send + 'static,
     ) -> (Requests, Arc<crate::services::discord::serenity::Http>) {
         use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
@@ -26,7 +27,13 @@ mod held_once_tests {
         let on_first_post = Arc::new(Mutex::new(Some(on_first_post)));
         let app =
             axum::Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
-                let status = if method == Method::GET
+                use axum::response::IntoResponse;
+                let channel = uri.path().strip_prefix("/api/v10/channels/").and_then(|id| id.parse::<u64>().ok());
+                let routed = (method == Method::GET).then_some(channel).flatten();
+                let status = if routed.is_some() {
+                    seen.lock().unwrap().push(format!("{method} {}", uri.path()));
+                    StatusCode::OK
+                } else if method == Method::GET
                     && uri == "/"
                     && !headers.contains_key(header::AUTHORIZATION)
                     && headers
@@ -45,7 +52,13 @@ mod held_once_tests {
                     }
                     StatusCode::INTERNAL_SERVER_ERROR
                 };
-                async move { status }
+                async move {
+                    if let Some(id) = routed {
+                        axum::Json(json!({"id":id.to_string(),"type":0,"guild_id":"1","name":format!("fixture{suffix}"),"position":0,"permission_overwrites":[],"nsfw":false,"parent_id":null})).into_response()
+                    } else {
+                        status.into_response()
+                    }
+                }
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -67,7 +80,7 @@ mod held_once_tests {
         let old_host = readiness.hosted_by(channel).unwrap();
         let new_writer = Arc::new(Mutex::new(None));
         let replacement = new_writer.clone();
-        let (requests, http) = failing_rest(move || {
+        let (requests, http) = failing_rest("-cdx", move || {
             drop(writer);
             *replacement.lock().unwrap() = Some(readiness.claim_for_test(channel));
             assert_ne!(readiness.hosted_by(channel), Some(old_host));
@@ -180,7 +193,12 @@ mod held_once_tests {
         for (look, later) in after[3..=5].iter().enumerate() {
             assert_eq!(later.0.0, file.0, "look {}: no publish", look + 2);
             assert_eq!(later.0.1, file.1, "look {}: same bytes", look + 2);
-            assert_eq!(later.1, *rest, "look {}: no request", look + 2);
+            assert_eq!(
+                &later.1[rest.len()..],
+                vec![format!("GET /api/v10/channels/{channel}"); look + 1],
+                "look {}: route rechecked without repeat notice",
+                look + 2
+            );
             assert_eq!(
                 later.2,
                 *ops,
@@ -342,7 +360,7 @@ mod held_once_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let (_, http) = failing_rest(|| {}).await;
+        let (_, http) = failing_rest("-cc", || {}).await;
         let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         shared.turn_view_reconciler.record_test_reactions(http);
         let dir = crate::services::discord::runtime_store::discord_pending_queue_root()

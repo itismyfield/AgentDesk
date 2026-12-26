@@ -49,9 +49,9 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         queued_b.active_user_message_id,
         Some(MessageId::new(A_MESSAGE_ID))
     );
-    assert_eq!(queued_b.intervention_queue.len(), 1);
+    assert_eq!(queued_b.queue_depth(), 1);
     assert_eq!(
-        queued_b.intervention_queue[0].message_id,
+        harness.queue_items().await[0].message_id,
         MessageId::new(B_MESSAGE_ID)
     );
     let durable_b = harness.durable_queue();
@@ -63,7 +63,7 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     assert_eq!(durable_b[0].message_id, MessageId::new(B_MESSAGE_ID));
 
     harness.cache_relay_transport();
-    let (kicked, resume) = install_owner_race_pause(channel_id, "kickoff_before_take");
+    let (kicked, resume) = install_owner_race_pause(channel_id, "owner_wake_before_dispatch");
     assert!(unwind_unstarted_turn(&shared, channel_id, &a).await);
     assert!(
         shared
@@ -75,7 +75,7 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     let before_model = harness.mailbox().await;
     assert!(before_model.active_user_message_id.is_none());
     assert_eq!(
-        before_model.intervention_queue[0].message_id,
+        harness.queue_items().await[0].message_id,
         MessageId::new(B_MESSAGE_ID)
     );
 
@@ -107,7 +107,7 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
 
     tokio::time::timeout(Duration::from_millis(1500), kicked.notified())
         .await
-        .expect("local /model must wake the occupied two-second deferred worker");
+        .expect("local /model coalesces with the pending owner wake");
     resume.notify_one();
     assert!(
         relay_e2e::wait_until(Duration::from_secs(10), started(&shared, 1)).await,

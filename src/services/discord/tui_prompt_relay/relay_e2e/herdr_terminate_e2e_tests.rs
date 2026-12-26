@@ -124,9 +124,8 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         core.sessions.get_mut(&channel).unwrap().channel_name = None;
     }
     let queued: Vec<_> = harness
-        .mailbox()
+        .queue_items()
         .await
-        .intervention_queue
         .iter()
         .map(|i| i.message_id.get())
         .collect();
@@ -142,10 +141,7 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         arrived.notify_one();
         recv_within(&released.lock().unwrap(), WAIT_CAP);
     });
-    assert!(
-        kick_off(&harness).await,
-        "the retired row lets the kickoff start the input"
-    );
+    kick_off(&harness);
 
     let started = wait_until(Duration::from_secs(60), || {
         let writes = rig.writes();
@@ -170,8 +166,8 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
             durable_empty
                 && super::mailbox_snapshot(&shared, channel)
                     .await
-                    .intervention_queue
-                    .is_empty()
+                    .queue_depth()
+                    == 0
                 && launch_projected(&pool, &session_key).await
         })
     })
@@ -190,7 +186,7 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         "{writes:?}"
     );
     assert!(
-        harness.mailbox().await.intervention_queue.is_empty(),
+        harness.mailbox().await.queue_depth() == 0,
         "consumed from the queue"
     );
     assert!(

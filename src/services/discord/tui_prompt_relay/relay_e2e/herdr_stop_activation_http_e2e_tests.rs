@@ -271,9 +271,8 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         })
     };
     let queued: Vec<_> = harness
-        .mailbox()
+        .queue_items()
         .await
-        .intervention_queue
         .iter()
         .map(|i| i.text.clone())
         .collect();
