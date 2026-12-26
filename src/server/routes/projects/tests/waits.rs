@@ -148,7 +148,16 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
                 && turn.prompt.contains("escalate")
         );
         assert_eq!(turn.channel, turn.parent);
-        for text in ["구현 단계", "3회 떨어졌습니다", "권고:", "시도 1회차", "시도 2회차", "시도 3회차", "이전 지적을 전달하여 단계 실행", "제목이 빠졌습니다"] {
+        for text in [
+            "구현 단계",
+            "3회 떨어졌습니다",
+            "권고:",
+            "시도 1회차",
+            "시도 2회차",
+            "시도 3회차",
+            "이전 지적을 전달하여 단계 실행",
+            "제목이 빠졌습니다",
+        ] {
             assert!(turn.prompt.contains(text), "{}", turn.prompt);
         }
         assert!(!turn.prompt.contains("src/check.rs"));
@@ -186,7 +195,17 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             let question = world.question("code", id).await;
             assert_eq!(question["id"], limit["id"]);
             let context = world.request(&question).await.context;
-            for text in ["구현 단계", "3회 떨어졌습니다", "권고:", "시도 1회차", "시도 2회차", "시도 3회차", "이전 지적을 전달하여 단계 실행", "제목이 빠졌습니다", "입력/출력 기준 누락"] {
+            for text in [
+                "구현 단계",
+                "3회 떨어졌습니다",
+                "권고:",
+                "시도 1회차",
+                "시도 2회차",
+                "시도 3회차",
+                "이전 지적을 전달하여 단계 실행",
+                "제목이 빠졌습니다",
+                "입력/출력 기준 누락",
+            ] {
                 assert!(context.contains(text), "{context}");
             }
             for hidden in ["src/a.rs", "file://", "sig=demo-only", "drafts"] {
@@ -222,27 +241,41 @@ async fn item_list_shows_the_pending_agent_question_and_clears_it_on_escalation_
     let turn = world.turn().await;
     let listed = "/projects/code/items?waiting=true";
     let has = |items: &Value, reason: &str| {
-        items.as_array().is_some_and(|rows| rows.iter().any(|row| {
-            row["id"] == "open" && row["waiting"]["reason"] == reason
-        }))
+        items.as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["id"] == "open" && row["waiting"]["reason"] == reason)
+        })
     };
-    let rows = world.until(listed, "items", |rows| has(rows, "agent_question")).await;
-    let item = rows.as_array().unwrap().iter().find(|row| row["id"] == "open").unwrap();
+    let rows = world
+        .until(listed, "items", |rows| has(rows, "agent_question"))
+        .await;
+    let item = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "open")
+        .unwrap();
     let waiting = &item["waiting"];
     assert!(waiting["decision_request_id"].is_null());
     let text = waiting["text"].as_str().unwrap();
     assert!(text.contains("담당 에이전트: lab-agent"));
     assert!(text.contains("질문: 구현 단계"));
-    let asked_at: DateTime<Utc> = text.lines().find_map(|line| {
-        line.strip_prefix("물은 시각: ").map(|at| at.parse().unwrap())
-    }).unwrap();
+    let asked_at: DateTime<Utc> = text
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("물은 시각: ")
+                .map(|at| at.parse().unwrap())
+        })
+        .unwrap();
     let item = world.status("code", "open", "needs_decision").await;
     let runs = world.runs(&item).await;
     let run = runs.iter().find(|run| run["kind"] == "limit").unwrap();
     assert_eq!(asked_at, at(&run["evidence"]["limit_review"]["sent_at"]));
     world.answer_limit(&turn, "escalate").await;
     world.question("code", "open").await;
-    let rows = world.until(listed, "items", |rows| has(rows, "approval")).await;
+    let rows = world
+        .until(listed, "items", |rows| has(rows, "approval"))
+        .await;
     assert!(!has(&rows, "agent_question"));
     world.close(server).await;
 }
