@@ -5,6 +5,7 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, CreateThread, Http};
 
 use super::store::RoutineStore;
+use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
 
 pub type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
@@ -68,6 +69,7 @@ impl RoutineInputClaim {
 
 pub struct RoutineTurnStartRequest {
     pub admission: RoutineInputClaim,
+    pub interrupt_policy: Option<InterruptPolicy>,
     pub provider: String,
     pub parent_channel_id: u64,
     pub channel_id: u64,
@@ -79,7 +81,11 @@ impl RoutineTurnStartRequest {
     pub const SOURCE: &str = "routine-runtime";
 
     pub fn metadata(&self) -> serde_json::Value {
-        serde_json::json!({"human_input": {"origin_id": self.origin_id}})
+        let metadata = serde_json::json!({"human_input": {"origin_id": self.origin_id}});
+        match self.interrupt_policy {
+            Some(policy) => policy.place(Some(metadata)).expect("object metadata"),
+            None => metadata,
+        }
     }
 }
 

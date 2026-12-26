@@ -1,8 +1,8 @@
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{adk_session, session_identity::SessionIdentity};
-use crate::services::provider::ProviderKind;
 use sqlx::{PgPool, Row};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -4,7 +4,7 @@ use crate::db::agents::AgentChannelBindings;
 use crate::db::dispatched_session_canonical_identity::resolve_session_row_pg;
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::provider::parse_provider_and_channel_from_tmux_name;
+use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
 pub(crate) fn parse_channel_name_from_session_key(session_key: &str) -> Option<String> {
     let identity = SessionIdentity::parse(session_key)?;

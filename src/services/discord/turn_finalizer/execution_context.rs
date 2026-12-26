@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use crate::domain::human_input::native_source::Episode;
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Debug)]
 pub struct ExecutionContext {

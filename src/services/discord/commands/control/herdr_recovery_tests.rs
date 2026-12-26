@@ -239,7 +239,7 @@ mod retired_selector {
                 },
                 committed_at: now,
             };
-            let log = p5::log_path(channel).unwrap().unwrap();
+            let log = p5::log_path(channel).unwrap();
             std::fs::create_dir_all(log.parent().unwrap()).unwrap();
             std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
             host

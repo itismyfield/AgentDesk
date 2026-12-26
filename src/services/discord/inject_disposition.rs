@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::recovery_known_ids::RecoveryKnownIdArm;
 use super::runtime_store;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::terminal_sources::memory_terminals;
 pub use crate::services::tui_prompt_dedupe::terminal_sources::{
     InjectionOutcome, MEMORY_TTL, note_terminal, terminal,

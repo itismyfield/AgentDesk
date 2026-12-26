@@ -1,6 +1,6 @@
 use super::formatting::{BUILTIN_SKILLS, extract_skill_description};
 use super::health::state::{EngineRuntime, session::CoreState};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use std::fs;
 use std::path::{Path, PathBuf};
 

@@ -7,10 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-#[cfg(not(any(test, feature = "test-support")))]
-use std::time::Instant;
-#[cfg(any(test, feature = "test-support"))]
-pub use test_clock::Instant;
 use tokio::sync::broadcast;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -226,6 +222,26 @@ mod injected_steer_tests;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Instant(std::time::Instant);
+
+impl Instant {
+    pub fn now() -> Self {
+        let now = std::time::Instant::now();
+        #[cfg(any(test, feature = "test-support"))]
+        let now = now + *test_clock::offset();
+        Self(now)
+    }
+
+    pub fn elapsed(self) -> Duration {
+        Self::now().duration_since(self)
+    }
+
+    pub fn duration_since(self, earlier: Self) -> Duration {
+        self.0.duration_since(earlier.0)
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 mod test_clock {
     use super::*;
@@ -235,18 +251,11 @@ mod test_clock {
     static BEFORE_BOOT_UNDATABLE: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
-    fn offset() -> std::sync::MutexGuard<'static, Duration> {
+    pub(super) fn offset() -> std::sync::MutexGuard<'static, Duration> {
         OFFSET.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct Instant(std::time::Instant);
-
     impl Instant {
-        pub fn now() -> Self {
-            Self(std::time::Instant::now() + *offset())
-        }
-
         pub fn reset() {
             *offset() = Duration::ZERO;
             BEFORE_BOOT_UNDATABLE.store(false, Ordering::SeqCst);
@@ -258,14 +267,6 @@ mod test_clock {
 
         pub fn advance(by: Duration) {
             *offset() += by;
-        }
-
-        pub fn elapsed(self) -> Duration {
-            Self::now().duration_since(self)
-        }
-
-        pub fn duration_since(self, earlier: Self) -> Duration {
-            self.0.duration_since(earlier.0)
         }
 
         pub fn checked_sub(self, by: Duration) -> Option<Self> {

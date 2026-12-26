@@ -1,9 +1,8 @@
-#[cfg(all(test, not(windows)))]
-pub(crate) use crate::domain::file_sync::parent_sync_probe;
 pub use crate::domain::file_sync::{PARENT_DIR_FSYNC_FLUSHES, fsync_parent_dir};
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use crate::services::channel_roles::{
     channels_owned_by_other_providers, list_registered_channel_bindings,
@@ -47,40 +46,7 @@ pub fn collect_pending_channels<T>(
     out
 }
 
-pub fn agentdesk_root() -> Option<PathBuf> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        test_agentdesk_root()
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        crate::config::runtime_root()
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn test_agentdesk_root() -> Option<PathBuf> {
-    if let Ok(override_root) = std::env::var("AGENTDESK_ROOT_DIR") {
-        let trimmed = override_root.trim();
-        if !trimmed.is_empty() {
-            let root = PathBuf::from(trimmed);
-            if !is_live_release_runtime_root(&root) {
-                return Some(root);
-            }
-        }
-    }
-    static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    Some(
-        ROOT.get_or_init(|| tempfile::tempdir().expect("create isolated test runtime root"))
-            .path()
-            .to_path_buf(),
-    )
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn is_live_release_runtime_root(root: &Path) -> bool {
-    dirs::home_dir().is_some_and(|home| root == home.join(".adk").join("release"))
-}
+pub use crate::config::runtime_root as agentdesk_root;
 
 pub fn runtime_root() -> Option<PathBuf> {
     agentdesk_root().map(|root| root.join("runtime"))
@@ -257,27 +223,27 @@ mod test_generation_publication {
         let previous_binding = BINDING.replace(Some(allocated));
         Publication { previous_binding }
     }
+
+    pub fn allocate_if_unset() {
+        if process_generation() == 0 {
+            allocate_generation_epoch(generation_path());
+        }
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub use test_generation_publication::{
     ADVANCED as ADVANCED_ROUTE_FOR_TESTS,
     allocate_and_publish as allocate_and_publish_process_generation_for_tests,
+    allocate_if_unset as allocate_process_generation_if_unset_for_tests,
 };
 
 pub fn load_generation() -> u64 {
     generation_path().map_or(0, |path| read_generation_counter(&path).value())
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-static PROCESS_GENERATION: std::sync::OnceLock<ProcessGenerationAllocation> =
-    std::sync::OnceLock::new();
-#[cfg(any(test, feature = "test-support"))]
-static TEST_PROCESS_GENERATION: std::sync::Mutex<TestGeneration> =
-    std::sync::Mutex::new(TestGeneration {
-        pin: None,
-        memo: None,
-    });
+static PROCESS_GENERATION: RwLock<OnceLock<ProcessGenerationAllocation>> =
+    RwLock::new(OnceLock::new());
 static PROCESS_GENERATION_ALLOCATION_TRANSACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(any(test, feature = "test-support"))]
@@ -285,55 +251,8 @@ fn lock_unpoisoned<T>(cell: &'static std::sync::Mutex<T>) -> std::sync::MutexGua
     cell.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Default)]
-struct TestGeneration {
-    pin: Option<u64>,
-    memo: Option<ProcessGenerationAllocation>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl TestGeneration {
-    fn pinned(&self) -> Option<ProcessGenerationAllocation> {
-        self.pin.map(unwitnessed_generation)
-    }
-
-    fn cached_allocation(&self) -> Option<ProcessGenerationAllocation> {
-        self.pinned().or(self.memo)
-    }
-
-    fn allocate(
-        &mut self,
-        allocate: impl FnOnce() -> ProcessGenerationAllocation,
-    ) -> ProcessGenerationAllocation {
-        self.pinned()
-            .unwrap_or_else(|| *self.memo.get_or_insert_with(allocate))
-    }
-
-    fn generation(&self, load: impl FnOnce() -> u64) -> u64 {
-        self.pin.unwrap_or_else(|| load().max(1))
-    }
-
-    fn binding(
-        &self,
-        published: Option<ProcessGenerationAllocation>,
-        load: impl FnOnce() -> u64,
-    ) -> ProcessGenerationAllocation {
-        self.pinned()
-            .or(published)
-            .unwrap_or_else(|| unwitnessed_generation(load()))
-    }
-
-    fn set_pin(&mut self, generation: Option<u64>) {
-        self.pin = generation;
-        if generation.is_none() {
-            self.memo = None;
-        }
-    }
-}
-
 fn allocate_once_with(
-    cell: &std::sync::OnceLock<ProcessGenerationAllocation>,
+    cell: &OnceLock<ProcessGenerationAllocation>,
     transaction: &std::sync::Mutex<()>,
     allocate: impl FnOnce() -> ProcessGenerationAllocation,
 ) -> ProcessGenerationAllocation {
@@ -392,25 +311,10 @@ pub fn allocate_process_generation() -> u64 {
 
 pub(in crate::services::discord) fn allocate_process_generation_binding()
 -> ProcessGenerationAllocation {
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        allocate_once_with(
-            &PROCESS_GENERATION,
-            &PROCESS_GENERATION_ALLOCATION_TRANSACTION,
-            || allocate_generation_epoch(generation_path()),
-        )
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        if let Some(bound) = lock_unpoisoned(&TEST_PROCESS_GENERATION).cached_allocation() {
-            return bound;
-        }
-        let _allocation = lock_unpoisoned(&PROCESS_GENERATION_ALLOCATION_TRANSACTION);
-        let mut state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
-        let allocated = state.allocate(|| allocate_generation_epoch(generation_path()));
-        *lock_unpoisoned(&TEST_PROCESS_GENERATION) = state;
-        allocated
-    }
+    let cell = PROCESS_GENERATION.read().unwrap_or_else(|e| e.into_inner());
+    allocate_once_with(&cell, &PROCESS_GENERATION_ALLOCATION_TRANSACTION, || {
+        allocate_generation_epoch(generation_path())
+    })
 }
 
 fn allocate_generation_epoch(path: Option<PathBuf>) -> ProcessGenerationAllocation {
@@ -594,33 +498,20 @@ where
 }
 
 pub fn process_generation() -> u64 {
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        process_generation_binding().generation
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
-        state.generation(load_generation)
-    }
+    process_generation_binding().generation
 }
 
 pub fn process_generation_binding() -> ProcessGenerationAllocation {
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        PROCESS_GENERATION
-            .get()
-            .copied()
-            .unwrap_or_else(|| unwitnessed_generation(load_generation()))
-    }
     #[cfg(any(test, feature = "test-support"))]
-    {
-        let state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
-        state.binding(
-            test_generation_publication::published_binding(),
-            load_generation,
-        )
+    if let Some(binding) = test_generation_publication::published_binding() {
+        return binding;
     }
+    let binding = PROCESS_GENERATION
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get()
+        .copied();
+    binding.unwrap_or_else(|| unwitnessed_generation(load_generation()))
 }
 
 fn unwitnessed_generation(generation: u64) -> ProcessGenerationAllocation {
@@ -636,8 +527,13 @@ pub fn next_process_generation() -> u64 {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_process_generation_for_tests(generation: Option<u64>) {
-    let _allocation = lock_unpoisoned(&PROCESS_GENERATION_ALLOCATION_TRANSACTION);
-    lock_unpoisoned(&TEST_PROCESS_GENERATION).set_pin(generation);
+    let mut cell = PROCESS_GENERATION
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *cell = generation
+        .map(unwitnessed_generation)
+        .map(OnceLock::from)
+        .unwrap_or_default();
 }
 
 pub fn last_message_root() -> Option<PathBuf> {
@@ -1036,43 +932,38 @@ mod generation_allocation_tests {
     #[test]
     fn test_pin_memo_fallback_and_reset_remain_structurally_separate() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("runtime").join("generation");
+        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let path = generation_path().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut state = TestGeneration::default();
-        let allocate = || allocate_generation_epoch(Some(path.clone()));
-        let load = || read_generation_counter(&path).value();
-
         std::fs::write(&path, "7").unwrap();
-        expect(state.allocate(allocate), 8, ADVANCED);
+        expect(allocate_process_generation_binding(), 8, ADVANCED);
         std::fs::write(&path, "19").unwrap();
-        expect(
-            state.binding(None, load),
-            19,
-            GenerationAllocationRoute::Unwitnessed,
-        );
-        assert_eq!(state.generation(load), 19);
-        expect(state.allocate(allocate), 8, ADVANCED);
+        assert_eq!(load_generation(), 19);
+        expect(process_generation_binding(), 8, ADVANCED);
+        assert_eq!(process_generation(), 8);
+        expect(allocate_process_generation_binding(), 8, ADVANCED);
 
-        state.set_pin(Some(73));
+        set_process_generation_for_tests(Some(73));
         expect(
-            state.allocate(allocate),
+            allocate_process_generation_binding(),
             73,
             GenerationAllocationRoute::Unwitnessed,
         );
         expect(
-            state.binding(None, load),
+            process_generation_binding(),
             73,
             GenerationAllocationRoute::Unwitnessed,
         );
 
-        state.set_pin(None);
+        set_process_generation_for_tests(None);
         std::fs::write(&path, "40").unwrap();
         expect(
-            state.binding(None, load),
+            process_generation_binding(),
             40,
             GenerationAllocationRoute::Unwitnessed,
         );
-        expect(state.allocate(allocate), 41, ADVANCED);
+        expect(allocate_process_generation_binding(), 41, ADVANCED);
+        set_process_generation_for_tests(None);
     }
 
     #[test]
@@ -1199,7 +1090,7 @@ mod runtime_root_tests {
         let _env =
             crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &live_release_root);
 
-        let resolved = test_agentdesk_root().expect("test runtime root");
+        let resolved = agentdesk_root().expect("test runtime root");
 
         assert_ne!(resolved, live_release_root);
         assert!(resolved.exists(), "fallback tempdir must remain alive");

@@ -5,9 +5,9 @@ use serenity::ChannelId;
 
 use super::runtime_resolve::resolve_direct_channel_shared;
 use super::{HealthRegistry, ThreadTurnRuntime};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::router;
-use crate::services::provider::ProviderKind;
 
 pub async fn start_headless_agent_turn(
     registry: &HealthRegistry,

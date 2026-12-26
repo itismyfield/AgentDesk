@@ -29,7 +29,7 @@ use gate::{
     should_admit_turn_message, should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 use queue_effects::IntakeGateQueueEffects;
-use reply_context::build_reply_context;
+pub(in crate::services::discord) use reply_context::build_reply_context;
 pub(in crate::services::discord::router) use reply_context::thread_starter_context;
 
 async fn report_queue_save_failure(
@@ -471,11 +471,7 @@ pub(in crate::services::discord) async fn handle_event(
             let mut admitted_attachment_submission = None;
             if !attachments.is_empty() {
                 let has_reply_boundary = new_message.message_reference.is_some();
-                let reply_context = if has_reply_boundary {
-                    build_reply_context(ctx, channel_id, &new_message).await
-                } else {
-                    None
-                };
+                let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
                 let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
                 let submission = super::IntakeSubmission {
                     provider: data.provider.clone(),
@@ -622,11 +618,7 @@ pub(in crate::services::discord) async fn handle_event(
                     )
                 } else {
                     let has_reply_boundary = new_message.message_reference.is_some();
-                    let reply_context = if has_reply_boundary {
-                        build_reply_context(ctx, channel_id, &new_message).await
-                    } else {
-                        None
-                    };
+                    let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
                     (has_reply_boundary, reply_context)
                 };
             let merge_consecutive = false;

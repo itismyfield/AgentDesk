@@ -18,6 +18,7 @@ use super::{
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
+    retry_prompt_codec::RetryPromptContext,
 };
 
 const CURRENT_BOT_ID: u64 = 9_001;
@@ -369,6 +370,7 @@ fn write_role_map(root: &std::path::Path, provider: &ProviderKind, channel_id: C
 type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, String>>>;
 
 struct TestCatchUpApi {
+    history_http: Option<Arc<serenity::Http>>,
     http: Option<Arc<serenity::Http>>,
     expired: Mutex<Vec<(ChannelId, u64, String)>>,
     current_user_id: Option<u64>,
@@ -385,6 +387,7 @@ struct TestCatchUpApi {
 impl TestCatchUpApi {
     fn new(messages: Vec<serenity::Message>) -> Self {
         Self {
+            history_http: None,
             http: None,
             expired: Mutex::default(),
             current_user_id: Some(CURRENT_BOT_ID),
@@ -441,7 +444,7 @@ impl TestCatchUpApi {
 
 impl CatchUpDiscordApi for TestCatchUpApi {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
-        self.http.as_ref()
+        self.history_http.as_ref().or(self.http.as_ref())
     }
 
     fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
@@ -959,6 +962,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let reply_id = MessageId::new(mention_id.get() + 7);
     let mut self_reply = discord_message(channel, reply_id, HUMAN_ID, false, "one more detail");
     self_reply.kind = serenity::model::channel::MessageType::InlineReply;
+    self_reply.message_reference = Some((&plain).into());
     self_reply.referenced_message = Some(Box::new(plain.clone()));
     let targets = [
         (ANNOUNCE_BOT_ID, bot_mention_id),
@@ -975,6 +979,8 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
             &format!("<@{author}> run this"),
         );
         message.kind = serenity::model::channel::MessageType::InlineReply;
+        let deleted = MessageId::new(bot_anchor.get() - 1);
+        message.message_reference = (id == bot_mention_id).then(|| (channel, deleted).into());
         message.mentions.push(bot);
         message
     };
@@ -1039,7 +1045,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     }
     messages.extend(targets.into_iter().rev().map(reply));
     messages.extend([plain, mention, aged]);
-    let api = if phase2 {
+    let mut api = if phase2 {
         messages.push(anchor());
         TestCatchUpApi::new(vec![notify_reply]).with_phase2_messages(messages)
     } else {
@@ -1047,11 +1053,18 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     }
     .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
+    let history = (!phase2)
+        .then(|| axum::Json(vec![anchor()]))
+        .ok_or(axum::http::StatusCode::NOT_FOUND);
+    let app = axum::Router::new().fallback(move || async move { history });
+    let (http, server) = serve_discord_api(app).await;
+    api.history_http = Some(http);
     let retry_channels = HashSet::from([channel]);
     run_catch_up_sweep(
         CatchUpDeps::new(&api, &shared, &provider).with_pending_retry_channels(&retry_channels),
     )
     .await;
+    server.abort();
 
     let mailbox =
         crate::services::discord::catch_up::queued_items_for_tests(&shared, channel).await;
@@ -1068,6 +1081,21 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     ];
     expected.sort_unstable();
     assert_eq!(queued, expected, "phase2={phase2}");
+    for item in &mailbox {
+        let context = RetryPromptContext::restore(item.reply_context.clone());
+        if item.message_id == reply_id {
+            assert_eq!(item.text, "one more detail");
+            assert!(context.may_select());
+            let quote = context.raw.expect("missing recovered quote");
+            assert!(quote.contains("Author: user-9002\nContent: run the normal request"));
+            assert_eq!(quote.contains("previous bot response"), !phase2);
+        } else {
+            assert!(context.raw.is_none());
+        }
+        if item.message_id == bot_mention_id {
+            assert_eq!(item.text, format!("<@{ANNOUNCE_BOT_ID}> run this"));
+        }
+    }
     assert!(api.dead_letters.lock().unwrap().is_empty());
     assert_eq!(
         shared.last_message_ids.get(&channel).map(|id| *id),
@@ -1347,6 +1375,13 @@ async fn recording_agy_thread(
             axum::Json(serde_json::json!([guild]))
         }
     });
+    let (http, server) = serve_discord_api(app).await;
+    (http, server, posts)
+}
+
+async fn serve_discord_api(
+    app: axum::Router,
+) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = format!("http://{}", socket.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
@@ -1356,7 +1391,7 @@ async fn recording_agy_thread(
             .ratelimiter_disabled(true)
             .build(),
     );
-    (http, server, posts)
+    (http, server)
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -123,23 +123,8 @@ async fn resolve_for_channel(
                 })
             }),
     };
-    let ids = match key.as_deref() {
-        Some(key) => load_provider_session_ids_pg(pool, key, Some(provider.as_str())).await?,
-        None => None,
-    };
-    let identity = ids
-        .as_ref()
-        .map(|ids| ids.resolved_session_key.as_str())
-        .or(key.as_deref())
-        .and_then(SessionIdentity::parse);
-    if ids
-        .as_ref()
-        .and_then(|ids| ids.channel_id.as_deref())
-        .is_some_and(|stored| stored != channel.get().to_string())
-        || identity.as_ref().is_some_and(|owner| {
-            !session_locator::matches_namespace(owner, &shared.token_hash, provider)
-        })
-    {
+    let (ids, identity, owned) = stored_selector(shared, provider, channel, key.as_deref()).await?;
+    if !owned {
         return Err("previous session selector belongs to another owner".into());
     }
     capture(
@@ -159,6 +144,30 @@ async fn resolve_for_channel(
         None,
     )
     .await
+}
+
+async fn stored_selector(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    key: Option<&str>,
+) -> Result<(Option<ProviderSessionIds>, Option<SessionIdentity>, bool), String> {
+    let ids = match (shared.pg_pool.as_ref(), key) {
+        (Some(pool), Some(key)) => {
+            load_provider_session_ids_pg(pool, key, Some(provider.as_str())).await?
+        }
+        _ => None,
+    };
+    let resolved = ids.as_ref().map(|ids| ids.resolved_session_key.as_str());
+    let identity = resolved.or(key).and_then(SessionIdentity::parse);
+    let owned = ids
+        .as_ref()
+        .and_then(|ids| ids.channel_id.as_deref())
+        .is_none_or(|owner| owner == channel.get().to_string())
+        && identity.as_ref().is_none_or(|owner| {
+            session_locator::matches_namespace(owner, &shared.token_hash, provider)
+        });
+    Ok((ids, identity, owned))
 }
 
 #[cfg(unix)]
@@ -413,26 +422,13 @@ pub async fn expire_before_resume(
         return Ok(false);
     }
     let pool = shared.pg_pool.as_ref();
-    let stored = match (pool, target.key) {
-        (Some(pool), Some(key)) => {
-            match load_provider_session_ids_pg(pool, key, Some(provider.as_str())).await {
-                Ok(ids) => ids,
-                Err(_) => return Ok(false),
-            }
-        }
-        _ => None,
+    let Ok((stored, _, owned)) = stored_selector(shared, provider, channel, target.key).await
+    else {
+        return Ok(false);
     };
     let stored = stored.filter(|ids| {
-        ids.channel_id
-            .as_deref()
-            .is_none_or(|owner| owner == channel.get().to_string())
-            && ids
-                .discord_token_hash
-                .as_deref()
-                .is_none_or(|token| token == shared.token_hash)
-            && SessionIdentity::parse(&ids.resolved_session_key).is_none_or(|owner| {
-                session_locator::matches_namespace(&owner, &shared.token_hash, provider)
-            })
+        let token = ids.discord_token_hash.as_deref();
+        owned && token.is_none_or(|token| token == shared.token_hash)
     });
     let stored_id = stored
         .as_ref()
@@ -562,7 +558,7 @@ pub async fn expire_before_resume(
                         && turn.hosted_selector_matches(pool, row).await
                 }
                 _ => match turn.key.as_deref() {
-                    Some(key) => turn.legacy_selector_key(pool, key).await.is_some(),
+                    Some(key) => turn.legacy_selector_matches(pool, key).await,
                     None => false,
                 },
             };
@@ -708,10 +704,21 @@ impl ExpiryTurn {
     }
 
     #[cfg(unix)]
-    async fn legacy_selector_key(&self, pool: &sqlx::PgPool, key: &str) -> Option<String> {
-        let ids = legacy_selector(pool, &self.shared, &self.provider, self.channel, key).await?;
-        self.selector_matches(&ids, true)
-            .then_some(ids.resolved_session_key)
+    async fn legacy_selector_matches(&self, pool: &sqlx::PgPool, key: &str) -> bool {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+        let (shared, provider) = (&self.shared, &self.provider);
+        let row = canonical_row(pool, &shared.token_hash, provider, self.channel).await;
+        let Some(row) = row.filter(|row| match &row.record {
+            HostedRecord::Legacy => true,
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            _ => false,
+        }) else {
+            return false;
+        };
+        let stored = stored_selector(shared, provider, self.channel, Some(key)).await;
+        matches!(stored, Ok((Some(ids), ..))
+            if row.session_key() == Some(ids.resolved_session_key.as_str())
+                && self.selector_matches(&ids, true))
     }
 
     #[cfg(unix)]
@@ -953,31 +960,6 @@ fn recorded_agy_endpoint(
 ) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint> {
     let target = crate::services::tui_o::cutover::boot_snapshot()?.agy_target(channel.get())?;
     crate::services::turn_host::recorded_endpoint(channel.get(), target.logical_channel())
-}
-
-#[cfg(unix)]
-async fn legacy_selector(
-    pool: &sqlx::PgPool,
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    key: &str,
-) -> Option<crate::db::dispatched_sessions::ProviderSessionIds> {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    let row = canonical_row(pool, &shared.token_hash, provider, channel).await?;
-    match &row.record {
-        HostedRecord::Legacy => {}
-        HostedRecord::Known(record) if record.state == HostedState::Retired => {}
-        _ => return None,
-    }
-    let ids = crate::db::dispatched_sessions::load_provider_session_ids_pg(
-        pool,
-        key,
-        Some(provider.as_str()),
-    )
-    .await
-    .ok()??;
-    (row.session_key() == Some(ids.resolved_session_key.as_str())).then_some(ids)
 }
 
 #[derive(Clone)]

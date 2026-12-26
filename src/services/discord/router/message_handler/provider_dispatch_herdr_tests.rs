@@ -884,7 +884,7 @@ fn reboot_renumbers_the_volume() {
             source["dev"] = (dev + 1).into();
         }
     };
-    let log = events::log_path(CHANNEL).unwrap().unwrap();
+    let log = events::log_path(CHANNEL).unwrap();
     let mut rows = String::new();
     for line in std::fs::read_to_string(&log).unwrap().lines() {
         let mut row: Value = serde_json::from_str(line).unwrap();
@@ -937,8 +937,7 @@ fn a_herdr_execution_retired_by_each_host_reboot_resumes_its_renumbered_transcri
     fx.store(&record);
     let stored = fx.record();
     assert!(matches!(stored, HostedRecord::Known(_)));
-    let log = crate::services::tui_prompt_dedupe::binding_events::log_path(CHANNEL);
-    let log = log.unwrap().unwrap();
+    let log = crate::services::tui_prompt_dedupe::binding_events::log_path(CHANNEL).unwrap();
     let logged = std::fs::read_to_string(&log).unwrap();
     let launcher = Arc::new(Launcher::default());
     let ports = fx.ports(&launcher);

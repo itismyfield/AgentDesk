@@ -126,32 +126,6 @@ pub(super) fn pending_handover(
     Ok((attached, lineage))
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn owned_pending_prompt_for_tests(
-    turn: &HerdrTurn<'_>,
-    (record, attached, target): (&HostedExecution, &HostedExecution, &HostedExecution),
-    (session_id, transcript): (&str, PathBuf),
-) -> Result<(), String> {
-    let hook = crate::services::claude_tui::owner_input::launch_hook().ok_or("no owner hook")?;
-    let source = |record: &HostedExecution| -> Result<Attached, String> {
-        Ok(Attached {
-            nonce: record.execution_nonce.clone(),
-            session_id: session_id.into(),
-            transcript: transcript.clone(),
-            target: gate(record)?,
-            bound: true,
-            resumed: false,
-            awaiting_clear: false,
-            physical: physical(record),
-            child: None,
-        })
-    };
-    let (_, lineage) = pending_handover(record, |_| source(attached))?;
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    let to = (source(target)?, false);
-    submit_owned(turn, hook, (lineage, None), to, &sender).map(drop)
-}
-
 pub(super) fn submit_owned<T: Seat>(
     turn: &HerdrTurn<'_>,
     hook: crate::services::claude_tui::owner_input::LaunchHook,
@@ -277,8 +251,6 @@ pub(crate) fn run_input<T>(
         raw_session_id: Some(session_id),
     });
     let (before, started_at) = (length(), chrono::Utc::now());
-    #[cfg(any(test, feature = "test-support"))]
-    before_start::test_input_boundary(cancel);
     let start = || {
         let mut start = HerdrTurnStart::at_end_of(&attached.nonce, path, Some(started_at));
         start.offset = before;

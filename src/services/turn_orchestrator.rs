@@ -2352,7 +2352,7 @@ mod persistence_tests {
             author_id: UserId::new(100),
             author_is_bot: true,
             message_id,
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
+            queued_generation: 1,
             source_message_ids: vec![message_id],
             source_message_queued_generations: Vec::new(),
             source_text_segments: Vec::new(),

@@ -360,18 +360,13 @@ impl QueueService {
 
             if let Some(session_key) = session_key.as_deref() {
                 if let Some(pool) = self.pg_pool.as_ref()
-                    && let Err(error) = sqlx::query(
-                        "UPDATE sessions
-                     SET status = 'disconnected',
-                         claude_session_id = NULL
-                     WHERE session_key = $1
-                       AND hosted_execution IS NOT DISTINCT FROM $2
-                       AND COALESCE(hosted_execution->>'state', 'retired') = 'retired'",
-                    )
-                    .bind(session_key)
-                    .bind(hosted)
-                    .execute(pool)
-                    .await
+                    && let Err(error) =
+                        crate::db::dispatched_sessions::termination::disconnect_cancelled_turn_pg(
+                            pool,
+                            session_key,
+                            hosted,
+                        )
+                        .await
                 {
                     tracing::warn!(
                         session_key,

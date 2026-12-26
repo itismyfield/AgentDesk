@@ -219,6 +219,7 @@ pub fn make_shared_data_for_tests_with_ports(
     router_ports: shared_state::RouterPorts,
     runtime_ports: shared_state::RuntimePorts,
 ) -> Arc<SharedData> {
+    super::runtime_store::allocate_process_generation_if_unset_for_tests();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
     let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {

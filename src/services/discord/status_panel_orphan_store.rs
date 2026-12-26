@@ -13,12 +13,12 @@ use poise::serenity_prelude as serenity;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::a2ui::DiscordMessage;
 use crate::services::discord::runtime_store;
 use crate::services::discord::runtime_store::channel_store_path::{
     channel_file_path_in_root, provider_dir_in_root,
 };
-use crate::services::provider::ProviderKind;
 
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 

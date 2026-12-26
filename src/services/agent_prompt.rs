@@ -123,12 +123,11 @@ async fn run_prompt_auto_commit(
 
 pub(crate) async fn write_prompt_if_changed(
     agent_id: &str,
-    provider: Option<&str>,
     content: &str,
     auto_commit: bool,
     commit_message: Option<&str>,
 ) -> Result<Value, String> {
-    let prompt_path = resolve_agent_prompt_path(agent_id, provider)
+    let prompt_path = resolve_agent_prompt_path(agent_id, None)
         .ok_or_else(|| "AGENTDESK runtime root could not be resolved".to_string())?;
     write_prompt_at_path_if_changed(&prompt_path, content, auto_commit, commit_message).await
 }

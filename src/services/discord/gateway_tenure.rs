@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 const LOG_TARGET: &str = "agentdesk::services::discord::catch_up::tenure_gate";
 

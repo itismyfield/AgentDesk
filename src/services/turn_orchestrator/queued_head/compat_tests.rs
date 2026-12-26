@@ -181,7 +181,9 @@ fn expired_unattempted_legacy_opaque_recovers_only_with_exact_terminal_proof() {
             .v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
                 let front = owner.front().ok_or("no front")?;
-                owner.keep_episode(&front, 1_000)?;
+                assert!(owner.grant_front(&front)?);
+                owner.open_episode(&front, 1_000);
+                owner.hold_refused_start(&front)?;
                 owner.tick(601_000)?;
                 let identity = owner.snapshot.retained_inputs[0].input.identity.clone();
                 owner.attemptless_notice_enqueued(identity)

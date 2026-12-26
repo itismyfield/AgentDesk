@@ -24,7 +24,7 @@ fn claude_origin_reuses_the_index_until_binding_file_changes() {
     let dir = tempfile::tempdir().unwrap();
     let _root = BindingRoot::enter(Some(dir.path()));
     let channel = 9_054_832;
-    let path = p5::log_path(channel).unwrap().unwrap();
+    let path = p5::log_path(channel).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let source = SourceId {
         session_id: "claude-fixture".into(),

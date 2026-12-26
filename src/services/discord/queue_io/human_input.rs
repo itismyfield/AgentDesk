@@ -1,7 +1,7 @@
 use poise::serenity_prelude::{ChannelId, MessageId};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::busy_inject as codex_inject;
-use crate::services::provider::ProviderKind;
 
 pub struct HumanInputRequest {
     pub channel_id: ChannelId,

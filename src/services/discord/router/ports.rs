@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::shared_state::{PortFuture, PromoteBlockedFuture, RouterPorts};
-use crate::services::provider::ProviderKind;
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]

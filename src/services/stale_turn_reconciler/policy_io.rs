@@ -3,20 +3,12 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 
 use super::{PolicyMaintenanceIo, maintain_policy_sessions};
+use crate::db::postgres::shared_config;
 
 struct PolicyPg<'a>(&'a PgPool);
 
 pub async fn maintain_policy_sessions_pg(pool: &PgPool) -> Result<(), String> {
     maintain_policy_sessions(&mut PolicyPg(pool)).await
-}
-
-async fn delete_kv_pg(pool: &PgPool, key: &str) -> Result<(), String> {
-    sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-        .bind(key)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("delete postgres kv_meta {key}: {error}"))?;
-    Ok(())
 }
 
 fn session_fields(row: &PgRow) -> Value {
@@ -34,7 +26,7 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
     }
 
     async fn delete_counter(&mut self, key: &str) -> Result<(), String> {
-        let _ = delete_kv_pg(self.0, key).await;
+        let _ = shared_config::delete_kv_meta(self.0, &[key]).await;
         Ok(())
     }
 
@@ -51,19 +43,9 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
     }
 
     async fn clear_fresh(&mut self, minutes: i32) -> Result<(), String> {
-        sqlx::query(
-            "DELETE FROM kv_meta
-         WHERE key IN (
-            SELECT 'deadlock_check:' || session_key
-            FROM sessions
-            WHERE status IN ('turn_active', 'working')
-              AND last_heartbeat >= NOW() - ($1::int * INTERVAL '1 minute')
-         )",
-        )
-        .bind(minutes)
-        .execute(self.0)
-        .await
-        .map_err(|error| format!("clear fresh-session deadlock counters: {error}"))?;
+        shared_config::delete_fresh_deadlock_checks(self.0, minutes)
+            .await
+            .map_err(|error| format!("clear fresh-session deadlock counters: {error}"))?;
         Ok(())
     }
 
@@ -123,32 +105,16 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
     }
 
     async fn cleanup_inactive(&mut self) -> Result<(), String> {
-        sqlx::query(
-            "DELETE FROM kv_meta
-         WHERE key LIKE 'deadlock_check:%'
-           AND REPLACE(key, 'deadlock_check:', '') NOT IN (
-              SELECT session_key
-              FROM sessions
-              WHERE status IN ('turn_active', 'working')
-           )",
-        )
-        .execute(self.0)
-        .await
-        .map_err(|error| format!("cleanup inactive deadlock counters: {error}"))?;
+        shared_config::delete_inactive_deadlock_checks(self.0)
+            .await
+            .map_err(|error| format!("cleanup inactive deadlock counters: {error}"))?;
         Ok(())
     }
 
     async fn cleanup_history(&mut self, cutoff_ms: i64) -> Result<(), String> {
-        sqlx::query(
-            "DELETE FROM kv_meta
-         WHERE key LIKE 'deadlock_history:%'
-           AND regexp_replace(key, '^.*:', '') ~ '^[0-9]+$'
-           AND regexp_replace(key, '^.*:', '')::bigint < $1",
-        )
-        .bind(cutoff_ms)
-        .execute(self.0)
-        .await
-        .map_err(|error| format!("cleanup deadlock history before {cutoff_ms}: {error}"))?;
+        shared_config::delete_deadlock_history_before(self.0, cutoff_ms)
+            .await
+            .map_err(|error| format!("cleanup deadlock history before {cutoff_ms}: {error}"))?;
         Ok(())
     }
 }
