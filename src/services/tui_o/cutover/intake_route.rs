@@ -47,7 +47,7 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub(crate) fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
         if boot.kind(channel)? != provider_kind(provider)? {
