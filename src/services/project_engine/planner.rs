@@ -158,7 +158,7 @@ impl Room {
         }
     }
 
-    fn provider(&self, name: &str, lane: bool, makes: bool) -> Result<(), &'static str> {
+    fn provider(&self, name: &str, routed: bool, makes: bool) -> Result<(), &'static str> {
         if self.paused.iter().any(|by| by == name) {
             return Err("provider_paused");
         }
@@ -166,7 +166,7 @@ impl Room {
         let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
         let spent = snapshots::is_deferring(name, self.danger, now)
             || makes && snapshots::is_at_work_line(name, pct, free_sec, now);
-        if !(lane && name == ProviderKind::Claude.as_str()) && spent {
+        if !routed && spent {
             return Err("provider_limited");
         }
         Ok(())
@@ -191,7 +191,9 @@ impl Room {
     ) -> Result<usize, &'static str> {
         let limits = &config.projects;
         let makes = stage.role() == Some(role) && stage.judges().is_none();
-        self.provider(&by.provider, by.lane.is_some(), makes)?;
+        let code = stage.role() == Some(role) && open.case.definition.code_stage(stage);
+        let routed = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
+        self.provider(&by.provider, routed || code && by.agent.is_some(), makes)?;
         let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
         let judged = stage.gate(role, by);
         let judged = judged.filter(|_| !open.case.definition.judges_commit(stage, role));
@@ -374,7 +376,7 @@ impl Engine {
         if watched.await? {
             return Ok(());
         }
-        let slots = &mut room.slots;
+        let slots = (&mut room.slots, room.danger);
         match run.agent() {
             Some(by) if by.lane.is_none() => self.tend_thread(config, open, run, by, slots).await,
             _ => Ok(()),

@@ -47,6 +47,41 @@ pub async fn parent_of<'e>(
     Ok((route.provider.as_str().to_owned(), parent))
 }
 
+fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i64> {
+    use crate::services::discord::org_schema::channel_launch_profiles;
+    use crate::services::provider_usage::auth_profiles::profile_reset;
+    let configured = channel_launch_profiles(parent.try_into().ok()?);
+    let Some((_, profiles)) = configured.filter(|(kind, _)| kind.as_str() == provider) else {
+        return profile_reset(provider, "default", danger, now);
+    };
+    let reset = |id: &String| profile_reset(provider, id, danger, now);
+    profiles.iter().map(reset).min().flatten()
+}
+
+async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
+    use crate::services::git::worktree_resolver::project_tree;
+    let def = &open.case.definition;
+    let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
+    let Some(stage) = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none()) else {
+        return Ok(None);
+    };
+    let repo = open.item.repo.clone().context("project repository")?;
+    let branch = stage.commits().then(|| work::item_branch(&open.item));
+    let name = format!("project-{}", run.item_uid);
+    let (name, base) = match stage.judges() {
+        Some(target) => {
+            let base = run.review_commit(target).context("review commit")?;
+            (format!("{name}-review-{}", stage.id), Some(base))
+        }
+        None => (name, super::lane::base(&open.case, run)),
+    };
+    let base = base.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        project_tree(&repo, &name, branch.as_deref(), base.as_deref()).map(Some)
+    })
+    .await?
+}
+
 async fn opened(
     target: &RoutineInputTarget,
     parent: u64,
@@ -90,7 +125,7 @@ impl Engine {
         open: &Open,
         run: &Run,
         by: &Candidate,
-        slots: &mut usize,
+        (slots, danger): (&mut usize, Option<u64>),
     ) -> Result<()> {
         let evidence = &run.evidence;
         if evidence["cancel"] == true {
@@ -103,7 +138,25 @@ impl Engine {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
-        if evidence["turn_id"].is_null() {
+        let pending = evidence["turn_id"].is_null();
+        let due = run.check_after.is_none_or(|at| at <= open.case.now);
+        let ended = !pending && due && self.over(run, by).await?;
+        let def = &open.case.definition;
+        let code = def.stage(&run.stage_id).is_some_and(|s| def.code_stage(s));
+        if running && code && run.kind == Kind::Work && (ended || run.state == State::Reserved) {
+            let (agent, provider) = by.subject();
+            let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
+            let now = open.case.now.timestamp();
+            let danger = danger.context("provider pressure unavailable")?;
+            if let Some(reset) = channel_limit(parent, provider, danger, now) {
+                let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
+                let withdraw = |latest: &mut Open| Ok(latest.case.withdraw(run, until));
+                let ws = &config.workspaces;
+                runs::change(&self.pool, ws, run.item_uid, false, super::ACTOR, withdraw).await?;
+                return Ok(());
+            }
+        }
+        if pending {
             let dropped = !running || evidence["released"] == true && run.started_at.is_none();
             if dropped && !evidence["error"].is_null() {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
@@ -116,10 +169,9 @@ impl Engine {
         }
         let told = work::feedback(&open.case, run).len();
         let late = running && told > evidence["told"].as_u64().unwrap_or_default() as usize;
-        let due = run.check_after.is_none_or(|at| at <= open.case.now);
         let (say, asked) = if late {
             ("늦게 도착한 이유가 더 있습니다. 함께 고치세요.", false)
-        } else if !due || !self.over(run, by).await? {
+        } else if !ended {
             return Ok(());
         } else if run.check_after.is_some() {
             (
@@ -191,6 +243,7 @@ impl Engine {
             *slots -= 1;
             run = taken;
         }
+        let cwd = workspace(open, &run).await?;
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
             let same = old
@@ -206,6 +259,10 @@ impl Engine {
         if thread_of(&run) != Some(thread) {
             mark(&self.pool, config, &run, |run, _| {
                 run.evidence["thread_id"] = json!(thread.to_string());
+                if let Some(cwd) = cwd {
+                    run.evidence["cwd"] = json!(cwd);
+                    run.evidence["parent"] = json!(parent.to_string());
+                }
             })
             .await?;
         }

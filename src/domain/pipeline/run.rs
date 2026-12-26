@@ -352,6 +352,11 @@ impl Run {
         }
     }
 
+    pub fn review_commit(&self, target: &str) -> Option<&str> {
+        let matches = |r: &&Ref| r.stage == target && r.hash.len() == 40;
+        self.input.refs.iter().find(matches).map(|r| &*r.hash)
+    }
+
     pub fn builds(&self, definition: &Definition) -> bool {
         let stage = definition.stage(&self.stage_id);
         self.kind == Kind::Work && self.agent().is_some() && stage.is_some_and(Stage::commits)

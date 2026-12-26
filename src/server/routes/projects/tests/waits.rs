@@ -1772,9 +1772,15 @@ fn reviewer(body: &mut Value, by: Value) {
 async fn commit_review(world: &World, by: Value) {
     let judged = |body: &mut Value| {
         world::commits(body);
-        reviewer(body, by);
+        reviewer(body, by.clone());
     };
-    world.shaped("code", thread(), judged).await;
+    let writer = if by["provider"] == "claude" {
+        world.channels(json!({"codex":"4343"})).await;
+        json!({"agent":"lab-agent","provider":"codex"})
+    } else {
+        thread()
+    };
+    world.shaped("code", writer, judged).await;
 }
 
 async fn check_commit(world: &mut World) {
@@ -1789,7 +1795,9 @@ async fn commit_review_starts_without_an_evaluation_pg() {
     let mut world = World::open().await;
     let server = world.serve(SOON);
     commit_review(&world, headless()).await;
+    let repo = world.repository();
     check_commit(&mut world).await;
+    drop(repo);
     world.close(server).await;
 }
 
@@ -1817,7 +1825,9 @@ async fn commit_review_returns_to_server_after_a_failed_evaluation_pg() {
             .done("PUT", "/projects/code/stages/check/owner", body)
             .await;
     }
+    let repo = world.repository();
     check_commit(&mut world).await;
+    drop(repo);
     world.close(server).await;
 }
 
