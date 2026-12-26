@@ -1536,6 +1536,12 @@ mod work_dispatch {
         assert!(!herdr::held());
         assert!(mailbox.snapshot().await.cancel_token.is_none());
         assert!(queued(shared.clone()).await.is_empty());
+        assert!(
+            !mailbox
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().has_native_held()))
+                .await
+                .unwrap()
+        );
 
         let (permit, exact, request) = {
             let mut store = owner.lock().await;
