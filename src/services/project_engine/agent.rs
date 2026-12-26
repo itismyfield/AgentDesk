@@ -131,10 +131,7 @@ impl Engine {
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
         }
-        if excused(run) {
-            return Ok(());
-        }
-        if run.state == State::Reserved && *slots == 0 {
+        if excused(run) || (run.state == State::Reserved && *slots == 0) {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
@@ -150,7 +147,10 @@ impl Engine {
             let danger = danger.context("provider pressure unavailable")?;
             if let Some(reset) = channel_limit(parent, provider, danger, now) {
                 let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
-                let withdraw = |latest: &mut Open| Ok(latest.case.withdraw(run, until));
+                let withdraw = |latest: &mut Open| {
+                    latest.case.withdraw(run, until);
+                    Ok(())
+                };
                 let ws = &config.workspaces;
                 runs::change(&self.pool, ws, run.item_uid, false, super::ACTOR, withdraw).await?;
                 return Ok(());
