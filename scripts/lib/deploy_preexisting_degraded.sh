@@ -22,10 +22,9 @@ _deploy_gate_body_is_serving_degraded() {
 }
 
 _deploy_reason_is_preexisting() {
-    # Exact string equality: a tui_o reason is tui_o:<kind>:<channel>, so a match
-    # means the same channel and the same kind, never a similar one.
-    case ",$2," in *",$1,"*) return 0 ;; esac
-    return 1
+    [[ ",$2," == *",$1,"* ]] && return 0
+    [[ "$1" =~ ^turn_presence_unknown:.+:[1-9][0-9]*:[0-9]+$ ]] &&
+        [[ ",$2," =~ ",${1%:*}:"[0-9]+, ]]
 }
 
 _deploy_keep_new_on_preexisting_degraded() {
@@ -47,10 +46,4 @@ _deploy_keep_new_on_preexisting_degraded() {
     [ -z "$new" ] && verdict=keep-new
     echo "▸ [rollback-verdict] ${verdict} blocking=<${blocking:-none}> before=<${before:-none}> new=<${new:-none}>"
     [ "$verdict" = keep-new ]
-}
-
-_deploy_peer_kept_preexisting() {
-    # The verdict wait has scoped the peer's exemption lists to this probe.
-    case "${2:-}" in kept:?*) ;; *) return 1 ;; esac
-    _deploy_keep_new_on_preexisting_degraded "$1" "${2#kept:}" >/dev/null
 }
