@@ -112,10 +112,6 @@ export function expectedRateLimitPct(
   return Math.min(100, Math.round((elapsedMs / windowMs) * 100));
 }
 
-export function rateLimitBucketName(name: string): string {
-  return name === "7d Opus" ? "7d Fable" : name;
-}
-
 function startOfLocalDayMs(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
@@ -210,12 +206,11 @@ export function transformRLProviders(
         .map((b) => {
           const utilization = normalizeBucketUtilization(b);
           const resetAtMs = b.reset !== null && b.reset > 0 ? b.reset * 1000 : null;
-          const label = rateLimitBucketName(b.name);
           return {
             id: b.name,
-            label,
+            label: b.name,
             utilization,
-            expectedUtilization: expectedRateLimitPct({ label, resetAtMs }, nowMs),
+            expectedUtilization: expectedRateLimitPct({ label: b.name, resetAtMs }, nowMs),
             resetAtMs,
             level: classifyRateLimitLevel(utilization),
           };
