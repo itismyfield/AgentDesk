@@ -210,7 +210,6 @@ mod notice_settlement;
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;
-pub mod codex_retention;
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]

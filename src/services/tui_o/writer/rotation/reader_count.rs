@@ -5,7 +5,6 @@ use crate::services::session_host::adopted;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::RetainedReaderReason;
 use crate::services::tui_o::writer::actor::automatic_age::{self, ClaudeAge};
-use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
 
 impl<B: BindingEvents> Sources<B> {
     pub(in crate::services::tui_o::writer) fn publish_reader_count<
@@ -110,12 +109,10 @@ impl<B: BindingEvents> Sources<B> {
         let Some((checkpoint, (raw, named))) = self.checkpoint.zip(logged) else {
             return;
         };
-        if self
-            .rotation
-            .successors
-            .values()
-            .any(|next| next.replaced_by.is_none())
-            && raw.last().is_some_and(|row| row.seq >= checkpoint)
+        if self.rotation.successors.values().any(|next| {
+            next.replaced_by.is_none()
+                || (self.provider == ShadowProvider::Codex && next.proof.is_none())
+        }) && raw.last().is_some_and(|row| row.seq >= checkpoint)
             && raw.iter().zip(1..).all(|(row, seq)| {
                 row.seq == seq && row.channel_id == self.channel && row.provider == self.provider
             })
@@ -283,7 +280,7 @@ fn project_replacements(
         return (true, false);
     }
     let applied = &history[..history.partition_point(|event| event.seq <= checkpoint)];
-    let mut index = applied
+    let index = applied
         .last()
         .filter(|event| event.seq == checkpoint)
         .and_then(|_| {
@@ -292,13 +289,18 @@ fn project_replacements(
     let complete = index.is_some();
     let mut changed = false;
     for (key, next) in &mut rotation.successors {
-        let proof = index
-            .as_mut()
-            .and_then(|index| index.replacement(key, next.seq?, next.tmux_session.as_deref()?));
-        changed |= next.replaced_by != proof;
-        next.replaced_by = proof;
+        let before = (next.replaced_by, next.proof);
+        next.replaced_by = index
+            .as_ref()
+            .and_then(|index| index.replacement(key, next));
+        changed |= before != (next.replaced_by, next.proof);
     }
     (complete, changed)
+}
+
+struct Bind<'a> {
+    event: &'a BindingEvent,
+    binder_seq: u64,
 }
 
 struct ReplacementIndex<'a> {
@@ -364,22 +366,38 @@ impl<'a> ReplacementIndex<'a> {
                 binds
                     .entry(key.clone())
                     .or_insert_with(|| Vec::with_capacity(1))
-                    .push(Bind {
-                        seq: event.seq,
-                        binder_seq,
-                        pane: &event.tmux_session,
-                        nonce: &event.execution_nonce,
-                    });
+                    .push(Bind { event, binder_seq });
             }
         }
         Some(Self { latest, binds })
     }
 
-    fn replacement(&mut self, key: &str, seq: u64, pane: &str) -> Option<u64> {
+    fn replacement(&self, key: &str, next: &mut Successor) -> Option<u64> {
+        let (seq, pane) = (next.seq?, next.tmux_session.as_deref()?);
         let now = *self.latest.get(pane)?;
-        let last = last_bind(self.binds.remove(key)?.into_iter().map(Ok), seq, pane).ok()?;
-        (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
-            && now.seq > last.binder_seq)
-            .then_some(now.seq)
+        let binds = self.binds.get(key)?;
+        let last = binds.last()?;
+        if last.binder_seq >= seq
+            || last.binder_seq >= now.seq
+            || last.event.execution_nonce.trim().is_empty()
+            || last.event.execution_nonce == now.execution_nonce
+            || binds.iter().any(|bind| bind.event.tmux_session != pane)
+        {
+            return None;
+        }
+        #[cfg(unix)]
+        if next.proof.is_none()
+            && last.event.provider == ShadowProvider::Codex
+            && let Some(targets) = self.binds.get(&source_key(&next.source))
+            && let Some(hop) = targets.iter().find(|bind| bind.event.seq == seq)
+            && let BindingRecord::Bound {
+                old: Some(source), ..
+            } = &hop.event.record
+            && source_key(source) == key
+            && hop.event.hosted_codex_relaunch_from(last.event)
+        {
+            next.proof = Some(seq);
+        }
+        Some(now.seq)
     }
 }
