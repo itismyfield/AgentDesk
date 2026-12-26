@@ -745,6 +745,17 @@ impl AdoptedPane for HerdrTarget {
     }
 }
 
+pub(super) fn same_conversation(
+    record: &HostedExecution,
+    os: &dyn pane_probe::ProcessOs,
+) -> Option<bool> {
+    let sid = record.external()?.provider_session_id.as_str();
+    let pid = record.expected.as_ref()?.provider_process.pid;
+    let root = super::adopted::provider_root(record)?;
+    let now = pane_probe::current_conversation(os, &record.owner.provider, pid, root.parent()?)?;
+    Some(now == sid)
+}
+
 pub(super) fn adopted_marker_absent(logical_key: &str) -> Result<(), HerdrGateRefusal> {
     match super::pane_state::stored_host_kind(logical_key) {
         HostKindMarker::Absent => {}
@@ -1067,7 +1078,7 @@ impl PaneGate {
         let Some(record) = &self.adopted else {
             return Ok(());
         };
-        match super::adopted::same_conversation(record, self.os.as_ref()) {
+        match same_conversation(record, self.os.as_ref()) {
             Some(true) => Ok(()),
             Some(false) => Err(HerdrGateRefusal::ConversationMoved),
             None => Err(HerdrGateRefusal::ConversationUnproven),

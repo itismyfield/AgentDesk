@@ -12,7 +12,6 @@ use crate::db::dispatched_sessions::hosted_execution::record::{
 };
 use crate::domain::host_observation::HostKind;
 use crate::services::codex_tui::rollout_index;
-use crate::services::session_host::herdr::pane_probe::{ProcessOs, current_conversation};
 use crate::services::tui_o::shadow::{
     SourceId,
     capture::{SourceCapture, file_identity},
@@ -194,14 +193,6 @@ pub fn provider_root(record: &HostedExecution) -> Option<PathBuf> {
     };
     let transcript = Path::new(&record.external()?.transcript_path);
     transcript.ancestors().nth(depth).map(Path::to_path_buf)
-}
-
-pub(super) fn same_conversation(record: &HostedExecution, os: &dyn ProcessOs) -> Option<bool> {
-    let sid = record.external()?.provider_session_id.as_str();
-    let pid = record.expected.as_ref()?.provider_process.pid;
-    let root = provider_root(record)?;
-    let now = current_conversation(os, &record.owner.provider, pid, root.parent()?)?;
-    Some(now == sid)
 }
 
 pub fn pin_transcript(session_id: &str, path: &Path) -> std::io::Result<AdoptedSource> {

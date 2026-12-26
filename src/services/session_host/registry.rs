@@ -13,7 +13,7 @@ use super::herdr::pane_probe::{self, EvidenceGap, ProbeRequest};
 use super::herdr::pane_probe::{HostOs, ProcessOs, process_ended, start_text};
 #[cfg(unix)]
 use super::herdr_gate::adopted_marker_absent;
-use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
+use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded, same_conversation};
 #[cfg(unix)]
 use super::herdr_registry::recorded_view;
 use super::herdr_registry::{self, HerdrExecution, recorded_target, serves_herdr};
@@ -528,7 +528,7 @@ impl AdoptedPane for CoreExecution {
         let record = self.adopted.as_ref().ok_or("not an adopted session")?;
         let talks = self
             .still_runs(record)
-            .map(|()| adopted::same_conversation(record, &HostOs));
+            .map(|()| same_conversation(record, &HostOs));
         match talks {
             Ok(Some(true)) => Ok(AdoptedStanding::Live),
             Ok(Some(false)) => Ok(AdoptedStanding::Moved),

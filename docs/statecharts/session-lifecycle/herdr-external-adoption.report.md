@@ -82,5 +82,5 @@ Weak fairness covers output, restore and settlement. Strong fairness covers clos
 | HerdrExternalAdoptionNoOwnership.cfg | ownership check in cleanup | NeverTerminated |
 | HerdrExternalAdoptionNoRetiredCheck.cfg | retired check before launch | NoRelaunch |
 
-TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`: 5 of 5 configurations matched, 15.9 s with three jobs.
+TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`: 6 of 6 configurations matched, 18.9 s with three jobs.
 The model does not cover message content, parent and child duplicates, or several nodes; `adopted_parent_child_output_exactly_once` in `src/server/routes/dispatched_sessions_tests.rs` covers the duplicates.
