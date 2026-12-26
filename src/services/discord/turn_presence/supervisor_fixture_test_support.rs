@@ -440,34 +440,27 @@ mod deadline_tests;
 mod injected_tests;
 
 pub fn seed_presence_for_tests(channel: u64, busy: bool) {
-    let mut presence = Presence::new();
-    presence.activity = if busy {
-        Activity::Busy
-    } else {
-        Activity::Unknown
-    };
+    let mut presence = Presence::default();
+    if busy {
+        presence.activity = Activity::Busy;
+    }
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 
 pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs: u64) {
     lock(&PRESENCE).remove(&channel);
-    let mut presence = Presence::new();
-    presence.reason = reason;
-    presence.observed_at = Some(Utc::now());
+    let mut presence = Presence {
+        reason,
+        observed_at: Some(Utc::now()),
+        ..Presence::default()
+    };
     let owner = notices::Owner::get(notice_store::Scope {
         root: crate::services::discord::runtime_store::runtime_root(),
         provider: "claude".into(),
         token_hash: "health-test".into(),
         channel,
     });
-    let reading = Reading::unwatched_for_tests(
-        Observed {
-            activity: Activity::Unknown,
-            reason,
-        },
-        None,
-        None,
-    );
+    let reading = Reading::unwatched_for_tests(Observed { reason, ..UNKNOWN }, None, None);
     owner.observe(
         Some(reading.notice_observation()),
         false,
@@ -475,7 +468,7 @@ pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs:
         Instant::now() - Duration::from_secs(age_secs),
     );
     presence.notice = Some(owner);
-    presence.activity_since = Utc::now() - chrono::Duration::seconds(age_secs as i64);
+    presence.known.1 = Some(Utc::now() - chrono::Duration::seconds(age_secs as i64));
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 
@@ -553,8 +546,10 @@ impl NoticeProbe {
 fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
     let now = Instant::now();
     for (reason, expected_notices) in [("legacy_tui_gate", 1)] {
-        let mut presence = Presence::new();
-        presence.queue_held = Some((reason, Utc::now(), now));
+        let mut presence = Presence {
+            queue_held: Some((reason, Utc::now(), now)),
+            ..Presence::default()
+        };
         let mut actions = Vec::new();
         wake(
             &mut presence,
