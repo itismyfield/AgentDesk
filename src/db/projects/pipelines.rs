@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
-use super::events::record;
+use super::events::{pending_rules, record};
 use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
 
@@ -115,15 +115,9 @@ pub async fn save_locked(
          FROM project_items WHERE project_id = $1 AND eval IS NULL",
     ).bind(&project.id).fetch_one(&mut *tx).await?;
     if !dry_run {
-        let pending = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (
-            SELECT 1 FROM project_events WHERE project_id=$1 AND actor=$2 AND kind='rule_answer'
-                AND payload->'revision'=to_jsonb($3::bigint) AND payload->>'request' IS NOT NULL)",
-        )
-        .bind(&project.id)
-        .bind(actor)
-        .bind(expected);
-        if !reviewed && pending.fetch_one(&mut *tx).await? {
+        let id = &project.id;
+        let blocks = |r: &Value| r["actor"] == actor && r["revision"] == expected;
+        if !reviewed && pending_rules(tx, id, true).await?.iter().any(blocks) {
             let rule = "검토 수정안은 사용자가 선택해야 합니다.";
             return Err(conflict("rule_approval_required", rule));
         }
@@ -141,11 +135,8 @@ pub async fn save_locked(
     })
 }
 
-pub async fn proposals(
-    conn: &mut PgConnection,
-    base: &Revision,
-    proposals: &Value,
-) -> Result<Vec<(Value, Value, Option<i64>)>> {
+type Edit = (Value, Value, Option<i64>);
+pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) -> Result<Vec<Edit>> {
     Ok(sqlx::query_as(
         "WITH changes AS (
             SELECT edit, pos, path, $1::jsonb #> path AS before, edit->'value' AS val,
@@ -177,5 +168,5 @@ pub async fn proposals(
                         AND s->>'judges'=stage->>'judges' AND d.outcome IN ('passed','failed')
                         AND d.input->'refs'=r.input->'refs' HAVING bool_and(d.outcome='failed')))
                ) END FROM changes ORDER BY pos")
-        .bind(&base.definition).bind(proposals).bind(base.id).bind(&base.project_id).fetch_all(conn).await?)
+        .bind(&base.definition).bind(edits).bind(base.id).bind(&base.project_id).fetch_all(db).await?)
 }

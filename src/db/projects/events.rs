@@ -71,16 +71,19 @@ pub async fn list(
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-pub async fn pending_rules(conn: &mut PgConnection, project: &str) -> Result<Vec<Value>> {
+pub async fn pending_rules(db: &mut PgConnection, id: &str, guard: bool) -> Result<Vec<Value>> {
     Ok(sqlx::query_scalar(
         "SELECT r.payload || jsonb_build_object('actor',r.actor) FROM project_events r
          WHERE r.project_id=$1 AND r.kind='rule_review' AND NOT EXISTS (
              SELECT 1 FROM project_events a WHERE a.project_id=$1 AND a.kind='rule_answer'
              AND a.payload->>'review'=r.payload->>'review')
          UNION ALL
-         SELECT a.payload || jsonb_build_object('chosen',e.option_ordinals[1]-1,'actor',e.actor_user_id)
-         FROM project_events a JOIN decision_input_events e ON e.request_id=(a.payload->>'request')::uuid
-         WHERE a.project_id=$1 AND a.kind='rule_answer' AND e.kind='selection' AND NOT EXISTS (
+         SELECT a.payload || jsonb_build_object('chosen',e.option_ordinals[1]-1,'actor',coalesce(e.actor_user_id,a.actor))
+         FROM project_events a JOIN decision_requests q ON q.request_id=(a.payload->>'request')::uuid
+         LEFT JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
+         WHERE a.project_id=$1 AND a.kind='rule_answer'
+           AND CASE WHEN $2 THEN e.request_id IS NULL AND q.closed_at IS NULL AND q.forum_deleted_at IS NULL
+                    ELSE e.request_id IS NOT NULL END AND NOT EXISTS (
              SELECT 1 FROM project_events f WHERE f.project_id=$1 AND f.kind='rule_selected'
-             AND f.payload->>'review'=a.payload->>'review')").bind(project).fetch_all(conn).await?)
+             AND f.payload->>'review'=a.payload->>'review')").bind(id).bind(guard).fetch_all(db).await?)
 }
