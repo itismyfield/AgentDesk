@@ -1,6 +1,6 @@
 """Supervisor for the release host: observed identity, the periodic core request, then one runner tick.
 
-The running server names its own head, boot and Herdr channels through `/api/health/detail`; no
+The running server names its own head and boot through `/api/health/detail`; no
 server configuration file is read. Off returns before any observation or lock; its only write
 turns a status that still says enabled into the switched-off one.
 """
@@ -38,15 +38,6 @@ def identity(host, observed):
             "head": source["deployed_repo_head"],
             "binary_sha256": hashlib.sha256(Path(host["binary"]).read_bytes()).hexdigest(),
             "profile_hash": hashlib.sha256(profile.encode()).hexdigest()}
-
-
-def session_host(observed, channel_id):
-    """The host the booted server admits for this channel, not what a config file says."""
-    herdr = observed.get("herdr")
-    channels = herdr.get("configured_channels") if isinstance(herdr, dict) else None
-    if not isinstance(channels, list):
-        return "unknown"
-    return "herdr" if str(channel_id) in {str(item) for item in channels} else "unconfigured"
 
 
 def deploying(lock_file):

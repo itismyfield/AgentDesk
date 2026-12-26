@@ -19,7 +19,7 @@ AFTER_CLEAR_CAPTURE_INTERVAL_S = 0.25
 
 
 LOCAL_COMMAND_TAGS = ("<command-name>", "<command-message>", "<local-command-")
-CELLS = {"E-50": ["claude-herdr"], "E-51": ["codex-herdr"]}
+CELLS = {"E-50": ["claude-hc", "claude-herdr"], "E-51": ["codex-hc", "codex-herdr"]}
 ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
                  "previous_session_reference", "restored_pairs_reported")
 PAIR_COUNT = re.compile(r"\(최근 대화 [1-9]\d*개를 읽어들였습니다\)")
@@ -54,6 +54,9 @@ def plan(scenario, *, cell):
     if len(clear) != 1:
         raise ValueError(f"{scenario_id} fresh checks require one text !clear")
     steps.insert(clear[0], {"capture_provider_session": {"label": "before_clear"}})
+    if cell.endswith("-hc"):
+        first = next(i for i, step in enumerate(steps) if ":T1]" in step.get("wait_for_discord_text", ""))
+        steps.insert(first + 1, {"capture_provider_session": {"label": "first_turn"}})
     steps.append({"capture_provider_session": {"label": "after_clear"}})
     planned["assertions"].extend(copy.deepcopy(profile["assertions"]))
     planned["_clear_fresh_session_planned"] = True
@@ -117,6 +120,8 @@ def assert_changed(params, *, record):
             or not before.get("session_id") or not after.get("session_id")
             or before.get("provider") != after.get("provider")):
         raise assertions.AssertionError("clear requires matching before/after provider-session captures")
+    if "first_turn" in sessions and sessions["first_turn"] != before:
+        raise assertions.AssertionError("warm follow-up replaced the native provider session")
     if before["session_id"] == after["session_id"]:
         raise assertions.AssertionError("clear resumed the pre-clear native provider session")
 

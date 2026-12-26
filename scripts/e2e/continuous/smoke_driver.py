@@ -17,7 +17,7 @@ import sys
 from . import budget, channel_lock, plan, release_host, runner, summary, turn_gate, usage
 from .store import write_json
 from .. import provider_quota
-from ..tui_relay import herdr, preflight_evidence
+from ..tui_relay import channel_reset, preflight_evidence
 
 REPO = Path(__file__).resolve().parents[3]
 SCENARIOS = REPO / "tests/e2e/tui_relay/scenarios"
@@ -117,25 +117,27 @@ def run(args, config, spawn=subprocess.run):
         report.update(release_host.identity(host, before))
     except (OSError, ValueError, KeyError, TypeError):
         return refuse("SERVER_UNOBSERVABLE")
-    # Idle proof, harness and judge all follow the host the server runs this channel on, not a config name.
-    seen = release_host.session_host(before, channel)
-    if seen != "herdr" or seen != planned.get("host"):
+
+    def session_host(detail):
+        try:
+            channel_reset.hc_endpoint(Path(host["runtime_root"]), channel, detail)
+            return "hc"
+        except (OSError, KeyError, TypeError, ValueError, channel_reset.ForeignOwner):
+            return "unverified"
+
+    seen = session_host(before)
+    if seen != planned.get("host") or args.cell not in smoke.cell_driver.SMOKE_CELLS:
         return refuse(f"HOST_MISMATCH: planned={planned.get('host')} observed={seen}")
-    harness_cell = f"{provider}-herdr"
-    endpoint = herdr.local_channel_endpoint(before.get("herdr"), channel)
-    if endpoint is None:
-        return refuse("HERDR_ENDPOINT_AMBIGUOUS")
-    host_args = ["--herdr-endpoint", endpoint, "--herdr-status-bin", host["binary"]]
-    run_id = f"{args.run_id}-{args.scenario}-{harness_cell}"
-    markers = smoke.expected_markers(SCENARIOS, args.scenario, run_id, harness_cell)
+    run_id = f"{args.run_id}-{args.scenario}-{args.cell}"
+    markers = smoke.expected_markers(SCENARIOS, args.scenario, run_id, args.cell)
     remaining, limit = json.loads(args.budget), cell["turn_tokens"]
     # The reservation must hold the whole worst-case plan before the first prompt; each turn is then gated.
     if (not markers or type(limit) is not int or limit <= 0 or remaining["turns"] < len(markers)
             or remaining["tokens"] < len(markers) * limit or remaining["time_s"] < cell["deadline_s"]):
         return refuse("BUDGET_TOO_SMALL_FOR_SCENARIO")
     relay = [sys.executable, str(REPO / "scripts/e2e/post_deploy_turn_smoke.py"), "preflight", "--failure-json",
-             "--base-url", host["base_url"], "--cell", harness_cell, "--channel-id", channel,
-             "--queue-runtime-root", host["runtime_root"], *host_args]
+             "--base-url", host["base_url"], "--cell", args.cell, "--channel-id", channel,
+             "--queue-runtime-root", host["runtime_root"]]
     idle = spawn(relay, cwd=REPO, capture_output=True, text=True)
     if idle.returncode != 0:
         try:
@@ -152,15 +154,17 @@ def run(args, config, spawn=subprocess.run):
     gate = turn_gate.TurnGate(budget.TurnGuard(remaining), provider, markers, limit,
                               lambda: _transcripts(compare, host, provider, channel), cell.get("usage_wait_s", 20))
     driver_rc = _harness(smoke.cell_driver, gate, out / "relay.log", [
-        "--base-url", host["base_url"], "--cell", harness_cell, "--channel-id", channel,
+        "--base-url", host["base_url"], "--cell", args.cell, "--channel-id", channel,
         "--scenarios", str(SCENARIOS), "--filter", args.scenario, "--run-id", run_id, "--no-reset-before-each",
         "--phase-deadline-s", str(cell["deadline_s"]), "--output", str(out),
         "--queue-runtime-root", host["runtime_root"], "--required-agent-mode", "real_live",
-        "--required-coverage-class", "live", *host_args])
+        "--required-coverage-class", "live"])
+    if driver_rc == 3:
+        return refuse("CELL_NOT_IDLE: channel occupied")
     gate.settle()
-    result = smoke._load_report(out / f"report.{harness_cell}.json")  # noqa: SLF001
-    outcome = smoke.classify(report=result, scenario_id=args.scenario, cell=harness_cell, channel_id=channel,
-                             run_id=run_id, driver_rc=driver_rc, markers=markers, log_counts=None)
+    result = smoke._load_report(out / f"report.{args.cell}.json")  # noqa: SLF001
+    outcome = smoke.classify(report=result, scenario_id=args.scenario, cell=args.cell, channel_id=channel,
+                             run_id=run_id, driver_rc=driver_rc, markers=markers)
     rows = result.get("scenarios") if isinstance(result, dict) else None
     row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else {}
     status, reason = observation(outcome, row, gate.withheld)
@@ -182,13 +186,16 @@ def run(args, config, spawn=subprocess.run):
             status, reason = ("FAIL" if status == "FAIL" else "UNEVALUABLE"), "SERVER_CHANGED_DURING_RUN"
     except (OSError, ValueError, KeyError, TypeError):
         after = None
+    observed = session_host(after or {})
+    if observed != seen and status == "PASS":
+        status, reason = "UNEVALUABLE", "HOST_CHANGED_DURING_RUN"
     report.update(status=status, real_provider_contacted=row.get("real_provider_contacted") is True,
-                  evidence_paths=[str(out / name) for name in (f"report.{harness_cell}.json", "relay.log")],
+                  evidence_paths=[str(out / name) for name in (f"report.{args.cell}.json", "relay.log")],
                   assertions=[{"key": ASSERTION, "status": status, "complete": status != "UNEVALUABLE"}],
-                  verdict=f"relay {args.scenario} cell={harness_cell} result={status} {outcome['observed_reason']}")
+                  verdict=f"relay {args.scenario} cell={args.cell} result={status} {outcome['observed_reason']}")
     if reason:
         report["reason"] = reason
-    planned.update(provider=provider, host=release_host.session_host(after or {}, channel))
+    planned.update(provider=provider, host=observed)
     report["actual_occurrence_key"] = summary.occurrence_key(planned, args.profile)
     return report
 
