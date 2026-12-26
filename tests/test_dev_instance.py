@@ -29,7 +29,7 @@ def profile():
     return {
         "schema_version": 1, "name": "tui-live",
         "bots": {"claude": "900001", "codex": "900002", "driver": "900003"},
-        "channels": ["900004", "900005"],
+        "channels": ["900004", "900005"], "category_id": "900010",
         "features": {
             "env": {
                 "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
@@ -216,6 +216,14 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(InstanceError):
                 self.prepare(selected)
             self.assertFalse(root.exists())
+
+    def test_decisions_are_quiet_with_or_without_human_user(self):
+        from scripts.dev_instance.config import build_config
+
+        for selected in (dict(profile(), human_user="900006"), profile()):
+            validate_profile(selected)
+            config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
+            self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
     def test_herdr_claude_binds_both_tui_channels(self):
         from scripts.dev_instance.config import build_config
@@ -714,6 +722,8 @@ allowed_bot_ids: [900003]
         mutations = [
             lambda p: p.update(token=SENTINEL),
             lambda p: p.update(schema_version=True),
+            lambda p: p.pop("category_id"),
+            lambda p: p.update(category_id=p["channels"][0]),
             lambda p: p.update(root=str(self.home / "outside")),
             lambda p: p.update(database={"url": "postgresql://prod@127.0.0.1:15432/agentdesk"}),
             lambda p: p.update(env_file=str(self.home / "launchd.env")),

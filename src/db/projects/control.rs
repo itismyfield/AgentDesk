@@ -11,7 +11,7 @@ use super::runs::{Open, ask_person, busy, change_open, close_down, open};
 use super::waiting::{Condition, Hold, validate};
 use super::{
     Control, Project, StopMode, Workspaces, conflict, find, fresh, invalid, items, lock, missing,
-    overlaid, pipelines, write,
+    overlaid, pipelines, write_transition,
 };
 use crate::domain::pipeline::{ItemStatus, Owner, Plan, Run};
 
@@ -65,7 +65,7 @@ pub async fn stop(
     project.control = Control::Stopping;
     project.stop_mode = Some(mode);
     project.control_epoch += 1;
-    write(&mut tx, &project).await?;
+    write_transition(&mut tx, &project).await?;
     let mut cancel = Vec::new();
     for uid in busy(&mut tx, id).await? {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
@@ -95,7 +95,7 @@ pub async fn resume(
     project.control = Control::Running;
     project.stop_mode = None;
     project.control_epoch += 1;
-    write(&mut tx, &project).await?;
+    write_transition(&mut tx, &project).await?;
     record(
         &mut tx,
         project.at(),
@@ -127,7 +127,7 @@ pub async fn own(
         return Err(missing("stage", stage));
     }
     let before = project.stage_owners.insert(stage.to_owned(), owner);
-    write(&mut tx, &project).await?;
+    write_transition(&mut tx, &project).await?;
     for uid in busy(&mut tx, id).await? {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
         open.case
@@ -476,6 +476,8 @@ pub async fn hold(
         .unzip();
     sqlx::query(
         "UPDATE project_items SET hold_reason = $2, hold_text = $3, hold_condition=$4,
+           stage_entered_at = CASE WHEN (hold_reason,hold_condition) IS DISTINCT FROM ($2,$4)
+               THEN NOW() ELSE stage_entered_at END,
            revision = revision + 1 WHERE uid = $1",
     )
     .bind(uid)

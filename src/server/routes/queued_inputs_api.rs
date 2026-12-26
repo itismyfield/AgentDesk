@@ -249,7 +249,7 @@ async fn caller(service: &Automations, channel: Option<&str>) -> AppResult<Calle
     let turn = service.channel_turn(channel.get()).await.map_err(failed)?;
     let user = service.turn_user(turn.as_ref()).await.map_err(failed)?;
     let user = user.ok_or_else(|| {
-        forbidden("요청한 사람을 확인할 수 없으니 사람이 연 턴에서 다시 시도하거나 `agentdesk guide automation`을 참고하세요.")
+        forbidden("요청한 Discord 사용자를 확인할 수 없습니다. Discord 글로 연 턴에서 다시 시도하거나 `agentdesk guide automation`을 참고하세요.")
             .with_context("reason", "automation_requester_unverified")
     })?;
     Ok(Caller {

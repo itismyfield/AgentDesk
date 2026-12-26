@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
+use super::phases::PhaseClock;
 use super::waiting::{self, Condition};
 use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
@@ -378,6 +379,16 @@ impl Open {
         let (old, new): (Vec<_>, Vec<_>) = runs
             .filter(|run| known.get(&run.id) != Some(run))
             .partition(|run| known.contains_key(&run.id));
+        let clock = if self.item.board_stage == self.before.board_stage
+            && (!old.is_empty()
+                || !new.is_empty()
+                || self.item.status_reason != self.before.status_reason
+                || self.item.status != self.before.status)
+        {
+            Some(PhaseClock::read(conn, vec![self.item.uid]).await?)
+        } else {
+            None
+        };
         store(conn, &old, &new).await?;
         for run in old.into_iter().chain(new) {
             let at = Place {
@@ -399,10 +410,15 @@ impl Open {
         for (kind, note) in self.notes.drain(..) {
             record(conn, self.item.at(), kind, actor, note).await?;
         }
+        if self.item != self.before {
+            items::write(conn, &self.item).await?;
+        }
+        if let Some(clock) = clock {
+            clock.sync(conn).await?;
+        }
         if self.item == self.before {
             return Ok(());
         }
-        items::write(conn, &self.item).await?;
         if self.item.status != self.before.status {
             let status = json!({"status": self.item.status, "reason": self.item.status_reason});
             record(conn, self.item.at(), "item_status", actor, status).await?;
@@ -1128,7 +1144,9 @@ pub async fn consume(
         run.node_id = Some(node.to_owned());
         run.check_after = None;
     }
+    let clock = PhaseClock::read(&mut tx, runs.iter().map(|run| run.item_uid).collect()).await?;
     store(&mut tx, &runs.iter().collect::<Vec<_>>(), &[]).await?;
+    clock.sync(&mut tx).await?;
     tx.commit().await?;
     Ok(runs)
 }

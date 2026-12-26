@@ -135,7 +135,7 @@ pub(super) async fn release(
     condition: &Condition,
     actor: &str,
 ) -> Result<()> {
-    sqlx::query("UPDATE project_items SET hold_reason=NULL, hold_text=NULL, hold_condition=NULL, revision=revision+1 WHERE uid=$1")
+    sqlx::query("UPDATE project_items SET hold_reason=NULL, hold_text=NULL, hold_condition=NULL, stage_entered_at=NOW(), revision=revision+1 WHERE uid=$1")
         .bind(uid).execute(&mut *conn).await?;
     let at = Place {
         project,

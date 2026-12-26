@@ -40,10 +40,11 @@ def snowflake(value):
 
 
 def validate_profile(profile):
-    if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
+    required = {"schema_version", "name", "bots", "channels", "category_id"}
+    if isinstance(profile, dict) and set(profile) == required:
         raise Unevaluable("missing feature declarations")
     human = isinstance(profile, dict) and "human_user" in profile
-    exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
+    exact_keys(profile, required | ({"features", "human_user"} if human else {"features"}))
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] != PROFILE_NAME:
         raise InstanceError("unsupported profile")
     exact_keys(profile["bots"], {*PROVIDERS, "driver"})
@@ -54,7 +55,8 @@ def validate_profile(profile):
     channels = [snowflake(value) for value in channels]
     if human:
         bot_ids.append(snowflake(profile["human_user"]))
-    if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
+    ids = bot_ids + channels + [snowflake(profile["category_id"])]
+    if len(set(ids)) != len(ids):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
     if not isinstance(features, dict) or set(features) - FEATURE_KEYS - OPTIONAL_FEATURE_KEYS:

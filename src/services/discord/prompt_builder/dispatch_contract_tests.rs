@@ -1349,7 +1349,7 @@ fn installed_runtime_guide_fits_after_binding() {
                 .lines()
                 .find(|line| line.contains("requester=me"))
                 .unwrap();
-            assert!(automation.contains("사람이 연 턴에서만"));
+            assert!(automation.contains("Discord 글로 연 턴에서만"));
             assert!(automation.contains("agentdesk guide automation"));
             let expected = format!("<adk:runtime-guide>\n{limited}\n</adk:runtime-guide>");
             assert!(!expected.contains("agentdesk guide cards"));
