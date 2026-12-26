@@ -37,6 +37,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
                 source: std::env::temp_dir().join("claude-stop-cleanup-absent.jsonl"),
                 file: None,
                 offset: 0,
+                prior_turn: None,
                 submitted_at: Some(chrono::Utc::now()),
             };
             assert!(state.turn_start.set(start).is_ok());
@@ -290,6 +291,76 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
     }
     runtime.block_on(pool.close());
     runtime.block_on(db.drop());
+}
+
+#[test]
+fn a_codex_stop_after_compact_ends_only_the_new_turn() {
+    use crate::services::codex::herdr_turn::capture_codex_start;
+    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HerdrSubmission};
+    use crate::services::turn_orchestrator::TokenFinish;
+    use poise::serenity_prelude::{MessageId, UserId};
+
+    for ended in ["compact", "foreign"] {
+        with_cases(|case, _, runtime| {
+            if case.provider != ProviderKind::Codex {
+                return;
+            }
+            let persistence = crate::services::discord::queue_persistence_context(
+                &case.shared,
+                &case.provider,
+                case.channel,
+            );
+            let previous = runtime.block_on(
+                case.shared
+                    .mailbox(case.channel)
+                    .finish_turn_if_token(Some(case.token.clone()), persistence),
+            );
+            assert!(matches!(previous, TokenFinish::Finished(_)));
+
+            let started = json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"compact","root_turn_id":"compact"}});
+            let compacted = json!({"type":"compacted","payload":{"turn_id":"compact"}});
+            std::fs::write(&case.path, format!("{started}\n{compacted}\n")).unwrap();
+            let start = capture_codex_start(&case.record.execution_nonce, &case.path).unwrap();
+            assert_eq!(start.prior_turn.as_deref(), Some("compact"));
+            let token = std::sync::Arc::new(CancelToken::new());
+            let state = token.prepare_herdr_interrupt(case.provider.clone(), &case.owner);
+            state.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
+            assert!(state.record_turn_start(start));
+            assert!(
+                runtime.block_on(crate::services::discord::mailbox_try_start_turn(
+                    &case.shared,
+                    case.channel,
+                    token.clone(),
+                    UserId::new(7),
+                    MessageId::new(case.channel.get() + 2),
+                ))
+            );
+            case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_complete","turn_id":ended}}));
+            case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"new","root_turn_id":"new"}}));
+
+            let delivery = user_stop(case, runtime, "/stop");
+            if ended == "compact" {
+                assert_eq!(delivery, HerdrStop::Requested(HerdrDelivery::Sent));
+                assert_eq!(case.escapes(), 1);
+                assert_eq!(
+                    runtime.block_on(interrupt_herdr(
+                        case.shared.pg_pool.as_ref().unwrap(),
+                        &token,
+                        &case.provider,
+                    )),
+                    HerdrDelivery::NotSent(HerdrNotSent::Duplicate)
+                );
+                assert_eq!(case.escapes(), 1);
+            } else {
+                assert_eq!(
+                    delivery,
+                    HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Identity))
+                );
+                assert_eq!(case.escapes(), 0);
+            }
+            assert_eq!(case.screen_reads(), 0);
+        });
+    }
 }
 
 fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HerdrStop {

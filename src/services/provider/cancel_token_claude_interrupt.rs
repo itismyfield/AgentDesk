@@ -1,5 +1,8 @@
 use super::cancel_token_cleanup::authority::{self, KillAuthorization, SessionKillGuard};
 use super::{CancelToken, ProviderKind};
+use crate::services::agent_protocol::{codex_payload_turn_id, same_codex_turn};
+use serde_json::Value;
+use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +40,7 @@ pub struct HerdrTurnStart {
     pub source: std::path::PathBuf,
     pub file: Option<(u64, u64)>,
     pub offset: u64,
+    pub prior_turn: Option<String>,
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -128,6 +132,7 @@ impl HerdrTurnStart {
             source: source.to_owned(),
             file: meta.as_ref().and_then(file_identity),
             offset: meta.map_or(0, |meta| meta.len()),
+            prior_turn: None,
             submitted_at,
         }
     }
@@ -141,6 +146,7 @@ impl HerdrTurnStart {
         }
         file.seek(std::io::SeekFrom::Start(self.offset))
             .map_err(|_| OwnTurnRead::Unreadable)?;
+        let mut prior = self.file.and(self.prior_turn.clone());
         let mut reader = std::io::BufReader::new(file);
         let (mut line, mut offset) = (Vec::new(), self.offset);
         loop {
@@ -154,36 +160,38 @@ impl HerdrTurnStart {
             if !line.ends_with(b"\n") {
                 return Err(OwnTurnRead::Unreadable);
             }
-            if let Some(turn) = own_turn_started(&line, offset)? {
-                return Ok(turn);
+            let record: Value =
+                serde_json::from_slice(&line).map_err(|_| OwnTurnRead::Unreadable)?;
+            let payload = &record["payload"];
+            let kind = payload["type"].as_str().unwrap_or("");
+            match record["type"].as_str() {
+                Some("event_msg") if skip_prior_codex_end(&mut prior, payload) => {}
+                Some("event_msg") if kind == "task_started" => {
+                    let turn_id = codex_payload_turn_id(payload)
+                        .ok_or(OwnTurnRead::Foreign)?
+                        .to_owned();
+                    return Ok(CodexOwnTurn {
+                        started_at: offset,
+                        turn_id,
+                    });
+                }
+                Some("event_msg") if matches!(kind, "task_complete" | "turn_aborted") => {
+                    return Err(OwnTurnRead::Foreign);
+                }
+                Some("response_item") if codex_turn_content(payload) => {
+                    return Err(OwnTurnRead::Foreign);
+                }
+                _ => {}
             }
             offset += read as u64;
         }
     }
 }
 
-fn own_turn_started(line: &[u8], position: u64) -> Result<Option<CodexOwnTurn>, OwnTurnRead> {
-    use crate::services::agent_protocol::codex_payload_turn_id;
-    let record: serde_json::Value =
-        serde_json::from_slice(line).map_err(|_| OwnTurnRead::Unreadable)?;
-    let payload = &record["payload"];
-    let kind = payload["type"].as_str().unwrap_or("");
-    match record["type"].as_str() {
-        Some("event_msg") if kind == "task_started" => {
-            let turn_id = codex_payload_turn_id(payload)
-                .ok_or(OwnTurnRead::Foreign)?
-                .to_owned();
-            Ok(Some(CodexOwnTurn {
-                started_at: position,
-                turn_id,
-            }))
-        }
-        Some("event_msg") if matches!(kind, "task_complete" | "turn_aborted") => {
-            Err(OwnTurnRead::Foreign)
-        }
-        Some("response_item") if codex_turn_content(payload) => Err(OwnTurnRead::Foreign),
-        _ => Ok(None),
-    }
+pub(crate) fn skip_prior_codex_end(prior: &mut Option<String>, payload: &Value) -> bool {
+    let end = payload["type"] == "task_complete" || payload["type"] == "turn_aborted";
+    end && same_codex_turn(prior.as_deref(), codex_payload_turn_id(payload))
+        && prior.take().is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +241,17 @@ fn file_identity(_: &std::fs::Metadata) -> Option<(u64, u64)> {
 }
 
 impl CancelToken {
+    pub(crate) fn codex_prior_at(&self, file: &File, offset: u64) -> Option<String> {
+        let interrupt = self.herdr_interrupt_state()?;
+        let start = interrupt.turn_start.get()?;
+        let identity = file_identity(&file.metadata().ok()?)?;
+        if start.offset == offset && start.file == Some(identity) {
+            start.prior_turn.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn turn_nonce(&self) -> Option<&str> {
         self.turn_nonce.as_deref()
     }
