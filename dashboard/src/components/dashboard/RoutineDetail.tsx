@@ -18,7 +18,6 @@ import {
   runResultFactLabel,
   runResultNoteLabel,
   runInputQueued,
-  runSummaryLabel,
   runStatusTone,
   statusLabel,
   statusTone,
@@ -191,12 +190,11 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
       </section>
 
       <Section title={t({ ko: "최근 결과", en: "Latest result", ja: "前回結果", zh: "最近结果" })}>
-        <span className="text-sm">{runSummaryLabel(routine.last_run, t)}</span>
+        <span className="text-sm"><RoutineSkipReason run={routine.last_run} routine={routine} t={t} /></span>
         {runInputQueued(routine.last_run) && <p className={note}>{t({
           ko: "담당에게 요청을 보냈어요. 답변 완료 여부는 아직 알 수 없어요.",
           en: "Sent to the agent. A reply is not yet confirmed.", ja: "送信済みです。回答は未確認です。", zh: "请求已发送，尚未确认回复。"
         })}</p>}
-        <RoutineSkipReason run={routine.last_run} routine={routine} t={t} />
         {lastResult && <ExpandableResult text={lastResult} t={t} />}
       </Section>
 
@@ -266,11 +264,10 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                     {run.finished_at ? ` → ${formatDateTime(run.finished_at, localeTag)}` : ""}
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5" style={{ color: toneText(DOT_TONE[runStatusTone(run.status)]) }}>
-                    <StatusDot tone={DOT_TONE[runStatusTone(run.status)]} />{runSummaryLabel(run, t)}
+                    <StatusDot tone={DOT_TONE[runStatusTone(run.status)]} /><RoutineSkipReason run={run} routine={routine} t={t} />
                   </span>
                 </div>
-                {run.status === "skipped" ? <RoutineSkipReason run={run} routine={routine} t={t} />
-                  : !runInputQueued(run) && <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />}
+                {run.status !== "skipped" && !runInputQueued(run) && <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />}
               </li>
             ))}
           </ul>

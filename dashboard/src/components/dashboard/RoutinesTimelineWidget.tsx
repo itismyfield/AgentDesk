@@ -327,27 +327,26 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                     const switchLabel = routine.status === "detached" ? m(`${title} 자동 실행 · 분리된 루틴이라 켜고 끌 수 없어요`, `${title} automatic runs · detached routines cannot be switched`) : m(`${title} 자동 실행`, `${title} automatic runs`);
                     return (
                       <li key={routine.id} data-selected={selected || undefined} className={`flex min-w-0 flex-wrap items-center gap-2 py-2.5 pr-1 pl-3 sm:pr-2 sm:pl-4 ${ROW_HOVER_CLASS}`} style={selected ? SELECTED_ROW_STYLE : undefined}>
-                        <button type="button" data-row={routine.id} data-testid={`routine-row-${routine.id}`} aria-current={selected ? "true" : undefined} aria-label={rowLabel} onClick={(e) => openRoutine(routine.id, e.currentTarget)} className="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 @max-[48rem]/routine-list:basis-full border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]">
-                          <StatusDot tone={DOT_TONE[statusTone(routine)]} />
-                          <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] leading-5 [overflow-wrap:anywhere] @max-[48rem]/routine-list:basis-[85%]">
-                            <strong className={enabled ? "font-medium text-[var(--fg)]" : "font-medium text-[var(--fg-muted)]"}>{title}</strong>
-                            {description && <span className="text-[var(--fg-muted)]">{description}</span>}
-                          </span>
-                          <span className="flex w-44 min-w-0 flex-col text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere] @max-[48rem]/routine-list:ml-5 @max-[48rem]/routine-list:w-auto">
-                            <span>{schedule}</span>
-                            {owner && <span>{owner}</span>}
-                          </span>
-                          <span className="flex w-28 flex-col text-xs leading-5 @max-[48rem]/routine-list:w-auto">
-                            <Num>{nextPhrase}</Num>
-                            {relative && <Cap>{relative}</Cap>}
-                          </span>
+                        <div className="relative flex min-w-0 flex-1 items-center gap-3 @max-[48rem]/routine-list:basis-full">
+                          <button type="button" data-row={routine.id} data-testid={`routine-row-${routine.id}`} aria-current={selected ? "true" : undefined} aria-label={rowLabel} onClick={(e) => openRoutine(routine.id, e.currentTarget)} className="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 after:absolute after:inset-0 border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]">
+                            <StatusDot tone={DOT_TONE[statusTone(routine)]} />
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] leading-5 [overflow-wrap:anywhere] @max-[48rem]/routine-list:basis-[85%]">
+                              <strong className={enabled ? "font-medium text-[var(--fg)]" : "font-medium text-[var(--fg-muted)]"}>{title}</strong>
+                              {description && <span className="text-[var(--fg-muted)]">{description}</span>}
+                            </span>
+                            <span className="flex w-44 min-w-0 flex-col text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere] @max-[48rem]/routine-list:ml-5 @max-[48rem]/routine-list:w-auto">
+                              <span>{schedule}</span>
+                              {owner && <span>{owner}</span>}
+                            </span>
+                            <span className="flex w-28 flex-col text-xs leading-5 @max-[48rem]/routine-list:w-auto">
+                              <Num>{nextPhrase}</Num>
+                              {relative && <Cap>{relative}</Cap>}
+                            </span>
+                          </button>
                           <span className="flex w-24 flex-col text-xs leading-5 text-[var(--fg-muted)] @max-[48rem]/routine-list:w-auto">
                             {enabled && <span>{statusLabel(routine, t)}</span>}
-                            <span className="inline-flex items-center gap-1.5"><StatusDot tone={DOT_TONE[runStatusTone(routine.last_run?.status)]} />{latest}</span>
+                            <span className="inline-flex items-center gap-1.5"><StatusDot tone={DOT_TONE[runStatusTone(routine.last_run?.status)]} /><RoutineSkipReason run={routine.last_run} routine={routine} t={t} /></span>
                           </span>
-                        </button>
-                        <div className="order-last w-full pl-5 empty:hidden @max-[48rem]/routine-list:order-none @max-[48rem]/routine-list:flex-1">
-                          <RoutineSkipReason run={routine.last_run} routine={routine} t={t} />
                         </div>
                         <div className="ml-auto flex shrink-0 items-center">
                           <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${title} 지금 실행`, `Run ${title} now`)} onClick={() => void runNow(routine)} />
