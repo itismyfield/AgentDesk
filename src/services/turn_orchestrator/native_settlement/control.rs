@@ -215,19 +215,19 @@ pub enum ClearEvent {
 }
 
 impl ChannelSettlement {
-    pub fn held_recovery_candidates(
-        &self,
-        provider: &str,
-    ) -> Vec<(AttemptId, OriginalGroup, bool)> {
+    pub fn held_recovery_candidates(&self, kind: &str) -> Vec<(AttemptId, OriginalGroup, bool)> {
         self.attempts()
             .filter_map(|(id, input)| {
                 let attr = input.attribution.as_ref()?;
-                let target = &attr.key.attempt.target;
-                let keyed = matches!(input.phase, AttemptPhase::Keyed { .. });
-                ((keyed || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
-                    && target.execution().is_some()
-                    && attr.key.attempt.provider == provider)
-                    .then(|| (id.clone(), attr.original_group(), keyed))
+                attr.key.attempt.target.execution()?;
+                let cancel = match input.phase {
+                    AttemptPhase::Keyed { .. } => true,
+                    AttemptPhase::Receipted { .. } if attr.owning_episode.is_none() => true,
+                    AttemptPhase::OutcomeCommitted { .. } => false,
+                    _ => return None,
+                };
+                (attr.key.attempt.provider == kind)
+                    .then(|| (id.clone(), attr.original_group(), cancel))
             })
             .collect()
     }
