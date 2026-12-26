@@ -323,8 +323,6 @@ pub async fn patch_agent_pg(
 
 pub struct OnboardedAgent<'a> {
     pub id: &'a str,
-    pub provider: &'a str,
-    pub channel_id: &'a str,
     pub description: Option<&'a str>,
     pub system_prompt: Option<&'a str>,
     pub new_status: &'a str,
@@ -335,18 +333,14 @@ pub async fn store_onboarded_agent_pg(
     agent: &OnboardedAgent<'_>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id, description, system_prompt, status)
-         VALUES ($1, $1, $2, $3, $4, $5, $6)
+        "INSERT INTO agents (id, name, description, system_prompt, status)
+         VALUES ($1, $1, $2, $3, $4)
          ON CONFLICT (id) DO UPDATE SET
-           provider = EXCLUDED.provider,
-           discord_channel_id = EXCLUDED.discord_channel_id,
            description = COALESCE(EXCLUDED.description, agents.description),
            system_prompt = COALESCE(EXCLUDED.system_prompt, agents.system_prompt),
            updated_at = NOW()",
     )
     .bind(agent.id)
-    .bind(agent.provider)
-    .bind(agent.channel_id)
     .bind(agent.description)
     .bind(agent.system_prompt)
     .bind(agent.new_status)
