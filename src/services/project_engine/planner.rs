@@ -35,7 +35,7 @@ const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
                                    WHERE project_id = $1 AND kind = 'project_done'), 0)";
 
 #[derive(Default)]
-pub(super) struct Room {
+struct Room {
     slots: usize,
     reviews: usize,
     open: Vec<Run>,
@@ -172,7 +172,7 @@ impl Room {
         Ok(())
     }
 
-    pub(super) fn admit_review(&mut self, name: &str, run: &Run) -> bool {
+    fn admit_review(&mut self, name: &str, run: &Run) -> bool {
         let needed = usize::from(!reviewing(run));
         if self.slots < needed || self.provider(name, false, false).is_err() {
             return false;
@@ -352,7 +352,8 @@ impl Engine {
                 let why = "표본은 사람에게 묻지 않습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return self.tend_decision(config, open, run, room).await;
+            let admit = |provider: &str| room.admit_review(provider, run);
+            return self.tend_decision(config, open, run, admit).await;
         }
         let stopping = open.project.control == Control::Stopping;
         let hurried = stopping && open.project.stop_mode == Some(StopMode::Immediate);

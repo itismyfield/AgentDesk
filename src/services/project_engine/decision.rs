@@ -2,7 +2,6 @@ use anyhow::{Context, Error, Result};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::planner::Room;
 use super::{ACTOR, Engine, Question, agent, end, work};
 use crate::config::Config;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
@@ -88,7 +87,7 @@ impl Engine {
         open: &Open,
         run: &Run,
         route: &(String, u64),
-        room: &mut Room,
+        admit: impl FnOnce(&str) -> bool,
     ) -> Result<bool> {
         let (pool, id) = (&self.pool, run.id);
         let &(ref provider, channel) = route;
@@ -136,7 +135,7 @@ impl Engine {
             if agent::parent_of(&mut *tx, who, None).await? != *route {
                 return Ok(false);
             }
-        } else if !room.admit_review(provider, run) {
+        } else if !admit(provider) {
             return Ok(false);
         }
         let new = || format!("project-limit:{id}:{}", Uuid::new_v4());
@@ -217,7 +216,7 @@ impl Engine {
         config: &Config,
         open: &Open,
         run: &Run,
-        room: &mut Room,
+        admit: impl FnOnce(&str) -> bool,
     ) -> Result<()> {
         let sql = "SELECT request_id FROM decision_requests WHERE stage_run_id = $1";
         let bound = sqlx::query_scalar::<_, Uuid>(sql).bind(run.id);
@@ -226,7 +225,7 @@ impl Engine {
             let asked = match agent::parent_of(&self.pool, who, None).await {
                 Ok(route)
                     if owner_first(run)
-                        && !self.limit_owner(config, open, run, &route, room).await? =>
+                        && !self.limit_owner(config, open, run, &route, admit).await? =>
                 {
                     return Ok(());
                 }
