@@ -142,20 +142,20 @@ impl Engine {
         };
         let recipient = json!([who, route.0, route.1]);
         let (can_retry, escalate) = review_options(open, run);
+        let no_choice = !can_retry && !escalate;
         let known = &run.evidence["limit_review"];
         let assigned = known["recipient"] == recipient;
-        if assigned && !escalate && known["thread"].is_string() && known["token"].is_null() {
+        if assigned && no_choice && known["thread"].is_string() && known["token"].is_null() {
             return Ok(());
         }
         if assigned && let Some(thread) = review_thread(run) {
             let origin = known["origin"].as_str().context("origin")?;
-            let ended = find_origin_receipt(pool, origin, who, &[thread.to_owned()]).await?;
-            if let Some(turn) = ended {
+            if let Some(turn) = find_origin_receipt(pool, origin, who, &[thread.into()]).await? {
                 let done = |fresh: &mut Open| {
                     let Some(current) = fresh.case.runs.iter_mut().find(|by| *by == run) else {
                         return Ok(());
                     };
-                    if !escalate && turn.terminal_outcome == "completed" {
+                    if no_choice && turn.terminal_outcome == "completed" {
                         current.evidence["limit_review"]["token"] = Value::Null;
                     } else {
                         let missing = "담당 에이전트가 제출하지 않고 끝났습니다.";
