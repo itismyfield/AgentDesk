@@ -66,7 +66,31 @@ async fn resume_after_clear_and_idle_exit_uses_only_the_new_conversation_pg() {
         let save = |sid, at| store(&pool, &key, sid, channel, at);
         assert!(save(&old, started).await.unwrap());
         assert_eq!(get().await, old);
-        let exit = || host::retire_turn_pg(&pool, &row, &owner, "first", Some(None));
+        let exit = async || {
+            if provider != "antigravity" {
+                for (status, start, end) in [
+                    ("turn_active", Some("t1"), None),
+                    ("idle", None, Some("t1")),
+                ] {
+                    let body = json!({"session_key": key, "provider": provider, "channel_id": channel,
+                                      "status": status, "turn_start_nonce": start});
+                    let query = HookSessionQuery {
+                        expected_turn_nonce: end.map(str::to_owned),
+                    };
+                    let hook = hook_session_with_query(
+                        State(state.clone()),
+                        Query(query),
+                        Json(serde_json::from_value(body).unwrap()),
+                    );
+                    assert_eq!(hook.await.unwrap().0, StatusCode::OK);
+                }
+            }
+            let retired = host::retire_pg(&pool, &row, &owner, "first").await;
+            let status = sqlx::query_scalar::<_, String>("SELECT status FROM sessions WHERE id=$1");
+            let actual = status.bind(id).fetch_one(&pool).await.unwrap();
+            assert_eq!(actual, "disconnected", "{provider}");
+            retired
+        };
         if provider == "antigravity" {
             assert_eq!(exit().await.unwrap(), Written);
             let clear = host::http_force::clear_retired_selector_pg;
