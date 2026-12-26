@@ -1215,16 +1215,8 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
     let wire = Wire::default();
-    let turn = |id_num| TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(id_num),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
-    let old = turn(101);
-    let next = turn(102);
+    let old = turn_lease(7, 101);
+    let next = turn_lease(7, 102);
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
@@ -1467,14 +1459,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     };
     let execution = seal(7, 100);
     let orphan = Uuid::new_v4();
-    let abandoned = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(102),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let abandoned = turn_lease(7, 102);
     {
         let mut live = LiveReplay::reserve_recorded(
             root.path(),
@@ -1499,14 +1484,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
     }
     let another_orphan = Uuid::new_v4();
-    let another = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(103),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let another = turn_lease(7, 103);
     {
         let mut live = LiveReplay::reserve_recorded(
             root.path(),
@@ -1893,14 +1871,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                 .spawn()
                 .unwrap();
             let task = tokio::spawn(relay.run(child));
-            let old = TurnLease {
-                key: TurnKey {
-                    destination: id(7),
-                    id: id(100),
-                    nonce: Uuid::new_v4(),
-                },
-                revision: id(1),
-            };
+            let old = turn_lease(7, 100);
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             let mut reservation = LiveReplay::reserve_recorded(
@@ -4847,14 +4818,7 @@ IFS= read -r stop
                 plan
             })
         };
-        let key = |message| TurnLease {
-            key: TurnKey {
-                destination: id(channel),
-                id: id(message),
-                nonce: Uuid::new_v4(),
-            },
-            revision: id(1),
-        };
+        let key = |message| turn_lease(channel, message);
         let first = key(channel + 10);
         let next = key(channel + 11);
         if case == 10 {
@@ -5491,14 +5455,10 @@ async fn parked_timer_reservation_retries_the_claimed_nonce_without_taking_new_i
         HostedRecord::Known(_)
     ));
     let next = Uuid::new_v4();
-    let timer = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 7),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let timer = turn_lease(
+        7,
+        crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 7,
+    );
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,channel_id,discord_token_hash,instance_id,hosted_execution,active_turn_nonce)
                  VALUES ('timer-boot','antigravity','turn_active','discord_channel','7','fixture','fixture-node',$1,$2)")
         .bind(sqlx::types::Json(&record)).bind(next.to_string()).execute(&pool).await.unwrap();
