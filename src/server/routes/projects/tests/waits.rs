@@ -322,11 +322,13 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
 #[tokio::test]
 async fn project_limit_waits_for_its_own_turn_pg() {
     use crate::services::discord::queue_io::input_owner::{
-        drive::grant_stalled_for_tests, origin::InputOrigin, routine::synthetic_original,
+        admission::{Admission as OwnerAdmission, admit_with_context},
+        drive::grant_stalled_for_tests,
+        start::original,
     };
-    use crate::services::provider::CancelToken;
+    use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     let mut world = manual_limits().await;
@@ -334,32 +336,37 @@ async fn project_limit_waits_for_its_own_turn_pg() {
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
     let turn = world.turn().await;
-    let channel = turn.channel;
+    let channel = ChannelId::new(turn.channel);
+    let provider = ProviderKind::from_str(&turn.provider).unwrap();
+    let queue = QueuePersistenceContext::new(&provider, "input-owner", None);
     let registry = ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(ChannelId::new(channel));
-    let queue = world.tools.path().join("owner.json");
-    mailbox
-        .v2_adopt(queue, "claude/input-owner".into())
-        .await
-        .unwrap();
+    let mailbox = registry.handle(channel);
+    mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
     let running = Arc::new(CancelToken::new());
     assert!(
         mailbox
             .try_start_turn(running, UserId::new(7), MessageId::new(1))
             .await
     );
-    let source = RoutineTurnStartRequest::SOURCE;
-    let (message, ticket) =
-        InputOrigin::stable_identity(channel, Some(source), Some(&turn.metadata)).unwrap();
-    let id = format!("discord:{channel}:{message}");
-    let (input, _) = synthetic_original(&id, channel, &turn.prompt, 7).unwrap();
-    let context = json!({"origin":"headless", "source":source, "metadata":turn.metadata});
-    let admitted = mailbox.v2_admit_ticket_with_context(input, ticket, context);
-    assert!(admitted.await.is_ok());
-    let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
-    assert!(grant().await.is_none());
-    let _ = mailbox.hard_stop().await;
-    assert_eq!(grant().await.unwrap().1.text, turn.prompt);
+    let mut context = json!({"origin":"headless", "source":RoutineTurnStartRequest::SOURCE,
+        "metadata":turn.metadata});
+    let (input, ticket) = original(&mailbox, ("", turn.channel, &turn.prompt), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &input, ticket, context).await;
+    assert!(
+        matches!(admitted, OwnerAdmission::Accepted(_)),
+        "{admitted:?}"
+    );
+    let next = || grant_stalled_for_tests(mailbox.clone(), turn.channel);
+    assert!(
+        next().await.is_none(),
+        "limit question joined the running turn"
+    );
+    mailbox.finish_turn(queue).await;
+    let (_, delivered) = next().await.expect("limit question after the running turn");
+    assert_eq!(delivered.message_id, input.message_id);
+    assert_eq!(delivered.text, turn.prompt);
     world.close(server).await;
 }
 
