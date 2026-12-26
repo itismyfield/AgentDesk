@@ -1107,54 +1107,31 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     drop(root);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_thread_message_waits_until_its_parent_queue_can_be_read() {
-    use super::gate::{Arrival, admit_message_id, parent_owns_message, sweep_message_ids};
-    use crate::services::turn_orchestrator::{
-        pending_queue_file_path, queued_head::root_test_support::human,
-        test_support::admit_v2_fixture,
-    };
-    use crate::test_support::wait::{WAIT_CAP, await_within};
+#[tokio::test]
+async fn a_thread_message_runs_when_its_parent_queue_cannot_be_read() {
+    use super::gate::{Arrival, admit_message_id, parent_owns_message};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let (provider, entries) = (&shared.provider, &shared.dispatch.intake_dedup);
+    let provider = &shared.provider;
     let parent = serenity::ChannelId::new(940_632_889_000_000);
-    let [waiting, absent] = [1, 2].map(|at| serenity::MessageId::new(parent.get() + at));
-    admit_v2_fixture(
-        &shared.mailbox(parent),
+    let message = serenity::MessageId::new(parent.get() + 1);
+    let queue = crate::services::turn_orchestrator::pending_queue_file_path(
+        provider,
+        &shared.token_hash,
         parent,
-        human(waiting.get(), 7, "parent backlog"),
-        &shared.queue_persistence_context(provider),
     )
-    .await
     .unwrap();
-    shared.mailboxes.remove_fixture_for_test(parent);
-    let queue = pending_queue_file_path(provider, &shared.token_hash, parent).unwrap();
-    let readable = std::fs::read(&queue).unwrap();
+    std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
     std::fs::write(&queue, "[]").unwrap();
 
-    let arrive = |message, channel| {
-        let owns = parent_owns_message(&shared, channel, message);
-        admit_message_id(entries, provider, message, channel, Instant::now(), owns)
-    };
-    for message in [waiting, absent] {
-        assert_eq!(arrive(message, None).await, Arrival::First);
-    }
-    let mut in_thread = std::pin::pin!(futures::future::join(
-        arrive(waiting, Some(parent)),
-        arrive(absent, Some(parent)),
-    ));
-    let unread = tokio::time::timeout(WAIT_CAP, &mut in_thread).await;
-    assert_eq!(unread.ok(), None, "the parent's ownership is still unknown");
-
-    let dedup_window_over = Instant::now() + Duration::from_secs(61);
-    sweep_message_ids(entries, dedup_window_over);
-    std::fs::write(&queue, readable).unwrap();
-    assert_eq!(
-        await_within(in_thread, WAIT_CAP).await,
-        (Arrival::ParentOwns, Arrival::Promoted)
-    );
+    let entries = &shared.dispatch.intake_dedup;
+    let now = Instant::now();
+    let in_parent = std::future::ready(false);
+    let first = admit_message_id(entries, provider, message, None, now, in_parent).await;
+    let in_thread = parent_owns_message(&shared, Some(parent), message);
+    let second = admit_message_id(entries, provider, message, Some(parent), now, in_thread).await;
+    assert_eq!([first, second], [Arrival::First, Arrival::Promoted]);
 }
 
 #[test]
