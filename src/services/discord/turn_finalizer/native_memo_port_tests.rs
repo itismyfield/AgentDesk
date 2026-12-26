@@ -693,6 +693,21 @@ mod ticketless_run {
         assert_eq!(user_row.1, "original");
         assert_eq!(user_row.2, "user reply");
 
+        let direct = script.row(json!({
+            "type":"user", "uuid":"direct", "promptSource":"typed", "turnOrigin":"human",
+            "message":{"role":"user", "content":"첫 번째 직접 입력"}
+        }));
+        let queued = |id: &str, text: &str| {
+            json!({
+                "type":"attachment", "uuid":id, "attachment":{
+                    "type":"queued_command", "source_uuid":format!("source-{id}"),
+                    "commandMode":"prompt", "origin":{"kind":"human"}, "prompt":text
+                }
+            })
+        };
+        let next = script.row(queued("next", JOINED));
+        script.row(queued("interrupt", "[Request interrupted by user]"));
+        script.close();
         let first = script.notified("notice-1");
         poll_until_stored(&mut capture, &shared, &pool, &run("notice-1")).await;
 
@@ -746,6 +761,8 @@ mod ticketless_run {
             assert!(rows.contains(kept), "a rescan rewrote {kept:?}");
         }
         let expected = [
+            ("direct", "첫 번째 직접 입력", "", direct),
+            ("next", JOINED, "", next),
             ("notice-1", "", "notice-1 reply", first),
             ("notice-2", "", "notice-2 reply", second),
             ("notice-3", "", "notice-3 reply", third),

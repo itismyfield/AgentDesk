@@ -15,8 +15,8 @@ use crate::services::discord::turn_finalizer::transcript_lines::{
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
-use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use crate::services::tui_o::writer::input_facts::native::{self, Evidence, classify, typed};
+use crate::services::tui_o::writer::input_notices::{NoticeOrigin, has_input_notice};
 use crate::services::tui_o::{
     shadow::{
         IDENTITY_VERSION, ShadowProvider,
@@ -151,16 +151,17 @@ fn read_run(
 ) -> Result<CompletionPayload, String> {
     let start = run.map_or(start, |run| run.max(start));
     let mut fold = RunFold::open(source, run, (start, end), file)?;
-    fold.read((start, end), file)?;
+    let terminal = fold.read((start, end), file)?;
     let closed_at = if ticketless && !fold.codex {
         fold.tools.native_claude_through()
     } else {
-        fold.terminal_at
+        terminal.as_ref().and_then(claude_transcript_line_timestamp)
     };
     let codex_started = fold.tools.native_codex_started_at();
     fold.tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body: fold.body,
+        local_command_parent: terminal.as_ref().and_then(native::local_command_parent),
         source_digest: Some(fold.digest.finalize().to_hex().to_string()),
         closed_at,
         codex_started,
@@ -181,7 +182,6 @@ pub(in crate::services::discord::turn_finalizer) struct RunFold {
     state: crate::services::session_backend::StreamLineState,
     body: String,
     kept: usize,
-    terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     record_ids: Vec<String>,
     digest: blake3::Hasher,
 }
@@ -225,7 +225,6 @@ impl RunFold {
             state: crate::services::session_backend::StreamLineState::new(),
             body: String::new(),
             kept: 0,
-            terminal_at: None,
             record_ids,
             digest: blake3::Hasher::new(),
         })
@@ -235,7 +234,7 @@ impl RunFold {
         &mut self,
         (start, end): (u64, u64),
         file: &File,
-    ) -> Result<(), String> {
+    ) -> Result<Option<serde_json::Value>, String> {
         let mut file = BufReader::new(file);
         file.seek(SeekFrom::Start(start))
             .map_err(|e| e.to_string())?;
@@ -248,12 +247,6 @@ impl RunFold {
                 return Err("native completion range read short".into());
             }
             self.digest.update(line.as_bytes());
-            if input.limit() == 0 {
-                self.terminal_at = serde_json::from_str(&line)
-                    .ok()
-                    .as_ref()
-                    .and_then(claude_transcript_line_timestamp);
-            }
             self.record_ids.extend(typed_record_id(&line));
             let seen = self.tools.transcript_events.len();
             process_watcher_lines(&line, &mut self.state, &mut self.body, &mut self.tools);
@@ -264,7 +257,7 @@ impl RunFold {
                 self.kept += event.content.len();
             }
         }
-        Ok(())
+        Ok(serde_json::from_str(&line).ok())
     }
 
     pub(in crate::services::discord::turn_finalizer) fn holds(
@@ -344,8 +337,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     };
     let body = extract_api_friction_reports(&payload.body).cleaned_response;
     let (turn_id, uuid, input) = if let Some((message, row, nonce)) = save.discord {
-        let input = crate::services::tui_o::writer::input_facts::native::receipt_input(&opener)
-            .ok_or("native transcript input unavailable")?;
+        let input = native::receipt_input(&opener).ok_or("native transcript input unavailable")?;
         let input = match input
             .strip_prefix("[User: ")
             .and_then(|s| s.split_once(']'))
@@ -364,16 +356,15 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
             input,
         )
     } else {
-        let Some(uuid) = opener["uuid"].as_str() else {
+        let Some(uuid) = record_id(&opener) else {
             return Ok(());
         };
-        let input = classify(&opener).filter(|_| !payload.events.is_empty());
-        let input = input.as_ref().and_then(|input| typed(input, &opener));
-        (
-            format!("claude-run:{channel}:{uuid}"),
-            uuid.to_owned(),
-            input.unwrap_or_default().to_owned(),
-        )
+        let local = payload.local_command_parent.as_ref() == Some(&uuid);
+        let input = classify(&opener)
+            .filter(|_| !payload.events.is_empty() || (!local && has_input_notice(&opener)));
+        let text = input.as_ref().and_then(|input| typed(input, &opener));
+        let turn_id = format!("claude-run:{channel}:{uuid}");
+        (turn_id, uuid, text.unwrap_or_default().to_owned())
     };
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
@@ -466,6 +457,8 @@ pub(in crate::services::discord::turn_finalizer) struct NativeEnd<'a> {
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
     events: Vec<SessionTranscriptEvent>,
+    #[serde(skip)]
+    local_command_parent: Option<String>,
     #[serde(skip)]
     codex_started: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip)]
