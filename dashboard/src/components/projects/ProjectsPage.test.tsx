@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Project, ProjectItem } from "../../api/projects";
 import { useOfflineRecheck } from "../../lib/liveChanges";
@@ -33,6 +33,16 @@ function project(): Project {
 async function respond({ method, path, body }: Call): Promise<Reply> {
   const [url, query] = path.split("?");
   if (server.fails && path.includes(server.fails)) return [400, { error: "bad" }];
+  if (url === "/api/project-timeline") {
+    const end = Date.parse("2026-12-25T18:00:00Z");
+    const at = (minutes: number) => new Date(end - minutes * 60_000).toISOString();
+    const run = (round: number, start: number, stop: number) => ({
+      id: String(round), round, repeats: true, name: "구현", start: at(start), end: at(stop), outcome: "passed",
+    });
+    const item = { project_id: "p1", id: "fix", title: "[ui] 이름 고치기", status: "done", first_at: at(180), last_at: at(20), runs: [run(1, 180, 160), run(2, 40, 20)] };
+    return [200, { items: [item, { ...item, id: "other", title: "동시 작업", first_at: at(50), last_at: at(10), runs: [run(1, 50, 10)] },
+      { ...item, id: "quiet", title: "시작 전 일감", first_at: null, last_at: null, runs: [] }] }];
+  }
   if (url === "/api/projects") return [200, { projects: [project()], next_cursor: null }];
   if (url === "/api/projects/p1") return [200, { project: project() }];
   if (url === "/api/projects/p1/items") {
@@ -69,7 +79,7 @@ const change = (topic: string, id: string, revision: number, hint: unknown = nul
 function Shell({ connected }: { connected: boolean }) {
   useProjectLive();
   useOfflineRecheck(connected);
-  return <ProjectsPage language="ko" />;
+  return <><ProjectsPage language="ko" /><output>{useLocation().search}</output></>;
 }
 
 let client: QueryClient;
@@ -267,4 +277,66 @@ it("keeps the details folded and opens each with one press as headings and lists
   await settle();
   expect([...panel.querySelectorAll("h2, li")].map((part) => part.textContent)).toEqual(expect.arrayContaining(["구현 · one기다림", "한 줄 기준", "자세히", "첫째"]));
   expect(panel.textContent).not.toMatch(/기계용 표시|<!--|adk-/);
+});
+
+const mountTimeline = async (search: string) => {
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected /></MemoryRouter></QueryClientProvider>,
+  ));
+  await settle();
+};
+const timelineSearch = () => container.querySelector("output")!.textContent!;
+const click = async (el: HTMLElement) => {
+  await act(async () => el.click());
+  await settle();
+};
+
+it("opens the same period from workspace to retry and back, including a copied item link", async () => {
+  const up = () => click([...container.querySelectorAll<HTMLElement>("nav a")].at(-1)!);
+  const end = "2026-12-25T18:00:00Z";
+  vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
+  await mountTimeline(`?view=timeline&ws=agentdesk&range=6h&end=${end}`);
+  expect(button("새 대시보드").textContent).toContain("움직인 시간 1시간");
+  expect(container.querySelector('ul[aria-label="범례"]')?.textContent).toContain("2개");
+  await click(button("새 대시보드"));
+  await click(button("프로젝트 열기"));
+  expect(container.textContent).toContain("이 기간에 안 움직인 일감 1개");
+  expect(container.textContent).not.toContain("시작 전 일감");
+  await click(button("이름 고치기"));
+  expect(container.querySelector("ol")?.textContent).toContain("구현 기다림");
+  await click(button("일감 열기"));
+  const copied = timelineSearch();
+  expect(new URLSearchParams(copied).get("focus")).toBe("fix");
+  await mountTimeline(copied);
+  expect(button("구현 2번째").textContent).toContain("앞서 대기 2시간");
+  expect(container.querySelector("dl")?.textContent).toContain("작업40분");
+  await up();
+  expect(button("이름 고치기")).toBeTruthy();
+  await up();
+  expect(Object.fromEntries(new URLSearchParams(timelineSearch()))).toEqual({ view: "timeline", ws: "agentdesk", range: "6h", end });
+  expect(calls.some(({ path }) => path.startsWith("/api/project-timeline?project=p1&") && new URLSearchParams(path.split("?")[1]).get("from") === "2026-12-25T12:00:00.000Z")).toBe(true);
+});
+
+it.each([6, 24])("opens the previous %ih window after a longer live session and restores it from the URL", async (hours) => {
+  const span = hours * 3_600_000;
+  const opened = Date.parse("2026-12-26T05:00:00Z");
+  vi.setSystemTime(opened);
+  await mountTimeline(`?view=timeline&ws=agentdesk&range=${hours}h`);
+  vi.setSystemTime(opened + span + 3_600_000);
+  await settle(61_000);
+
+  const request = () => {
+    const last = calls.filter(({ path }) => path.startsWith("/api/project-timeline?")).at(-1)!;
+    return new URLSearchParams(last.path.split("?")[1]);
+  };
+  const end = request().get("from")!;
+  expect(Date.parse(end)).toBeGreaterThan(opened);
+  await click(button("이전 기간"));
+  const copied = timelineSearch();
+  expect(new URLSearchParams(copied).get("end")).toBe(end);
+  const expected = { from: new Date(Date.parse(end) - span).toISOString(), to: end };
+  expect(Object.fromEntries(request())).toMatchObject(expected);
+  calls = [];
+  await mountTimeline(copied);
+  expect(Object.fromEntries(request())).toMatchObject(expected);
 });

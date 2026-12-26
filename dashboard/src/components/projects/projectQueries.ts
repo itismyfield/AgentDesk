@@ -10,6 +10,7 @@ export const TODO_STAGE = "$todo";
 export const DONE_STAGE = "$done";
 
 export const PROJECTS_KEY = ["projects"] as const;
+export const timelineKey = [...PROJECTS_KEY, "timeline"] as const;
 export const WORKSPACES_KEY = ["workspaces"] as const;
 export const USERS_KEY = ["users"] as const;
 export const projectListKey = [...PROJECTS_KEY, "list"] as const;

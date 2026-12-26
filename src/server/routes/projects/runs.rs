@@ -125,3 +125,33 @@ pub async fn evaluated(
     let report = evals::report(&scope.pool, &id).await;
     json_result(report)
 }
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectTimelineResponse {
+    items: Vec<runs::ProjectTimelineItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timeline {
+    workspace: Option<String>,
+    project: Option<String>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+}
+
+pub async fn timeline(
+    scope: Scope,
+    Query(query): Query<Timeline>,
+) -> AppResult<Json<ProjectTimelineResponse>> {
+    let items = runs::timeline(
+        &scope.pool,
+        query.workspace.as_deref(),
+        query.project.as_deref(),
+        query.from,
+        query.to,
+    )
+    .await;
+    json_result(items.map(|items| ProjectTimelineResponse { items }))
+}

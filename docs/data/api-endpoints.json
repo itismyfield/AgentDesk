@@ -8241,6 +8241,39 @@
   },
   {
     "category": "queue",
+    "description": "Read item timing and overlapping stage runs for a project or workspace. Excludes evaluation samples and omits run inputs and results.",
+    "method": "GET",
+    "params": {
+      "from": {
+        "description": "Inclusive start in RFC 3339 format.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "project": {
+        "description": "Project id. Supply exactly one of project and workspace.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "to": {
+        "description": "Exclusive end in RFC 3339 format, up to seven days after from.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "workspace": {
+        "description": "Workspace id for all non-archived projects.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-timeline",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
     "description": "List up to 200 stage runs of all projects, newest first.",
     "method": "GET",
     "params": {
