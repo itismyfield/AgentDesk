@@ -213,6 +213,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) undecided: std::collections::HashSet<UnitKey>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
+    first_live_serial: u64,
     store: ChannelStore,
     pub(super) retry_cycle: Option<super::local_retry::RetryCycle>,
     pub(super) gate: Arc<OwnershipGate>,
@@ -280,6 +281,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             undecided: Default::default(),
             suspension: super::suspension::Suspension::default(),
             channel,
+            first_live_serial: store.ledger().next_serial(),
             store,
             retry_cycle: None,
             gate,
@@ -787,6 +789,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::ToolImage {
             return self.close_open_image();
         }
+        let tool_line = open.unit_key.kind == UnitKind::Tool && !open.unit_key.is_turn_summary();
+        if recovered && tool_line && serial < self.first_live_serial {
+            let reason = "tool line missed at restart without message ID";
+            self.record(LedgerEntry::Unresolved {
+                serial,
+                reason: reason.into(),
+            })?;
+            tracing::warn!(channel = self.channel, serial, "[tui_o] {reason}");
+            return Ok(());
+        }
         let (payload, anchor) = (open.payload.clone(), ledger.anchor());
         let earlier = (0..serial).filter_map(|index| ledger.piece(index));
         let echo = confirm::echo_text(&payload);
@@ -924,6 +936,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 let alarm = WriterAlarm::Unresolved {
                     serial,
                     reason: reason.clone(),
+                    stalls_output: open.unit_key.kind == UnitKind::Body,
                 };
                 (LedgerEntry::Unresolved { serial, reason }, Some(alarm))
             }
@@ -931,7 +944,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.record(entry)?;
         self.confirmation_released |= blocked;
         if let Some(alarm) = alarm {
-            self.alarms.raise(self.channel, alarm);
+            if tool_line {
+                tracing::warn!(
+                    channel = self.channel,
+                    serial,
+                    "[tui_o] tool line unconfirmed"
+                );
+            } else {
+                self.alarms.raise(self.channel, alarm);
+            }
         }
         Ok(())
     }

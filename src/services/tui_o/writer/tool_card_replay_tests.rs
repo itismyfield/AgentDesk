@@ -434,7 +434,7 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
             epoch: 1,
         })
         .unwrap();
-    let posted = harness.port.say(BOT, saved);
+    harness.port.say(BOT, saved);
     drop((writer, before));
 
     for _ in 0..2 {
@@ -447,7 +447,10 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
         let prepared = ledger.piece(serial).unwrap();
         let payloads = prepared_payloads_for_test(&ledger_path(&harness));
         assert_eq!(payloads[&serial].as_bytes(), saved.as_bytes());
-        assert_eq!(prepared.outcome, Some(PieceOutcome::Posted(posted.id)));
+        assert!(
+            matches!(&prepared.outcome, Some(PieceOutcome::Unresolved(reason)) if reason == "tool line missed at restart without message ID")
+        );
+        assert!(ledger.tool_card_message(&card_key("legacy")).is_none());
         assert_eq!(ledger.violation(), None);
     }
     assert_eq!(
