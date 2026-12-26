@@ -4183,7 +4183,9 @@ mod tests {
         use crate::services::tui_o::writer::agy_delivery::LiveReplay;
         let storage = (!matches!(stage, FailedStage::PoolMissing)).then(|| pool.clone());
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(storage);
-        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let runtime = Arc::get_mut(&mut shared).unwrap();
+        runtime.provider = ProviderKind::Antigravity;
+        runtime.router_ports.owner_wake = |_, _| {};
         let http = offline_http();
         shared
             .turn_view_reconciler
