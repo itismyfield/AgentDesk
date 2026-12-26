@@ -1329,10 +1329,15 @@ fn installed_runtime_guide_fits_after_binding() {
                 Vec::new()
             };
             crate::config_live_reload::install(config.clone());
+            let binding = mapped.then(|| test_role_binding("guide-cards"));
             let limited = format!(
                 "{HEADER}{}",
                 template
                     .trim_end()
+                    .replace(
+                        "{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}",
+                        if mapped { "guide-cards" } else { "ID" },
+                    )
                     .replace("{{bot.name}}", &bot)
                     .replace("{{bot.command}}", "command")
                     .replace("{{bot.notify}}", "notify")
@@ -1364,7 +1369,7 @@ fn installed_runtime_guide_fits_after_binding() {
                     ChannelId::new(id),
                     ChannelId::new(id),
                     token,
-                    None,
+                    binding.as_ref(),
                     PromptProfiles::foreground(dispatch),
                     None,
                     None,
