@@ -93,6 +93,7 @@ pub struct World {
     pub unreported: Option<usize>,
     pub beside: bool,
     pub refuse_destroy: bool,
+    pub unseen: usize,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
 }
@@ -382,6 +383,10 @@ impl World {
             }
             "com.superlogical.terminal.process" => {
                 let index = block(field("block_id"))?;
+                if let Some(left) = self.unseen.checked_sub(1) {
+                    self.unseen = left;
+                    return Err(GONE);
+                }
                 if self.sessions[index].ended_in_open_block {
                     let exit = json!({"exit_code": 1, "error": "exit status 1"});
                     return Ok(json!({"last_exit": exit}));

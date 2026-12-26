@@ -619,6 +619,24 @@ fn rex_idle_ended_pg() {
     );
 }
 
+#[test]
+fn rex_idle_refused_destroy_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_refused_destroy_pg"),
+        IdleScanCase::RefusedDestroy,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_reappeared_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_reappeared_pg"),
+        IdleScanCase::Reappeared,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IdleScanCase {
     Codex,
@@ -628,6 +646,8 @@ enum IdleScanCase {
     Occupied,
     Unowned,
     Ended,
+    RefusedDestroy,
+    Reappeared,
     RoutineThread,
     OrdinaryThread,
     LeftOpenBackgroundRow,
@@ -1057,6 +1077,27 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert!(!crate::services::provider::cancel_requested(Some(token.as_ref())));
                     assert_eq!(closes(), 0);
                     scan.set_hosted_port(Some(registry));
+                }
+                IdleScanCase::RefusedDestroy => {
+                    let host = core.as_ref().unwrap();
+                    host.world().refuse_destroy = true;
+                    scan.set_hosted_port(Some(registry));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert!(!host.world().sessions[0].destroyed);
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    host.world().refuse_destroy = false;
+                }
+                IdleScanCase::Reappeared => {
+                    let host = core.as_ref().unwrap();
+                    let world = host.shared_world();
+                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                        world.lock().unwrap().unseen = 1;
+                    })));
+                    scan.set_hosted_port(Some(registry));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(host.world().unseen, 0);
+                    assert!(host.world().sessions[0].live);
+                    assert_eq!(read_row().await.unwrap(), preserved());
                 }
                 IdleScanCase::Ended if core.is_some() => {
                     core.as_ref().unwrap().world().sessions[0].end(None);
