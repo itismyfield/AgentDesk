@@ -175,7 +175,9 @@ async fn origin(
     let row = outbox::claim_pending_for_target_except(pool, local, provider, "owner-http", &[])
         .await
         .unwrap()
-        .unwrap();
+        .unwrap_or_else(|| {
+            panic!("{provider}/{channel} on {local} could not claim delivery {delivery}")
+        });
     assert_eq!(row.id, delivery);
     assert!(
         outbox::mark_accepted(pool, delivery, "owner-http")
@@ -258,12 +260,12 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                     .await
                     .unwrap()
                     .unwrap();
-                let unprompted = "finished without a Discord message";
-                let unprompted = |stamp| port.post_origin(channel, unprompted.into(), stamp);
+                let notice = "finished without a Discord message";
+                let unprompted = |stamp| port.post_origin(channel, notice.into(), stamp);
                 let stamp = port.output_scope().and_then(|scope| scope.stamp());
                 let shown = unprompted(stamp.clone()).await;
                 assert!(
-                    matches!(shown, PostOutcome::Created(_)),
+                    matches!(&shown, PostOutcome::Created(post) if post.content == notice),
                     "{local}/{role} owner must POST output no message asked for: {shown:?}"
                 );
                 assert!(matches!(unprompted(None).await, PostOutcome::Withheld(_)));
@@ -273,7 +275,7 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                     matches!(
                         port.post_origin(channel, body.clone(), Some(original.seal(&body)))
                             .await,
-                        PostOutcome::Created(_)
+                        PostOutcome::Created(post) if post.content == body
                     ),
                     "{local}/{role} owner must POST through its real REST port"
                 );
