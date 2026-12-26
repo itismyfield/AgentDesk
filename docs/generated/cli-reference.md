@@ -266,6 +266,15 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default message-post behavior. |
 | `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same command-bot message (not with --start-turn) (conflicts with `start_turn`) |
 
+> Use this command for ordinary agent-to-agent messages, without --start-turn. Both reply modes use /api/agents/{id}/message.
+
+Examples (reply required, then reply not required):
+
+    agentdesk send-to-agent --from a --to b --message review --expect-reply true
+    agentdesk send-to-agent --from b --to a --message done --expect-reply false
+
+Reserve --start-turn for an explicit new-turn work handoff (/api/agents/{id}/handoff), not just because a reply is needed. Reuse --delivery-id only to retry the same send; omit it or use a new ID for a new send.
+
 ## `agentdesk ask-external`
 
 Ask an allowed external agent a question and wait for its answer on stdout

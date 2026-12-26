@@ -703,7 +703,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/send-to-agent -H 'Content-Type: application/json' -d '{\"role_id\":\"project-agentdesk\",\"message\":\"deploy done\"}'",
-    "description": "Send a Discord message by agent role_id",
+    "description": "Send a Discord message by agent role_id using command/notify mode and its separate posting permissions. This path does not set an agent-to-agent reply contract; use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) for ordinary messages.",
     "error_example": {
       "request": {
         "body": {
@@ -1407,7 +1407,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
-    "description": "Send a trigger-capable agent handoff via the command bot",
+    "description": "Recommended endpoint for ordinary, trigger-capable agent-to-agent messages via the command bot. Use agentdesk send-to-agent without --start-turn in both reply modes: --expect-reply true (reply required) or --expect-reply false (no reply required). The CLI generates a delivery ID unless supplied; reuse it only for a retry of the same send.",
     "error_example": {
       "request": {
         "body": {
@@ -1503,7 +1503,7 @@
         "type": "boolean"
       },
       "semantic_event_id": {
-        "description": "Event within correlation_id. While the server retains the reservation, reusing the pair for the same post returns its receipt; changing that plan for the same destination returns 409.",
+        "description": "Event within correlation_id. While the server retains the reservation, reusing the pair for the same post returns its receipt; changing that plan for the same destination returns 409. Reuse the pair only to retry the same send; use a new event ID for a new send.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1514,7 +1514,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) for ordinary agent-to-agent messages, even if a reply is required. Reserve --start-turn (/handoff) for an explicit new-turn work handoff.",
     "error_example": {
       "request": {
         "body": {
@@ -1978,7 +1978,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
-    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery or, with new_session, that the prompt is kept until the running turn ends. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
+    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery or, with new_session, that the prompt is kept until the running turn ends. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting. For ordinary agent-to-agent messages, use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) instead.",
     "error_example": {
       "request": {
         "body": {
@@ -2080,7 +2080,7 @@
   },
   {
     "category": "agents",
-    "description": "Deliver a human's external message (for example an iMessage reply). On a Claude or Codex TUI channel this node's input owner holds, the owner takes the input and the answer is delivery=queued reason=accepted. Elsewhere, an idle mailbox starts a turn owned by the author (delivery=started), and anything else queues on the channel mailbox with the reason the start was refused (delivery=queued; reason turn_active, background_turn, external_turn_active, turn_activity_unknown or session_transition). external_turn_active means a TUI-direct, adopted or monitor turn holds the channel without the mailbox, or a confirmed turn-mode channel's transcript shows a direct turn running; no start is attempted and the input runs after that turn. turn_activity_unknown means a confirmed turn-mode channel's transcript reads as neither idle nor busy; nothing starts and the queue waits until it reads idle. An input queued earlier runs first: while the queue holds anything, a new input waits behind it instead of starting. delivery=injected means the input joined the running Antigravity turn, and delivery=unconfirmed with reason inject_unconfirmed and a detail means that join could not be confirmed (nothing is queued). inject_veto and detail are omitted when unset. Only the bot's owner_user_id or allowed_user_ids may deliver; allow_all_users is not honored here. The author is honored only from a caller the server authenticated: a non-browser process on this host (a loopback peer whose Origin, if sent, is this server's loopback address, with Sec-Fetch-Site absent, same-origin or none, and no Forwarded or X-Forwarded-For header) or a holder of the server auth_token as Bearer. Any other caller gets 403 caller_not_allowed before the path or body is read.",
+    "description": "Deliver a human's external message (for example an iMessage reply). On a Claude or Codex TUI channel this node's input owner holds, the owner takes the input and the answer is delivery=queued reason=accepted. Elsewhere, an idle mailbox starts a turn owned by the author (delivery=started), and anything else queues on the channel mailbox with the reason the start was refused (delivery=queued; reason turn_active, background_turn, external_turn_active, turn_activity_unknown or session_transition). external_turn_active means a TUI-direct, adopted or monitor turn holds the channel without the mailbox, or a confirmed turn-mode channel's transcript shows a direct turn running; no start is attempted and the input runs after that turn. turn_activity_unknown means a confirmed turn-mode channel's transcript reads as neither idle nor busy; nothing starts and the queue waits until it reads idle. An input queued earlier runs first: while the queue holds anything, a new input waits behind it instead of starting. delivery=injected means the input joined the running Antigravity turn, and delivery=unconfirmed with reason inject_unconfirmed and a detail means that join could not be confirmed (nothing is queued). inject_veto and detail are omitted when unset. Only the bot's owner_user_id or allowed_user_ids may deliver; allow_all_users is not honored here. The author is honored only from a caller the server authenticated: a non-browser process on this host (a loopback peer whose Origin, if sent, is this server's loopback address, with Sec-Fetch-Site absent, same-origin or none, and no Forwarded or X-Forwarded-For header) or a holder of the server auth_token as Bearer. Any other caller gets 403 caller_not_allowed before the path or body is read. For ordinary agent-to-agent messages, use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) instead.",
     "error_example": {
       "request": {
         "body": {
