@@ -23,7 +23,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::adopted::{AdoptedPane, AdoptedStanding};
 use super::herdr::contract::{
     self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness, WriteAdmission,
 };
@@ -55,8 +54,6 @@ pub enum HerdrGateRefusal {
     MutationBusy,
     ExecutionClosing,
     ExternalOwned,
-    ConversationUnproven,
-    ConversationMoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,7 +283,7 @@ struct PaneGate {
     pane: String,
     nonce: String,
     logical_key: String,
-    adopted: Option<HostedExecution>,
+    external: bool,
     expected: Option<ExpectedExecution>,
     evidence: Result<ExistingMutationEvidence, Unverified>,
     os: Arc<dyn ProcessOs>,
@@ -387,7 +384,7 @@ impl HerdrTarget {
             pane: location.pane_id.clone(),
             nonce: stored.execution_nonce.clone(),
             logical_key: stored.owner.logical_key.clone(),
-            adopted: stored.external().is_some().then(|| stored.clone()),
+            external: stored.external().is_some(),
             expected: stored.expected.clone(),
             evidence,
             os: Arc::new(HostOs),
@@ -683,47 +680,6 @@ impl HerdrTarget {
     }
 }
 
-impl AdoptedPane for HerdrTarget {
-    fn standing(&self) -> Result<AdoptedStanding, String> {
-        let gate = &self.0;
-        let witness = gate.restore_witness(Mutation::Cancel(Duration::ZERO));
-        let live = witness.and_then(|witness| {
-            gate.verify_pane_within(&witness, CONFIRM_WINDOW)?;
-            gate.verify_conversation()
-        });
-        match live {
-            Ok(()) => Ok(AdoptedStanding::Live),
-            Err(HerdrGateRefusal::ConversationMoved) => Ok(AdoptedStanding::Moved),
-            Err(_) if self.provider_absent() == Ok(true) => Ok(AdoptedStanding::Ended),
-            Err(refusal) => Err(format!("{refusal:?}")),
-        }
-    }
-}
-
-pub(super) fn same_conversation(
-    record: &HostedExecution,
-    os: &dyn pane_probe::ProcessOs,
-) -> Option<bool> {
-    let sid = record.external()?.provider_session_id.as_str();
-    let pid = record.expected.as_ref()?.provider_process.pid;
-    let root = super::adopted::provider_root(record)?;
-    let now = pane_probe::current_conversation(os, &record.owner.provider, pid, root.parent()?)?;
-    Some(now == sid)
-}
-
-pub(super) fn adopted_marker_absent(logical_key: &str) -> Result<(), HerdrGateRefusal> {
-    match super::pane_state::stored_host_kind(logical_key) {
-        HostKindMarker::Absent => {}
-        HostKindMarker::Known(_) => return Err(HerdrGateRefusal::MarkerOtherHost),
-        _ => return Err(HerdrGateRefusal::MarkerUnverified),
-    }
-    match pane_probe::stored_nonce_exists(logical_key) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(HerdrGateRefusal::OtherNonce),
-        Err(_) => Err(HerdrGateRefusal::MarkerUnverified),
-    }
-}
-
 pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
         next_id,
@@ -755,21 +711,6 @@ struct Reads<'a> {
     transport: &'a dyn HerdrTransport,
     next_id: &'a AtomicU64,
     pane: &'a str,
-    external: bool,
-}
-
-pub(super) fn pane_processes(
-    transport: &dyn HerdrTransport,
-    next_id: &AtomicU64,
-    pane: &str,
-) -> PaneProcesses {
-    Reads {
-        transport,
-        next_id,
-        pane,
-        external: true,
-    }
-    .processes()
 }
 
 impl Reads<'_> {
@@ -796,8 +737,6 @@ impl Reads<'_> {
         let request = ProbeRequest {
             provider,
             nonce,
-            external: self.external,
-            root_may_run_it: false,
             launched_at: UNIX_EPOCH,
             witness,
             window,
@@ -811,7 +750,6 @@ pub struct HerdrPaneView {
     pane: String,
     nonce: String,
     provider: String,
-    external: bool,
     os: Arc<dyn ProcessOs>,
     next_id: AtomicU64,
 }
@@ -841,7 +779,6 @@ impl HerdrPaneView {
             pane: location.pane_id.clone(),
             nonce: stored.execution_nonce.clone(),
             provider: stored.owner.provider.clone(),
-            external: stored.external().is_some(),
             os: Arc::new(HostOs),
             next_id: AtomicU64::new(1),
         })
@@ -888,7 +825,6 @@ impl HerdrPaneView {
             transport: self.transport.as_ref(),
             next_id: &self.next_id,
             pane: &self.pane,
-            external: self.external,
         };
         let call = next_call(&self.next_id, HerdrRequest::SessionSnapshot {});
         let (outcome, answered) = self.transport.call(&call);
@@ -1009,7 +945,6 @@ impl PaneGate {
         }
         let witness = self.restore_witness(mutation)?;
         self.verify_pane(&witness)?;
-        self.verify_conversation()?;
         Ok(Judged {
             witness,
             mutation,
@@ -1017,35 +952,16 @@ impl PaneGate {
         })
     }
 
-    fn verify_conversation(&self) -> Result<(), HerdrGateRefusal> {
-        let Some(record) = &self.adopted else {
-            return Ok(());
-        };
-        match same_conversation(record, self.os.as_ref()) {
-            Some(true) => Ok(()),
-            Some(false) => Err(HerdrGateRefusal::ConversationMoved),
-            None => Err(HerdrGateRefusal::ConversationUnproven),
-        }
-    }
-
     fn refuse_external_close(&self) -> Result<(), HerdrGateRefusal> {
-        match self.adopted {
-            Some(_) => Err(HerdrGateRefusal::ExternalOwned),
-            None => Ok(()),
+        match self.external {
+            true => Err(HerdrGateRefusal::ExternalOwned),
+            false => Ok(()),
         }
     }
 
     fn restore_witness(&self, mutation: Mutation) -> Result<ServerWitness, HerdrGateRefusal> {
         if mutation == Mutation::Terminate {
             self.refuse_external_close()?;
-        }
-        if let Some(adoption) = self.adopted.as_ref().and_then(HostedExecution::external) {
-            adopted_marker_absent(&self.logical_key)?;
-            let witness = self.policy_witness()?;
-            return match witness.identity_text() == adoption.server_identity {
-                true => Ok(witness),
-                false => Err(HerdrGateRefusal::ServerChanged),
-            };
         }
         match read_host_kind_marker(&self.logical_key) {
             HostKindMarker::Known(HostKind::Herdr) => {}
@@ -1076,11 +992,7 @@ impl PaneGate {
             socket_addr: self.endpoint.socket_path().to_string_lossy().into_owned(),
             herdr_session: self.endpoint.herdr_session().into(),
         };
-        let issue = match self.adopted {
-            Some(_) => ExistingMutationPermit::issue_adopted,
-            None => ExistingMutationPermit::issue,
-        };
-        issue(&endpoint, &self.nonce, witness, evidence)
+        ExistingMutationPermit::issue(&endpoint, &self.nonce, witness, evidence)
             .map(|permit| permit.witness().clone())
             .map_err(HerdrGateRefusal::PolicyUnverified)
     }
@@ -1095,7 +1007,6 @@ impl PaneGate {
             transport: self.transport.as_ref(),
             next_id: &self.next_id,
             pane: &self.pane,
-            external: self.adopted.is_some(),
         };
         reads.provider_on(
             &expected.binding_provider,
@@ -1165,12 +1076,6 @@ impl PaneGate {
         if !request_matches(judged.mutation, &request) || judged.mutation == Mutation::Terminate {
             return Ok(refused("herdr_judgment_request_mismatch"));
         }
-        if self.adopted.is_some()
-            && matches!(judged.mutation, Mutation::Cancel(_))
-            && !matches!(&request, HerdrRequest::PaneSendKeys { keys, .. } if keys.as_slice() == ["esc"])
-        {
-            return Ok(refused("external_cancel_is_escape_only"));
-        }
         let call = self.call(request);
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -1191,20 +1096,7 @@ impl PaneGate {
             drop(last);
             self.transport.call_with_witness(&call, witness)
         };
-        let outcome = match &self.adopted {
-            Some(record) => super::adopted::write_while_bound(record, || {
-                self.judge(judged.mutation).map(|now| write(&now.witness))
-            }),
-            None => Some(Ok(write(&judged.witness))),
-        };
-        match outcome {
-            Some(Ok(outcome)) => contract::mutation_result(&call, outcome, &self.pane),
-            Some(Err(why)) => {
-                tracing::info!(pane = %self.pane, ?why, "adopted pane changed before its write");
-                Ok(refused("external_session_changed"))
-            }
-            None => Ok(refused("external_session_not_bound")),
-        }
+        contract::mutation_result(&call, write(&judged.witness), &self.pane)
     }
 }
 

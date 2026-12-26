@@ -134,22 +134,6 @@ impl ExternalAdoption {
     }
 }
 
-impl HostedExecution {
-    pub fn adopted_by(&self, provider: &str, thread_id: &str, node: &str, generation: i64) -> bool {
-        self.state == HostedState::Bound
-            && self.is_consistent()
-            && self.owner.provider == provider
-            && self.owner.channel_id == thread_id
-            && self
-                .location
-                .as_ref()
-                .is_some_and(|location| location.execution_node == node)
-            && self
-                .external()
-                .is_some_and(|adoption| adoption.owner_generation == generation)
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostedOwnership {

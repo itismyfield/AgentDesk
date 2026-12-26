@@ -71,7 +71,7 @@ fn select_target_index(
         requirements.intake_reasons(node).is_empty()
             && (source.attachment_refs.as_array().is_some_and(Vec::is_empty)
                 || crate::domain::cluster_policy::supports_attachment_transfer(node))
-            && super::readiness::evaluate_declared(node, &source.provider, auth_profile.as_deref())
+            && super::readiness::evaluate_declared(node, &source.provider, Some(&auth_profile))
                 .eligible
     });
     Ok(selected.filter(|index| targets[*index]["instance_id"].as_str().is_some()))

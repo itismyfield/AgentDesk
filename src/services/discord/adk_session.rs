@@ -6,7 +6,6 @@ use poise::serenity_prelude as serenity;
 use super::SharedData;
 use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
 use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
-use crate::services::session_host::adopted;
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
 
@@ -30,9 +29,7 @@ pub async fn build_adk_session_key(
                 .and_then(|s| s.channel_name.as_ref())
                 .cloned()
         };
-        from_memory
-            .or_else(|| adopted::channel_name(channel_id.get()))
-            .or_else(|| registered_channel_fallback_name(channel_id, provider))
+        from_memory.or_else(|| registered_channel_fallback_name(channel_id, provider))
     };
     let basis = resolve_session_key_basis(session_basis_override, channel_name.as_deref())?;
     let tmux_name = provider.build_tmux_session_name(&basis);

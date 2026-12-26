@@ -1,17 +1,4 @@
 stateDiagram-v2
-    [*] --> Unbound
-    Unbound --> Connected: Adopt, all checks and one commit
-    Unbound --> Unbound: Refused with a reason
-    Connected --> Hold: Server unreachable or node restart
-    Hold --> Connected: Same process proven again, on Herdr the same server too
-    Connected --> Closing: Unbind, moved conversation or proven exit
-    Hold --> Closing: Proven exit
-    Closing --> Connected: Output not settled, input reopened
-    Closing --> Retired: Output drained, one transaction and a notice
-    Hold --> Retired: Forced offline unbind
-    Connected --> Retired: Forced offline unbind
-    Retired --> Retired: New input refused, nothing launched
-    Retired --> [*]
     [*] --> Registered: Bind from a running provider
     Registered --> Registered: Message queued, live writer, unknown read or failed launch
     Registered --> Managed: Original exited, history available, no other writer, same ID bound

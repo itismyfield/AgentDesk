@@ -12,31 +12,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
-use crate::services::session_host::adopted::source_id;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-
-pub fn record_source(record: &HostedExecution) -> Result<SourceId, String> {
-    let adoption = record.external().ok_or("adoption record missing")?;
-    let channel_id = record.owner.channel_id.parse();
-    let source = source_id(&adoption.parent);
-    let proposal = p5::Proposal {
-        channel_id: channel_id.map_err(|_| "adopted thread id is invalid")?,
-        provider: &record.owner.provider,
-        tmux_session: &record.owner.logical_key,
-        session_id: Some(&adoption.provider_session_id),
-        path: &adoption.transcript_path,
-        replaced: None,
-        cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
-        hook: None,
-    };
-    match p5::record_verified(&proposal, &source) {
-        Ok(p5::Committed::Appended | p5::Committed::Unchanged) => Ok(source),
-        Ok(refused) => Err(format!("binding log refused the transcript: {refused:?}")),
-        Err(error) => Err(format!("binding log: {error}")),
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

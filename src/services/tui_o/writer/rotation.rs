@@ -38,7 +38,6 @@ const DORMANT_POLL: Duration = Duration::from_secs(60);
 pub const LINEAGE_SCAN_CAP_BYTES: u64 = 256 << 20;
 const PENDING_BIND_ALARM_SECS: i64 = 60;
 
-mod adopted_children;
 #[path = "rotation/claude_boundary.rs"]
 mod claude_boundary;
 #[path = "rotation/clear_end.rs"]
@@ -119,7 +118,6 @@ pub struct Sources<B> {
     reader_config: Option<ReaderConfig>,
     producer_absent: bool,
     last_wall: Option<SystemTime>,
-    child_scan: Option<Instant>,
     validation: Option<Validation>,
     #[cfg(any(test, feature = "test-support"))]
     jobs_started: usize,
@@ -240,7 +238,6 @@ impl<B: BindingEvents> Sources<B> {
             reader_config: None,
             producer_absent: false,
             last_wall: None,
-            child_scan: None,
             validation: None,
             #[cfg(any(test, feature = "test-support"))]
             jobs_started: 0,

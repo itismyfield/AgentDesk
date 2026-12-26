@@ -269,28 +269,6 @@ impl SocketHerdrLaunchHost {
         (checked, observation)
     }
 
-    pub async fn admit_external(
-        &self,
-        launch: &HerdrLaunchEndpoint,
-        nonce: &str,
-        witness: &ServerWitness,
-    ) -> Result<LaunchAdmissionGrant, String> {
-        let proof = self.observe_policy(launch).await?;
-        let grant = CreatePermit::new(launch.clone(), proof)
-            .map_err(|why| format!("{why:?}"))?
-            .grant(nonce);
-        if grant.witness_for(launch, nonce) != Ok(witness) {
-            return Err("server changed while it was admitted".into());
-        }
-        Ok(grant)
-    }
-
-    pub async fn keep_grant(&self, grant: LaunchAdmissionGrant) -> Result<(), String> {
-        self.grants().save(grant.clone()).await?;
-        self.remember_grant(grant);
-        Ok(())
-    }
-
     pub async fn prepare_existing_policy(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -842,8 +820,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             return Err(EvidenceGap::UnknownEndpoint);
         };
         let request = ProbeRequest {
-            external: false,
-            root_may_run_it: false,
             provider: &probe.provider,
             nonce: &probe.execution_nonce,
             launched_at: probe.launched_at,
