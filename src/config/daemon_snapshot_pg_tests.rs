@@ -43,7 +43,7 @@ fn assert_boot_snapshot() {
 async fn assert_http_startup_failure(config: &Config) {
     let error = tokio::time::timeout(
         Duration::from_secs(5),
-        crate::server::run(config.clone(), None, None),
+        crate::server::run(config.clone(), None, None, |_| {}),
     )
     .await
     .expect("the HTTP startup future must return")

@@ -85,7 +85,7 @@ pub async fn memory_get() -> Json<OnboardingMemoryResponse> {
 }
 
 pub async fn memory_post(Json(body): Json<MemoryBody>) -> Json<OnboardingMemoryResponse> {
-    Json(service::memory::choose(body).await)
+    Json(service::steps::choose_memory(body).await)
 }
 
 pub async fn generate_prompt(

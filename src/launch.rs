@@ -49,7 +49,7 @@ async fn serve(config: &crate::config::Config, pg_pool: Option<sqlx::PgPool>) ->
         config.server.port
     );
 
-    crate::server::run(config.clone(), None, pg_pool)
+    crate::server::run(config.clone(), None, pg_pool, |_| {})
         .await
         .context("Server error")?;
 
