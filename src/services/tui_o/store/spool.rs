@@ -1254,6 +1254,8 @@ mod tests {
         let body = r#"{"type":"assistant","uuid":"a","message":{"id":"msg","role":"assistant","content":[{"type":"text","text":"answer"}]},"apiBlockIndex":0}"#;
         let refusal = r#"{"type":"assistant","uuid":"r","isApiErrorMessage":true,"message":{"stop_reason":"refusal","content":[]}}"#;
         let typed = r#"{"type":"user","uuid":"u","promptId":"p","promptSource":"typed","message":{"role":"user","content":"typed in the terminal"}}"#;
+        let tagged = typed.replace("typed in the terminal", "[User: bob (ID: 8) · d34f3605] hi");
+        let quoted = tagged.replace("[User: ", "quote: [User: ");
         for (proven, provider, row, expected) in [
             (true, Claude, snapshot, true),
             (true, Codex, tokens, true),
@@ -1263,6 +1265,8 @@ mod tests {
             (false, Claude, body, false),
             (true, Claude, refusal, false),
             (true, Claude, typed, false),
+            (true, Claude, &tagged, true),
+            (true, Claude, &quoted, false),
             (true, Claude, "torn", false),
             (true, Codex, question, true),
         ] {

@@ -199,14 +199,29 @@ fn extract_claude_transcript_entry_id(json: &Value, message: &Value) -> Option<S
         .map(str::to_string)
 }
 
+fn discord_header(prompt: &str) -> Option<(&str, &str)> {
+    let (prefix, rest) = prompt.split_once("[User: ")?;
+    Some((prefix, rest.split_once(']')?.0))
+}
+
 pub(crate) fn is_discord_relayed_user_prompt(prompt: &str) -> bool {
-    let Some(user_at) = prompt.find("[User: ") else {
-        return false;
+    discord_header(prompt).is_some_and(|(_, inner)| is_discord_author(inner))
+}
+
+pub(crate) fn claude_notice_input(row: &Value) -> Option<ClaudeWriterInput> {
+    use crate::services::claude_tui::busy_inject::pasted_inner;
+    use crate::services::tui_input::human_frame::untagged;
+    let input = extract_claude_writer_input_with_entry_id(row)?;
+    let prompt = pasted_inner(&input.prompt).unwrap_or(&input.prompt);
+    let discord_input = match discord_header(prompt) {
+        Some(("", inner)) => is_discord_author(untagged(inner).0),
+        Some((_, inner)) => is_discord_author(inner),
+        None => false,
     };
-    let header = &prompt[user_at..];
-    let Some((inner, _)) = header["[User: ".len()..].split_once(']') else {
-        return false;
-    };
+    (!discord_input).then_some(input)
+}
+
+fn is_discord_author(inner: &str) -> bool {
     inner
         .strip_suffix(')')
         .and_then(|who| who.rsplit_once(" (ID: "))
