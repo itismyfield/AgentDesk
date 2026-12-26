@@ -114,3 +114,5 @@ The separate PauseInit/PauseNext configuration uses two unclaimed reservations i
 | PauseFinish | Existing durable stage result/settlement; no change to termination or receipt proof. |
 
 Normal run: 36 generated / 16 distinct states, 0 remaining, exit 0. The mutation removing the claim-time project limit violates PauseCapacity (39 generated / 17 distinct, exit 12). Lane resource locks, actual process liveness and per-provider execution are not simulated by this admission model.
+
+<!-- doc-path-refs: removed tools/ci_status.sh tools/code-small-project.yaml -->
