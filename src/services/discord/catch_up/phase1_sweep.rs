@@ -132,7 +132,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     let ControlFlow::Continue(messages) = messages else {
         return Phase1ChannelOutcome::default();
     };
-    if messages.is_empty() {
+    let Some(newest) = messages.last().map(|m| m.id.get()) else {
         if retry_state.is_none() {
             fully_read_channels.insert(channel_id);
         }
@@ -140,7 +140,8 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             recent: matches!(fetch_mode, CatchUpFetchMode::Recent).then_some(messages),
             ..Phase1ChannelOutcome::default()
         };
-    }
+    };
+    let oldest = messages[0].id.get();
     let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
         shared.pg_pool.as_ref(),
         channel_id,
@@ -152,20 +153,17 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         incomplete_recent_channels.insert(channel_id);
         channel_scan.rearm_after_receipt_failure(provider, |progress| {
             let read_through = scan_checkpoint.max(progress);
-            let newest = messages.last()?.id.get();
             if read_through.is_some_and(|after| newest <= after) {
                 return None;
             }
-            let from = read_through.unwrap_or_else(|| messages[0].id.get() - 1);
+            let from = read_through.unwrap_or(oldest - 1);
             let state = retry_state
                 .unwrap_or_else(|| CatchUpRetryState::new_at(from, context.scan_instant));
             Some(rebase_retry_to_scan_progress(state, from))
         });
         return Phase1ChannelOutcome::default();
     };
-    if let Some(newest) = messages.last() {
-        phase1_read_through.insert(channel_id, newest.id.get());
-    }
+    phase1_read_through.insert(channel_id, newest);
 
     let mut progress = recovery::Scan {
         scan_checkpoint,
@@ -242,9 +240,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             newest,
             scan_progress::Origin::ObservedFrontier,
         );
-    } else if matches!(fetch_mode, CatchUpFetchMode::Recent)
-        && let Some(oldest) = messages.iter().map(|message| message.id.get()).min()
-    {
+    } else if matches!(fetch_mode, CatchUpFetchMode::Recent) {
         scan_progress::advance(
             provider,
             channel_id,

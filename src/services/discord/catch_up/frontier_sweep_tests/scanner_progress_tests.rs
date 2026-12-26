@@ -188,6 +188,7 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             scan_instant: Instant::now(),
             max_age: Duration::from_secs(300),
             current_bot_user_id: Some(CURRENT_BOT_ID),
+            fresh_install: false,
             foreign_channels: foreign.clone(),
         };
         if phase == 1 {
@@ -893,4 +894,56 @@ async fn a_fully_read_quiet_channel_is_read_again_only_after_a_new_message() {
     let mut inputs = accepted(&api);
     inputs.sort_unstable();
     assert_eq!(inputs, missed.map(MessageId::get));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fresh_install_reply_boundary() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::tui_o::cutover::test_override::{force_channels, isolated_binding_case};
+    use ProviderKind::{Antigravity, Claude, Codex};
+    if !isolated_binding_case(concat!(module_path!(), "::fresh_install_reply_boundary")) {
+        return;
+    }
+    let parent = ChannelId::new(11_359_001);
+    let thread = ChannelId::new(id(1, 7200).get());
+    let (old, reply, new) = (id(2, 3600), id(3, 600), id(4, 60));
+    let answer = own_reply(thread, reply);
+    let notice = discord_message(thread, reply, CURRENT_BOT_ID, true, "큐에 들어갔습니다");
+    for (provider, prior, tail, expected) in [
+        (Claude, false, vec![answer.clone()], vec![]),
+        (
+            Codex,
+            false,
+            vec![answer, human(thread, new)],
+            vec![new.get()],
+        ),
+        (Antigravity, false, vec![], vec![old.get()]),
+        (Claude, true, vec![notice], vec![old.get()]),
+    ] {
+        let mut fx = Fixture::new().await;
+        fx.provider = provider;
+        fx.restart().await;
+        write_role_map(fx.root.path(), &fx.provider, parent);
+        let _channels = match fx.provider {
+            Claude => force_channels(&[(parent.get(), ClaudeTui)]),
+            Codex => force_channels(&[(parent.get(), CodexTui)]),
+            _ => agy_boot(parent.get(), "book"),
+        };
+        let parent_posts = vec![own_reply(parent, id(5, 30))];
+        if prior {
+            let api = StrictApi::new(&fx.shared).with_history(parent, parent_posts.clone());
+            fx.sweep(&api).await;
+            fx.restart().await;
+        }
+        let (http, server) = active_agy_thread(parent.get(), thread).await;
+        let history = std::iter::once(human(thread, old)).chain(tail).collect();
+        let mut api = StrictApi::new(&fx.shared)
+            .with_history(parent, parent_posts)
+            .with_history(thread, history);
+        api.discovery_http = Some(http);
+        boot(&fx, &api, &gateway(&[], &[])).await;
+        server.abort();
+        assert!(fetched(&api).contains(&thread));
+        assert_eq!(accepted(&api), expected, "{:?} prior={prior}", fx.provider);
+    }
 }

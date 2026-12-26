@@ -42,6 +42,16 @@ pub(super) fn read_with_origin(
     read_at(&path(provider, channel)?, provider, channel)
 }
 
+pub(super) fn is_empty(root: &std::path::Path) -> bool {
+    let unrelated = |e: fs::DirEntry| !e.file_name().to_string_lossy().ends_with(".sweep.json");
+    let empty = |provider: &str| match fs::read_dir(root.join(provider)) {
+        Ok(mut files) => files.all(|f| f.is_ok_and(unrelated)),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let providers = crate::domain::provider::provider_catalog();
+    providers.iter().all(|p| empty(p.id))
+}
+
 pub(super) fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {
     path(provider, channel).is_some_and(|path| path.is_file())
 }
