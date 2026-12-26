@@ -8,15 +8,14 @@ use std::time::{Duration, SystemTime};
 use crate::services::tui_prompt_dedupe::{binding_events, try_peek_transcript_paths};
 
 pub const MAX_IDLE: Duration = Duration::from_secs(7 * 86_400);
-pub const AUTO_CLEAR_MAX_IDLE: Duration = Duration::from_secs(48 * 3600);
 
 pub fn expired_at(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified).is_ok_and(|age| age > MAX_IDLE)
 }
 
-pub fn auto_clear_expired_at(modified: SystemTime, now: SystemTime) -> bool {
+pub fn auto_clear_expired_at(modified: SystemTime, now: SystemTime, threshold: Duration) -> bool {
     now.duration_since(modified)
-        .is_ok_and(|age| age > AUTO_CLEAR_MAX_IDLE)
+        .is_ok_and(|age| age > threshold)
 }
 
 pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<(Metadata, SystemTime, bool)>> {
@@ -38,9 +37,15 @@ pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<(Metadata, Sys
 pub fn inspect_auto_clear(
     path: &Path,
     now: SystemTime,
+    threshold: Duration,
 ) -> io::Result<Option<(Metadata, SystemTime, bool)>> {
-    Ok(inspect(path, now)?
-        .map(|(metadata, modified, _)| (metadata, modified, auto_clear_expired_at(modified, now))))
+    Ok(inspect(path, now)?.map(|(metadata, modified, _)| {
+        (
+            metadata,
+            modified,
+            auto_clear_expired_at(modified, now, threshold),
+        )
+    }))
 }
 
 pub fn protected_paths() -> io::Result<HashSet<PathBuf>> {

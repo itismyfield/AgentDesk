@@ -63,52 +63,6 @@ fn yaml_remove(parent: &mut serde_yaml::Value, key: &str) {
     }
 }
 
-fn preserve_string_scalars(raw: &mut serde_yaml::Value, typed: &serde_yaml::Value) {
-    use serde_yaml::Value;
-    match (raw, typed) {
-        (raw, Value::String(_)) => *raw = typed.clone(),
-        (Value::Sequence(raw), Value::Sequence(typed)) => {
-            for (raw, typed) in raw.iter_mut().zip(typed) {
-                preserve_string_scalars(raw, typed);
-            }
-        }
-        (Value::Mapping(raw), Value::Mapping(typed)) => {
-            let original = std::mem::take(raw);
-            let mut available = typed.clone();
-            *raw = original
-                .iter()
-                .map(|(key, value)| {
-                    let mut value = value.clone();
-                    let matched = available.remove_entry(key).or_else(|| {
-                        if key.is_string() {
-                            return None;
-                        }
-                        let candidate = available
-                            .keys()
-                            .find(|candidate| {
-                                !original.contains_key(*candidate)
-                                    && candidate
-                                        .as_str()
-                                        .and_then(|s| serde_yaml::from_str::<Value>(s).ok())
-                                        .as_ref()
-                                        == Some(key)
-                            })
-                            .cloned()?;
-                        available.remove_entry(&candidate)
-                    });
-                    if let Some((key, typed)) = matched {
-                        preserve_string_scalars(&mut value, &typed);
-                        (key, value)
-                    } else {
-                        (key.clone(), value)
-                    }
-                })
-                .collect();
-        }
-        _ => {}
-    }
-}
-
 fn patch_bot_settings_yaml(
     original: &str,
     mut expected: crate::config::Config,
@@ -117,7 +71,8 @@ fn patch_bot_settings_yaml(
     settings: &DiscordBotSettings,
 ) -> anyhow::Result<String> {
     let mut document: serde_yaml::Value = serde_yaml::from_str(original)?;
-    preserve_string_scalars(&mut document, &typed_document(&expected)?);
+    crate::config::disk_write::migrate_session_idle(&mut document);
+    crate::config::disk_write::preserve_string_scalars(&mut document, &typed_document(&expected)?);
 
     let discord = yaml_child(&mut document, "discord");
     if let Some(owner_id) = owner_id_to_set {
@@ -173,8 +128,8 @@ fn persist_bot_auth_to_yaml_checked(
     }
 
     let original = fs::read_to_string(&path).map_err(|err| config_io_error(&path, err))?;
-    let config: crate::config::Config =
-        serde_yaml::from_str(&original).map_err(|err| config_io_error(&path, err))?;
+    let (config, _) = crate::config::disk_write::parse_config_document(original.as_bytes())
+        .map_err(|err| config_io_error(&path, err))?;
     crate::config::validate_config(&config).map_err(|err| config_io_error(&path, err))?;
 
     let Some(bot_name) = super::resolved_config_bot_name(&config, token) else {

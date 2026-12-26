@@ -401,13 +401,15 @@ impl IdleCleanupScan {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        let minimum_idle_minutes = (HOSTED_IDLE_POLICY.minimum_idle_minutes)();
         let owners = eligible_owners(context, pool, local_id).await?;
         let headers = HeaderMap::new();
         let mut checked = 0;
         let mut kill_attempts = 0;
 
         loop {
-            let page = read_scan_page(pool, local_id, &owners, self.after).await?;
+            let page =
+                read_scan_page(pool, local_id, &owners, self.after, minimum_idle_minutes).await?;
             if page.is_empty() {
                 self.after = None;
                 return Ok(());
@@ -507,6 +509,7 @@ async fn read_scan_page(
     local_id: Option<&str>,
     owners: &[String],
     after: Option<Cursor>,
+    minimum_idle_minutes: u64,
 ) -> Result<Vec<ScanRow>, String> {
     let query = format!(
         "SELECT s.session_key, latest.seen, s.id, latest.minutes::bigint
@@ -525,7 +528,7 @@ async fn read_scan_page(
         idle_cleanup_minutes_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
-        .bind((HOSTED_IDLE_POLICY.minimum_idle_minutes)().to_string())
+        .bind(minimum_idle_minutes.to_string())
         .bind(local_id)
         .bind(owners)
         .bind(after.map(|(seen, _)| seen))

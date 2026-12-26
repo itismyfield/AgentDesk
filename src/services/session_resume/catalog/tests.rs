@@ -188,6 +188,73 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
 }
 
 #[test]
+fn transcript_age_probe_uses_new_threshold_after_config_reload() {
+    use crate::services::provider::ProviderKind;
+    crate::config::snapshot_reader_support::isolated(|| {
+        let f = Fixture::new();
+        let home = f.root.path().join("codex");
+        let sessions = home.join("sessions/2026/12/06");
+        fs::create_dir_all(&sessions).unwrap();
+        let codex = sessions.join(format!("rollout-2026-12-06T00-00-00-{PRIOR}.jsonl"));
+        let claude = f.transcript(&f.current, PRIOR, "{}\n", 1000);
+        fs::write(
+            &codex,
+            format!(
+                "{}\n",
+                serde_json::json!({"type":"session_meta","payload":{"id":PRIOR,"cwd":f.current}})
+            ),
+        )
+        .unwrap();
+        let now = SystemTime::UNIX_EPOCH
+            + Duration::from_secs(
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            );
+        let path = f.root.path().join("idle.yaml");
+        for (provider, home, transcript) in [
+            (ProviderKind::Claude, &f.home, &claude),
+            (ProviderKind::Codex, &home, &codex),
+        ] {
+            fs::write(&path, "server: {}\n").unwrap();
+            assert!(matches!(
+                crate::config_live_reload::reload_from_path(&path),
+                crate::config_live_reload::ReloadOutcome::Applied { .. }
+            ));
+            let probe = Probe::in_home(
+                provider.as_str(),
+                f.current.clone(),
+                PRIOR.into(),
+                Some(home.clone()),
+                crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+            )
+            .unwrap();
+            set_file_mtime(
+                transcript,
+                FileTime::from_system_time(now - Duration::from_secs(3601)),
+            )
+            .unwrap();
+            assert!(probe.expired(now).is_none());
+            fs::write(&path, "server: {}\nsession_idle: {auto_clear_hours: 1}\n").unwrap();
+            assert_eq!(
+                crate::config_live_reload::reload_from_path(&path),
+                crate::config_live_reload::ReloadOutcome::Applied {
+                    restart_required: Vec::new()
+                }
+            );
+            assert_eq!(probe.expired(now).unwrap().path(), transcript.as_path());
+            set_file_mtime(
+                transcript,
+                FileTime::from_system_time(now - Duration::from_secs(3600)),
+            )
+            .unwrap();
+            assert!(probe.expired(now).is_none());
+        }
+    });
+}
+
+#[test]
 fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host_launch() {
     use crate::services::{provider::ProviderKind, session_selector_validity::AgeEvidence};
     let f = Fixture::new();

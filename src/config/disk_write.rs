@@ -4,6 +4,11 @@ use super::{Config, McpServerConfig};
 #[path = "disk_write_snapshot_tests.rs"]
 mod snapshot_tests;
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde::de::{
+    DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
+    value::StringDeserializer,
+};
 use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +28,216 @@ pub fn yaml_child<'a>(parent: &'a mut Value, key: &str) -> &'a mut Value {
 
 pub fn yaml_set(parent: &mut Value, key: &str, value: Value) {
     *yaml_child(parent, key) = value;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MigrationScope {
+    Config,
+    Hosts,
+    Herdr,
+}
+
+struct WithoutLegacyIdle<D>(D, MigrationScope);
+struct WithoutLegacyIdleVisitor<V>(V, MigrationScope);
+struct WithoutLegacyIdleSeed<S>(S, MigrationScope);
+struct WithoutLegacyIdleMap<A> {
+    map: A,
+    scope: MigrationScope,
+    next: Option<MigrationScope>,
+}
+
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for WithoutLegacyIdle<D> {
+    type Error = D::Error;
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.0
+            .deserialize_any(WithoutLegacyIdleVisitor(visitor, self.1))
+    }
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0
+            .deserialize_struct(name, fields, WithoutLegacyIdleVisitor(visitor, self.1))
+    }
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for WithoutLegacyIdleVisitor<V> {
+    type Value = V::Value;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.expecting(f)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        self.0.visit_map(WithoutLegacyIdleMap {
+            map,
+            scope: self.1,
+            next: None,
+        })
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        self.0.visit_seq(seq)
+    }
+}
+
+impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for WithoutLegacyIdleSeed<S> {
+    type Value = S::Value;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        self.0.deserialize(WithoutLegacyIdle(deserializer, self.1))
+    }
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithoutLegacyIdleMap<A> {
+    type Error = A::Error;
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        loop {
+            let Some(key) = self.map.next_key::<String>()? else {
+                return Ok(None);
+            };
+            if self.scope == MigrationScope::Herdr && key == "idle_workspace_minutes" {
+                self.map.next_value::<IgnoredAny>()?;
+                continue;
+            }
+            self.next = match (self.scope, key.as_str()) {
+                (MigrationScope::Config, "session_hosts") => Some(MigrationScope::Hosts),
+                (MigrationScope::Hosts, "herdr") => Some(MigrationScope::Herdr),
+                _ => None,
+            };
+            return seed
+                .deserialize(StringDeserializer::<A::Error>::new(key))
+                .map(Some);
+        }
+    }
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.next.take() {
+            Some(scope) => self.map.next_value_seed(WithoutLegacyIdleSeed(seed, scope)),
+            None => self.map.next_value_seed(seed),
+        }
+    }
+}
+
+pub fn migrate_session_idle(document: &mut Value) -> bool {
+    let Some(root) = document.as_mapping_mut() else {
+        return false;
+    };
+    let Some(old) = root
+        .get_mut("session_hosts")
+        .and_then(|hosts| hosts.get_mut("herdr"))
+        .and_then(Value::as_mapping_mut)
+        .and_then(|herdr| herdr.remove("idle_workspace_minutes"))
+    else {
+        return false;
+    };
+    if !old.is_null() {
+        let idle = root
+            .entry("session_idle".into())
+            .or_insert_with(|| Value::Mapping(Default::default()));
+        if let Some(idle) = idle.as_mapping_mut() {
+            idle.entry("close_minutes".into()).or_insert(old);
+        }
+    }
+    true
+}
+
+pub fn parse_config_document(contents: &[u8]) -> Result<(Config, Option<String>)> {
+    let mut document: Value = serde_yaml::from_slice(contents)?;
+    let explicit_close = document
+        .get("session_idle")
+        .and_then(|idle| idle.get("close_minutes"))
+        .is_some();
+    if !migrate_session_idle(&mut document) {
+        return Ok((serde_yaml::from_slice(contents)?, None));
+    }
+    let mut expected = Config::deserialize(WithoutLegacyIdle(
+        serde_yaml::Deserializer::from_slice(contents),
+        MigrationScope::Config,
+    ))
+    .map_err(|_| anyhow::anyhow!("invalid config before session idle migration"))?;
+    preserve_string_scalars(&mut document, &typed_document(&expected)?);
+    let rendered = serde_yaml::to_string(&document)
+        .map_err(|_| anyhow::anyhow!("session idle migration could not serialize config"))?;
+    let reread: Value = serde_yaml::from_str(&rendered)
+        .map_err(|_| anyhow::anyhow!("session idle migration could not read config back"))?;
+    anyhow::ensure!(
+        document == reread,
+        "session idle migration would change unrelated values"
+    );
+    let config: Config = serde_yaml::from_str(&rendered)
+        .map_err(|_| anyhow::anyhow!("invalid config after session idle migration"))?;
+    if !explicit_close {
+        expected.session_idle.close_minutes = config.session_idle.close_minutes;
+    }
+    check_reads_back(&expected, &rendered)?;
+    Ok((config, Some(rendered)))
+}
+
+pub(super) fn persist_migrated_config(
+    path: &Path,
+    original: &str,
+    rendered: &str,
+    config: &Config,
+) -> Result<()> {
+    anyhow::ensure!(
+        std::fs::read_to_string(path)? == original,
+        "config changed during session idle migration; retry the load"
+    );
+    write_rendered(path, rendered, config)
+}
+
+pub fn preserve_string_scalars(raw: &mut serde_yaml::Value, typed: &serde_yaml::Value) {
+    use serde_yaml::Value;
+    match (raw, typed) {
+        (raw, Value::String(_)) => *raw = typed.clone(),
+        (Value::Sequence(raw), Value::Sequence(typed)) => {
+            for (raw, typed) in raw.iter_mut().zip(typed) {
+                preserve_string_scalars(raw, typed);
+            }
+        }
+        (Value::Mapping(raw), Value::Mapping(typed)) => {
+            let original = std::mem::take(raw);
+            let mut available = typed.clone();
+            *raw = original
+                .iter()
+                .map(|(key, value)| {
+                    let mut value = value.clone();
+                    let matched = available.remove_entry(key).or_else(|| {
+                        if key.is_string() {
+                            return None;
+                        }
+                        let candidate = available
+                            .keys()
+                            .find(|candidate| {
+                                !original.contains_key(*candidate)
+                                    && candidate
+                                        .as_str()
+                                        .and_then(|s| serde_yaml::from_str::<Value>(s).ok())
+                                        .as_ref()
+                                        == Some(key)
+                            })
+                            .cloned()?;
+                        available.remove_entry(&candidate)
+                    });
+                    if let Some((key, typed)) = matched {
+                        preserve_string_scalars(&mut value, &typed);
+                        (key, value)
+                    } else {
+                        (key.clone(), value)
+                    }
+                })
+                .collect();
+        }
+        _ => {}
+    }
 }
 
 pub fn typed_document(config: &Config) -> Result<Value, serde_yaml::Error> {
@@ -126,6 +341,7 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         prompt_manifest_retention,
         tui_o,
         session_hosts,
+        session_idle,
         remote_agents,
         agy_acp,
         projects,
@@ -148,8 +364,8 @@ fn read_config_on_disk(path: &Path) -> Result<Option<Config>> {
             return Err(error).with_context(|| format!("Failed to read config {}", path.display()));
         }
     };
-    serde_yaml::from_str(&existing)
-        .map(Some)
+    parse_config_document(existing.as_bytes())
+        .map(|(config, _)| Some(config))
         .with_context(|| format!("Failed to parse existing config {}", path.display()))
 }
 
@@ -241,11 +457,15 @@ pub fn save_to_path(path: &Path, config: &Config) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    write_rendered(path, &rendered, config)
+}
+
+fn write_rendered(path: &Path, rendered: &str, config: &Config) -> Result<()> {
     if super::config_contains_file_secrets(config) {
         crate::utils::secret_file::replace_secret_file(path, rendered)
             .with_context(|| format!("Failed to write config {}", path.display()))?;
     } else {
-        replace_file(path, &rendered)
+        replace_file(path, rendered)
             .with_context(|| format!("Failed to write config {}", path.display()))?;
     }
     Ok(())
@@ -306,6 +526,84 @@ pub mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
+
+    #[test]
+    fn session_idle_migration_preserves_values_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        for (old, new, close, hours) in [
+            ("135", "", 135, 48),
+            ("0", "", 0, 48),
+            ("null", "", 90, 48),
+            (
+                "135",
+                "session_idle: {close_minutes: 7, auto_clear_hours: 3}\n",
+                7,
+                3,
+            ),
+            ("135", "session_idle: {auto_clear_hours: 3}\n", 135, 3),
+        ] {
+            let path = dir.path().join("idle.yaml");
+            write_secret_config(
+                &path,
+                &format!(
+                    "session_hosts:\n  herdr:\n    endpoints: {{}}\n    idle_workspace_minutes: {old}\n{new}data: {{dir: retained}}\nfuture_setting: {{value: retained}}\n"
+                ),
+            );
+            let original: Value =
+                serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let config = crate::config::load_from_path(&path).unwrap();
+            assert_eq!(config.session_idle.close_minutes, close);
+            assert_eq!(config.session_idle.auto_clear_hours, hours);
+            let bytes = std::fs::read_to_string(&path).unwrap();
+            let saved: Value = serde_yaml::from_str(&bytes).unwrap();
+            assert_secrets_on_disk(&path);
+            assert_eq!(saved["data"], original["data"]);
+            assert_eq!(saved["future_setting"], original["future_setting"]);
+            assert_eq!(
+                saved["session_hosts"]["herdr"]["endpoints"],
+                original["session_hosts"]["herdr"]["endpoints"]
+            );
+            assert!(
+                saved["session_hosts"]["herdr"]
+                    .get("idle_workspace_minutes")
+                    .is_none()
+            );
+            assert_eq!(crate::config::load_from_path(&path).unwrap(), config);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+            save_to_path(&path, &config).unwrap();
+            assert_secrets_on_disk(&path);
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("idle_workspace_minutes")
+            );
+        }
+        let path = dir.path().join("scalar.yaml");
+        let raw = "server: {auth_token: 0x12}\ndiscord: {bots: {keeper: {token: 0x34, provider: claude}}}\ndatabase: {password: 0x56}\n";
+        let expected: Config = serde_yaml::from_str(raw).unwrap();
+        std::fs::write(
+            &path,
+            format!("{raw}session_hosts: {{herdr: {{idle_workspace_minutes: 12}}}}\n"),
+        )
+        .unwrap();
+        let migrated = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(migrated.server.auth_token, expected.server.auth_token);
+        assert_eq!(
+            migrated.discord.bots["keeper"].token,
+            expected.discord.bots["keeper"].token
+        );
+        assert_eq!(migrated.database.password, expected.database.password);
+        let reloaded = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(reloaded, migrated);
+        let path = dir.path().join("invalid.yaml");
+        write_secret_config(
+            &path,
+            "session_hosts: {herdr: {idle_workspace_minutes: -1}}\n",
+        );
+        let original = std::fs::read(&path).unwrap();
+        assert!(crate::config::load_from_path(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
 
     #[test]
     fn save_refuses_to_drop_channel_settings_the_yaml_form_omits() {

@@ -236,7 +236,6 @@ session_hosts:
     endpoints: {}
     default_endpoint: null
     channels: {}
-    idle_workspace_minutes: null
   herdr_core:
     endpoints: {}
     default_endpoint: null
@@ -246,6 +245,10 @@ session_hosts:
     default_endpoint: null
     channels: {}
   tmux_channels: []
+
+session_idle:
+  close_minutes: 90 # Close idle sessions after 90 minutes by default; edits apply on the next sweep without restart.
+  auto_clear_hours: 48 # Start fresh after 48 hours by default; edits apply on the next input without restart.
 
 github:
   repos:

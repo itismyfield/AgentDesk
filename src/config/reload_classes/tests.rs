@@ -128,6 +128,7 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             fields_of::<crate::services::agy_acp::AgyAcpConfig>(),
         ),
         ("session_hosts", fields_of::<SessionHostsConfig>()),
+        ("session_idle", fields_of::<SessionIdleConfig>()),
     ]
 }
 

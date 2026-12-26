@@ -578,9 +578,15 @@ fn migration_file_store_round_trips_user_default_and_recognizes_newer_schema() {
     let path = temp.path().join("current.json");
     let mut old: serde_json::Value = serde_json::from_slice(&snapshot(1, &candidate)).unwrap();
     old["projection"]["local_node"] = serde_json::json!(" test-node ");
+    old["projection"]["hosts"]["herdr"]["idle_workspace_minutes"] = serde_json::json!(360);
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     let (decoded, warning) = known(store.load());
     assert_eq!(Projection::of(&decoded), Projection::of(&candidate));
+    assert!(
+        !serde_json::to_string(&Projection::of(&decoded))
+            .unwrap()
+            .contains("idle_workspace_minutes")
+    );
     assert_eq!(warning, None);
     let before = crate::services::session_host::HerdrRegistry::build(&candidate);
     let after = crate::services::session_host::HerdrRegistry::build(&decoded);

@@ -137,6 +137,8 @@ pub struct Config {
     pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub session_hosts: SessionHostsConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub session_idle: SessionIdleConfig,
     #[serde(
         default,
         skip_serializing_if = "remote_agents::RemoteAgentsConfig::is_empty"
@@ -153,6 +155,32 @@ pub struct Config {
     pub workspaces: BTreeMap<String, WorkspaceConfig>,
     #[serde(default = "default_true")]
     pub config_hot_reload: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionIdleConfig {
+    pub close_minutes: u64,
+    pub auto_clear_hours: u64,
+}
+
+impl Default for SessionIdleConfig {
+    fn default() -> Self {
+        Self {
+            close_minutes: 90,
+            auto_clear_hours: 48,
+        }
+    }
+}
+
+impl SessionIdleConfig {
+    pub fn current() -> Self {
+        snapshot().map(|cfg| cfg.session_idle).unwrap_or_default()
+    }
+
+    pub fn auto_clear_after(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.auto_clear_hours.saturating_mul(3600))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -606,6 +634,7 @@ impl Default for Config {
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
             session_hosts: SessionHostsConfig::default(),
+            session_idle: Default::default(),
             remote_agents: Default::default(),
             agy_acp: Default::default(),
             projects: ProjectsConfig::default(),
@@ -626,16 +655,25 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
-    let config = serde_yaml::from_str::<Config>(&contents)
+    read_config_contents(path, &contents, true)
+}
+
+fn read_config_contents(path: &Path, contents: &str, strict: bool) -> Result<Config> {
+    let (config, migrated) = disk_write::parse_config_document(contents.as_bytes())
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
     let config = config
         .with_runtime_source(path)
         .apply_runtime_defaults()
         .resolve_runtime_relative_paths(runtime_root.as_deref());
-    register_config_secrets(&config);
-    audit_config_file_permissions_if_secret_bearing(path, &config);
-    validate_config(&config).with_context(|| format!("Invalid config {}", path.display()))?;
+    if strict || migrated.is_some() {
+        register_config_secrets(&config);
+        audit_config_file_permissions_if_secret_bearing(path, &config);
+        validate_config(&config).with_context(|| format!("Invalid config {}", path.display()))?;
+    }
+    if let Some(rendered) = migrated {
+        disk_write::persist_migrated_config(path, contents, &rendered, &config)?;
+    }
     Ok(config)
 }
 
@@ -762,13 +800,8 @@ pub fn load_graceful() -> Config {
     let path_display = path.display().to_string();
 
     let config = match std::fs::read_to_string(&path) {
-        Ok(contents) => match serde_yaml::from_str::<Config>(&contents) {
-            Ok(cfg) => {
-                let runtime_root = runtime_root_for_config_path(&path);
-                cfg.with_runtime_source(&path)
-                    .apply_runtime_defaults()
-                    .resolve_runtime_relative_paths(runtime_root.as_deref())
-            }
+        Ok(contents) => match read_config_contents(&path, &contents, false) {
+            Ok(config) => config,
             Err(e) => crate::config_live_reload::graceful_fallback_config(
                 &path_display,
                 format!("Failed to parse {path_display}: {e}"),

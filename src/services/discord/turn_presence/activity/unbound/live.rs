@@ -75,10 +75,12 @@ pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
     let path = crate::config::config_path::config_path_in(&root);
     let config = read_optional(Some(path.clone()))?
         .map(|bytes| {
-            serde_yaml::from_slice::<Config>(&bytes).map_err(|error| {
-                crate::config::config_path::warn_unloadable(&path, format_args!("{error}"));
-                error.to_string()
-            })
+            crate::config::disk_write::parse_config_document(&bytes)
+                .map(|(config, _)| config)
+                .map_err(|error| {
+                    crate::config::config_path::warn_unloadable(&path, format_args!("{error}"));
+                    error.to_string()
+                })
         })
         .transpose()?;
     Ok(registration_cache::merge(bindings, config.as_ref()))

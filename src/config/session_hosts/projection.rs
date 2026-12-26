@@ -85,6 +85,16 @@ pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Decoded> {
         .and_then(serde_json::Value::as_object_mut)
     {
         hosts.remove("claude_guard_channels");
+        if let Some(old) = hosts
+            .get_mut("herdr")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|herdr| herdr.remove("idle_workspace_minutes"))
+        {
+            anyhow::ensure!(
+                old.is_null() || old.as_u64().is_some(),
+                "invalid old idle threshold in approval snapshot"
+            );
+        }
     }
     let projection: Projection = serde_json::from_value(projection)?;
     Ok(Decoded::Known(projection.into_hosts()?))

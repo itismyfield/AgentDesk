@@ -2,22 +2,93 @@ use super::*;
 
 #[test]
 fn idle_cleanup_threshold_is_shared() {
+    use crate::config::session_hosts::idle_cleanup_threshold;
     use std::time::Duration;
 
-    use crate::config::session_hosts::{force_config_for_test, idle_cleanup_threshold};
-
-    for (configured, expected) in [(None, 360), (Some(90), 90), (Some(0), 0)] {
-        let mut raw = serde_json::json!({"server": {}});
-        if let Some(minutes) = configured {
-            raw["session_hosts"] =
-                serde_json::json!({"herdr": {"idle_workspace_minutes": minutes}});
+    crate::config::snapshot_reader_support::isolated(|| {
+        for (configured, expected) in [
+            (None, 90),
+            (Some(120), 120),
+            (Some(0), 0),
+            (Some(u64::MAX), u64::MAX),
+        ] {
+            let mut raw = serde_json::json!({"server": {}});
+            if let Some(minutes) = configured {
+                raw["session_idle"] = serde_json::json!({"close_minutes": minutes});
+            }
+            let config = serde_json::from_value(raw).unwrap();
+            crate::config_live_reload::install(config);
+            let threshold = idle_cleanup_threshold();
+            assert_eq!(
+                threshold.idle_for(),
+                Duration::from_secs(expected.saturating_mul(60))
+            );
+            assert_eq!(threshold.minutes(), expected);
         }
-        let config = serde_json::from_value(raw).unwrap();
+    });
+}
+
+#[test]
+fn idle_thresholds_follow_validated_reload_without_reinstalling_hosts() {
+    use crate::config::SessionIdleConfig;
+    use crate::config::session_hosts::{force_config_for_test, idle_cleanup_threshold};
+    use crate::services::tui_input::human_frame::history::v2::transcript_evidence::{
+        auto_clear_expired_at, expired_at,
+    };
+    use std::time::{Duration, SystemTime};
+
+    crate::config::snapshot_reader_support::isolated(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("idle.yaml");
+        std::fs::write(&path, "server: {}\n").unwrap();
+        let config = crate::config::load_from_path(&path).unwrap();
         let _boot = force_config_for_test(&config);
-        let threshold = idle_cleanup_threshold();
-        assert_eq!(threshold.idle_for(), Duration::from_secs(expected * 60));
-        assert_eq!(threshold.minutes(), expected);
-    }
+        crate::config_live_reload::install(config);
+        let threshold = || SessionIdleConfig::current().auto_clear_after();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 86400);
+        let hour = Duration::from_secs(3600);
+        assert_eq!(idle_cleanup_threshold().minutes(), 90);
+        assert_eq!(threshold(), hour * 48);
+        assert!(!auto_clear_expired_at(now - hour * 48, now, threshold()));
+        assert!(!auto_clear_expired_at(now - hour * 2, now, threshold()));
+        std::fs::write(
+            &path,
+            "server: {}\nsession_idle: {close_minutes: 5, auto_clear_hours: 1}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::config_live_reload::reload_from_path(&path),
+            crate::config_live_reload::ReloadOutcome::Applied {
+                restart_required: Vec::new()
+            }
+        );
+        assert_eq!(
+            idle_cleanup_threshold().idle_for(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(threshold(), hour);
+        assert!(auto_clear_expired_at(now - hour * 2, now, threshold()));
+        assert!(!auto_clear_expired_at(now - hour, now, threshold()));
+        assert!(!auto_clear_expired_at(now + hour, now, threshold()));
+        assert!(!expired_at(now - hour * 168, now));
+        assert!(expired_at(now - hour * 169, now));
+        std::fs::write(
+            &path,
+            format!(
+                "server: {{}}\nsession_idle: {{close_minutes: 0, auto_clear_hours: {}}}\n",
+                u64::MAX
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::config_live_reload::reload_from_path(&path),
+            crate::config_live_reload::ReloadOutcome::Applied {
+                restart_required: Vec::new()
+            }
+        );
+        assert_eq!(idle_cleanup_threshold().idle_for(), Duration::ZERO);
+        assert_eq!(threshold(), Duration::from_secs(u64::MAX));
+    });
 }
 
 fn config(node: &str) -> Config {

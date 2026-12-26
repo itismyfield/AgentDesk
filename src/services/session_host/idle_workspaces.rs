@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::herdr_launch::{unplaced::candidate_label, workspace_marker};
 
-pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
+pub fn spawn(pool: PgPool, node: Option<String>) {
     let (Some(node), Some(root), false) = (
         node,
         crate::config::runtime_root(),
@@ -20,6 +20,7 @@ pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
     crate::services::resident_loops::spawn_resident("herdr_idle_workspaces", async move {
         loop {
             tokio::time::sleep(Duration::from_secs(300)).await;
+            let idle_for = crate::config::session_hosts::idle_cleanup_threshold().idle_for();
             if let Err(error) = sweep(&pool, &node, &root, idle_for).await {
                 tracing::warn!(%error, "Herdr idle workspace scan failed");
             }

@@ -7,7 +7,7 @@ use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 pub fn selected_provider_session<'a>(
@@ -289,6 +289,7 @@ impl Probe {
     }
 
     fn read_age_evidence(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
+        let threshold = crate::config::SessionIdleConfig::current().auto_clear_after();
         match self.provider {
             SessionFile::Projects | SessionFile::Conversations => {
                 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
@@ -307,7 +308,8 @@ impl Probe {
                 let mut found = None;
                 for path in paths {
                     if let Some((metadata, modified, expired)) =
-                        transcript_evidence::inspect_auto_clear(&path, now).map_err(|_| ())?
+                        transcript_evidence::inspect_auto_clear(&path, now, threshold)
+                            .map_err(|_| ())?
                     {
                         if !expired || found.is_some() {
                             return Err(());
@@ -317,7 +319,7 @@ impl Probe {
                 }
                 Ok(found)
             }
-            SessionFile::Rollouts => self.codex(now),
+            SessionFile::Rollouts => self.codex(now, threshold),
         }
     }
 
@@ -327,7 +329,7 @@ impl Probe {
         Some([home.join("sessions"), home.join("archived_sessions")])
     }
 
-    fn codex(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
+    fn codex(&self, now: SystemTime, threshold: Duration) -> Result<Option<Expired>, ()> {
         let [sessions, archive] = self.codex_roots().ok_or(())?;
         let missing = |reason: &serde_json::Value| reason["missing"] == "rollout_for_session_id";
         let mut active = Vec::new();
@@ -336,7 +338,7 @@ impl Probe {
             let proven = (self.codex_proof)(Some(&self.id), Some(cwd), Some(&sessions));
             if let Ok(path) = &proven
                 && let Some((_, _, false)) =
-                    transcript_evidence::inspect_auto_clear(path, now).map_err(|_| ())?
+                    transcript_evidence::inspect_auto_clear(path, now, threshold).map_err(|_| ())?
             {
                 return Err(());
             }
@@ -359,7 +361,7 @@ impl Probe {
             match (&named, proven) {
                 (Some((_, path)), Ok(proven)) if proven == *path => {
                     let (metadata, modified, expired) =
-                        transcript_evidence::inspect_auto_clear(path, now)
+                        transcript_evidence::inspect_auto_clear(path, now, threshold)
                             .map_err(|_| ())?
                             .ok_or(())?;
                     if !expired {

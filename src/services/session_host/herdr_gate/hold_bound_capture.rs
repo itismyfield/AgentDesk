@@ -514,11 +514,19 @@ mod tests {
             println!("nothing audited: {release:?} names no local node");
             return;
         };
-        let mut config = crate::config::Config::default();
+        let path = crate::config::config_path::config_path_in(&release);
+        let Ok(bytes) = std::fs::read(&path) else {
+            println!("nothing audited: config unavailable");
+            return;
+        };
+        let Ok((mut config, _)) = crate::config::disk_write::parse_config_document(&bytes) else {
+            println!("nothing audited: config invalid");
+            return;
+        };
         config.cluster.instance_id = Some(node.to_owned());
         crate::config_live_reload::install(config);
         let herdr = &boot.config().herdr;
-        let minutes = herdr.idle_workspace_minutes.unwrap_or(360);
+        let minutes = crate::config::session_hosts::idle_cleanup_threshold().minutes();
 
         let mut verdicts = Vec::new();
         println!("session | provider | idle_minutes | claude_background | idle_cleanup({minutes})");
