@@ -2,7 +2,7 @@
 - 매일 9시 루틴 등록 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`.
 - 웹 감시 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","name":"페이지가 열리면 내용을 요약해 알리기","execution_mode":"channel","script_ref":"builtin/watch-web","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"status":200}}}'` 빌드·메일·파일은 `agentdesk guide automation`.
 - 선택 요청 `agentdesk decision ask --json-file ask.json` 필수 항목 `agentdesk guide decisions`.
-- 사람이 연 턴에서만 내 자동 작업 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` ID로 중지 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`. 다른 턴은 `agentdesk guide automation`.
+- Discord 글로 연 턴에서만 내 자동 작업 조회·중지 가능(세션 창에 직접 입력한 턴은 제외). 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` ID로 중지 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`. 다른 턴은 `agentdesk guide automation`.
 - 다른 에이전트 채널·하위 스레드 읽기 `agentdesk discord read ID`.
 - 다른 에이전트 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
 
