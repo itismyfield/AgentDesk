@@ -376,14 +376,13 @@ async fn prompt_request(app: &Router, body: &Value) -> (StatusCode, Value) {
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
-    use adk_engine::services::scheduling::next_due_after;
-    use chrono::{DateTime, Duration, Utc};
+    use chrono::{DateTime, Datelike, Duration, Timelike, Utc, Weekday};
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
-    let state = conditional_state(pool.clone(), dir.path());
-    let timezone = state.config.routines.default_timezone.clone();
+    let mut state = conditional_state(pool.clone(), dir.path());
+    Arc::make_mut(&mut state.config).routines.default_timezone = "Asia/Seoul".into();
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
     let clock = || async {
@@ -399,7 +398,10 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
     for (schedule, once) in [
         (None, true),
         (Some("@every 2h"), true),
+        (Some("@every 15m"), true),
+        (Some("30 9 * * *"), false),
         (Some("30 9 * * 1-5"), false),
+        (Some("30 9 1 * *"), false),
         (Some("@every 10m"), false),
     ] {
         let mut body = json!({"agent_id":"prompt-agent","prompt":prompt,"one_shot":once});
@@ -418,6 +420,7 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
         assert_eq!(routine["script_ref"], "builtin/prompt");
         assert_eq!(routine["execution_mode"], "channel");
         assert_eq!(routine["one_shot"], once);
+        assert_eq!(routine["schedule"], json!(schedule));
         assert!(routine["runner"].get("$adk").is_none());
         let stored: Value = sqlx::query_scalar("SELECT runner FROM routines WHERE id=$1")
             .bind(id)
@@ -427,8 +430,30 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
         assert_eq!(stored["$adk"]["check_input"]["prompt"], prompt);
         let actual: DateTime<Utc> = serde_json::from_value(routine["next_due_at"].clone()).unwrap();
         if let Some(schedule) = schedule {
-            let earliest = next_due_after(schedule, &timezone, before).unwrap();
-            let latest = next_due_after(schedule, &timezone, after).unwrap();
+            let expected = |now: DateTime<Utc>| {
+                let second = now.with_nanosecond(0).unwrap();
+                match schedule {
+                    "@every 2h" => second + Duration::hours(2),
+                    "@every 15m" => second + Duration::minutes(15),
+                    "@every 10m" => second + Duration::minutes(10),
+                    _ => now
+                        .date_naive()
+                        .iter_days()
+                        .filter(|date| match schedule {
+                            "30 9 * * *" => true,
+                            "30 9 * * 1-5" => {
+                                !matches!(date.weekday(), Weekday::Sat | Weekday::Sun)
+                            }
+                            "30 9 1 * *" => date.day() == 1,
+                            _ => unreachable!(),
+                        })
+                        .map(|date| date.and_hms_opt(0, 30, 0).unwrap().and_utc())
+                        .find(|time| *time > now)
+                        .unwrap(),
+                }
+            };
+            let earliest = expected(before);
+            let latest = expected(after);
             assert!(
                 earliest <= actual && actual <= latest,
                 "{schedule}: {actual}, {earliest}..={latest}"
