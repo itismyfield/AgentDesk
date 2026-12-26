@@ -33,10 +33,9 @@ pub struct OnboardingEngineInstallResponse {
     pub error: Option<String>,
 }
 
-pub fn status() -> OnboardingEnginesResponse {
-    let saved = super::saved_config().unwrap_or_default();
-    let current = crate::config::session_hosts::onboarding_default(&saved);
-    let cores = crate::config::session_hosts::BootSessionHosts::from_config(&saved)
+pub(super) fn status(saved: &crate::config::Config) -> OnboardingEnginesResponse {
+    let current = crate::config::session_hosts::onboarding_default(saved);
+    let cores = crate::config::session_hosts::BootSessionHosts::from_config(saved)
         .map(|hosts| hosts.local_cores())
         .unwrap_or_default();
     select(registry::onboarding_engines(&cores), current)
@@ -136,7 +135,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             registry::use_core_binary_for_test(path.clone(), path);
         }
-        assert_eq!(status().selected, Some("hc"));
+        assert_eq!(super::super::engine_status().selected, Some("hc"));
     }
 
     #[test]

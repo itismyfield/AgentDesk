@@ -180,18 +180,21 @@ fn configured_provider_names(cfg: &config::Config, snapshot: &HealthSnapshot) ->
     configured
 }
 
-fn provider_runtime_guidance(provider_name: &str, log_hint: &str) -> String {
-    format!(
-        "Check {provider_name} CLI installation/PATH and service runtime PATH. If there are connection issues, check {log_hint} logs and provider authentication status."
-    )
-}
-
 pub(super) fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let configured = configured_provider_names(cfg, snapshot);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok();
     let mut checks = vec![runtime_checks::check_runtime_path()];
     checks.extend(provider_registry().iter().filter_map(|entry| {
         let configured = configured.contains(entry.id);
-        Some(check_provider_cli(entry.kind()?, configured, snapshot))
+        Some(check_provider_cli(
+            entry.kind()?,
+            configured,
+            snapshot,
+            runtime.as_ref(),
+        ))
     }));
     checks.extend([
         provider_bindings::check_provider_bindings(cfg, snapshot),
@@ -253,6 +256,7 @@ fn check_provider_cli(
     provider: ProviderKind,
     configured: bool,
     snapshot: &HealthSnapshot,
+    runtime: Option<&tokio::runtime::Runtime>,
 ) -> Check {
     let id = provider.doctor_check_id();
     let name = provider_cli_check_name(&provider);
@@ -267,11 +271,10 @@ fn check_provider_cli(
     let binary = probe.capabilities.binary_name;
     let setup = program(binary);
     let resolution = &probe.resolution;
-    let login = match (&resolution.resolved_path, &probe.version) {
-        (None, _) => ProgramState::Missing,
-        (_, None) => ProgramState::Unavailable,
-        _ => super::run_probe(provider_login_status(&provider, resolution))
-            .unwrap_or(ProgramState::Unavailable),
+    let login = match (runtime, &probe.version) {
+        (Some(rt), Some(_)) => rt.block_on(provider_login_status(&provider, resolution)),
+        _ if resolution.resolved_path.is_none() => ProgramState::Missing,
+        _ => ProgramState::Unavailable,
     };
     let check = base
         .with_evidence(provider_runtime_evidence(&probe, login))
@@ -280,13 +283,13 @@ fn check_provider_cli(
     let capability_summary = provider_capability_summary(&probe);
     let credentials = provider_credential_summary(&probe);
     let summary = format!("{capability_summary}; {credentials}; login={login:?}");
-    let guidance = provider_runtime_guidance(provider.as_str(), &log_hint);
+    let guidance = format!(
+        "Check {binary} CLI installation/PATH and service runtime PATH. If there are connection issues, check {log_hint} logs and provider authentication status."
+    );
     let diagnostics = [format!("which {binary}"), format!("tail -n 200 {log_hint}")];
     let mut steps = Vec::new();
-    let result = match (
-        resolution.resolved_path.as_deref(),
-        probe.version.as_deref(),
-    ) {
+    let path = resolution.resolved_path.as_deref();
+    let result = match (path, probe.version.as_deref()) {
         (Some(path), Some(ver)) => {
             let health = match connected {
                 Some(true) => "connected",

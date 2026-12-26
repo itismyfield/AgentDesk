@@ -133,9 +133,9 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
 
 fn choose_engine() -> Result<Option<&'static str>, String> {
     use crate::services::session_host::registry::CoreEngineUsability::*;
-    use onboarding::engine::{EngineStep, require_ready, status};
+    use onboarding::engine::{EngineStep, require_ready};
     loop {
-        let found = status();
+        let found = onboarding::engine_status();
         if found.step == EngineStep::NotRequired {
             return require_ready(&found, None);
         }

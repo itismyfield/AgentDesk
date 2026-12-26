@@ -460,6 +460,10 @@ fn saved_config() -> Result<crate::config::Config, String> {
     }
 }
 
+pub fn engine_status() -> engine::OnboardingEnginesResponse {
+    engine::status(&saved_config().unwrap_or_default())
+}
+
 fn status_config() -> Result<OnboardingConnectionStatus, String> {
     let config = saved_config()?;
     let agent_count = config.agents.len() as i64;
@@ -1906,7 +1910,7 @@ async fn complete_reply<R>(
                 require_provider(&secondary).await?;
             }
         }
-        let found = tokio::task::spawn_blocking(engine::status)
+        let found = tokio::task::spawn_blocking(engine_status)
             .await
             .map_err(|_| "엔진 확인 실패".to_owned())?;
         engine::require_ready(&found, body.engine.as_deref())
@@ -2183,7 +2187,7 @@ mod role_map_retirement_tests {
         let missing = read(&cli(
             &root.path().join("missing"),
             false,
-            engine::status().selected,
+            engine_status().selected,
         ));
         assert_eq!(missing.session_hosts, Default::default());
         registry::use_core_binary_for_test(hc.clone(), binary.clone());
@@ -2191,12 +2195,12 @@ mod role_map_retirement_tests {
         let declined = read(&cli(
             &root.path().join("declined"),
             false,
-            engine::status().selected,
+            engine_status().selected,
         ));
         assert_eq!(declined.session_hosts, Default::default());
         std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
         let cli_dir = root.path().join("cli");
-        let cli_file = cli(&cli_dir, false, engine::status().selected);
+        let cli_file = cli(&cli_dir, false, engine_status().selected);
         let mut saved = read(&cli_file);
         let policy = |config: &crate::config::Config, channel| {
             let _guard = session_hosts::force_config_for_test(config);
@@ -2204,7 +2208,7 @@ mod role_map_retirement_tests {
         };
         let web_dir = root.path().join("web");
         let body: CompleteBody = serde_json::from_value(json!({
-            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [], "engine": engine::status().selected
+            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [], "engine": engine_status().selected
         }))
         .unwrap();
         write_agentdesk_config(

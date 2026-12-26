@@ -61,7 +61,7 @@ pub async fn check_provider(
 }
 
 pub async fn engines(State(state): State<AppState>) -> AppResult<Json<OnboardingEnginesResponse>> {
-    let status = tokio::task::spawn_blocking(service::engine::status).await;
+    let status = tokio::task::spawn_blocking(service::engine_status).await;
     let mut status = status.map_err(|error| AppError::internal(error.to_string()))?;
     status.programs = service::dependencies::programs(
         service::dependencies::postgres_ready(state.pg_pool_ref()).await,

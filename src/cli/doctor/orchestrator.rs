@@ -509,14 +509,6 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
 mod herdr_policy;
 use herdr_policy::build_core_checks;
 
-fn run_probe<T>(probe: impl std::future::Future<Output = T>) -> Option<T> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    Some(runtime.block_on(probe))
-}
-
 fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
     use crate::services::session_host::registry::{CoreEngineUsability, EngineInstall};
     let cores = config::session_hosts::BootSessionHosts::from_config(cfg)
