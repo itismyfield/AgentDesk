@@ -1,7 +1,7 @@
 import { Bot, CircleCheck, FileCheck2, GitBranch, ListChecks, ScanSearch } from "lucide-react";
 import type { PipelineOptions, Project } from "../../api/projects";
 import type { WorkflowNode } from "../../kit/pro/workflow-canvas";
-import { dependencies, findChoice, modelIndex, routes, workOf, type Definition, type Gate, type Stage } from "./pipelineDefinition";
+import { dependencies, findChoice, modelKey, routes, workOf, type Definition, type Gate, type Stage } from "./pipelineDefinition";
 
 function condition(g: Gate, s: Stage, options: PipelineOptions) {
   const metric = findChoice(workOf(s, options)?.measures, g.measure);
@@ -23,14 +23,13 @@ export function summary(s: Stage, options: PipelineOptions) {
   return workOf(s, options)?.description ?? "작업을 마치면 다음으로 넘어가요.";
 }
 
-export function graph(def: Definition, base: Definition, options: PipelineOptions, counts: Project["stage_counts"], errors: Map<string, string>) {
+export function graph(def: Definition, options: PipelineOptions, counts: Project["stage_counts"], errors: Map<string, string>) {
   const { rows, parents, before } = dependencies(def.stages);
   const node = (s: Stage): WorkflowNode => {
     const count = counts.find(c => c.board_stage === s.id)?.count ?? 0;
     const agent = s.run?.agent;
     const role = findChoice(options.roles, agent);
-    const providers = agent && def.roles?.[agent]?.map(by =>
-      role?.models[modelIndex(base.roles?.[agent] ?? [], by)]?.provider ?? by.provider);
+    const providers = agent && def.roles?.[agent]?.map(by => findChoice(role?.models, modelKey(by))?.provider ?? by.provider);
     const action = workOf(s, options);
     const routesByClass = Object.entries(routes(s)).sort(([a], [b]) => Number(a === "default") - Number(b === "default"));
     const title = s.name || "이름을 적어 주세요";

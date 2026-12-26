@@ -429,11 +429,13 @@ pub struct PipelineRevisionsResponse {
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
     let (pipeline, workspace) = current(&scope, &id).await?;
+    let saved = pipelines::candidates(&scope.pool, &id).await;
+    let saved = saved.map_err(error)?;
     let options = scope
         .config
         .workspaces
         .get(&workspace)
-        .map(|ws| pipeline_options::list(&ws.tools, &pipeline.definition));
+        .map(|ws| pipeline_options::list(&ws.tools, &pipeline.definition, &saved));
     Ok(Json(PipelineResponse { pipeline, options }))
 }
 

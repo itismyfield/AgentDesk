@@ -66,7 +66,8 @@ export const getProjectItem = async (id: string, item: string) =>
 export type Choice = { value: string; label: string; description: string };
 export type Metric = Choice & { boolean: boolean; unit: string; zero?: string };
 export type Action = Choice & { measures?: Metric[]; failures?: Choice[]; outputs?: Record<string, string> };
-export type Role = Choice & { models: (Choice & { provider: string; slot: string })[] };
+export type Candidate = { provider: string; model?: string; level?: string; lane?: string; agent?: string; effort?: string; rework?: boolean };
+export type Role = Choice & { models: (Choice & { provider: string; by: Candidate })[] };
 export type PipelineOptions = {
   actions: Action[];
   roles: Role[];

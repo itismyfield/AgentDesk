@@ -1,7 +1,6 @@
-import type { Action, Choice, Pipeline, PipelineOptions } from "../../api/projects";
+import type { Action, Candidate, Choice, Pipeline, PipelineOptions } from "../../api/projects";
 
 export type Gate = { measure: string; op: string; value: number | boolean | string };
-export type Candidate = { provider: string; model?: string; level?: string; lane?: string; agent?: string; effort?: string; rework?: boolean };
 export type Stage = {
   id: string;
   name: string;
@@ -68,10 +67,7 @@ export function changeWork(s: Stage, action: Action, options: PipelineOptions): 
   return next;
 }
 
-export function modelIndex(candidates: Candidate[], by: Candidate) {
-  return candidates.findIndex(c => c.lane === by.lane && c.agent === by.agent && c.provider === by.provider
-    && c.model === by.model && c.effort === by.effort);
-}
+export const modelKey = (by: Candidate) => [by.agent, by.lane, by.provider, by.model, by.effort].join("/");
 
 export function changeModel(def: Definition, role: string, index: number, chosen: Candidate): Definition {
   const list = def.roles![role].map((c, i) => i !== index ? c : {

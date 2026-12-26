@@ -6,7 +6,7 @@ import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { TextField } from "../../kit/free/text-field-clean";
 import {
-  changeModel, changeWork, findChoice, modelIndex, routes, targets, workOf, type Definition, type Gate, type Stage,
+  changeModel, changeWork, findChoice, modelKey, routes, targets, workOf, type Definition, type Gate, type Stage,
 } from "./pipelineDefinition";
 import { summary } from "./pipelineGraph";
 
@@ -59,7 +59,6 @@ function Gates({ s, options, patch }: { s: Stage; options: PipelineOptions; patc
 
 interface Props {
   def: Definition;
-  base: Definition;
   s: Stage;
   options: PipelineOptions;
   before: (id: string, target: string) => boolean;
@@ -68,7 +67,7 @@ interface Props {
   replace: (next: Stage) => void;
 }
 
-export function PipelineStageFields({ def, base, s, options, edit, replace, before, connect }: Props) {
+export function PipelineStageFields({ def, s, options, edit, replace, before, connect }: Props) {
   const patch = (changes: Partial<Stage>) => replace({ ...s, ...changes });
   const action = workOf(s, options);
   const agent = s.run?.agent;
@@ -96,11 +95,10 @@ export function PipelineStageFields({ def, base, s, options, edit, replace, befo
       <div className={section}>
         <h4>담당</h4>
         <Pick label="맡을 역할" value={agent} choices={options.roles} set={value => patch({ run: { ...s.run, agent: value } })} />
-        {role && def.roles?.[agent]?.map((by, i) => {
-          const candidates = base.roles![agent];
-          const label = role.models.length > 1 ? `모델 · ${role.models[i].slot}` : "모델";
-          return <Pick key={i} label={label} value={String(modelIndex(candidates, by))} choices={role.models}
-            set={value => edit(changeModel(def, agent, i, candidates[Number(value)]))} />;
+        {role && def.roles?.[agent]?.map((by, i, slots) => {
+          const slot = by.level === "top" ? "가장 어려운 일감" : by.level ?? "기본";
+          return <Pick key={i} label={slots.length > 1 ? `모델 · ${slot}` : "모델"} value={modelKey(by)} choices={role.models}
+            set={value => edit(changeModel(def, agent, i, findChoice(role.models, value)!.by))} />;
         })}
         <span className="text-xs text-[var(--fg-muted)]">모델을 바꾸면 같은 역할을 맡긴 모든 단계에 적용돼요.</span>
       </div>

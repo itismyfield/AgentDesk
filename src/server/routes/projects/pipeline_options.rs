@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::domain::pipeline::{Definition, Tool};
+use crate::domain::provider::ProviderKind;
+use crate::services::discord::model_catalog::known_models;
 
 fn choice(value: &str, label: &str, description: &str) -> Value {
     json!({ "value": value, "label": label, "description": description })
@@ -79,44 +81,49 @@ fn measure(name: &str, stages: &[Value], tool: &str) -> Value {
     option
 }
 
-fn models(candidates: &Value) -> Vec<Value> {
-    candidates
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .map(|(i, by)| {
-            let provider = match by["provider"].as_str().unwrap_or_default() {
-                "claude" => "Claude",
-                "codex" => "Codex",
-                "antigravity" => "agy",
-                name => name,
-            };
-            let model = by["model"].as_str().unwrap_or("기본 모델");
-            let label = format!("{provider} · {model}");
-            let mut option = choice(
-                &i.to_string(),
-                &label,
-                &format!("{provider}에 등록한 이 후보가 작업해요."),
-            );
-            let slot = match by["level"].as_str() {
-                Some("top") => "가장 어려운 일감",
-                Some(level) => level,
-                None => "기본",
-            };
-            option["provider"] = json!(provider);
-            option["slot"] = json!(slot);
-            option
-        })
-        .collect()
+fn model(by: Value) -> (String, Value) {
+    let text = |field: &str, missing| by[field].as_str().unwrap_or(missing);
+    let fields = ["agent", "lane", "provider", "model", "effort"];
+    let value = fields.map(|field| text(field, "")).join("/");
+    let provider = match text("provider", "") {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "agy",
+        name => name,
+    };
+    let (model, effort) = (text("model", "기본 모델"), text("effort", "기본 강도"));
+    let place = text("agent", text("lane", ""));
+    let label = [provider, model, effort, place].join(" · ");
+    let description = format!("{place}에서 {provider}가 작업해요.");
+    let mut option = choice(&value, &label, &description);
+    option["provider"] = json!(provider);
+    option["by"] = by;
+    (value, option)
 }
 
-pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value) -> Value {
+fn models(tools: &BTreeMap<String, Tool>, saved: &[Value]) -> Vec<Value> {
+    let threads = saved.iter().filter(|by| by["lane"].is_null());
+    let mut offered: Vec<_> = threads.cloned().collect();
+    for (lane, tool) in tools {
+        for provider in &tool.lane {
+            let here = |by: &&Value| by["lane"] == *lane && by["provider"] == *provider;
+            offered.extend(saved.iter().filter(here).cloned());
+            offered.push(json!({"lane": lane, "provider": provider}));
+            for known in known_models(&ProviderKind::from_str_or_unsupported(provider)) {
+                offered.push(json!({"lane": lane, "provider": provider, "model": known.value}));
+            }
+        }
+    }
+    let options: BTreeMap<_, _> = offered.into_iter().map(model).collect();
+    options.into_values().collect()
+}
+
+pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, saved: &[Value]) -> Value {
     let stages = source["stages"].as_array().map_or(&[][..], Vec::as_slice);
+    let models = models(tools, saved);
     let mut roles = Vec::new();
     for (id, candidates) in source["roles"].as_object().into_iter().flatten() {
-        let models = models(candidates);
-        if !models.is_empty() {
+        if candidates[0].is_object() {
             let (label, description) = role(id);
             let mut item = choice(id, label, description);
             item["models"] = json!(models);

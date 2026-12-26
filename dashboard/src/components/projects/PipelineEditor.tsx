@@ -134,7 +134,7 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
     focusStage(next.id);
   };
   const errors = notice?.problems ?? new Map<string, string>();
-  const { rows, before, palette } = graph(def, base, options, counts, errors);
+  const { rows, before, palette } = graph(def, options, counts, errors);
   const stage = def.stages.find(s => s.id === selected);
   const unnamed = def.stages.some(s => !s.name.trim());
   const incomplete = def.stages.some(s => s.pass?.some(g => g.value == null));
@@ -154,7 +154,7 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
       <WorkflowCanvas rows={rows} selected={selected} onSelect={select} onConnect={connect} onAdd={add}
         palette={def.stages.length < 30 ? palette : []} disabled={busy}>
         {stage && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
-          <PipelineStageFields def={def} base={base} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} />
+          <PipelineStageFields def={def} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} />
         </fieldset>}
       </WorkflowCanvas>
       {connecting ? (
