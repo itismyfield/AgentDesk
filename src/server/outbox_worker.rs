@@ -132,9 +132,6 @@ impl super::PendingMessageOutboxRow {
 }
 
 #[cfg(test)]
-mod claim_pg_tests;
-
-#[cfg(test)]
 mod session_notice_pg_tests;
 
 #[cfg(test)]

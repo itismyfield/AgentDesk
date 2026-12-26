@@ -331,7 +331,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E64 | 기존 src/services/turn_orchestrator/queued_head/v2/start_failure.rs:100 start_failed | opaque 실패는 원본 유지, 그 밖은 KnownNotSent retained와 retained_retry_required 안내. decision은 종결 |
 | E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
 | E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
-| E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
+| E67 | 기존 src/services/claude_tui/input.rs plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
 | E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |
 | E69 | 기존 src/services/codex_tui/input/submission.rs:10 owned_prompt_plan | 위 결과로 bracketed paste 구성. owner 경로도 같은 변형. P2-2 |
 | E70 | 기존 src/services/codex_tui/input.rs admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
