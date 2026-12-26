@@ -348,6 +348,39 @@ class GitGateTests(unittest.TestCase):
             "dashboard/src/half.ts:2: new comment", "dashboard/src/half.ts:4: new comment",
         ])
 
+    def test_division_after_keyof_literal(self) -> None:
+        r = self.run_added("dashboard/src/key.ts", "export const half = 4 as keyof { 4: string } / 2; // prose\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("dashboard/src/key.ts:1: new comment", r.stdout)
+
+    def test_for_await_regex(self) -> None:
+        r = self.run_added("dashboard/src/async.ts", (
+            "export async function scan() {\n"
+            "  for await (const item of /a\\//.exec('a/') ?? []) { void item; }\n"
+            "}\n"
+        ))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_for_binding_regex(self) -> None:
+        r = self.run_added("dashboard/src/binding.ts",
+                           "for (const { length } of /a\\//.exec('a/') ?? []) { void length; }\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_escaped_tsx_type_string(self) -> None:
+        r = self.run_added("dashboard/src/Box.tsx", (
+            "function Box<T>() { return null }\n"
+            r'export const view = <Box<"a\"//b"> />;' "\n"
+        ))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_comment_after_escaped_tsx_type_string(self) -> None:
+        r = self.run_added("dashboard/src/Box.tsx", (
+            "function Box<T>() { return null }\n"
+            r'export const view = <Box<"a\"" /* prose */ | "b"> />;' "\n"
+        ))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("dashboard/src/Box.tsx:2: new comment", r.stdout)
+
     def test_license_tag(self) -> None:
         r = self.run_added("dashboard/src/lib.ts", "/** @license MIT */\nexport {};\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
