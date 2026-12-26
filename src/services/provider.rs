@@ -28,7 +28,9 @@ pub use session_probe::SessionProbe;
 
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
-pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
+pub use runtime::{
+    ProviderRuntimeExt, ProviderRuntimeProbe, probe_provider_login, provider_login_args,
+};
 
 pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 

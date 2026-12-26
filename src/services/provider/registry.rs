@@ -25,7 +25,7 @@ const CLAUDE_AUTH_ENV: &[&str] = &["ANTHROPIC_API_KEY"];
 const CLAUDE_AUTH_CHECK: &[&str] = &["claude", "auth", "status"];
 const CODEX_AUTH_PATHS: &[&str] = &["~/.codex/auth.json"];
 const CODEX_AUTH_ENV: &[&str] = &["OPENAI_API_KEY"];
-const CODEX_AUTH_CHECK: &[&str] = &["codex", "auth", "status"];
+const CODEX_AUTH_CHECK: &[&str] = &["codex", "login", "status"];
 const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
     ProviderRegistryEntry {
         descriptor: &provider_catalog()[0],

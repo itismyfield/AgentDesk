@@ -8,6 +8,7 @@ pub struct OnboardingEnginesResponse {
     pub engines: Vec<OnboardingEngine>,
     pub selected: Option<&'static str>,
     pub step: EngineStep,
+    pub programs: Vec<super::dependencies::OnboardingProgram>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -33,8 +34,12 @@ pub struct OnboardingEngineInstallResponse {
 
 pub fn status() -> OnboardingEnginesResponse {
     let saved = super::saved_config().unwrap_or_default();
-    let current = crate::config::session_hosts::onboarding_default(&saved);
-    let cores = crate::config::session_hosts::BootSessionHosts::from_config(&saved)
+    status_for_config(&saved)
+}
+
+pub fn status_for_config(saved: &crate::config::Config) -> OnboardingEnginesResponse {
+    let current = crate::config::session_hosts::onboarding_default(saved);
+    let cores = crate::config::session_hosts::BootSessionHosts::from_config(saved)
         .map(|hosts| hosts.local_cores())
         .unwrap_or_default();
     select(registry::onboarding_engines(&cores), current)
@@ -64,12 +69,38 @@ fn select(
         step,
         selected,
         engines,
+        programs: Vec::new(),
     }
+}
+
+pub fn require_ready(
+    found: &OnboardingEnginesResponse,
+    selected: Option<&str>,
+) -> Result<&'static str, String> {
+    if let Some(engine) = selected.or(found.selected).and_then(|chosen| {
+        found
+            .engines
+            .iter()
+            .find(|e| e.engine == chosen && e.usability == CoreEngineUsability::Usable)
+    }) {
+        return Ok(engine.engine);
+    }
+    let instructions = found
+        .engines
+        .iter()
+        .map(|e| super::dependencies::install_hint(e.install))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    Err(format!(
+        "쓸 수 있는 터미널 엔진 하나가 필요합니다. {instructions}"
+    ))
 }
 
 pub fn install(engine: &str) -> OnboardingEngineInstallResponse {
     OnboardingEngineInstallResponse {
-        error: registry::install_engine(engine).err(),
+        error: super::dependencies::install(engine)
+            .unwrap_or_else(|| registry::install_engine(engine))
+            .err(),
     }
 }
 
@@ -130,6 +161,8 @@ mod tests {
             }
             let found = select(registry::onboarding_engines(&[]), current);
             assert_eq!((found.step, found.selected), (step, selected));
+            assert_eq!(require_ready(&found, None).ok(), selected);
+            assert!(require_ready(&found, Some("not-an-engine")).is_err());
             let shown = serde_json::to_value(&found.engines).unwrap();
             if hc == BAD {
                 assert_eq!(shown[0]["usability"]["state"], "unanswered");
@@ -137,5 +170,26 @@ mod tests {
             }
         }
         assert!(install("unknown").error.is_some());
+    }
+
+    #[tokio::test]
+    async fn required_postgres_and_program_catalog_keep_optional_programs_optional() {
+        use super::super::dependencies::{ProgramState, postgres_program, postgres_ready, program};
+        assert!(!postgres_ready(None).await);
+        let postgres = postgres_program(false);
+        assert!(postgres.required);
+        assert_eq!(postgres.state, ProgramState::Unavailable);
+        for name in ["gh", "cua-driver", "ego-browser", "tailscale"] {
+            let row = program(name).unwrap();
+            assert!(!row.required && !row.note.is_empty());
+        }
+        for provider in crate::services::provider::provider_registry() {
+            assert!(super::super::dependencies::catalogued(provider.id));
+        }
+        for host in registry::hosted_kinds() {
+            assert!(super::super::dependencies::catalogued(host.label()));
+        }
+        assert!(program("agent-op").is_none());
+        assert!(install("agent-op").error.is_some());
     }
 }

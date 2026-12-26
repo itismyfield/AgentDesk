@@ -4,7 +4,7 @@ import { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import type { OnboardingEngine, OnboardingEnginesResponse } from "../../api/generated/dashboardResponses";
+import type { OnboardingEngine, OnboardingEnginesResponse, OnboardingProgram } from "../../api/generated/dashboardResponses";
 import OnboardingWizard from "../OnboardingWizard";
 import { EngineSection, useEngineSetup } from "./EngineSetup";
 import { ONBOARDING_WIZARD_STYLES, OnboardingWizardLayout } from "./OnboardingWizardLayout";
@@ -19,6 +19,7 @@ const ko = (text: string) => text;
 const COMMAND = "curl -fsSL https://example.test/install.sh | sh";
 const engine = (name: string, usability: OnboardingEngine["usability"], install: OnboardingEngine["install"] = { kind: "run", value: COMMAND }): OnboardingEngine =>
   ({ engine: name, note: `${name} 설명`, usability, install });
+const pg: OnboardingProgram = { id: "postgres", name: "PostgreSQL", note: "DB 연결", state: "ready", install: { kind: "open", value: "https://example.test/pg" }, manual: null, required: true };
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -51,11 +52,11 @@ const type = (label: string, value: string) => act(async () => {
 
 function Engines() {
   const setup = useEngineSetup(true, ...useState<string | null>(null))!;
-  return <><output>{setup.engine}</output><EngineSection setup={setup} button="" tr={ko} /></>;
+  return <><output>{setup.engine}</output><output data-testid="required-ready">{String(setup.ready)}</output><EngineSection setup={setup} button="" tr={ko} /></>;
 }
-const showEngines = (found: OnboardingEnginesResponse) => {
-  replies = { "GET /api/onboarding/engines": found };
-  return show(<Engines />);
+const showEngines = (found: Omit<OnboardingEnginesResponse, "programs"> & { programs?: OnboardingProgram[] }, key?: string) => {
+  replies = { "GET /api/onboarding/engines": { programs: [pg], ...found } };
+  return show(<Engines key={key} />);
 };
 
 it("runs an install only after the person agrees and retries just that step", async () => {
@@ -70,7 +71,7 @@ it("runs an install only after the person agrees and retries just that step", as
   expect(container.textContent).toContain(COMMAND);
 
   replies["POST /api/onboarding/install-engine"] = { error: null };
-  replies["GET /api/onboarding/engines"] = { engines: [engine("hc", { state: "usable" })], selected: "hc", step: "chosen" };
+  replies["GET /api/onboarding/engines"] = { engines: [engine("hc", { state: "usable" })], selected: "hc", step: "chosen", programs: [pg] };
   await click("이 명령으로 설치");
   expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual(Array(2).fill(["POST /api/onboarding/install-engine", { engine: "hc" }]));
   expect(container.querySelector("output")!.textContent).toBe("hc");
@@ -89,6 +90,55 @@ it("lets the person switch away from the preselected engine", async () => {
   expect(container.querySelector<HTMLInputElement>("input:checked")!.value).toBe("hc");
   await act(async () => container.querySelector<HTMLInputElement>('input[value="rex"]')!.click());
   expect(container.querySelector("output")!.textContent).toBe("rex");
+});
+
+it("recommends only missing programs and installs only the explicitly selected item", async () => {
+  const optional = (id: string, name: string, note: string, manual: string | null = null): OnboardingProgram =>
+    ({ id, name, note, manual, required: false, state: "missing", install: { kind: "open", value: "https://example.test/download" } });
+  const programs: OnboardingProgram[] = [
+    pg,
+    { ...optional("gh", "gh", "이슈 동기화"), install: { kind: "run", value: "fixture-install-gh" } },
+    optional("cua-driver", "cua-driver", "화면 조작", "접근성 권한은 직접 허용"),
+    optional("ego-browser", "ego lite", "로그인된 웹사이트에서 작업"),
+    optional("tailscale", "Tailscale", "다른 기기 연결"),
+  ];
+  const found: OnboardingEnginesResponse = { engines: [engine("hc", { state: "usable" })], selected: "hc", step: "chosen", programs };
+  await showEngines(found);
+  const recommended = () => container.querySelector('[aria-label="권유 프로그램"]')!;
+  expect(recommended()).not.toBeNull();
+  for (const item of programs.slice(1)) {
+    expect(recommended().textContent).toContain(item.name);
+    expect(recommended().textContent).toContain(item.note);
+  }
+  expect(recommended().textContent).toContain("접근성 권한은 직접 허용");
+  expect(container.querySelector('[data-testid="required-ready"]')!.textContent).toBe("true");
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual([]);
+  replies["POST /api/onboarding/install-engine"] = { error: "fixture install failed" };
+  await click("이 명령으로 설치");
+  expect(container.querySelector('[data-testid="required-ready"]')!.textContent).toBe("true");
+  expect(container.textContent).toContain("fixture install failed");
+  const after = { ...found, programs: programs.map((item) => item.id === "gh" ? { ...item, state: "ready" as const } : item) };
+  replies["POST /api/onboarding/install-engine"] = { error: null };
+  replies["GET /api/onboarding/engines"] = after;
+  await click("이 명령으로 설치");
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual(Array(2).fill(["POST /api/onboarding/install-engine", { engine: "gh" }]));
+  expect(recommended().textContent).not.toContain("이슈 동기화");
+  await showEngines(after, "reopened");
+  expect(recommended().textContent).not.toContain("이슈 동기화");
+});
+
+it("requires a ready database and a usable selected engine even when all optional programs are skipped", async () => {
+  const found = { engines: [engine("hc", { state: "usable" })], selected: "hc" as const, step: "chosen" as const };
+  const ready = () => container.querySelector('[data-testid="required-ready"]')!.textContent;
+  await showEngines({ ...found, programs: [{ ...pg, state: "unavailable", manual: "DB 설치 필요" }] }, "missing-db");
+  expect(ready()).toBe("false");
+  expect(container.textContent).toContain("DB 설치 필요");
+  expect(container.querySelector('a[href="https://example.test/pg"]')).not.toBeNull();
+  await showEngines({ ...found, engines: [engine("hc", { state: "absent" })], selected: null, step: "install" }, "missing-engine");
+  expect(ready()).toBe("false");
+  await showEngines(found, "ready");
+  expect(ready()).toBe("true");
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual([]);
 });
 
 const check = (id: string, status: string, detail: string, extra = {}) => ({ id, name: id, status, detail, guidance: null, next_steps: [], evidence: null, ...extra });

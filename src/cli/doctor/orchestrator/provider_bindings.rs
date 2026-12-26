@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config;
+use crate::services::onboarding::{
+    dependencies::{ProgramState, install_hint, program},
+    provider_login_status,
+};
 use crate::services::provider::provider_registry;
 
 pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSnapshot) -> Check {
@@ -235,12 +239,9 @@ fn provider_credential_summary(probe: &ProviderRuntimeProbe) -> String {
 }
 
 fn provider_auth_check_command(provider: &ProviderKind, binary_name: &str) -> String {
-    crate::services::provider_auth::auth_check_hint(
-        provider
-            .registry_entry()
-            .and_then(|entry| entry.auth.auth_check_argv),
-        binary_name,
-    )
+    crate::services::provider::provider_login_args(provider)
+        .map(|args| format!("{binary_name} {}", args.join(" ")))
+        .unwrap_or_else(|| crate::services::provider_auth::auth_check_hint(None, binary_name))
 }
 
 fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
@@ -250,11 +251,7 @@ fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
         "credential_source": probe.credential_source.clone(),
         "credential_status_basis": "presence_only",
         "auth_usability_verified": false,
-        "auth_check_argv": probe
-            .provider
-            .registry_entry()
-            .and_then(|entry| entry.auth.auth_check_argv)
-            .map(|argv| argv.join(" ")),
+        "auth_check_argv": crate::services::provider::provider_login_args(&probe.provider).map(|args| format!("{} {}", probe.capabilities.binary_name, args.join(" "))),
         "binary_source": probe.resolution.source.clone(),
         "resolved_path": probe.resolution.resolved_path.clone(),
         "canonical_path": probe.resolution.canonical_path.clone(),
@@ -279,11 +276,25 @@ fn check_provider_cli(
     match provider.probe_runtime() {
         Some(probe) => {
             let binary_name = probe.capabilities.binary_name;
-            let credentials_detectable = provider
-                .registry_entry()
-                .is_some_and(|entry| entry.auth.has_credential_detector());
+
+            let login = if probe.resolution.resolved_path.is_none() {
+                ProgramState::Missing
+            } else if probe.version.is_none() {
+                ProgramState::Unavailable
+            } else {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .map(|runtime| {
+                        runtime.block_on(provider_login_status(&provider, &probe.resolution))
+                    })
+                    .unwrap_or(ProgramState::Unavailable)
+            };
+            let mut evidence = provider_runtime_evidence(&probe);
+            evidence["login_status"] = json!(login);
             let probed = base
-                .with_evidence(provider_runtime_evidence(&probe))
+                .with_evidence(evidence)
                 .with_security_exposure(SecurityExposure::CredentialMetadata);
             match (
                 probe.resolution.resolved_path.clone(),
@@ -300,7 +311,8 @@ fn check_provider_cli(
                         .source
                         .as_deref()
                         .unwrap_or("unknown_source");
-                    let auth_note = provider_credential_summary(&probe);
+                    let auth_note =
+                        format!("{}; login={login:?}", provider_credential_summary(&probe));
                     let detail = format!(
                         "{ver} — {path} [{source}; {capability_summary}; {health_note}; {auth_note}]"
                     );
@@ -314,13 +326,14 @@ fn check_provider_cli(
                             "provider configured only when used",
                             "binary exists but provider is unused",
                         )
-                    } else if credentials_detectable && !probe.credential_present {
+                    } else if login != ProgramState::Ready {
                         tmpl.warn(detail, provider_runtime_guidance(&provider))
-                            .with_expected_actual(
-                                "provider credential visible to doctor (auth usability unverified)",
-                                "credential not observed by doctor process",
-                            )
+                            .with_expected_actual("provider CLI login ready", format!("{login:?}"))
                             .with_next_steps(vec![
+                                program(provider.as_str())
+                                    .and_then(|row| row.manual)
+                                    .unwrap_or("로그인 상태를 확인하세요.")
+                                    .to_owned(),
                                 provider_auth_check_command(&provider, binary_name),
                                 format!("which {}", binary_name),
                                 format!("tail -n 200 {}", log_hint),
@@ -397,6 +410,7 @@ fn check_provider_cli(
                                 "provider binary not found in runtime PATH",
                             )
                             .with_next_steps(vec![
+                                program(provider.as_str()).map(|row| install_hint(row.install)).unwrap_or("설치 확인").to_owned(),
                                 "echo $PATH".to_string(),
                                 format!("which {}", binary_name),
                                 format!("tail -n 200 {}", log_hint),

@@ -307,8 +307,15 @@ fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Resu
 pub fn install_engine(label: &str) -> Result<(), String> {
     let host = HostKind::from_label(label).and_then(registered);
     match host.and_then(|host| host.onboarding) {
-        Some((_, EngineInstall::Run(script))) => run_install(script, Duration::from_secs(600)),
+        Some((_, install)) => install_selected(install),
         _ => Err(format!("{label:?} has no install command here")),
+    }
+}
+
+pub fn install_selected(install: EngineInstall) -> Result<(), String> {
+    match install {
+        EngineInstall::Run(script) => run_install(script, Duration::from_secs(600)),
+        EngineInstall::Open(_) => Err("installation requires manual action".into()),
     }
 }
 

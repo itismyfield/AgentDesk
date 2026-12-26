@@ -11,6 +11,8 @@ import importlib
 import importlib.util
 import io
 import json
+import re
+from collections import Counter
 import subprocess
 import sys
 import textwrap
@@ -2463,6 +2465,124 @@ class HarnessRunSharingTest(unittest.TestCase):
             (root / "src/big.rs").write_text(big + "fn y() {}\n", encoding="utf-8")
             self.assertEqual(giant_files.giant_production_loc(), {"src/big.rs": 1002})
 
+
+
+def external_program_sites(path: Path):
+    raw = "\n".join(path.read_text(encoding="utf-8").splitlines())
+    code = _production_text(path)
+    aliases = {"Command", "ProcessCommand", "TokioCommand", *re.findall(r"\bCommand\s+as\s+(\w+)", code)}
+    constructor = r"\b(?:" + "|".join(sorted(aliases)) + r")::new\b"
+    wrappers = r"(?<!fn )\b(?:runtime_command|resolve_binary_with_login_shell|async_resolve_binary_with_login_shell|resolve_provider_binary|run_dump_tool|sidecar_command|command::run)\b"
+    for found in re.finditer(constructor + r"|" + wrappers + r"(?=\s*\()", code):
+        rest = found.end()
+        while rest < len(code) and code[rest].isspace():
+            rest += 1
+        if code[rest:rest + 1] != "(":
+            yield found.group(0), "<function-reference>"
+            continue
+        start = rest + 1
+        depth = 0
+        for end in range(start, len(code)):
+            char = code[end]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif char == "," and depth == 0:
+                break
+        arg = " ".join(raw[start:end].split())
+        yield found.group(0), arg
+
+
+def external_program_catalog() -> set[str]:
+    catalog = (REPO_ROOT / "src/services/onboarding/dependencies.rs").read_text(encoding="utf-8")
+    names = set(re.findall(r'\bentry\(\s*"([^"\n]+)"', catalog))
+    for names_in_group in re.findall(r'\b(?:Engines|Other)\(\s*"([^"\n]+)"\s*,?\s*\)', catalog):
+        names.update(names_in_group.split())
+    return names
+
+
+def literal_program(arg: str) -> str | None:
+    literal = re.fullmatch(r'(?:r#*)?"([^"\n]+)"#*', arg)
+    return literal.group(1).replace("\\", "/").rsplit("/", 1)[-1] if literal else None
+
+
+class ExternalProgramInventoryTests(unittest.TestCase):
+    def test_external_program_catalog_covers_owned_launch_sites(self):
+        catalog = external_program_catalog()
+        self.assertTrue({"postgres", "claude", "codex", "agy", "hc", "rex", "gh", "cua-driver", "ego-browser", "tailscale", "agent-op"} <= catalog)
+        dynamic = Counter()
+        unknown = []
+        for root in ("src", "crates"):
+            for path in (REPO_ROOT / root).rglob("*.rs"):
+                if path.name.endswith(("_tests.rs", "_test_support.rs")) or path.name in ("tests.rs", "test_support.rs") or any(part in ("tests", "test_support", "fixtures") for part in path.relative_to(REPO_ROOT).parts):
+                    continue
+                rel = path.relative_to(REPO_ROOT).as_posix()
+                for constructor, arg in external_program_sites(path):
+                    if arg.startswith("std::env::current_exe()"):
+                        continue
+                    literal = literal_program(arg)
+                    if literal is not None:
+                        if literal not in catalog:
+                            unknown.append(f"{rel}: {literal}")
+                    else:
+                        dynamic.update([f"{rel}|{constructor}|{arg}"])
+                        for embedded in re.findall(r'"([^"\n]+)"', arg):
+                            if embedded.replace("\\", "/").rsplit("/", 1)[-1] not in catalog:
+                                unknown.append(f"{rel}: {embedded}")
+        self.assertEqual([], unknown)
+        expected = Counter("""src/config/test_instance/environment.rs|Command::new|metadata_program()
+src/github/mod.rs|runtime_command|if powershell { "pwsh" } else { gh.as_str() }
+src/runtime_layout/windows_links.rs|Command::new|powershell
+src/server/rate_limit_sync.rs|Command::new|path
+src/server/routes/desktop_handoff/driver.rs|Command::new|bin
+src/services/agy_acp/child.rs|Command::new|&self.program
+src/services/agy_acp/mod.rs|resolve_provider_binary|dialect.id()
+src/services/agy_acp/relay/launch.rs|Command::new|&provider.program
+src/services/agy_acp/relay/launch.rs|Command::new|&spec.program
+src/services/claude_command.rs|Command::new|program
+src/services/claude_tui/hook_relay.rs|Command::new|<function-reference>
+src/services/cluster/machine_resources/command.rs|Command::new|program
+src/services/cluster/readiness.rs|resolve_provider_binary|entry.capabilities.binary_name
+src/services/codex.rs|Command::new|&codex_bin
+src/services/codex/tui_session_launch.rs|Command::new|codex_bin
+src/services/cswap.rs|Command::new|&path
+src/services/discord/sidecar_interaction.rs|Command::new|program
+src/services/discord/sidecar_interaction.rs|sidecar_command|bin
+src/services/discord/sidecar_interaction.rs|sidecar_command|if cfg!(windows) { "ssh.exe" } else { "/usr/bin/ssh" }
+src/services/mcp_config.rs|resolve_provider_binary|provider
+src/services/onboarding/dependencies.rs|Command::new|path
+src/services/onboarding/dependencies.rs|runtime_command|id
+src/services/platform/binary_resolver.rs|Command::new|binary_path
+src/services/platform/binary_resolver.rs|Command::new|git_binary()
+src/services/platform/binary_resolver.rs|Command::new|program
+src/services/platform/binary_resolver.rs|Command::new|shell
+src/services/platform/binary_resolver.rs|resolve_binary_with_login_shell|&name
+src/services/platform/binary_resolver.rs|resolve_binary_with_login_shell|name
+src/services/platform/binary_resolver/runtime_path.rs|Command::new|spawn_program(program, path)?
+src/services/platform/dump_tool.rs|Command::new|tool
+src/services/project_engine/tool.rs|Command::new|program
+src/services/provider/runtime.rs|Command::new|resolution.resolved_path.as_deref()?
+src/services/reminders/worker.rs|Command::new|path
+src/services/routines/builtin_check.rs|Command::new|mail_command()?
+src/services/routines/trigger.rs|Command::new|program
+src/services/session_host/herdr/autostart/candidate.rs|Command::new|path
+src/services/session_host/herdr/autostart/spawn.rs|Command::new|binary
+src/services/session_host/herdr/policy/checker.rs|Command::new|self.binary
+src/services/session_host/herdr_core/transport.rs|Command::new|(self.hc)(&self.at)?
+src/services/session_host/registry.rs|Command::new|binary
+src/services/session_host/registry.rs|resolve_binary_with_login_shell|name
+src/services/session_host/rex/cli.rs|Command::new|&self.binary""".splitlines())
+        self.assertEqual(expected, dynamic)
+
+    def test_unregistered_external_program_is_detected(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "fixture.rs"
+            source.write_text('fn run() { std::process::Command::new("new-unregistered-tool"); }', encoding="utf-8")
+            self.assertEqual(["new-unregistered-tool"], [literal_program(arg) for _, arg in external_program_sites(source)])
+            self.assertNotIn("new-unregistered-tool", external_program_catalog())
 
 if __name__ == "__main__":
     unittest.main()

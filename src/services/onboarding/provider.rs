@@ -3,11 +3,12 @@ use std::time::Duration;
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
-use crate::services::platform::{BinaryResolution, apply_binary_resolution};
+use super::dependencies::{ProgramState, program};
+use crate::services::platform::BinaryResolution;
 use crate::services::provider::{ProviderKind, supported_provider_ids};
 use crate::services::provider_exec;
+use crate::services::session_host::registry::EngineInstall;
 
-const AGY_LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +23,8 @@ pub enum OnboardingProviderCheckResponse {
     Checked {
         installed: bool,
         logged_in: bool,
+        install: EngineInstall,
+        login: &'static str,
         version: Option<String>,
         path: Option<String>,
         canonical_path: Option<String>,
@@ -50,6 +53,8 @@ pub async fn check_provider(
             }),
         );
     };
+    let setup = program(provider.as_str()).expect("supported provider in dependency catalog");
+    let login = setup.manual.expect("provider login command");
     let cmd = capabilities.binary_name;
 
     let probe = tokio::task::spawn_blocking(move || {
@@ -60,41 +65,23 @@ pub async fn check_provider(
     let resolution = probe.resolution;
     let mut failure_kind = resolution.failure_kind.clone();
 
-    if resolution.resolved_path.is_none() {
-        return (
-            StatusCode::OK,
-            Json(OnboardingProviderCheckResponse::Checked {
-                installed: false,
-                logged_in: false,
-                version: None,
-                path: None,
-                canonical_path: None,
-                source: None,
-                failure_kind: resolution.failure_kind,
-                attempts: resolution.attempts,
-            }),
-        );
-    }
-
+    let installed = resolution.resolved_path.is_some();
     let version = probe.version_output;
     let probe_failure_kind = probe.probe_failure_kind;
     if failure_kind.is_none() {
         failure_kind = probe_failure_kind.clone();
     }
 
-    let home_has = |dir: &str| dirs::home_dir().is_some_and(|home| home.join(dir).is_dir());
-    let logged_in = match provider {
-        ProviderKind::Claude => home_has(".claude"),
-        ProviderKind::Codex => home_has(".codex"),
-        ProviderKind::Antigravity => agy_signed_in(&resolution).await,
-        ProviderKind::Unsupported(_) => false,
-    };
+    let logged_in = version.is_some()
+        && provider_login_status(&provider, &resolution).await == ProgramState::Ready;
 
     (
         StatusCode::OK,
         Json(OnboardingProviderCheckResponse::Checked {
-            installed: true,
+            installed,
             logged_in,
+            install: setup.install,
+            login,
             version,
             path: resolution.resolved_path,
             canonical_path: resolution.canonical_path,
@@ -105,25 +92,48 @@ pub async fn check_provider(
     )
 }
 
-async fn agy_signed_in(resolution: &BinaryResolution) -> bool {
-    let Some(path) = resolution.resolved_path.as_deref() else {
-        return false;
-    };
-    let mut command = std::process::Command::new(path);
-    apply_binary_resolution(&mut command, resolution);
-    if crate::config::test_instance::environment::configure_child_command(&mut command).is_err() {
-        return false;
+pub async fn provider_login_status(
+    provider: &ProviderKind,
+    resolution: &BinaryResolution,
+) -> ProgramState {
+    use ProgramState::*;
+    if resolution.resolved_path.is_none() {
+        return Missing;
     }
-    let mut command = tokio::process::Command::from(command);
-    command
-        .args(["login", "--status"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    tokio::time::timeout(AGY_LOGIN_STATUS_TIMEOUT, command.status())
-        .await
-        .is_ok_and(|status| status.is_ok_and(|status| status.success()))
+    if ProviderKind::from_str(&resolution.requested_binary).as_ref() != Some(provider) {
+        return Unavailable;
+    }
+    match crate::services::provider::probe_provider_login(resolution).await {
+        Some(true) => Ready,
+        Some(false) => LoginRequired,
+        None => Unavailable,
+    }
+}
+
+pub async fn require_provider(provider: &str) -> Result<(), String> {
+    let (_, Json(reply)) = check_provider(CheckProviderBody {
+        provider: provider.into(),
+    })
+    .await;
+    match reply {
+        OnboardingProviderCheckResponse::Checked {
+            installed: true,
+            logged_in: true,
+            ..
+        } => Ok(()),
+        OnboardingProviderCheckResponse::Checked {
+            installed: true,
+            login,
+            ..
+        } => Err(format!(
+            "{provider}: CLI 응답과 로그인을 확인하세요. {login}"
+        )),
+        OnboardingProviderCheckResponse::Checked { install, login, .. } => Err(format!(
+            "{provider}: CLI 설치가 필요합니다. {} / {login}",
+            super::dependencies::install_hint(install)
+        )),
+        OnboardingProviderCheckResponse::Error { error } => Err(error),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,29 +237,34 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn agy_check_reports_the_cli_login_status() {
         use std::os::unix::fs::PermissionsExt;
-
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let dir = tempfile::tempdir().unwrap();
-        for (login_exit, expected) in [(0, true), (1, false)] {
-            let cli = dir.path().join(format!("agy-{login_exit}"));
-            let script = format!(
-                "#!/bin/sh\n[ \"$1 $2\" = 'login --status' ] && exit {login_exit}\necho 1.6.4\n"
-            );
-            std::fs::write(&cli, script).unwrap();
-            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_AGY_PATH",
-                &cli,
-            );
-            let (status, Json(response)) = check_provider(CheckProviderBody {
-                provider: "antigravity".into(),
-            })
-            .await;
-            assert_eq!(status, StatusCode::OK);
-            let response = serde_json::to_value(response).unwrap();
-            assert_eq!(response["installed"], true);
-            assert_eq!(response["version"], "1.6.4");
-            assert_eq!(response["logged_in"], expected);
+        for (provider, variable, args) in [
+            ("claude", "AGENTDESK_CLAUDE_PATH", "auth status"),
+            ("codex", "AGENTDESK_CODEX_PATH", "login status"),
+            ("antigravity", "AGENTDESK_AGY_PATH", "login --status"),
+        ] {
+            for (login_exit, expected) in [(0, true), (1, false)] {
+                let cli = dir.path().join(format!("{provider}-{login_exit}"));
+                let script = format!(
+                    "#!/bin/sh\n[ \"$1 $2\" = '{args}' ] && exit {login_exit}\n[ \"$1\" = '--version' ] && echo 1.6.4 && exit 0\nexit 2\n"
+                );
+                std::fs::write(&cli, script).unwrap();
+                std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                    variable, &cli,
+                );
+                let (status, Json(response)) = check_provider(CheckProviderBody {
+                    provider: provider.into(),
+                })
+                .await;
+                assert_eq!(status, StatusCode::OK);
+                let response = serde_json::to_value(response).unwrap();
+                assert_eq!(response["installed"], true);
+                assert_eq!(response["version"], "1.6.4");
+                assert_eq!(response["logged_in"], expected);
+                assert_eq!(require_provider(provider).await.is_ok(), expected);
+            }
         }
     }
 }

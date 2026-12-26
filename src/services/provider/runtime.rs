@@ -118,3 +118,44 @@ impl ProviderRuntimeExt for ProviderKind {
 pub(super) fn resolve_context_window_with(provider: &ProviderKind, cached: Option<u64>) -> u64 {
     cached.unwrap_or_else(|| provider.default_context_window())
 }
+
+pub fn provider_login_args(provider: &ProviderKind) -> Option<&'static [&'static str]> {
+    match provider {
+        ProviderKind::Antigravity => Some(&["login", "--status"]),
+        _ => Some(&provider.registry_entry()?.auth.auth_check_argv?[1..]),
+    }
+}
+
+pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool> {
+    use crate::services::platform::apply_binary_resolution;
+    use std::{process::Command, time::Duration};
+    if !crate::config::test_instance::environment::provider_resolution_allowed(
+        &resolution.requested_binary,
+    )
+    .ok()?
+    {
+        return None;
+    }
+    let provider = ProviderKind::from_str(&resolution.requested_binary)?;
+    let args = provider_login_args(&provider)?;
+    let mut command = if provider == ProviderKind::Claude {
+        let binary = crate::services::claude_command::ClaudeBinary::from_resolution(resolution)?;
+        crate::services::claude_command::ClaudeCommandBuilder::for_simple(&binary, resolution)
+            .into_command()
+            .ok()?
+    } else {
+        let mut command = Command::new(resolution.resolved_path.as_deref()?);
+        apply_binary_resolution(&mut command, resolution);
+        command
+    };
+    crate::config::test_instance::environment::configure_version_probe(
+        &mut command,
+        &resolution.requested_binary,
+    )
+    .ok()?;
+    match crate::services::process::quiet_status(command, args, Duration::from_secs(10)).await {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}

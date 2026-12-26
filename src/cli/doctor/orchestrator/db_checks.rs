@@ -7,10 +7,17 @@ use serde_json::{Value, json};
 pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     let tmpl = CheckTemplate::new("postgres_connection", CheckGroup::Core, "PostgreSQL");
     let summary = crate::db::postgres::database_summary(cfg);
+    let required = crate::services::onboarding::dependencies::postgres_program(false);
     if !crate::db::postgres::database_enabled(cfg) {
         return tmpl
-            .ok("disabled")
-            .with_expected_actual("postgres bootstrap configured", "disabled");
+            .warn(
+                "disabled",
+                required.manual.unwrap_or("PostgreSQL 연결 필요"),
+            )
+            .with_expected_actual("postgres bootstrap configured", "disabled")
+            .with_next_steps(vec![
+                crate::services::onboarding::dependencies::install_hint(required.install).into(),
+            ]);
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -97,8 +104,9 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
             }
         }
         Ok(None) => tmpl
-            .ok("disabled")
-            .with_expected_actual("postgres bootstrap configured", "disabled"),
+            .warn("disabled", required.manual.unwrap_or("PostgreSQL 연결 필요"))
+            .with_expected_actual("postgres bootstrap configured", "disabled")
+            .with_next_steps(vec![crate::services::onboarding::dependencies::install_hint(required.install).into()]),
         Err(error) => tmpl
             .fail(
                 format!("{summary} — failed"),
