@@ -3,7 +3,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use super::model::{
     ControlPlane, ExecutionState, HERDR_PROTOCOL, HerdrCall, HerdrErrorBody, HerdrObservation,
@@ -15,6 +15,7 @@ use crate::services::session_host::model::{HostError, HostMutation};
 
 /// Upper bound on history lines one capture may request.
 pub(crate) const CAPTURE_MAX_LINES: u32 = 10_000;
+pub const HERDR_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Why no typed reply came back. `AfterWrite` means the server may have acted.
 #[derive(Debug, Clone, PartialEq, Eq)]

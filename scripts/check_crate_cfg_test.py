@@ -203,10 +203,10 @@ def file_findings(path: str, source: str):
         yield Finding(path, line, kind, signature, line in allowances, digest)
 
 
-def scan(root: Path) -> dict[str, Finding]:
+def scan(root: Path, sources: set[Path] | None = None) -> dict[str, Finding]:
     counts = Counter()
     found = {}
-    for path in sorted(crate_sources(root)):
+    for path in sorted(crate_sources(root) if sources is None else sources):
         for site in file_findings(path.relative_to(root).as_posix(), path.read_bytes().decode("utf-8")):
             identity = (site.path, site.kind, site.signature, "allow" if site.allowed else "site")
             counts[identity] += 1
@@ -430,9 +430,10 @@ def production_sites(source: str):
         yield (symbol, signature, kind), source.count("\n", 0, offset) + 1
 
 
-def production_inventory(root: Path):
+def production_inventory(root: Path, sources: set[Path] | None = None):
     found = {}
-    for path in sorted(crate_sources(root).union((root / "src").rglob("*.rs"))):
+    sources = crate_sources(root) if sources is None else sources
+    for path in sorted(sources.union((root / "src").rglob("*.rs"))):
         for identity, line in production_sites(path.read_text(encoding="utf-8")):
             found.setdefault((path.relative_to(root).as_posix(), *identity), []).append(line)
     return found
@@ -465,8 +466,8 @@ def production_rows(text: str) -> Counter:
     return counts
 
 
-def production_gate(root: Path, args) -> int:
-    found = production_inventory(root)
+def production_gate(root: Path, args, sources: set[Path] | None = None) -> int:
+    found = production_inventory(root, sources)
     counts = Counter({k: len(lines) for k, lines in found.items()})
     if args.snapshot:
         print(production_text(counts), end="")
@@ -518,6 +519,7 @@ def main() -> int:
     parser.add_argument("--base-ref", default="HEAD^1", help="Git base for the no-growth check")
     parser.add_argument("--production", action="store_true", help="check production-only behavior in src and dependencies")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--both", action="store_true", help="run the crate and production checks over one source walk")
     mode.add_argument("--list", action="store_true", help="list all findings without a baseline")
     mode.add_argument("--snapshot", action="store_true", help="print baseline keys without editing the baseline")
     mode.add_argument("--prune", action="store_true", help="remove stale baseline rows when the check passes")
@@ -526,7 +528,8 @@ def main() -> int:
         root = args.root.resolve()
         if args.production:
             return production_gate(root, args)
-        found = scan(root)
+        sources = crate_sources(root)
+        found = scan(root, sources)
         if args.snapshot:
             for row in sorted(found):
                 print(row)
@@ -534,7 +537,8 @@ def main() -> int:
             for site in found.values():
                 print(f"CFG_TEST_IN_CRATE {site.path}:{site.line} {site.kind} {site.signature}")
         else:
-            return check(root, found, args.base_ref, prune=args.prune)
+            failed = check(root, found, args.base_ref, prune=args.prune)
+            return failed | (production_gate(root, args, sources) if args.both else 0)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"CFG_TEST_SCAN_FAIL {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
         return 2

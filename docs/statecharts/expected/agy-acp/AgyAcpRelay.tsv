@@ -3,3 +3,4 @@ agy-acp/AgyAcpCutoverRelay.cfg	AgyAcpRelay	-	-
 agy-acp/AgyAcpReceiptBeforeKeep.cfg	AgyAcpRelay	NoFailedReceiptOnOwn	-
 agy-acp/AgyAcpRelay.cfg	AgyAcpRelay	-	-
 agy-acp/AgyAcpRestoreKept.cfg	AgyAcpRelay	NoBootRerun	-
+agy-acp/AgyAcpStalePresence.cfg	AgyAcpRelay	OnlyCurrentTurnVisible	-

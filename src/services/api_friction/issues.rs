@@ -1,6 +1,9 @@
 use sqlx::PgPool;
 
-use crate::github::CreatedIssue;
+use crate::github::{
+    CreatedIssue,
+    issue_format::{IssueDraft, PreparedIssue},
+};
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, create_github_issue_with_side_effects,
 };
@@ -31,24 +34,19 @@ async fn process_pattern_issue_pg(
     {
         return Ok(false);
     }
-    let title = format!(
-        "api-friction: {} — {}",
-        pattern.endpoint, pattern.friction_type
-    );
     let evidence = load_pattern_evidence_pg(pool, &pattern.fingerprint).await?;
-    let body = build_issue_body_from_evidence(pattern, evidence);
+    let issue = prepare_issue(pattern, evidence)?;
     let request = GitHubIssueCreateRequest::github_only(
         "api_friction_issue_processing",
         pattern.repo_id.clone(),
-        title.clone(),
-        body.clone(),
+        issue.clone(),
         "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips announcement sync",
     );
     let created = create_github_issue_with_side_effects(Some(pool), request)
         .await
         .map(|result| result.issue)
         .map_err(|error| error.to_string());
-    upsert_issue_row_pg(pool, pattern, &title, &body, created.as_ref()).await?;
+    upsert_issue_row_pg(pool, pattern, issue.title(), issue.body(), created.as_ref()).await?;
     Ok(true)
 }
 
@@ -151,12 +149,11 @@ async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPatt
     .map_err(|err| format!("query api_friction patterns: {err}"))
 }
 
-fn build_issue_body_from_evidence(
+fn prepare_issue(
     pattern: &ApiFrictionPattern,
     evidence: Vec<PatternEvidence>,
-) -> String {
+) -> Result<PreparedIssue, String> {
     let mut lines = vec![
-        "## Summary".to_string(),
         format!("- Endpoint/Surface: `{}`", pattern.endpoint),
         format!("- Friction type: `{}`", pattern.friction_type),
         format!("- Repeated count: {}", pattern.event_count),
@@ -205,13 +202,22 @@ fn build_issue_body_from_evidence(
         }
     }
 
-    lines.extend([
-        String::new(),
-        "## Suggested Next Step".to_string(),
-        "- Add or clarify the canonical `/api` endpoint/docs path so agents do not need trial-and-error or DB bypass.".to_string(),
-    ]);
-
-    lines.join("\n")
+    IssueDraft {
+        title: "API 사용 방법을 한 번에 찾을 수 있게 한다".into(),
+        summary: Some("반복해서 막힌 작업의 요청 방법과 예시를 안내한다.".into()),
+        background: format!(
+            "같은 API 사용 문제가 {}회 발생해 우회 방법을 찾아야 했다.",
+            pattern.event_count
+        ),
+        content: vec!["공식 안내에서 필요한 요청과 응답 예시를 함께 보여 준다.".into()],
+        dod: vec![
+            "기록된 사례를 공식 안내대로 다시 실행하면 우회 없이 작업을 마칠 수 있다.".into(),
+        ],
+        details: vec![("조사 기록", lines)],
+        ..Default::default()
+    }
+    .prepare()
+    .map_err(|errors| errors.join(", "))
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -412,7 +418,11 @@ mod tests {
         pattern.workaround = None;
         pattern.suggested_fix = None;
 
-        let body = build_issue_body_from_evidence(&pattern, Vec::new());
+        let issue = prepare_issue(&pattern, Vec::new()).unwrap();
+        let (visible, body) = issue.body().split_once("<details>").unwrap();
+        assert!(visible.contains("## 완료 기준"));
+        assert!(!visible.contains(&pattern.endpoint));
+        assert!(body.contains(&pattern.endpoint));
 
         assert!(body.contains("- Workaround: not provided"));
         assert!(
@@ -422,12 +432,12 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("- No card-linked evidence was captured."));
-        assert!(body.contains("## Suggested Next Step"));
+        assert!(visible.contains("공식 안내"));
     }
 
     #[test]
     fn issue_body_evidence_formatting_stays_stable() {
-        let body = build_issue_body_from_evidence(
+        let issue = prepare_issue(
             &pattern(),
             vec![
                 PatternEvidence {
@@ -449,7 +459,9 @@ mod tests {
                     summary: "runtime evidence".to_string(),
                 },
             ],
-        );
+        )
+        .unwrap();
+        let (_, body) = issue.body().split_once("<details>").unwrap();
 
         assert!(body.contains("- Docs category: `kanban`"));
         assert!(body.contains("- Latest task: latest task"));

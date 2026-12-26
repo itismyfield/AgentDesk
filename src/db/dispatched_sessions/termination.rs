@@ -211,25 +211,3 @@ impl LockedExecution {
             .map_err(|_| "force-kill commit failed".to_owned())
     }
 }
-
-pub async fn disconnect_session_pg(pool: &PgPool, session_key: &str) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("begin postgres force-kill transaction: {error}"))?;
-
-    sqlx::query(
-        "UPDATE sessions
-             SET status = 'disconnected',
-                 active_dispatch_id = NULL
-             WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| format!("disconnect postgres session {session_key}: {error}"))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit postgres force-kill transaction: {error}"))
-}

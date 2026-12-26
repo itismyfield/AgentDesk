@@ -722,12 +722,26 @@ fn taken(world: &World) -> Vec<(bool, usize)> {
     world.sessions.iter().map(session).collect()
 }
 
+fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
+    use crate::services::channel_roles::config_projection::remember_channel_identity;
+    let (kind, title) = if parent.is_some() {
+        (11, "design-thread")
+    } else {
+        (0, "design")
+    };
+    remember_channel_identity(&serde_json::from_value(json!({
+        "id":channel.to_string(), "name":title, "type":kind, "parent_id":parent.map(|id| id.to_string())
+    })).unwrap());
+    title
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
     for (kind, provider, channel) in everywhere(7_583_101) {
         for parent in [None, Some(7_583_100)] {
             let case = format!("{kind:?} {provider:?} under {parent:?}");
             let rig = Rig::open(kind, provider.clone(), channel, parent).await;
+            let title = remember_destination(channel, parent);
             rig.answers();
             assert_eq!(rig.turn(), Ok(()), "{case}");
             let record = rig.record();
@@ -744,7 +758,15 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 let [session] = &world.sessions[..] else {
                     panic!("{case}: one session")
                 };
-                assert_eq!((creates(&world), &session.name), (1, &name), "{case}");
+                assert_eq!(
+                    (creates(&world), session.name.as_str()),
+                    (1, title),
+                    "{case}"
+                );
+                if kind == HostKind::Rex {
+                    assert_eq!(session.labels, provider.display_name());
+                    assert_eq!(session.block_label, record.execution_nonce);
+                }
                 assert_eq!(session.key, record.execution_nonce);
                 assert_eq!(session.typed, [rig.typed()], "{case}");
                 assert_eq!(session.argv[0], "/bin/sh");
@@ -759,7 +781,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                     assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
                 }
                 if kind == HostKind::HerdrCore {
-                    let mut labels = json!({"adk_op": record.execution_nonce,
+                    let mut labels = json!({"adk_op": record.execution_nonce, "adk_name":title,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
                         "adk_logical": rig.owner.logical_key});
                     if let Some(parent) = parent {
@@ -923,6 +945,7 @@ async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_start
         assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
         assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
         rig.lose_temp_files();
+        rig.core(kind).world().sessions[0].name = "renamed".into();
         rig.core(kind).world().down = false;
         assert_eq!(rig.turn(), Ok(()), "{case}");
         assert_eq!(
@@ -942,7 +965,7 @@ async fn a_recovery_leaves_the_session_another_launch_opened_under_the_same_labe
     assert!(rig.turn().is_err(), "its core is down");
     rex.world().down = false;
     rex.world().sessions[0].key = "foreign".into();
-    rex.world().sessions[0].labels = json!("foreign");
+    rex.world().sessions[0].block_label = json!("foreign");
     assert_eq!(rig.turn(), Ok(()));
     assert!(rex.world().sessions[0].live, "another launch's session");
     let world = rex.world();
@@ -1039,6 +1062,7 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
         let case = format!("{kind:?} {provider:?}");
         let resumes = provider == ProviderKind::Claude;
         let rig = Rig::start(kind, provider, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
@@ -1046,6 +1070,14 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
         assert!(rig.turn().is_err(), "{case}: nothing runs to type into");
         assert_eq!(rig.record().state, HostedState::Retired, "{case}");
         assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert!(
+            rig.core(kind)
+                .world()
+                .sessions
+                .iter()
+                .all(|s| s.name == title),
+            "{case}"
+        );
         assert_eq!(rig.conversation() == conversation, resumes, "{case}");
         assert_eq!(
             taken(&rig.core(kind).world()),
@@ -1248,6 +1280,7 @@ async fn a_codex_first_prompt_whose_hook_was_refused_is_not_a_started_turn() {
 async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_until_a_clear() {
     for (kind, channel) in CORES.into_iter().zip(7_583_221..) {
         let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         let conversation = rig.conversation();
@@ -1275,6 +1308,7 @@ async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_unti
         cleared.await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         assert_ne!(rig.conversation(), conversation, "{kind:?}: a clear");
+        assert_eq!(rig.core(kind).world().sessions.last().unwrap().name, title);
         assert_eq!(
             taken(&rig.core(kind).world()),
             [(false, 1), (false, 1), (false, 1), (true, 1)],
@@ -1306,6 +1340,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         let case = format!("{kind:?} {provider:?}");
         let other = CORES[usize::from(kind == CORES[0])];
         let rig = Rig::start(kind, provider, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
@@ -1320,6 +1355,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         );
         assert_eq!(rig.conversation(), conversation, "{case}");
         assert_eq!(switching(channel), None, "{case}");
+        assert_eq!(rig.core(other).world().sessions[0].name, title);
         let saved = [(channel, other.as_str().to_owned())];
         assert_eq!(terminals(&rig.pool).await.unwrap(), saved.into(), "{case}");
         assert_eq!(rig.turn(), Ok(()), "{case}");

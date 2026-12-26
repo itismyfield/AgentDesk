@@ -412,7 +412,9 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     closing.reopen();
     drop(closing);
 
-    herdr(&external).pin(Mutation::Cancel).unwrap();
+    herdr(&external)
+        .pin(Mutation::Cancel(Duration::ZERO))
+        .unwrap();
     talks_in(NEXT);
     let _ = herdr(&external).interrupt();
     assert_eq!(
@@ -422,7 +424,9 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     );
     talks_in(SID);
 
-    herdr(&external).pin(Mutation::Cancel).unwrap();
+    herdr(&external)
+        .pin(Mutation::Cancel(Duration::ZERO))
+        .unwrap();
     runtime.block_on(async {
         let row = load_external_by_thread_pg(&elsewhere, "1")
             .await

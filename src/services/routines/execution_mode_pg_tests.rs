@@ -11,6 +11,7 @@ use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest, RoutineTurnStartStatus,
@@ -20,7 +21,7 @@ use crate::services::routines::execution_mode::{
     is_definition_constraint_violation,
 };
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
-use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+use crate::services::routines::test_support::run_due_tick;
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -526,10 +527,9 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
         .await
         .unwrap();
     assert_eq!(status, "interrupted");
-    logger.log_recovery(&store, &recovered[0]).await;
-    let routine = store.get_routine(&stale).await.unwrap().unwrap();
+    let stored = store.get_routine(&stale).await.unwrap().unwrap();
     logger
-        .log_stale_paused(&store, &routine, 86_400, 3_600)
+        .log_stale_paused(&store, &stored, 86_400, 3_600)
         .await;
     logger
         .log_routine_event_by_id(
@@ -557,6 +557,49 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
         .await
         .unwrap();
     assert_eq!(runs, 1);
+
+    insert_boot_agent(&pool).await;
+    let mut record = routine("stale-thread.js", "fresh", Some("1450000000000000002"));
+    record.next_due_at = None;
+    let stale_thread = store
+        .attach_routine_with_execution(record, Some(&thread_definition("stale-thread.js")), 3)
+        .await
+        .unwrap();
+    let claimed = store
+        .claim_run_now(&stale_thread.id)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+    )
+    .bind(&claimed.run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let recovered = store.recover_stale_running_runs().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run_id, claimed.run_id);
+    let status: String = sqlx::query_scalar("SELECT status FROM routine_runs WHERE id = $1")
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "interrupted");
+    let outcome = crate::services::routines::runtime::RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "recovery".into(),
+        status,
+        result_json: None,
+        error: None,
+    };
+    assert_eq!(
+        logger.log_run_outcome(&store, &outcome).await.status,
+        "skipped"
+    );
+    assert_no_outbox(&pool).await;
 
     pool.close().await;
     db.drop().await;

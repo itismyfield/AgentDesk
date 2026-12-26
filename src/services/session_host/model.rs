@@ -109,12 +109,60 @@ impl Osc7501State {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Osc7501Record {
     pub state: Osc7501State,
     pub turn: Option<u64>,
+    pub kind: Option<BlockedKind>,
+    window: Option<u64>,
 }
 
 impl Osc7501Record {
+    #[cfg(unix)]
+    pub(super) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::LazyLock;
+        static WINDOWS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        if record["id"].as_str().is_some_and(|id| !id.is_empty()) {
+            return None;
+        }
+        let state = Osc7501State::from_reported(record["state"].as_str()?)?;
+        let mut report = Self {
+            state,
+            turn,
+            kind: None,
+            window: None,
+        };
+        if state == Osc7501State::Blocked {
+            report.kind = match record["kind"].as_str() {
+                Some("permission") => Some(BlockedKind::Permission),
+                Some("question") => Some(BlockedKind::Question),
+                Some("auth") => Some(BlockedKind::Auth),
+                _ => None,
+            };
+            let text = |field: &str| record[field].as_str().unwrap_or_default();
+            report.window = Some(WINDOWS.hash_one((text("title"), text("msg"))));
+        }
+        Some(report)
+    }
+
+    pub(super) fn same_report(self, newer: Self) -> bool {
+        Self {
+            turn: newer.turn,
+            ..self
+        } == newer
+    }
+
+    pub fn older_than(self, turn: Option<u64>) -> bool {
+        self.turn.zip(turn).is_some_and(|(new, old)| new < old)
+    }
+
     pub fn rests(self) -> bool {
         !matches!(self.state, Osc7501State::Working | Osc7501State::Blocked)
     }
@@ -195,6 +243,15 @@ pub struct CreateSpec<'a> {
     pub env: &'a [(String, String)],
     pub idempotency_key: &'a str,
     pub labels: &'a [(&'a str, String)],
+}
+
+#[cfg(unix)]
+impl CreateSpec<'_> {
+    pub(super) fn window_name(&self) -> Option<String> {
+        let (_, id) = self.labels.iter().find(|(key, _)| *key == "adk_provider")?;
+        let provider = crate::domain::provider::ProviderKind::from_str(id)?;
+        Some(provider.display_name().into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

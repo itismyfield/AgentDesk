@@ -2313,7 +2313,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies in the rendered `## 의존성` section. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue using format 2. HTTP 201 returns the issue. block_on records positive, distinct issue numbers in the folded details. dry_run returns 200 with rendered_body, labels and capabilities including the unsupported auto_dispatch flag. Fix field and line errors (HTTP 422) before posting.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -2329,6 +2329,7 @@
         ],
         "dry_run": true,
         "repo": "ADK",
+        "summary": "Preview the issue before posting it.",
         "title": "Preview issue"
       },
       "response": {
@@ -2354,9 +2355,9 @@
           "repo": "itismyfield/AgentDesk",
           "url": null
         },
-        "issue_format_version": 1,
-        "pmd_format_version": 1,
-        "rendered_body": "## 배경\nCheck the generated markdown before creating anything.\n\n## 내용\n- render issue body\n\n## 의존성\n- #3718\n\n## DoD\n- [ ] response includes rendered_body",
+        "issue_format_version": 2,
+        "pmd_format_version": 2,
+        "rendered_body": "Preview the issue before posting it.\n\n## 왜 하나요\nCheck the generated markdown before creating anything.\n\n## 무엇이 달라지나요\n- render issue body\n\n## 완료 기준\n- [ ] response includes rendered_body\n\n<details>\n<summary>자세한 내용</summary>\n\n### 의존성\n```text\n- #3718\n```\n\n</details>",
         "unsupported_features": [],
         "validation_warnings": []
       },
@@ -2366,32 +2367,38 @@
     "example": {
       "request": {
         "agent_id": "adk-backend",
-        "background": "AgentDesk 내부에서 issue 포맷을 서버 API로 직접 생성해야 한다.",
+        "background": "등록하기 전에는 본문과 라벨을 확인하기 어렵다.",
         "content": [
-          "POST /api/github/issues/create 엔드포인트를 추가한다.",
-          "서버에서 issue 마크다운 포맷을 강제한다."
+          "미리보기에서 실제 발행할 글을 보여 준다."
         ],
         "dod": [
-          "성공 시 GitHub issue URL을 반환한다",
-          "DoD는 서버에서 - [ ] 체크리스트로 변환된다"
+          "미리보기에서 본문과 라벨을 확인할 수 있다.",
+          "미리보기를 해도 이슈와 공지가 생성되지 않는다."
+        ],
+        "dod_summaries": {
+          "2": "미리보기는 글을 게시하지 않는다."
+        },
+        "labels": [
+          "내 부탁"
         ],
         "repo": "ADK",
-        "title": "create-issue 스킬을 ADK API로 승격"
+        "title": "이슈를 등록하기 전에 본문을 확인할 수 있다"
       },
       "response": {
         "applied_labels": [
-          "agent:adk-backend"
+          "agent:adk-backend",
+          "내 부탁"
         ],
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
           "url": "https://github.com/itismyfield/AgentDesk/issues/819"
         },
-        "issue_format_version": 1,
-        "pmd_format_version": 1
+        "issue_format_version": 2,
+        "pmd_format_version": 2
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -2402,34 +2409,40 @@
         "type": "string"
       },
       "background": {
-        "description": "Required `## 배경` body text",
+        "description": "Reason under `## 왜 하나요`",
         "location": "body",
         "required": true,
         "type": "string"
       },
       "block_on": {
-        "description": "Optional positive GitHub issue numbers rendered into `## 의존성`",
+        "description": "Positive issue numbers recorded in the folded details and response",
         "location": "body",
         "required": false,
         "type": "array[number]"
       },
       "content": {
-        "description": "Required bullet items for `## 내용`",
+        "description": "Changes under `## 무엇이 달라지나요`",
         "location": "body",
         "required": true,
         "type": "array[string]"
       },
       "dependencies": {
-        "description": "Optional dependency references rendered into `## 의존성`",
+        "description": "Dependency references shown only in folded details",
         "location": "body",
         "required": false,
         "type": "array[number|string|object]"
       },
       "dod": {
-        "description": "Required DoD checklist items (1-10 entries, emitted as `- [ ]`)",
+        "description": "1–10 original criteria. Supply dod_summaries for long, multiline or technical items.",
         "location": "body",
         "required": true,
         "type": "array[string]"
+      },
+      "dod_summaries": {
+        "description": "Public text by one-based position, up to 94 Unicode characters. Each changed original is folded and used for acceptance.",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "dry_run": {
         "default": false,
@@ -2439,7 +2452,13 @@
         "type": "boolean"
       },
       "hints": {
-        "description": "Optional kickoff hints rendered into `## 착수 힌트` with a warning banner",
+        "description": "Code locations, notes and investigation in folded details",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
+      },
+      "labels": {
+        "description": "Existing labels, combined with agent_id. Use a single agent label.",
         "location": "body",
         "required": false,
         "type": "array[string]"
@@ -2451,13 +2470,19 @@
         "type": "string"
       },
       "risks": {
-        "description": "Optional risk bullets rendered into `## 리스크`",
+        "description": "Risks in folded details",
         "location": "body",
         "required": false,
         "type": "array[string]"
       },
+      "summary": {
+        "description": "One-line summary. Defaults to the title.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "title": {
-        "description": "Issue title",
+        "description": "One sentence describing the user-visible change, without category prefixes",
         "location": "body",
         "required": true,
         "type": "string"
@@ -3675,7 +3700,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions start one turn in the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS routine or schedule a prompt without a script. A command runner returns 422. Agent actions use the agent channel for the selected provider, or a new thread under it. With hook:true, a script routine returns hook.path once with Cache-Control: no-store. Prompt request examples: `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my notes\",\"next_due_at\":\"2027-01-15T09:00:00+09:00\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Remind me to stretch\",\"schedule\":\"@every 2h\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Summarize my notes\",\"schedule\":\"30 9 * * 1-5\"}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my checklist\",\"schedule\":\"@every 10m\",\"provider\":\"antigravity\",\"execution_mode\":\"thread\"}`.",
     "example": {
       "request": {
         "body": {
@@ -3708,7 +3733,7 @@
     "method": "POST",
     "params": {
       "agent_id": {
-        "description": "Optional attached agent id",
+        "description": "Attached agent id; required with prompt or provider",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3726,7 +3751,7 @@
         "type": "string"
       },
       "execution_mode": {
-        "description": "thread, channel, or script; an omitted mode uses a new thread for agent actions. headless returns 422",
+        "description": "thread, channel, or script; omitted uses channel for prompt and a new thread for scripted agent actions. headless returns 422; script cannot accompany prompt",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3744,7 +3769,7 @@
         "type": "boolean"
       },
       "name": {
-        "description": "Human-readable routine name",
+        "description": "Human-readable routine name; defaults to a short first line of prompt when provided",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3756,7 +3781,7 @@
         "type": "string"
       },
       "one_shot": {
-        "description": "End after one run. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
+        "description": "End after one run. Always true for prompt without schedule. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3766,6 +3791,18 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "prompt": {
+        "description": "Nonblank agent input (8 KiB UTF-8 maximum); requires agent_id and schedule or next_due_at. Without schedule it always runs once. Do not supply script_ref, runner, check_input, wake_on_check, hook, or script mode. No shell command execution",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Choose an attached agent's provider channel instead of its primary channel. A missing requested channel returns 422",
+        "location": "body",
+        "required": false,
+        "type": "string"
       },
       "requester_channel_id": {
         "description": "Channel of agent_id the request came from. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
@@ -3786,9 +3823,9 @@
         "type": "string"
       },
       "script_ref": {
-        "description": "Script path relative to a configured routine directory",
+        "description": "Script path relative to a configured routine directory; required unless prompt is provided",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "string"
       },
       "wake_on_check": {
@@ -3860,7 +3897,7 @@
         "type": "object"
       },
       "schedule": {
-        "description": "Set @every duration or 5-field cron, or pass null to clear it",
+        "description": "Set @every duration or 5-field cron, or pass null to clear it. Clearing it also clears next_due_at unless the same request sets one; a prompt routine then runs once at that time, or never on its own without it",
         "location": "body",
         "required": false,
         "type": "string|null"
