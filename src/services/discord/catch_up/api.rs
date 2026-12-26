@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 use super::super::{

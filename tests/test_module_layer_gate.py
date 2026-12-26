@@ -203,9 +203,10 @@ class StructureSeverity(GateFixture):
         repo = self.repo("")
         repo.put("src/lib.rs", "mod upper { pub fn hit() { crate::spare::hit(); } }"
                                "mod spare { pub fn hit() { crate::upper::hit(); } }")
-        summary, cycle = self.audit(repo)
-        self.assertIn("errors=1 warnings=0;", summary.message)
-        self.assertEqual((cycle.severity, cycle.extra["code"]), ("error", "new-cyclic-dependency"))
+        summary, *cycle = self.audit(repo)
+        self.assertIn("errors=2 warnings=0;", summary.message)
+        self.assertEqual([(row.severity, row.extra["code"]) for row in cycle],
+                         [("error", "new-cyclic-dependency"), ("error", "largest-cycle-files-growth")])
 
     def test_unresolved_public_glob_still_blocks_alongside_growth(self):
         repo = self.repo("")

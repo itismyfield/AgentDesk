@@ -142,9 +142,10 @@ If a screen lets the user toggle between the two, the convention is:
 
 ## 4. What `/api/agents/setup` Mutates
 
-Mutations run in this order. Each step records a `(step, target, status)`
-tuple in the response so a failed run can be diagnosed without reading
-server logs.
+Mutations run in this order. `agentdesk.yaml` is written once, after step 6 and
+right before the database commit, so a run that fails earlier leaves it
+untouched. Each step records a `(step, target, status)` tuple in the response so
+a failed run can be diagnosed without reading server logs.
 
 | # | Step                | Target                                                   | Idempotent?        |
 |---|---------------------|----------------------------------------------------------|--------------------|
@@ -163,9 +164,9 @@ snowflake is then handed to the wizard.
 
 ## 5. Failure Recovery (Rollback Procedure)
 
-Server-side rollback is automatic for all `prompt_file` / `workspace_seed` /
-`db_seed` / `skill_mapping` failures: the response carries a `rolled_back[]`
-array listing every step the server reversed. The user-visible recovery
+Server-side rollback is automatic when any step or the `agentdesk.yaml` write
+fails: the response carries a `rolled_back[]` array listing every step the
+server reversed. The user-visible recovery
 procedure exists for the cases the server cannot self-heal — usually a process
 crash mid-mutation, or a partial network failure on the dashboard side.
 
@@ -178,7 +179,8 @@ Symptom matrix:
 | Wizard ended with HTTP 500 + `rolled_back[]` populated | Server already reverted everything in `rolled_back[]`. Confirm one-by-one. | Inspect response body in browser devtools. |
 | Wizard timed out (no response)                  | Any subset of steps may be applied                     | `~/.adk/release/config/agentdesk.yaml` audit log under `config/.audit/` |
 | Wizard succeeded but Discord channel never receives messages | Channel binding was registered but `provider` in DB is mismatched | `SELECT provider, discord_channel_* FROM agents WHERE id=?` |
-| `cargo` errors complaining about a missing prompt file at boot | `agentdesk_yaml` applied, `prompt_file` did not | `ls config/agents/<id>/IDENTITY.md` |
+| Prompt or workspace exists but the agent is not listed | The server stopped before the `agentdesk.yaml` write. Re-running the wizard finishes the setup. | `ls config/agents/<id>/IDENTITY.md` |
+| HTTP 500 with a `db_seed` error and an empty `rolled_back[]` | Files are in place but the last database commit failed. The next boot or a wizard re-run adds the row. | `SELECT id FROM agents WHERE id=?` |
 
 ### 5.2 Manual rollback procedure
 
@@ -231,16 +233,15 @@ process crash mid-mutation).
 ## 6. Duplicate
 
 `POST /api/agents/<id>/duplicate` takes a small allow-listed body
-(`new_agent_id`, `channel_id`, optional `name`/`name_ko`/`department_id`/
+(`new_agent_id`, `channel_id`, optional `name`/`name_ko`/`avatar_emoji`/
 `provider`/`skills`) and:
 
 1. Loads the source agent's metadata.
 2. Resolves the source `prompt_path` (or falls back to the conventional
    `config/agents/<source_id>/IDENTITY.md`).
-3. Calls `agents_setup::setup_agent` internally with the new id + new
-   channel.
-4. Updates `agentdesk.yaml` `name` / `name_ko` / `department` /
-   `avatar_emoji` to match the request body.
+3. Calls `agents_setup::setup_agent` internally with the new id, the new channel
+   and `name` / `name_ko` / `avatar_emoji` (from the request body, else from the
+   source), so the single `agentdesk.yaml` write already contains them.
 
 Sensitive fields **explicitly excluded** from duplication, even if the
 caller tries to inject them:

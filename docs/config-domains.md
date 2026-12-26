@@ -10,7 +10,7 @@ This document is the operator-side index for the three domains. The precedence a
 | --- | --- | --- | --- | --- |
 | **runtime-config** | The running AgentDesk daemon (dispatch loops, queue, providers, kanban, retros) | `agentdesk.yaml` (`runtime:`, `kanban:`, `database:`) | `kv_meta['runtime-config']` JSON | Live tuning surface for behavior knobs. YAML is restart baseline; `kv_meta` is the live override. Reset-on-restart is operator-controllable. |
 | **dashboard** (company settings) | The dashboard UI and any caller that owns the merged company-settings JSON document | `kv_meta['settings']` | n/a — this surface IS the override | Full-replace contract. No YAML baseline. Hidden keys (e.g. `roomThemes`) survive only if callers re-merge them. |
-| **bot-settings** | Discord bot bindings, agent roster, channel→agent routing, default per-bot behavior | `agentdesk.yaml` (`discord:`, `agents[].channels`) | None at runtime; defaults are read-only metadata derived from the YAML | Legacy `bot_settings.json` is a migration input; `role_map.json` is retired. The dashboard "bot defaults" view is read-only over this YAML. |
+| **bot-settings** | Discord bot bindings, agent roster, channel→agent routing, default per-bot behavior | `agentdesk.yaml` (`discord:`, `agents[].channels`) | None at runtime; defaults are read-only metadata derived from the YAML | `role_map.json` is retired. The dashboard "bot defaults" view is read-only over this YAML. |
 
 A surface that doesn't fit one of the three domains (onboarding/secrets) is a separate, dedicated store — see the surface matrix in `adr-settings-precedence.md`.
 
@@ -60,20 +60,15 @@ A surface that doesn't fit one of the three domains (onboarding/secrets) is a se
 
 **Authoritative writer**: `~/.adk/release/config/agentdesk.yaml`.
 
-**Migration inputs (read-only)**:
-
-- `~/.adk/release/config/bot_settings.json` (and `.migrated` snapshots) — legacy default-bot table.
-- DB rows mirroring agent/channel data during migration.
-
-**Read path**: Agent/channel YAML values win. `~/.adk/release/config/org.yaml` remains an optional organization schema for agent definitions, channel bindings, workspaces, shared prompts, and provider authentication/recovery policy. For role bindings, workspaces and shared prompts, readers try agentdesk YAML first, then org.yaml. Registered channels merge org.yaml first and agentdesk YAML last so the latter wins on duplicate IDs. Authentication/recovery settings retain their existing org.yaml readers. This document does not move or remove org.yaml.
+**Read path**: Agent/channel YAML values win. `~/.adk/release/config/org.yaml` remains an optional organization schema for agent definitions, channel bindings, workspaces, shared prompts, and provider authentication. For role bindings, workspaces and shared prompts, readers try agentdesk YAML first, then org.yaml. Registered channels merge org.yaml first and agentdesk YAML last so the latter wins on duplicate IDs. Authentication settings retain their existing org.yaml readers. This document does not move or remove org.yaml.
 
 Thread inheritance belongs to `agents[].channels.<provider>.thread_inherit`. It defaults to `true`, including shorthand channel bindings and unmatched parents. `false` disables parent role/workspace/memory, `dispatch_profile`, saved `/model` and `/effort`, tool-card/thinking/usage-footer switch and placement-policy inheritance for threads. It is a live field: boot loads it into the validated configuration and a valid reload publishes the next value for subsequent intake. `org.yaml` and retired `role_map.json` do not override it.
 
-`role_map.json` is not a runtime or migration input. A leftover file is ignored; startup and onboarding do not create, enrich, rewrite or retire it. The existing bot-settings migration/audit remains independent.
+`role_map.json` is not a runtime or migration input. A leftover file is ignored; startup and onboarding do not create, enrich, rewrite or retire it.
 
 **Pitfalls**:
 
-- Editing `bot_settings.json` directly: the change is ignored as soon as YAML re-asserts.
+- Editing `bot_settings.json` directly: the change is ignored.
 - Adding new bot defaults to JSON: the proper path is to add the key to YAML and let `discord_config_audit` validate.
 
 ## Cross-Domain Boundaries

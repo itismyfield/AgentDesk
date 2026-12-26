@@ -13,7 +13,7 @@ use super::super::super::{
     Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot, observed_channel_turn,
     settled_turn_channels,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
 use crate::utils::format::safe_prefix;
 

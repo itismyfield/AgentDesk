@@ -19,8 +19,8 @@ use crate::services::session_host::HerdrExecutionReader;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::queue_io::transport::IntakeDeps;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{DispatchLease, Intervention};
 
 use super::super::{Error, SharedData};

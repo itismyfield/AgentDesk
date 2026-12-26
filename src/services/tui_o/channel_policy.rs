@@ -7,9 +7,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::config::{AgentChannelConfig, Config};
+use crate::config::{AgentChannelConfig, Config, RuntimeMode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider_hosting::RuntimeMode;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::writer::WriterAlarm;
@@ -324,9 +323,7 @@ impl BootChannels {
             children: children::ChildEntries::default(),
             child_alarm_clock: tokio::runtime::Handle::try_current().ok(),
             init_scope: Arc::default(),
-            tui_bindings: crate::services::provider_hosting::tui_binding_ids(config)
-                .flatten()
-                .collect(),
+            tui_bindings: crate::config::tui_binding_ids(config).flatten().collect(),
             dormant_channels,
             late_adopt_capable: tui_o.writer.late_adopt(),
             turn: tui_o.turn.clone(),

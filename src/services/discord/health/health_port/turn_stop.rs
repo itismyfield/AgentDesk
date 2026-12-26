@@ -4,8 +4,8 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeTurnStopResult {

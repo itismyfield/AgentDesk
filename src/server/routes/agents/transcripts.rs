@@ -17,9 +17,9 @@ use std::{collections::BTreeSet, time::Duration};
 
 use super::super::{etag, respond::require_db_pool};
 use crate::app_state::AppState;
+use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::{query::agent_exists_pg, serialization::AgentTranscriptsResponse};
-use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::{
     self, ForwardCallerContext, ForwardResolution, encode_path_segment, forward_json_response,
     is_forwarded_request, trusted_request,

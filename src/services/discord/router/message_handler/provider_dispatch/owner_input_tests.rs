@@ -174,6 +174,58 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     drop(entered);
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
+    use crate::services::discord::queue_io::input_owner::drive::{test_clock, wake};
+    const START: u64 = 1_800_000_000_000;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 7_272_842;
+    let _on = scope::force_pre_key_hold_for_test(channel);
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(ChannelId::new(channel));
+    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join(format!("claude/held-start/{channel}.json"));
+    mailbox.v2_adopt(path, "held-start".into()).await.unwrap();
+    let message = synthetic_id(channel);
+    let original = serde_json::from_value(json!({
+        "author_id": 7, "channel_id": channel, "message_id": message, "text": PROMPT,
+        "queued_generation": 1, "source_message_ids": [message]
+    }))
+    .unwrap();
+    admit(&mailbox, &original, AdmissionTicket::new()).await;
+    test_clock::pin(channel, START);
+    let actor = mailbox.clone();
+    let handoff: Handoff = Arc::new(move |front| {
+        let actor = actor.clone();
+        Box::pin(async move {
+            hold_start(&actor, ChannelId::new(channel), &front).await;
+            held_watch::arm(channel, Box::new(|| Screen::Blocked));
+            Err(Failure::veto(NoKey::new(
+                Cause::WriterBoot,
+                "writer_boot_held",
+            )))
+        })
+    });
+    wake(Arc::new(Drive {
+        shutdown: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: None,
+        notice: None,
+    }));
+    let kept = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+    tokio::time::sleep(Duration::from_secs(599)).await;
+    let waiting = kept().await.unwrap();
+    assert_eq!(waiting["items"][0]["text"], PROMPT, "{waiting}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let capped = kept().await.unwrap();
+    assert_eq!(capped["items"], json!([]), "{capped}");
+    let retained = &capped["retained_inputs"][0];
+    assert_eq!(retained["disposition"], "known_not_sent", "{capped}");
+}
+
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 

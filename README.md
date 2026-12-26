@@ -270,7 +270,7 @@ AgentDesk can run multiple release instances against one PostgreSQL control plan
 ### Memory, MCP, and GitHub
 - **Memory** — `memory.backend` selects file-based memory or a Memento MCP server (`auto`, `file`, or `memento`). `/api/memory/recall` and `/remember` expose it over HTTP.
 - **MCP servers** — The top-level `mcp_servers:` registry is the runtime MCP catalog; `agentdesk config sync-mcp` syncs it to provider MCP settings.
-- **GitHub** — Repositories listed under `github.repos` are synced through the `gh` CLI. The API can create and close issues and summarize pull requests.
+- **GitHub** — Repositories listed under `github.repos` are synced through the `gh` CLI. The API can create issues.
 
 ### Web Dashboard
 A React dashboard served from the same binary. Its pages are Home, Agents, Projects, Routines, Stats, Audit, Settings, and Release notes, plus the onboarding wizard.
@@ -492,9 +492,9 @@ Use `/api/docs` on a running Full server or `agentdesk guide api` offline. The [
 | `/api/routines` | Attach, pause, resume, run-now, runs, webhooks | Routines |
 | `/api/campaigns` | Work ledger, history, node updates and deploy-check evidence | Campaigns |
 | `/api/decisions` | Ask, read | Decision requests |
-| `/api/cluster` | Nodes, routing diagnostics, resource locks, work claims, issue specs, phase evidence | Multinode coordination |
+| `/api/cluster` | Nodes | Multinode coordination |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
-| `/api/github` | Repo sync, issue create, PR summary | GitHub integration |
+| `/api/github` | Repo sync, issue create | GitHub integration |
 | `/api/discord` | `/send`, `/send-to-agent`, channel messages, bindings. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
 | `/api/memory` | Recall, remember, forget | Agent memory |
 | `/api/health` | Public safe health summary | Service status |
@@ -537,7 +537,7 @@ The dashboard is a static React build served by the Full server. Execution-only 
 ### Design Principles
 1. **Single Binary** — One Rust binary; PostgreSQL is the only required external runtime dependency
 2. **Single Process Per Node** — Each node is one `agentdesk dcserver` process; multinode coordination is persisted in PostgreSQL rather than a sidecar coordinator
-3. **Single Database Control Plane** — PostgreSQL holds the shared state (agents, sessions, routines, campaigns, decision requests, kv_meta, worker nodes, resource locks, phase evidence). The old SQLite-only test feature was retired after the #868 / #1239 / #3035 cutovers; SQLite compatibility files are migration inputs, not a live runtime backend.
+3. **Single Database Control Plane** — PostgreSQL holds the shared state (agents, sessions, routines, campaigns, decision requests, kv_meta, worker nodes). The old SQLite-only test feature was retired after the #868 / #1239 / #3035 cutovers.
 4. **Sessions Outside the Server** — A managed TUI runs in its host, so restarting `dcserver` need not end the pane. Non-interactive CLI turns do not have this reattachment guarantee.
 5. **Self-Contained** — No Node.js, Python, or other runtimes needed at deploy time
 6. **No Policy VM** — Product behavior is Rust; the only embedded scripting is the routine runtime

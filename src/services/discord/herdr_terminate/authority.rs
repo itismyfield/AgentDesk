@@ -5,8 +5,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord,
     HostedState,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::ChannelId;
-use crate::services::provider::ProviderKind;
 use adk_runtime::services::session_host::registry;
 use sqlx::PgPool;
 

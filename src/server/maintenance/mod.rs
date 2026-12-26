@@ -260,23 +260,9 @@ impl MaintenanceJobStore for PgPool {
             if keys.is_empty() {
                 return Ok(());
             }
-            sqlx::query(
-                "INSERT INTO kv_meta (key, value)
-                 SELECT * FROM UNNEST($1::text[], $2::text[])
-                 ON CONFLICT (key) DO UPDATE SET value = CASE
-                     WHEN EXCLUDED.key ~ ':(run|failure)_count$' THEN
-                         CASE WHEN substring(kv_meta.value FROM '^[+-]?[0-9]{1,19}$')::numeric
-                                   BETWEEN -9223372036854775808 AND 9223372036854775807
-                              THEN LEAST(kv_meta.value::numeric + 1, 9223372036854775807)::text
-                              ELSE '1' END
-                     ELSE EXCLUDED.value END",
-            )
-            .bind(keys)
-            .bind(values)
-            .execute(self)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            crate::db::postgres::shared_config::record_maintenance_kv_meta(self, keys, values)
+                .await
+                .map_err(|error| error.to_string())
         })
     }
 }

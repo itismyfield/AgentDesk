@@ -575,10 +575,10 @@ async fn hold(
     if matches!(kind, HoldKind::Identity) {
         held_watch::readiness::hold_identity(drive.clone(), front).await;
     } else {
-        hold_start(mailbox, channel, front).await;
         if pre_key_hold && matches!(kind, HoldKind::Readiness) {
             held_watch::readiness::hold(drive.clone(), front).await;
         }
+        hold_start(mailbox, channel, front).await;
     }
     if mark {
         super::super::super::busy_retry::note_busy_result(

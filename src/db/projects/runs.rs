@@ -179,7 +179,7 @@ pub(super) async fn load(
     opened.collect()
 }
 
-pub(super) async fn open(
+pub async fn open(
     conn: &mut PgConnection,
     uid: Uuid,
     whole: bool,
@@ -694,7 +694,7 @@ pub async fn change<T>(
     Ok(changed)
 }
 
-pub(super) async fn change_open<T>(
+pub async fn change_open<T>(
     conn: &mut PgConnection,
     open: &mut Open,
     actor: &str,

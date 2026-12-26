@@ -1,7 +1,6 @@
 use std::num::NonZeroU64;
 
-use super::Config;
-use crate::services::provider_hosting::RuntimeMode;
+use super::{Config, RuntimeMode};
 
 pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     let providers = config.providers.values().filter_map(|p| p.runtime.clone());
@@ -90,7 +89,7 @@ pub mod test_support {
 pub(crate) mod tests {
     use super::test_support::{ResetHosting, fixture, write_config};
     use crate::config::{AgentChannelConfig, Config};
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
     #[test]

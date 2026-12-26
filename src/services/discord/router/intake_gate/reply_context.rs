@@ -1,10 +1,11 @@
 use super::*;
 
-pub(super) async fn build_reply_context(
-    ctx: &serenity::Context,
+pub(in crate::services::discord) async fn build_reply_context(
+    http: &serenity::Http,
     channel_id: serenity::ChannelId,
     new_message: &serenity::Message,
 ) -> Option<String> {
+    new_message.message_reference.as_ref()?;
     let ref_msg = new_message.referenced_message.as_ref()?;
     let history =
         crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
@@ -12,7 +13,7 @@ pub(super) async fn build_reply_context(
         .before(ref_msg.id)
         .limit(4);
     let preceding =
-        adk_runtime::services::discord_http::admitted(channel_id.messages(&ctx.http, page)).await;
+        adk_runtime::services::discord_http::admitted(channel_id.messages(http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
     } else {
