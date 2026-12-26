@@ -14,8 +14,8 @@ pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{
-    AgentClaudeConfig, AgentDef, AgentKind, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
-    SecretaryScope, SharedKnowledgeInjection,
+    AgentClaudeConfig, AgentDef, AgentKind, FileMemoryConfig, MEMORY_SERVERS, McpMemoryConfig,
+    MemoryConfig, SecretaryScope, SharedKnowledgeInjection,
 };
 mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
@@ -482,12 +482,23 @@ impl Default for DataConfig {
     }
 }
 
-const DEFAULT_MEMENTO_MCP_SERVER_NAME: &str = "memento";
 const DEFAULT_MEMENTO_MCP_URL: &str = "http://127.0.0.1:57332/mcp";
 const DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR: &str = "MEMENTO_ACCESS_KEY";
 
 pub(crate) fn allows_host_defaults() -> bool {
     !test_instance::requested()
+}
+
+pub fn read_secret(name: &str) -> Option<String> {
+    use crate::domain::bot_role::is_valid_bot_name;
+    use crate::utils::secret_file::read_trimmed_token;
+    if let Some(file) = name.strip_prefix("file:") {
+        let root = runtime_root().filter(|_| is_valid_bot_name(file))?;
+        return read_trimmed_token(&crate::runtime_layout::credential_dir(&root).join(file));
+    }
+    let value = std::env::var(name).ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn env_var_is_present(name: &str) -> bool {
@@ -497,7 +508,7 @@ fn env_var_is_present(name: &str) -> bool {
 fn default_memento_mcp_server() -> Option<(String, McpServerConfig)> {
     (allows_host_defaults() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(|| {
         (
-            DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
+            MEMORY_SERVERS[1].to_string(),
             McpServerConfig {
                 url: DEFAULT_MEMENTO_MCP_URL.to_string(),
                 auth: Some(McpServerAuthConfig {
@@ -518,7 +529,10 @@ impl Config {
     }
 
     fn apply_runtime_defaults(mut self) -> Self {
-        if let Some((name, server)) = default_memento_mcp_server() {
+        let file_only = matches!(&self.memory, Some(memory) if memory.backend == "file");
+        if let Some((name, server)) =
+            default_memento_mcp_server().filter(|_| !file_only && !self.memento_available())
+        {
             self.mcp_servers.entry(name).or_insert(server);
         }
         self
