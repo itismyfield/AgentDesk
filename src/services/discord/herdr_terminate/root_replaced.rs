@@ -314,6 +314,13 @@ async fn recover_report(
     transition: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
+    if !shared
+        .restart
+        .reconcile_done
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Recovery::Held("restart reconciliation incomplete".into());
+    }
     let result = recover_inner(shared, pool, row, transition, marker_missing).await;
     let reported_retired = cache(|entries| {
         entries
@@ -341,13 +348,6 @@ async fn recover_inner(
     marker_missing: bool,
 ) -> Recovery {
     let held = Recovery::Held;
-    if !shared
-        .restart
-        .reconcile_done
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return held("restart reconciliation incomplete".into());
-    }
     let HostedRecord::Known(record) = &row.record else {
         return held("unknown execution".into());
     };

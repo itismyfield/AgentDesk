@@ -1,7 +1,7 @@
 ---- MODULE HerdrExternalAdoption ----
 \* One operator-owned pane, two Discord threads, one node that may restart.
 EXTENDS Naturals
-CONSTANTS ClaimLocks, ClosingFence, OwnershipCheck, RetiredCheck, MaxUnits
+CONSTANTS ClaimLocks, ClosingFence, OwnershipCheck, RetiredCheck, ServerOwnsPane, MaxUnits
 VARIABLES row, claim, registry, host, fence, input, pane, server, killed, relaunched,
           late, units, cursor, posts
 vars == <<row, claim, registry, host, fence, input, pane, server, killed, relaunched,
@@ -10,6 +10,7 @@ vars == <<row, claim, registry, host, fence, input, pane, server, killed, relaun
 Threads == {1, 2}
 Bound(t) == row[t] = "Bound"
 AnyBound == \E t \in Threads : Bound(t)
+Proven == pane = "Live" /\ (ServerOwnsPane => server = "Same")
 
 Init ==
     /\ row = [t \in Threads |-> "None"] /\ claim = [t \in Threads |-> "idle"]
@@ -19,7 +20,7 @@ Init ==
     /\ units = 0 /\ cursor = [t \in Threads |-> 0] /\ posts = [u \in 1..MaxUnits |-> 0]
 
 Check(t) ==
-    /\ row[t] = "None" /\ claim[t] = "idle" /\ pane = "Live" /\ server = "Same" /\ ~AnyBound
+    /\ row[t] = "None" /\ claim[t] = "idle" /\ Proven /\ ~AnyBound
     /\ (ClaimLocks => \A o \in Threads : claim[o] # "checked")
     /\ claim' = [claim EXCEPT ![t] = "checked"]
     /\ UNCHANGED <<row, registry, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
@@ -46,7 +47,7 @@ Queue(t) ==
 
 Admit(t) ==
     /\ input[t] = "queued" /\ Bound(t) /\ registry[t] /\ fence[t] = "Open"
-    /\ host = "Connected" /\ server = "Same" /\ pane = "Live"
+    /\ host = "Connected" /\ Proven
     /\ input' = [input EXCEPT ![t] = "pinned"]
     /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, late, units, cursor, posts>>
 
@@ -73,7 +74,8 @@ Reconnect ==
     /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
 
 ReplaceServer ==
-    /\ server = "Same" /\ AnyBound /\ server' = "Replaced" /\ pane' = "Ended"
+    /\ server = "Same" /\ AnyBound /\ server' = "Replaced"
+    /\ pane' = IF ServerOwnsPane THEN "Ended" ELSE pane
     /\ UNCHANGED <<row, claim, registry, host, fence, input, killed, relaunched, late, units, cursor, posts>>
 Exit ==
     /\ pane = "Live" /\ AnyBound /\ pane' = "Ended"

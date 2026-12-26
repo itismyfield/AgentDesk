@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,7 +13,9 @@ use crate::services::session_host::model::{
     HostLiveness, HostMutation, HostRefusal, HostResumeObservation, HostSessionRef,
     HostStatusObservation, InterruptOutcome, Osc7577ResumeRecord, SubmitAck, TerminateOutcome,
 };
-use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessionHost};
+use crate::services::session_host::traits::{
+    HostOscEventStream, InteractiveSessionHost, SessionProcesses,
+};
 
 pub struct RexHost {
     cli: RexCli,
@@ -31,8 +33,23 @@ fn session_id(reply: &Value) -> Option<&str> {
     reply["session_id"].as_str().or(nested)
 }
 
+fn named(listed: &Value) -> Result<&str, HostError> {
+    session_id(listed).ok_or_else(|| HostError::Protocol("session.list named no session".into()))
+}
+
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
+}
+
+fn block_ids<'a>(view: &'a Value, found: &mut BTreeSet<&'a str>) {
+    match view {
+        Value::Array(items) => items.iter().for_each(|item| block_ids(item, found)),
+        Value::Object(fields) => {
+            found.extend(fields.get("block_id").and_then(Value::as_str));
+            fields.values().for_each(|field| block_ids(field, found));
+        }
+        _ => {}
+    }
 }
 
 impl RexHost {
@@ -88,7 +105,12 @@ impl RexHost {
         Ok(process.map(|_| CreatedSession { handle }))
     }
 
-    fn sessions(&self) -> Result<Vec<Value>, CallFailure> {
+    fn view(&self, session: &str) -> Result<Option<Value>, HostError> {
+        let session = json!({"session_id": session});
+        found(self.cli.api("session.view", &session, READ_WAIT))
+    }
+
+    fn listed(&self) -> Result<Vec<Value>, CallFailure> {
         let mut reply = self.cli.api("session.list", &json!({}), READ_WAIT)?;
         match reply["sessions"].take() {
             Value::Array(sessions) => Ok(sessions),
@@ -109,7 +131,7 @@ impl InteractiveSessionHost for RexHost {
     }
 
     fn answers(&self) -> Result<(), HostError> {
-        Ok(self.sessions().map(drop)?)
+        Ok(self.listed().map(drop)?)
     }
 
     fn create(&self, spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
@@ -122,12 +144,9 @@ impl InteractiveSessionHost for RexHost {
 
     fn find_by_idempotency_key(&self, key: &str) -> Result<Option<CreatedSession>, HostError> {
         let mut matched = None;
-        for listed in &self.sessions()? {
-            let Some(session) = session_id(listed) else {
-                return Err(HostError::Protocol("session.list named no session".into()));
-            };
-            let view = json!({"session_id": session});
-            let Some(view) = found(self.cli.api("session.view", &view, READ_WAIT))? else {
+        for listed in &self.listed()? {
+            let session = named(listed)?;
+            let Some(view) = self.view(session)? else {
                 continue;
             };
             let blocks = view["windows"]
@@ -269,8 +288,23 @@ impl InteractiveSessionHost for RexHost {
         }))
     }
 
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        let process = self.process(session.name)?;
-        Ok(process.and_then(|process| process["child"]["pid"].as_u64()?.try_into().ok()))
+    fn sessions(&self) -> Result<Vec<String>, HostError> {
+        let mut handles = Vec::new();
+        for listed in self.listed()? {
+            let session = named(&listed)?;
+            let view = self.view(session)?.unwrap_or_default();
+            let mut blocks = BTreeSet::new();
+            block_ids(&view["windows"], &mut blocks);
+            handles.extend(blocks.iter().map(|block| format!("{session}|{block}")));
+        }
+        Ok(handles)
+    }
+
+    fn processes(
+        &self,
+        session: HostSessionRef<'_>,
+    ) -> Result<Option<SessionProcesses>, HostError> {
+        let now = self.process(session.name)?;
+        Ok(now.and_then(|now| SessionProcesses::of(&now["child"], &now["foreground"])))
     }
 }

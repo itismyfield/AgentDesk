@@ -222,11 +222,6 @@ impl Host {
 
     pub(crate) async fn close(mut self) {
         for &channel in &self.channels {
-            let provider = &self.shared.provider;
-            let name = provider.build_tmux_session_name(&Self::channel_name(provider, channel));
-            if let Some(handle) = crate::services::session_backend::remove_process_session(&name) {
-                crate::services::session_backend::terminate_process_handle(handle);
-            }
             self.shared.mailboxes.remove_fixture_for_test(channel);
         }
         for server in self.servers.drain(..) {

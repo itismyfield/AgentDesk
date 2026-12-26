@@ -15,7 +15,7 @@
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind_output_path.rs src/services/discord/recovery_engine/manual_rebind_override.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/state_extractors.rs -->
 
-개정일 2026-11-12 KST. 소스 조사 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, d1 설계 `8bcaeb4909225e2adef440fdc72050ccbda64d5f`. r2는 리뷰 `review-d1.out.md`와 코디네이터의 권고안 A 채택 지시를 반영한다. 변경은 문서·TLA+ 모델뿐이며 cargo·Rust 시험·운영 설정/DB/store·운영 세션은 건드리지 않는다. 최종 설계 리뷰 2라운드의 입력이고, 남는 지적은 구현 시험·수용 기준으로 넘긴다.
+개정일 2026-11-12 KST. 소스 조사 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, d1 설계 `8bcaeb4909225e2adef440fdc72050ccbda64d5f`. r2는 리뷰 `review-d1.out.md`와 코디네이터의 권고안 A 채택 지시를 반영한다. 변경은 문서·TLA+ 모델뿐이며 cargo·Rust 시험·운영 설정/DB/store·운영 세션은 건드리지 않는다. 최종 설계 리뷰 2라운드의 입력이고, 남는 지적은 구현 시험·수용 기준으로 넘긴다. 지금 코드의 이름 규칙과 자리는 이 본문이 아니라 [현재 이름 전수표](#현재-이름-전수표-2026-12-26)를 본다.
 
 ## 목표와 확정 사항
 
@@ -206,6 +206,243 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 - 잘못된 0/PASS: 정적 시험 후보 수와 실행 수 구별, 격리 tmux/HTTP fixture와 운영 조건 구별, 모델은 미구현 A 계약의 bounded 검증이며 cargo/PG 통과가 아님.
 
 <!-- doc-path-refs: proposed domain/provider/session_name.rs services/tmux_common/artifact_paths.rs services/session_name_reservations.rs -->
+
+
+# 현재 이름 전수표 (2026-12-26)
+
+기준은 이 절을 마지막으로 고친 커밋의 소스다. 이름 규칙은 #11041에서 착지했고 tmux 실행 호스트는 #10482에서 없어졌다. 이 절은 문서 대조만 한다. 제품, 설정, 운영 세션은 바꾸지 않는다.
+
+앞의 r2 본문과 뒤의 부록은 `5bcbb82297` 때의 설계 기록이다. 다음 세 가지는 지금 코드와 다르다.
+
+- 이름을 `<채널 이름>`, `<채널 이름>-<스레드ID>`로 바꾸지 않았다. AgentDesk가 hc·rex에 새로 만든 세션의 실행 이름은 `adk-<채널 번호>`다 `src/domain/provider/naming.rs:29`. 사람이 보는 이름만 채널 이름, 스레드면 스레드 이름으로 따로 준다.
+- 권고안 A(저장된 기본 키를 새 이름으로 올리기)는 구현하지 않았다. `sessions.session_key`를 고쳐 쓰는 제품 코드는 없고, 다른 이름은 별칭 표에만 더한다 `src/db/dispatched_sessions/canonical_identity.rs:728`.
+- 이름에서 뜻을 없애는 목표 가운데 끝난 것은 AgentDesk가 새로 만드는 hc·rex 세션의 실행 이름뿐이다. 밖에서 띄워 묶은 세션에는 호스트가 붙인 주소가 적힌다. 논리 키는 모든 호스트에서 `AgentDesk-<공급자>-<채널 이름>` 그대로다.
+
+## 네 가지 이름
+
+`adk-…`와 묶은 세션의 호스트 주소는 실행 위치 기록에, `AgentDesk-…`는 DB 키와 파일 이름에, 채널 이름은 화면에 쓴다. 한쪽을 고치려고 다른 쪽을 바꾸지 않는다.
+
+| 이름 | Herdr | hc | rex | 적히는 곳 |
+|---|---|---|---|---|
+| 실행 이름, 새로 만든 세션 | 설정의 Herdr 세션 이름 | `adk-<채널 번호>` `src/services/session_host/thread_host.rs:139` | hc와 같다 | `hosted_execution.location.named_session` |
+| 실행 이름, 밖에서 띄워 묶은 세션 | 설정의 Herdr 세션 이름 | hc가 붙인 터미널 주소. `t`로 시작한다 `src/services/session_host/herdr/external_probe.rs:226` | rex의 `세션 ID\|블록 ID` | 같은 칸. `location.pane_id`에도 같은 주소가 적힌다 |
+| 화면에 보이는 이름 | 작업공간·탭 `<논리 이름>#<실행 표식>` `src/services/herdr_launch.rs:337` | 터미널 이름은 채널(스레드) 이름. hc가 받지 않는 글자이거나 이미 쓰는 이름이면 비워 두어 hc가 주소를 붙이고, 원래 이름은 라벨 `adk_name`에 남긴다 `src/services/session_host/herdr_core/host.rs:86` | 세션 이름은 채널(스레드) 이름, 창 이름은 공급자 이름(`Claude`, `Codex`) `src/services/session_host/rex/host.rs:81` | 호스트 |
+| 시작 응답을 잃었을 때 찾는 열쇠 | 실행 표식 | 라벨 `adk_op`의 실행 표식. 이름은 보지 않는다 `src/services/session_host/herdr_core/host.rs:97` | 블록 라벨의 실행 표식. 이름은 보지 않고, 둘 이상 맞으면 오류로 끝낸다 `src/services/session_host/rex/host.rs:145` | 호스트 |
+| 논리 이름과 논리 키 | `AgentDesk-<공급자>-<채널 이름>` | 같다 | 같다 | `sessions.session_key`, `owner.logical_key`, 표식 파일 이름 |
+| 저장된 공급자와 채널 번호 | `claude`, `codex` 등과 채널 번호 | 같다 | 같다 | `sessions.provider`, `sessions.channel_id`, `owner` |
+
+기록된 세션에 다시 붙을 때는 어느 호스트든 저장된 `location`을 쓴다. 이름으로 찾지 않는다. 다음 글을 보낼 호스트와 실행 이름을 정하는 근거는 둘로 갈린다. 새로 만든 세션은 채널 배정에서 호스트를 고르고 채널 번호로 이름을 다시 만든다 `src/services/session_host/thread_host.rs:139`. 묶은 세션은 묶을 때 저장한 기록이 근거다. 채널 배정과 이름 규칙을 보지 않고 저장된 호스트, 주소, 부모 채널을 그대로 쓴다 `src/services/session_host/thread_host.rs:108`. 화면 이름은 메모리에 있는 채널 이름에서 오고, 아직 없으면 논리 이름을 쓴다 `src/services/session_host/hosted_turn_launch.rs:309`. 라벨 `adk_provider`, `adk_channel`, `adk_logical`, `adk_parent`는 hc에 쓰기만 하고 읽는 코드가 없다 `src/services/session_host/hosted_turn_launch.rs:298`.
+
+## 현재 자리와 대체 근거
+
+30행, 코드 245줄이다. 좌표 뒤는 함수 이름이고, 함수 밖의 줄은 이름을 적지 않았다. "이전 단계"는 새 실행 이름으로 옮기는 일에서 지금 어디까지 왔는지다.
+
+| 번호 | 갈래 / 자리 | 좌표와 함수 | 입력의 의미 | 현재 권위 | 대체 근거 | 이전 단계 | 보존·제거 조건 |
+|---|---|---|---|---|---|---|---|
+| A1 | 생성 / 새 터미널의 실행 이름 | `src/domain/provider/naming.rs:28,29` `build_hosted_session_name`<br>`src/services/session_host/thread_host.rs:139` `parent_policy` | 채널 번호. 스레드는 자기 번호를 넣는다 | 채널 번호 하나. 만든 이름은 `HerdrLaunchEndpoint.herdr_session`과 `location.named_session`에 적힌다 | 새로 만드는 세션의 규칙이다. `adk-` 뒤에는 숫자뿐이라 한글 채널도 같은 꼴이다. 밖에서 띄워 묶은 세션은 이 함수를 지나지 않고 저장된 호스트 주소를 쓴다 | 끝났다(#11041). 화면에는 쓰지 않는다. hc·rex만 쓰고 Herdr는 설정의 세션 이름을 그대로 쓴다 | hc·rex가 있는 동안 둔다. Herdr를 지우면 갈래 없이 이 이름만 남는다 |
+| A2 | 생성 / 옛 논리 이름의 정의 | `src/config/test_instance.rs:70` `initialize`<br>`src/domain/provider/naming.rs:50,71` `build_tmux_session_name`<br>`src/domain/provider/naming.rs:8` `install_test_prefix`<br>`src/domain/provider/naming.rs:22` `tmux_session_prefix` | 공급자와 채널 이름. 글자는 `-`로 바꾸고 44바이트에서 자른다 | 공급자 값과 그때의 채널 이름 | `owner.provider`, `owner.channel_id`가 행에 따로 있다 | 터미널 이름으로는 더 쓰지 않는다. DB 키, 파일 이름, 로그의 이름으로 남았다 | 논리 키를 `(공급자, 봇, 채널 번호)`로 바꾸는 이전을 따로 정하기 전에는 그대로 둔다. 시험용 접두어도 함께 간다 |
+| A3 | 생성 / 논리 키의 꼴 | `src/db/dispatched_sessions/hosted_execution/derive.rs:10` `build_namespaced_session_key`<br>`src/db/dispatched_sessions/hosted_execution/derive.rs:41` `derive_hosted_lookup`<br>`src/services/discord/adk_session.rs:79` `build_legacy_session_key`<br>`src/services/discord/adk_session.rs:84,90,91` `build_session_key_candidates`<br>`src/services/discord/turn_finalizer/native_completion.rs:377` `persist_ticketless` | 봇 해시, 공급자, 논리 이름 | `<공급자>/<봇 해시>/<노드>:<논리 이름>` | `sessions`의 `provider`, `discord_token_hash`, `channel_id` 칸 | 행의 기본 키다. 호스트가 무엇이든 같다 | A2와 같다 |
+| A4 | 생성 / 턴이 쓸 키 고르기 | `src/services/discord/adk_session.rs:17,35,37,38,40` `build_adk_session_key`<br>`src/services/discord/adk_session.rs:65` `registered_channel_fallback_name`<br>`src/services/discord/adk_session.rs:55` `resolve_session_key_basis`<br>`src/services/discord/adk_session.rs:47,52` `turn_session_key` | 채널 번호와 공급자. 이름은 메일박스, 봇에 등록한 채널, 받은 값 순서로 찾는다 | 같은 채널 번호의 행이 있으면 그 행의 키가 이긴다(`session_locator::channel_key`) | 채널 번호로 찾은 행 | 채널 이름을 바꿔도 기존 행의 키를 이어 쓴다 | A2와 같다 |
+| A5 | 생성 / 고른 키를 받아 쓰는 턴 경로 | `src/services/discord/commands/control.rs:42` `resolve_session_key_for_clear`<br>`src/services/discord/commands/session/resume_key.rs:36` `resume_key`<br>`src/services/discord/health/routine_delivery.rs:63` `input_target`<br>`src/services/discord/health/turn_deliver/preflight.rs:17` `host`<br>`src/services/discord/router/message_handler/headless_turn.rs:115,193,417` `start_reserved_headless_turn_admitted`<br>`src/services/discord/router/message_handler/headless_turn/entrypoints.rs:85` `headless_session_key`<br>`src/services/discord/router/message_handler/headless_turn/entrypoints.rs:199` `start_channel_name`<br>`src/services/discord/router/message_handler/intake_turn.rs:212,216,320` `handle_text_message`<br>`src/services/discord/router/message_handler/intake_turn.rs:784,788,791,797,799` `settle`<br>`src/services/discord/router/message_handler/pre_admission_control.rs:110` `send_pre_admission_notice`<br>`src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435,440` `busy_target`<br>`src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1141` `writer_probe`<br>`src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:94` `recover_dead`<br>`src/services/discord/router/message_handler/provider_isolation.rs:344` `ensure_provider_worktree_isolation`<br>`src/services/discord/router/message_handler/provider_isolation.rs:374` `reset_provider_session_after_worktree_isolation`<br>`src/services/discord/router/message_handler/tui_followup/nameless_gate.rs:29` `hosted_tui_promote_readiness_blocked`<br>`src/services/discord/session_runtime.rs:164` `auto_restore_session_force`<br>`src/services/discord/turn_finalizer/native_completion.rs:723` `completion_scope` | 채널 번호와 공급자 | A4가 돌려준 키 | A4와 같다 | 이름을 스스로 풀지 않는다 | A4를 따른다. 이 줄들은 따로 고칠 것이 없다 |
+| A6 | 생성 / 채널 이름으로 논리 이름을 다시 만드는 곳 | `src/services/discord/commands/control.rs:69,70` `build_fallback_session_key_for_clear`<br>`src/services/discord/commands/control.rs:349` `clear_channel_session_state_with_audit`<br>`src/services/discord/commands/control/provider_reset.rs:64` `reset_channel_provider_state`<br>`src/services/discord/commands/diagnostics/reports.rs:57,60` `diagnostic_keys`<br>`src/services/discord/commands/tui_passthrough.rs:234` `resolve_effective_provider_and_tmux_name`<br>`src/services/discord/commands/tui_passthrough/herdr_settings.rs:145` `target_at`<br>`src/services/discord/health/recovery/runtime_lookup.rs:122` `find_runtime_channel_match`<br>`src/services/discord/health/thread_turn.rs:243,267` `host`<br>`src/services/discord/previous_provider_session.rs:107,118` `resolve_for_channel`<br>`src/services/discord/router/message_handler/headless_turn/entrypoints.rs:105,106,120` `planned_session_key`<br>`src/services/discord/router/message_handler/headless_turn/launch_settings.rs:10` `headless_tmux_session_name`<br>`src/services/discord/session_runtime/restore_cwd.rs:119,120` `cwd_keys` | 메일박스나 Discord가 준 채널 이름 | 저장된 행은 채널 번호로 따로 찾는다. 다시 만든 이름은 메모리와 표식 파일을 찾고, 행이 없을 때 새 키를 만드는 데 쓴다 | 채널 번호로 찾은 행의 `owner.logical_key` | 메모리·표식 파일·대기열이 논리 이름으로 묶여 있어 남았다 | 표식 파일과 메모리 묶음의 키가 채널 번호로 바뀌면 지운다. 그 전에는 A2와 같은 글자를 내야 한다 |
+| A7 | 생성 / 이름 없는 스레드의 이름 | `src/services/discord/health/thread_turn.rs:165` `start_allowed`<br>`src/services/discord/health/thread_turn.rs:335` `unstarted_name`<br>`src/services/discord/session_runtime.rs:359` `bootstrap_thread_session`<br>`src/services/discord/session_runtime/channel_routing.rs:125,132` `choose_restore_channel_name`<br>`src/services/discord/session_runtime/channel_routing.rs:576` `fallback_channel_name`<br>`src/services/discord/session_runtime/channel_routing.rs:114` `is_synthetic_thread_channel_name`<br>`src/services/discord/session_runtime/channel_routing.rs:110` `synthetic_thread_channel_name` | 부모 채널 이름과 스레드 번호 | 스레드 번호. 이름은 `<부모 이름>-t<스레드 번호>`로 만든다 | `channel_id`와 부모 채널 번호 | 논리 이름에만 쓴다. 실행 이름은 스레드 번호만 쓴다(A1) | A2와 같다 |
+| A8 | 생성 / 밖에서 띄운 세션을 묶을 때 | `src/services/discord/external_adopt.rs:341,342,345` `adoption_record` | 부모 채널 이름과 새 스레드 번호 | 스레드 번호, 대화 ID, 프로세스. 사람이 붙인 세션 이름은 읽지 않는다 | 묶은 행의 `external` 기록 | 호스트 셋이 같은 길을 쓴다 | A2와 같다 |
+| A9 | 생성 / 활동 판정이 견줄 이름 | `src/services/discord/turn_presence/activity/unbound.rs:191` `host_scope_result`<br>`src/services/discord/turn_presence/activity/unbound.rs:63,76` `observe_candidates`<br>`src/services/discord/turn_presence/activity/unbound/canonical_target.rs:59,67` `collect`<br>`src/services/discord/turn_presence/activity/unbound/live.rs:426,439` `collect`<br>`src/services/discord/turn_presence/activity/unbound/live_ownership.rs:135` `collect`<br>`src/services/discord/turn_presence/activity/unbound/live_publication.rs:61` `db_digest`<br>`src/services/discord/turn_presence/activity/unbound/live_scope.rs:73` `historical_scope`<br>`src/services/discord/turn_presence/activity/unbound/live_scope.rs:60,62,63` `logical_name`<br>`src/services/discord/turn_presence/activity/unbound/live_scope.rs:208` `scope` | 메모리에 있는 채널 이름, 없으면 저장된 논리 키 | 저장된 행의 위치와 상태. 이름은 어느 행을 볼지 고르는 데만 쓴다 | 채널 번호로 찾은 행 | 이름이 없거나 바뀐 스레드는 저장된 논리 키로 본다 | 활동 판정이 채널 번호로만 행을 고르면 지운다 |
+| A10 | 생성 / 로그인용 tmux 세션 이름 | `src/server/routes/provider_auth_profiles.rs:256` `login_start`<br>`src/server/routes/provider_auth_profiles.rs:349` `remove_profile`<br>`src/services/provider_auth_profile.rs:586,587` `login_tmux_session_name` | 공급자와 인증 프로필 ID | 인증 프로필 화면이 연 세션. 채널과 상관없다 | 인증 프로필 ID | 로그인만 tmux를 쓴다. `adk-<번호>`와 앞 글자가 같지만 뒤가 `login-`이라 겹치지 않는다 | 로그인을 tmux 밖으로 옮길 때까지 둔다 |
+| A11 | 생성 / Herdr 작업공간과 탭의 표시 이름 | `src/services/herdr_launch.rs:337` `workspace_marker`<br>`src/services/herdr_launch/unplaced.rs:316` `resolve`<br>`src/services/session_host/herdr/launch_host.rs:641` `create_checked`<br>`src/services/session_host/herdr/launch_host/placement.rs:113` `create_once`<br>`src/services/session_host/herdr_gate/placed_pending.rs:54` `check_child_close`<br>`src/services/session_host/herdr_gate/placed_pending.rs:245` `placed_shell`<br>`src/services/session_host/herdr_host.rs:218` `idle_workspace_panes`<br>`src/services/session_host/idle_workspaces.rs:85` `sweep_channel` | 논리 이름과 실행 표식(`<논리 이름>#<표식>`) | 실행 표식. 논리 이름은 사람이 보는 앞부분이다 | 행의 `location.pane_id`와 실행 표식 | Herdr에만 있다. hc는 라벨 `adk_op`, rex는 블록 라벨에 같은 실행 표식을 넣는다 | Herdr를 지울 때 함께 지운다 |
+| B1 | 파싱 / 옛 이름을 푸는 정의 | `src/domain/session_identity.rs:87,88` `tmux_name_from_session_key`<br>`src/domain/session_identity/naming.rs:5,8` `parse_provider_and_channel_from_tmux_name`<br>`src/domain/session_identity/naming.rs:55,56` `provider_and_channel` | 논리 이름 또는 논리 키 | 없음. 글자를 나눌 뿐이다 | 호출하는 쪽의 저장값 | `AgentDesk-` 뒤가 아는 공급자가 아니면 기본 공급자(Claude)로 읽는다. `adk-<번호>`는 풀리지 않는다 | 호출하는 줄이 모두 없어지면 지운다. `adk-` 꼴을 여기에 더하지 않는다 |
+| B2 | 파싱 / 행의 공급자 정하기 | `src/db/dispatched_sessions/provider_session_claim.rs:47` `provider_session_bound_elsewhere_pg`<br>`src/db/dispatched_sessions/termination.rs:106` `select`<br>`src/domain/session_identity/naming.rs:30,34,38` `recorded_provider`<br>`src/domain/session_identity/naming.rs:44,49` `records_provider`<br>`src/services/provider/cancel_token_cleanup/authority.rs:93` `publish`<br>`src/services/provider/session_source.rs:4,9` `session_provider`<br>`src/services/provider/session_source.rs:12,13` `tmux_session_provider`<br>`src/services/session_host/host_decision.rs:74` `host_decision_for_key`<br>`src/services/session_host/host_decision.rs:81,82,90` `provider_of_key`<br>`src/services/session_resume.rs:214,215` `dispatch_resume_previous` | 행의 `provider`, 논리 키, 논리 이름 | 저장된 `provider`, 키에 적힌 공급자, 이름 순서. 앞의 값이 있으면 뒤는 보지 않는다 | `sessions.provider` | `provider`가 빈 옛 행에만 키와 이름을 본다. `authority.rs`는 어긋날 때 경고만 남긴다 | `provider`가 빈 행이 0건인 것을 확인하면 뒤의 두 단계를 지운다 |
+| B3 | 파싱 / 행 없이 키만 있을 때의 공급자 | `src/domain/outbound/outbox/identity.rs:107` `delivery_bot_for_target_session`<br>`src/domain/outbound/outbox/identity.rs:73,77,86` `private_session_provider_from_key`<br>`src/services/discord/turn_presence/activity/unbound/routine_owner.rs:72` `routine_turn_evidence`<br>`src/services/message_outbox/session_notice.rs:41,43,45,49` `locator_hint`<br>`src/services/message_outbox/session_notice.rs:72` `provider_hint` | 알림이나 요청에 실린 논리 키 | 알림은 채널 배정표가 먼저고, 키와 이름의 공급자가 같을 때만 인정한다. 루틴 증거는 이름의 공급자로 봇을 고른 뒤 행과 대조한다 | 채널 배정표, `sessions.provider` | 행을 못 찾은 알림과 DM 배달 봇 고르기에 남았다 | 알림 행에 공급자와 채널 번호를 적은 뒤, 옛 행이 다 나가면 지운다 |
+| B4 | 파싱 / 실행 계정 고르기 | `src/services/discord/org_schema.rs:350` `launch_accounts`<br>`src/services/discord/org_schema.rs:305` `overlay_from_tmux_session` | 논리 이름. 채널 이름 자리가 숫자일 때만 채널 번호로 본다 | 실행 문맥의 채널 번호. 없을 때만 이름을 본다 | 실행 문맥의 `channel_id` | 보통 채널 이름은 숫자가 아니라 이 갈래로 오지 않는다 | 모든 호출이 채널 번호를 넘기면 지운다 |
+| B5 | 파싱 / 에이전트와 채널 이름 찾기 | `src/db/session_agent_resolution.rs:22,23` `parent_session_key_for_thread`<br>`src/db/session_agent_resolution.rs:9,10,11` `parse_channel_name_from_session_key`<br>`src/db/session_agent_resolution.rs:16,17,18` `parse_thread_channel_id_from_session_key`<br>`src/db/session_agent_resolution.rs:117` `resolve_agent_id_from_parent_session_pg`<br>`src/db/session_agent_resolution.rs:210,212,234` `resolve_session_agent_pg`<br>`src/services/transcript_view.rs:469` `list_transcript_channels_pg` | 논리 키 | 요청의 에이전트, 채널 번호, 저장된 행의 에이전트, 이름, 스레드 번호 순서. 대화 기록 화면은 저장된 이름이 먼저다 | `agents`의 채널 번호 배정, `sessions.channel_id` | 옛 훅과 옛 대화 기록에는 채널 번호가 없다 | 채널 번호가 빈 행이 0건이면 지운다 |
+| B6 | 파싱 / 이름에서 스레드 번호 꺼내기 | `src/domain/provider/naming.rs:32` `legacy_thread_parts`<br>`src/domain/provider/naming.rs:44,45` `parse_thread_channel_name`<br>`src/services/discord/adk_session.rs:13` `parse_thread_channel_id_from_name`<br>`src/services/discord/router/message_handler/intake_turn.rs:1169` `prepare`<br>`src/services/discord/session_canonical_identity.rs:36` `thread_channel_id`<br>`src/services/discord/turn_finalizer/writer_completion.rs:75` `post_terminal_idle`<br>`src/services/discord/turn_finalizer/writer_completion.rs:134` `record_metadata`<br>`src/services/dispatched_sessions/hook.rs:17,20` `hook_session_pg`<br>`src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:66` `collect`<br>`src/services/dispatched_sessions/listing.rs:163` `list_dispatched_sessions_with_mode_pg` | `<부모>-t<번호>`. 번호가 15자리 이상일 때만 스레드로 본다 | 요청이나 턴에 실린 스레드 번호. 없을 때만 이름이다. `prepare`는 이름을 먼저 보고, `collect`는 키만 본다. 이름 속 번호가 곧 스레드 번호라 값은 같다 | `sessions.channel_id`와 부모 채널 번호 | 채널 번호 칸이 없던 때의 행과 훅을 읽는다 | B5와 같다 |
+| B7 | 파싱 / 키에서 논리 이름 꺼내기 | `src/services/agents/turn.rs:325` `extract_tmux_name`<br>`src/services/discord/commands/restart/herdr.rs:408` `resume_inner`<br>`src/services/discord/commands/tui_passthrough/herdr_settings.rs:125` `recorded_identity`<br>`src/services/discord/previous_provider_session.rs:405` `expire_before_resume`<br>`src/services/discord/session_locator.rs:204` `headless_registration`<br>`src/services/dispatched_sessions/listing.rs:214` `tmux_session_name_from_session_key`<br>`src/services/queue.rs:283` `cancel_turn`<br>`src/services/queue/http_force.rs:152` `answer`<br>`src/services/session_host/idle_cleanup.rs:31,65` `idle_cleanup_support`<br>`src/services/session_resume.rs:147,172` `dispatch_resume_previous` | 논리 키 | 행의 `owner.logical_key`와 같은 글자 | `owner.logical_key` | 표식 파일, 취소 대상, 화면의 이름 칸이 논리 이름을 쓴다. 호스트에 보내는 이름이 아니다 | A2와 같다 |
+| B8 | 파싱 / 키의 봇·공급자·이름을 저장값과 대조 | `src/db/dispatched_sessions/canonical_identity.rs:529` `moved_terminal`<br>`src/db/dispatched_sessions/key_promotion.rs:12` `same_physical_locator`<br>`src/services/discord/herdr_terminate/authority.rs:89` `check_child_clear`<br>`src/services/discord/previous_provider_session.rs:434` `expire_before_resume`<br>`src/services/discord/previous_provider_session.rs:134` `resolve_for_channel`<br>`src/services/discord/router/message_handler/provider_dispatch.rs:358` `owner`<br>`src/services/discord/session_canonical_identity.rs:19` `identity_for_session_key`<br>`src/services/discord/session_locator.rs:106` `can_restore`<br>`src/services/discord/session_locator.rs:185` `candidates_pg`<br>`src/services/discord/session_locator.rs:234` `verified_thread_key`<br>`src/services/dispatched_sessions/hook.rs:233` `parse_hook_identity`<br>`src/services/herdr_launch.rs:1163` `parent_execution`<br>`src/services/queue/cancel_effects.rs:344` `herdr_force_steps`<br>`src/services/queue/cancel_effects.rs:168` `purge_on`<br>`src/services/session_host/idle_cleanup.rs:53` `idle_cleanup_support`<br>`src/services/turn_host.rs:731` `expected_owner` | 논리 키 | 행의 봇 해시, 공급자, 채널 번호. 하나라도 다르면 거절한다 | 같은 행의 칸 | 남의 봇이나 다른 노드의 행을 만지지 않게 하는 확인이다 | 키를 바꾸는 이전을 할 때 같은 확인을 칸으로 옮기고 지운다 |
+| B9 | 파싱 / 재시작 뒤 대화 기록의 채널 찾기 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:116,120` `rehydrated_channel_id_for_segment` | 논리 이름과 채널 배정표의 이름 | 채널 배정표에서 같은 이름이 하나일 때만 그 채널. 둘이면 정하지 않는다 | 행의 `channel_id` | 행이 없는 옛 Claude 대화 기록에만 쓴다 | 옛 대화 기록을 이어 받지 않게 되면 지운다 |
+| C1 | 별칭·복구 / 옛 키로 한 번 더 찾기 | `src/services/discord/adk_session.rs:203` `fetch_provider_session_id`<br>`src/services/discord/adk_session.rs:95` `legacy_session_key_from_namespaced`<br>`src/services/discord/adk_session_selector.rs:9` `clear_provider_session_id`<br>`src/services/discord/adk_session_selector.rs:30` `finish_provider_reset`<br>`src/services/discord/session_locator.rs:114` `can_restore` | 봇 해시가 없던 때의 키(`<노드>:<논리 이름>`) | 새 키의 행. 없을 때만 옛 키 | 채널 번호로 찾은 행 | 옛 행의 대화 ID를 읽고 지울 때 두 키를 함께 본다 | 옛 키의 행이 0건이면 지운다 |
+| D1 | 접두어 / 예약 실행 행 빼기(SQL) | `migrations/postgres/0101_canonical_discord_session_identity.sql:204,205`<br>`src/db/o_channel_activation.rs:45` `saved_provider_session`<br>`src/db/session_evidence.rs:67` `load_session_evidence_rows_pg` | 논리 키에 든 `AgentDesk-<공급자>-scheduled-` | `identity_kind`. `saved_provider_session`은 이 칸이 빈 행에만 글자를 보고, `load_session_evidence_rows_pg`는 둘 다 본다 | `identity_kind = scheduled_snapshot` | 채널의 대화와 섞이지 않게 한다 | `identity_kind`가 빈 행이 0건이면 지운다. 0101 이전 SQL은 끝난 기록이라 고치지 않는다 |
+| D2 | 접두어 / tmux 세션을 닫아도 되는지 | `src/services/platform/tmux.rs:87` `kill_session`<br>`src/services/platform/tmux/session_identity.rs:4,6` `require_managed`<br>`src/services/session_host/operation_policy.rs:6,7` `auth_login_refusal` | tmux 세션 이름 | `AgentDesk-` 접두어, 아니면 세션 환경에 적힌 주인 | 세션 환경의 주인 표식 | 제품에서 여는 tmux 세션은 로그인용뿐이다. 접두어 갈래는 손으로 띄운 옛 세션에만 걸린다 | A10과 함께 지운다 |
+| D3 | 접두어 / Herdr 표시 이름 읽기 | `src/services/herdr_launch/unplaced.rs:128,129` `candidate_label`<br>`src/services/herdr_launch/unplaced.rs:156` `judge`<br>`src/services/herdr_launch/unplaced.rs:105` `marker_nonce`<br>`src/services/herdr_launch/unplaced.rs:110` `other_launch_marker`<br>`src/services/session_host/herdr/launch_host.rs:921` `channel_panes`<br>`src/services/session_host/herdr/launch_host.rs:604` `runs_launch`<br>`src/services/session_host/herdr/launch_host/placement.rs:68` `placement`<br>`src/services/session_host/herdr_host.rs:219,222` `idle_workspace_panes`<br>`src/services/session_host/idle_workspaces.rs:39` `sweep` | 작업공간·탭 이름과 실행 표식 | 실행 표식이 같은지. 논리 이름만 같으면 후보로만 본다 | 행의 `location.pane_id` | 응답을 잃은 시작을 다시 찾고 빈 작업공간을 치운다 | Herdr를 지울 때 함께 지운다 |
+| D4 | 접두어 / 밖에서 띄운 세션이 우리 것인지 | `src/services/session_host/herdr/external_probe.rs:318` `inspect`<br>`src/services/session_host/herdr/external_probe.rs:411,413` `launched_here` | 작업공간·탭 이름 | 프로세스 환경의 실행 표식. 이름은 Herdr에서만 먼저 본다 | 프로세스 환경 `AGENTDESK_BINDING_CONTEXT` | 사람이 Herdr 이름을 `AgentDesk-…`로 붙여도 묶기를 거절한다. hc·rex는 이름을 보지 않는다 | Herdr를 지울 때 함께 지운다 |
+| D5 | 접두어 / Codex 카나리 채널 | `src/services/codex_tui/canary.rs:2` | 정해 둔 논리 이름 하나 | `owner.logical_key`가 이 글자와 같은지 | 카나리 채널 번호(같은 파일의 `CANARY_CHANNEL`) | E2E 채널 하나를 가려내는 상수다 | 카나리 갈래를 없앨 때 지운다. 다른 이름으로 바꾸면 카나리가 꺼진다 |
+| E1 | 운영 스크립트 / dcserver를 손으로 띄운 tmux 세션 | `scripts/lib/deploy_rollback.sh:358`<br>`scripts/lib/deploy_sign_config.sh:143`<br>`src/cli/dcserver.rs:15` | 고정 이름 하나. 환경값이 있으면 그것 | 환경값 `AGENTDESK_RELEASE_TMUX_SESSION` | launchd 라벨 `com.agentdesk.release` | 에이전트 세션이 아니다. 배포와 되돌리기가 이 세션을 닫는다 | 세 곳을 함께 바꿔야 한다. 이름 규칙 이전에 넣지 않는다 |
+| E2 | 관리 명령 / 재시작 스킬의 작업 세션 확인 | `skills/agentdesk-restart/scripts/restart_agentdesk.sh:49` | 지금 셸이 든 tmux 세션 이름 | 없음. 이름이 `AgentDesk-`로 시작하면 멈춘다 | 프로세스 환경의 실행 표식 | `TMUX`가 있을 때만 본다. Herdr, hc, rex 안에서는 걸리지 않는다. 실행 이름이 바뀌기 전부터 그랬다 | 실행 표식을 보게 바꾸거나 지운다. 이 조각에서는 스크립트를 고치지 않는다 |
+| E3 | 바깥 화면 / 대시보드의 채널 이름 | `dashboard/src/components/agent-manager/agentConversationModel.ts:46`<br>`dashboard/src/components/agent-manager/discord-routing.ts:89,96,97,170`<br>`dashboard/src/components/home/homeModel.ts:89`<br>`dashboard/src/components/session-panel/SessionPanelModel.ts:73`<br>`dashboard/src/contexts/session-overlay.ts:5,6,373,399` | 논리 키 | 스레드는 번호로 맞춘다. `agentConversationModel.ts`는 채널을 이름으로 맞추고, 나머지는 제목에 쓴다 | 세션 응답의 `channel_id` | `adk-<번호>`는 화면에 오지 않는다. 채널 이름을 바꾼 뒤에도 옛 키가 남으므로 이름으로 맞추는 줄은 어긋날 수 있다. 실제로 확인하지는 않았다 | `channel_id`로 맞추게 바꾸면 지운다. 화면 변경이라 이 조각에서 하지 않는다 |
+| E4 | 운영 스크립트 / E2E 도구의 이름 | `scripts/e2e/post_deploy_turn_smoke.py:65`<br>`scripts/e2e/run_tui_relay.py:444`<br>`scripts/e2e/tui_relay/surface_assertions.py:272` | 칸의 공급자와 에이전트 | 제품이 만든 논리 이름과 같은 글자여야 한다 | 칸의 채널 번호 | 로그와 API에서 같은 채널의 줄을 고른다. 호스트에는 보내지 않는다 | A2가 바뀔 때 같은 변경에서 고친다 |
+
+### 찾았지만 뺀 줄
+
+15줄이다. 이름을 만들거나 판정하지 않는다.
+
+| 좌표 | 뺀 이유 |
+|---|---|
+| `scripts/toolchain_update.py:92`<br>`src/server/campaign_deploy_checks.rs:88` `new` | HTTP 요청의 `User-Agent` 글자다. 세션 이름이 아니다 |
+| `src/db/session_evidence.rs:62` `load_session_evidence_rows_pg`<br>`src/db/session_evidence.rs:30` `matches_session`<br>`src/services/dispatched_sessions/termination.rs:191,217` `prepare`<br>`src/services/health_diagnostics.rs:328` `enrich_with`<br>`src/services/session_resume.rs:173` `dispatch_resume_previous` | 함수 `session_provider`가 아니라 같은 글자의 변수나 열 이름이다. 값은 저장된 `provider`다 |
+| `src/services/session_host/herdr/autostart/candidate.rs:71` `check` | 오류 문구에 든 글자다 |
+| `skills/agentdesk-runtime-ops/SKILL.md:10`<br>`skills/agentdesk-runtime-ops/references/recovery-playbook.md:6` | 사람에게 주는 안내 문장이다. 판정하지 않는다 |
+| `dashboard/src/components/agent-manager/agentConversationModel.ts:7`<br>`dashboard/src/components/home/homeModel.ts:20`<br>`dashboard/src/components/session-panel/SessionPanelModel.ts:5`<br>`dashboard/src/contexts/session-overlay.ts:1` | 가져오기(`import`) 줄이다. 쓰는 줄은 E3에 있다 |
+
+## 옛 표와 지금 코드
+
+#7583 d5 설계 §5.3의 호출 좌표 55곳을 지금 코드와 맞췄다. 파일이 없어진 곳이 10곳, 파일은 있지만 그 호출이 없어진 곳이 19곳, 호출이 남은 곳이 26곳이다. 옛 표의 행 번호는 `3010f478f1` 때의 것이라 지금 줄과 맞지 않는다.
+
+| 옛 표의 갈래 | 옛 표의 자리(`3010f478f1`) | 지금 |
+|---|---|---|
+| 생성 | `src/services/discord/commands/control/managed_reset.rs` (삭제됨)의 28행 | 파일이 없다 |
+| 생성 | `src/services/discord/commands/control/relaunch.rs` (삭제됨)의 72행 | 파일이 없다 |
+| 생성 | `src/services/discord/commands/effort_restart/tmux.rs` (삭제됨)의 77행 | 파일이 없다 |
+| 생성 | `src/services/discord/health/turn_deliver/inject.rs` (삭제됨)의 248행 | 파일이 없다 |
+| 생성 | `src/services/discord/tmux_restart_handoff.rs` (삭제됨)의 141행 | 파일이 없다 |
+| 생성 | `src/services/discord/turn_stop/owned_input_stop.rs` (삭제됨)의 91행 | 파일이 없다 |
+| 생성 | `src/services/discord/commands/tui_passthrough/compact.rs`의 71행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/health/recovery/channel_runtime.rs`의 268행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/host_defer_gate.rs`의 85행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/host_teardown_gate.rs`의 127·329행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/router/message_handler/tui_followup/nameless_gate.rs`의 93행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/session_runtime.rs`의 229행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/turn_presence/supervisor.rs`의 970행 | 파일은 있고 그 호출은 없다 |
+| 생성 | `src/services/discord/adk_session.rs`의 64행 | `src/services/discord/adk_session.rs:38` |
+| 생성 | `src/services/discord/commands/control.rs`의 176행 | `src/services/discord/commands/control.rs:69,349` |
+| 생성 | `src/services/discord/commands/control/provider_reset.rs`의 49행 | `src/services/discord/commands/control/provider_reset.rs:64` |
+| 생성 | `src/services/discord/commands/diagnostics/reports.rs`의 156·244행 | `src/services/discord/commands/diagnostics/reports.rs:57` |
+| 생성 | `src/services/discord/commands/tui_passthrough/herdr_settings.rs`의 55행 | `src/services/discord/commands/tui_passthrough/herdr_settings.rs:145` |
+| 생성 | `src/services/discord/health/recovery/runtime_lookup.rs`의 130행 | `src/services/discord/health/recovery/runtime_lookup.rs:122` |
+| 생성 | `src/services/discord/health/thread_turn.rs`의 212행 | `src/services/discord/health/thread_turn.rs:243` |
+| 생성 | `src/services/discord/previous_provider_session.rs`의 119행 | `src/services/discord/previous_provider_session.rs:107` |
+| 생성 | `src/services/discord/router/message_handler/headless_turn/entrypoints.rs`의 107행 | `src/services/discord/router/message_handler/headless_turn/entrypoints.rs:105` |
+| 생성 | `src/services/discord/router/message_handler/headless_turn/launch_settings.rs`의 24행 | `src/services/discord/router/message_handler/headless_turn/launch_settings.rs:10` |
+| 생성 | `src/services/discord/session_runtime/restore_cwd.rs`의 164행 | `src/services/discord/session_runtime/restore_cwd.rs:119` |
+| 생성 | `src/services/discord/turn_presence/activity/unbound.rs`의 67·80행 | `src/services/discord/turn_presence/activity/unbound.rs:63,76` |
+| 생성 | `src/services/discord/turn_presence/activity/unbound/live_scope.rs`의 73·77행 | `src/services/discord/turn_presence/activity/unbound/live_scope.rs:62,63` |
+| 역파싱 | `src/services/cluster/session_directory.rs` (삭제됨)의 14행 | 파일이 없다 |
+| 역파싱 | `src/services/discord/health/stale_sweep.rs` (삭제됨)의 34행 | 파일이 없다 |
+| 역파싱 | `src/services/discord/tmux_kill_policy.rs` (삭제됨)의 135행 | 파일이 없다 |
+| 역파싱 | `src/services/cluster/session_matcher.rs`의 157·236·242·292행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/services/discord/host_defer_gate.rs`의 413행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/services/discord/session_canonical_identity.rs`의 44행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/services/discord/turn_presence/activity/unbound.rs`의 449행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/services/discord/turn_presence/activity/unbound/hold_leaf.rs`의 71행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/services/dispatched_sessions/idle_candidates.rs`의 423행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/services/stale_turn_reconciler.rs`의 628행 | 파일은 있고 그 호출은 없다 |
+| 역파싱 | `src/db/session_agent_resolution.rs`의 10행 | `src/db/session_agent_resolution.rs:11` |
+| 역파싱 | `src/domain/outbound/outbox/identity.rs`의 91행 | `src/domain/outbound/outbox/identity.rs:86` |
+| 역파싱 | `src/services/discord/turn_presence/activity/unbound/routine_owner.rs`의 74행 | `src/services/discord/turn_presence/activity/unbound/routine_owner.rs:72` |
+| 역파싱 | `src/services/provider/cancel_token_cleanup/authority.rs`의 101행 | `src/services/provider/cancel_token_cleanup/authority.rs:93` |
+| 역파싱 | `src/services/provider/session_source.rs`의 19행 | `src/services/provider/session_source.rs:13` |
+| 역파싱 | `src/services/session_host/host_decision.rs`의 132행 | `src/services/session_host/host_decision.rs:90` |
+| 접두어 | `src/services/discord/health/o_transition/codex_census.rs` (삭제됨)의 47행 | 파일이 없다 |
+| 접두어 | `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs`의 92행 | 파일은 있고 그 호출은 없다 |
+| 접두어 | `src/services/message_outbox/session_notice.rs`의 56행 | `src/services/message_outbox/session_notice.rs:49` |
+| 접두어 | `src/services/platform/tmux/session_identity.rs`의 17행 | `src/services/platform/tmux/session_identity.rs:6` |
+| 접두어 | `src/db/o_channel_activation.rs`의 49행 | `src/db/o_channel_activation.rs:45` |
+| 접두어 | `src/db/session_evidence.rs`의 71행 | `src/db/session_evidence.rs:67` |
+
+옛 표에 없던 파일은 8개다: `src/cli/dcserver.rs`, `src/services/codex_tui/canary.rs`, `src/services/discord/commands/tui_passthrough.rs`, `src/services/discord/external_adopt.rs`, `src/services/discord/org_schema.rs`, `src/services/discord/router/message_handler/intake_turn.rs`, `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`, `src/services/session_host/herdr/external_probe.rs`.
+
+옛 표가 "대체됨"으로 적었지만 다르게 끝난 것이 둘 있다.
+
+- `session_notice.rs`는 `adk-`를 받아들이게 하자고 했다. 실제로는 채널 배정표를 먼저 보고, 배정이 없을 때만 논리 키를 본다. 알림에 실행 이름이 실리지 않으므로 `adk-` 판정은 필요 없다.
+- 옛 이름 함수를 "Herdr 호환용"으로 떼어 놓자고 했다. 실제로는 논리 키를 만드는 공통 함수로 남아 hc·rex 채널도 쓴다. 그래서 Herdr를 지워도 A2–A9와 B1–B9는 저절로 없어지지 않는다.
+
+## 전수 확인 명령
+
+작업 폴더의 맨 위에서 돌린다. 시험 코드, 주석, `use` 줄은 빼고, 남은 줄이 위 표에 좌표로 있는지 센다.
+
+| 갈래 | 고치기 전: 검색 / 표에 없음 | 지금: 검색 / 표에 없음 |
+|---|---:|---:|
+| 직접 | 38 / 36 | 38 / 0 |
+| 접두어 | 38 / 38 | 38 / 0 |
+| 키 만들기 | 66 / 65 | 65 / 0 |
+| 키 읽기 | 93 / 93 | 93 / 0 |
+| 바깥 | 26 / 25 | 26 / 0 |
+| 합계 | 261 / 257 | 260 / 0 |
+
+```python
+import re, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, 'scripts')
+import check_destructive_call_site_ratchet as census
+from rust_production import production_lines
+
+DOC = Path(sys.argv[1] if len(sys.argv) > 1 else 'docs/session-naming.design.md')
+RULES = {
+    '직접': r'\b(build_hosted_session_name|build_tmux_session_name|tmux_session_prefix'
+            r'|parse_provider_and_channel_from_tmux_name)\b',
+    '접두어': r'AgentDesk-|\badk-login-|"adk-\{channel_id\}"|\b(require_managed|auth_login_refusal|launched_here'
+              r'|logical_name|other_launch_marker|candidate_label|label_of|marker_nonce|workspace_marker)\(',
+    '키 만들기': r'\b(build_(namespaced|legacy|adk)_session_key|build_session_key_candidates|turn_session_key'
+                 r'|resolve_session_key_basis|registered_channel_fallback_name|synthetic_thread_channel_name'
+                 r'|login_tmux_session_name|install_test_prefix)\b',
+    '키 읽기': r'\bSessionIdentity::parse\b|\b(tmux_name_from_session_key|legacy_session_key_from_namespaced'
+               r'|recorded_provider|records_provider|session_provider|tmux_session_provider|provider_of_key'
+               r'|provider_and_channel|legacy_thread_parts|parse_thread_channel_name|parse_channel_name_from_session_key'
+               r'|parse_thread_channel_id_from_(session_key|name)|parent_session_key_for_thread'
+               r'|is_synthetic_thread_channel_name|private_session_provider_from_key|locator_hint)\b',
+}
+RULES = {name: re.compile(rule) for name, rule in RULES.items()}
+OUTSIDE = r'AgentDesk-|-t\\d|parseChannelNameFromSessionKey'
+FN = re.compile(r'\bfn\s+(\w+)')
+
+
+def rust():
+    for path, rel in census.rust_sources(Path('.').resolve()):
+        source = path.read_text()
+        if census._is_whole_test_file(path, rel) or not any(rule.search(source) for rule in RULES.values()):
+            continue
+        name, raw = '', source.split('\n')
+        for at, code, product in production_lines(path):
+            seen = raw[at - 1]
+            if product and FN.search(code):
+                name = FN.search(code)[1]
+            if not product or seen.lstrip().startswith('//') or re.match(r'\s*(pub(\(.*?\))? )?use |[\w\s,{}:*]+[,;]$', seen):
+                continue
+            kind = next((kind for kind, rule in RULES.items() if rule.search(seen)), None)
+            if kind:
+                yield kind, f'{rel}:{at}', name
+
+
+def outside():
+    roots = ['scripts', 'skills', 'policies', 'migrations', 'dashboard/src']
+    listing = subprocess.run(['git', 'grep', '-nE', OUTSIDE, '--', *roots], capture_output=True, text=True).stdout
+    for line in listing.splitlines():
+        path, at, _ = line.split(':', 2)
+        if not re.search(r'(^|/)tests?(/|_)|\.test\.|selftest', path):
+            yield '바깥', f'{path}:{at}', ''
+
+
+if __name__ == '__main__':
+    found = [*rust(), *outside()]
+    text = DOC.read_text()
+    written = {f'{path}:{at}' for path, rows in re.findall(r'`([\w./-]+\.\w+):([\d,]+)`', text) for at in rows.split(',')}
+    missing = [row for row in found if row[1] not in written]
+    for kind in [*RULES, '바깥']:
+        rows = [row for row in found if row[0] == kind]
+        print(f'{kind}: 검색 {len(rows)}줄, 표에 없는 줄 {sum(row in missing for row in rows)}')
+    for row in missing:
+        print('  없음', *row, sep='\t')
+```
+
+## 공급자와 스레드
+
+| 대상 | 새 터미널 | 옛 이름과 키 | 공급자를 정하는 근거 |
+|---|---|---|---|
+| Claude | 새로 만든 hc·rex 세션의 실행 이름은 `adk-<채널 번호>`(A1)이고, 밖에서 띄워 묶은 세션은 호스트가 붙인 주소다. 화면에는 한글 채널 `개발-방`이 rex에서 그대로 보이고, hc에서는 hc가 붙인 주소가 보인다 | 논리 이름은 `AgentDesk-claude-개발-방`이다. 한글을 지우지 않고 44바이트에서 자른다(A2) | 저장된 `provider`, 키, 이름 순서(B2) |
+| Codex | 새로 만든 세션은 Claude와 같다. hc·rex에서 밖에서 띄운 Codex는 아직 묶을 수 없다 | `AgentDesk-codex-<채널 이름>`. 기존 대화는 저장된 행의 위치와 대화 ID로 잇는다 | 저장된 `provider`가 먼저다. 비어 있을 때만 키의 `codex/…`, 그다음 이름을 본다(B2). `AgentDesk-` 뒤에 아는 공급자가 없으면 이름만으로는 Claude로 읽히므로 이름을 앞세우지 않는다 |
+| agy | 없다. ACP라서 터미널을 열지 않는다 | 논리 이름은 `AgentDesk-antigravity-<채널 이름>`이다. DB 키와 표식에만 쓰므로 `adk-` 이름으로 바꿀 대상에서 뺀다 | Claude와 같다 |
+| 스레드 | 새로 만든 세션은 부모와 자식이 각자 자기 채널 번호를 쓴다 `src/services/session_host/thread_host.rs:139`. 자식에게 부모 번호를 넣지 않는다. 밖에서 띄운 세션을 묶은 스레드는 번호 대신 저장된 주소를 쓴다 `src/services/session_host/thread_host.rs:108` | `<부모 이름>-t<스레드 번호>`(A7) | 자기 행의 `provider` |
+
+## 한글 이름 점검
+
+| 확인 | 결과 | 조건 |
+|---|---|---|
+| hc 0.1.23에 이름 `개발-방`, `AgentDesk-claude-adk-cc`, 35자 이름으로 만들기 | 셋 다 거절(`invalid_params`). 소문자, 숫자, `-`, `_`, `.`로 된 1–32자만 받는다 | 2026-12-22, 격리한 hc |
+| hc 0.1.23에 `adk-`와 19자리 번호 | 받음 | 위와 같다 |
+| rex 1.0.1에 한글 이름 | 받음. 새 세션은 채널 이름을 그대로 쓴다 | 위와 같다 |
+| hc 0.1.23에 `design`, `design`, `개발-방` 세 건 | 모두 만들어지고 각각 실행 표식으로 다시 찾음. 뒤의 둘은 hc가 붙인 주소로 보인다 | 2026-12-26, 격리한 hc(`i7583-rex-names-first` 보고) |
+| rex 1.1.0-preview.4에 같은 이름 두 세션 | 이름과 터미널 제목을 바꾼 뒤에도 블록 라벨로 구분함 | 2026-12-26, 격리한 rex(위와 같은 보고) |
+| 지금 배포된 hc·rex에서 한글 채널 | **미확인** | 운영 세션을 건드리지 않는 조각이라 확인하지 않았다. 업무 채널을 옮길 때 한글 채널 하나로 시작, 재접속, `/terminal` 왕복을 본다 |
+
+12-22 점검은 #7583 d5 설계 §1.3에서, 12-26 점검은 이름을 고친 조각의 보고에서 옮겼다. 이 조각에서 다시 실행하지 않았다.
 
 
 # 부록 A. 이름 판독 전수표

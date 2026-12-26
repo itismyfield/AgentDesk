@@ -8,7 +8,7 @@ use crate::services::discord::herdr_terminate::test_queue;
 use crate::services::discord::recovery_engine::herdr_reader;
 use crate::services::provider::ProviderKind;
 use real::missing_marker_rig::{CHANNEL, Case, TOKEN, child};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 impl Case {
     pub(crate) fn pass(&self) {
         let _enter = self.rt.enter();
@@ -48,6 +48,12 @@ fn mm_orphan_retires_with_another_live_provider_pg() {
     ));
     let before = case.record();
     let panes = case.real.panes();
+    let settled = &case.shared.restart.reconcile_done;
+    settled.store(false, Ordering::Release);
+    case.pass();
+    assert_eq!(result_for_test(&case.observation()), None);
+    assert_eq!(case.record(), before);
+    settled.store(true, Ordering::Release);
     case.pass();
     let mut retired = before.clone();
     retired.state = HostedState::Retired;

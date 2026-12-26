@@ -59,6 +59,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Decision(_)
         | Commands::Project(_)
         | Commands::ForceKill(_)
+        | Commands::ChannelSettings { .. }
         | Commands::GlobalStop(_)
         | Commands::Discord { .. }
         | Commands::Status
@@ -172,6 +173,21 @@ pub(crate) fn execute(
         }
         Commands::DiscordSendcard(args) => exit_for_cli(send_card(args)),
         Commands::Send(args) => exit_for_cli(send(args)),
+        Commands::ChannelSettings {
+            channel,
+            model,
+            effort,
+        } => {
+            let body = match model {
+                Some(model) => serde_json::json!({"model":model}),
+                None => serde_json::json!({"effort":effort}),
+            };
+            exit_for_cli(super::client::post_full(
+                &format!("/api/channels/{channel}/settings"),
+                body,
+                "channel-settings",
+            ))
+        }
         Commands::SendToAgent(args) => {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({

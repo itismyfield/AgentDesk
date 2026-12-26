@@ -88,6 +88,8 @@ pub struct World {
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
+    pub foreground: Option<u32>,
+    pub unreported: Option<usize>,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
 }
@@ -172,6 +174,14 @@ impl World {
         self.pid.map_or(4_000 + session as u64, u64::from)
     }
 
+    fn foreground(&self, session: usize, cwd: &Value) -> Value {
+        if self.unreported == Some(session) {
+            return Value::Null;
+        }
+        let pid = self.foreground.map_or_else(|| self.pid(session), u64::from);
+        json!({"pid": pid, "name": "tui", "cwd": cwd})
+    }
+
     fn record(&self, index: usize) -> Value {
         let session = &self.sessions[index];
         json!({
@@ -180,7 +190,7 @@ impl World {
             "state": if session.live { "live" } else { "finished" },
             "status": session.status.map(|state| json!({"app": "tui", "state": state})),
             "reported": session.status.is_some(), "turn": session.turn,
-            "foreground": {"pid": self.pid(index), "name": "tui", "cwd": session.cwd},
+            "foreground": self.foreground(index, &session.cwd),
         })
     }
 
@@ -343,8 +353,9 @@ impl World {
                     let exit = json!({"exit_code": 1, "error": "exit status 1"});
                     return Ok(json!({"last_exit": exit}));
                 }
-                let process = json!({"pid": self.pid(index), "cwd": self.sessions[index].cwd});
-                Ok(json!({"child": process, "foreground": process}))
+                let cwd = &self.sessions[index].cwd;
+                Ok(json!({"child": {"pid": self.pid(index), "cwd": cwd},
+                    "foreground": self.foreground(index, cwd)}))
             }
             "com.superlogical.terminal.program_status" => {
                 let index = block(field("block_id"))?;
@@ -535,6 +546,14 @@ impl FakeCore {
 
     pub fn socket(&self) -> PathBuf {
         self.dir.path().join("core.sock")
+    }
+
+    pub fn open_outside(&self, name: &str) -> String {
+        let index = self.world().open(&json!(name), &Value::Null, &Value::Null);
+        match self.kind {
+            HostKind::Rex => format!("session:{index}|block:{index}"),
+            _ => format!("t{index}"),
+        }
     }
 
     pub fn reachable(&self, yes: bool) {
