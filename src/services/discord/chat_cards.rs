@@ -19,7 +19,7 @@ use super::{
 };
 use crate::services::{
     channel_roles::config_projection::{
-        binding_provider, channel_a2ui_enabled, find_channel_binding,
+        binding_provider, channel_has_agent_binding, find_channel_binding,
     },
     provider::ProviderKind,
     session_forwarding::encode_path_segment,
@@ -29,9 +29,6 @@ use crate::services::{
 mod tests;
 
 fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
-    if !channel_a2ui_enabled(id, None) {
-        return None;
-    }
     let cfg = crate::config::runtime_config_optional()?;
     let (agent, key, ch) = find_channel_binding(&cfg, id, None)?;
     Some((agent.id.clone(), binding_provider(agent, key, ch)?))
@@ -434,7 +431,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealt
             };
             for (token, parent) in rows {
                 let id = ChannelId::new(parent as u64);
-                if channel_a2ui_enabled(id, None)
+                if channel_has_agent_binding(id, None)
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))

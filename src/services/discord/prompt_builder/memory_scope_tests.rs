@@ -673,12 +673,16 @@ fn moved_base_template_matches_pre_move_body() {
             profile: "full",
             docs: false,
         }
-        .render(false)
+        .render()
         .expect("base template");
         let after = apply_intended(&before, intended);
         let after = apply_intended(
             &after,
             &[
+                (
+                    "This Discord channel does not support interactive prompts.",
+                    "In agent-bound channels, use `agentdesk discord-sendcard` for choices, many comparisons, numeric trends, task progress, and checklists; write short replies as text. See `agentdesk guide cards`.",
+                ),
                 (
                     "or be typed directly into the provider TUI.",
                     "or, for providers with a TUI, directly from the terminal.",
