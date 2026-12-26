@@ -153,15 +153,6 @@ impl ClearProgress {
             || self.fence.targets.reservations.contains(attempt)
     }
 
-    pub(super) fn cancellation_won(&self, attempt: &AttemptId) -> bool {
-        self.cancelled
-            && self
-                .fence
-                .episode
-                .as_ref()
-                .is_some_and(|owner| &owner.attempt == attempt)
-    }
-
     pub(super) fn holds_cancel_effect(&self, attempt: &AttemptId) -> bool {
         self.fence.queue.is_some()
             && !self.memory_applied

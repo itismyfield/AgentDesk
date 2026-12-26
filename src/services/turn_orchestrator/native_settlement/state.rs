@@ -1074,26 +1074,18 @@ impl AttemptPhase {
                 receipts: receipts.clone(),
                 barrier: barrier.clone(),
             })),
-            (
-                OutcomeCommitted {
-                    outcome,
+            (OutcomeCommitted { outcome, .. }, AckWithdrawalNotice)
+                if outcome.disposition == Disposition::Withdrawn =>
+            {
+                let mut acked = self.clone();
+                if let OutcomeCommitted {
                     withdrawal_notice_acked,
                     ..
-                },
-                AckWithdrawalNotice,
-            ) if outcome.disposition == Disposition::Withdrawn => {
-                if *withdrawal_notice_acked {
-                    return Ok(None);
+                } = &mut acked
+                {
+                    *withdrawal_notice_acked = true;
                 }
-                Ok(Some(OutcomeCommitted {
-                    source: self.source().cloned(),
-                    receipts: self.receipts().cloned().unwrap_or_default(),
-                    barrier: self.barrier().cloned(),
-                    outcome: *outcome,
-                    control: self.control().cloned(),
-                    withdrawal_notice_acked: true,
-                    effect: self.effect().cloned().map(Box::new),
-                }))
+                Ok((acked != *self).then_some(acked))
             }
             (
                 OutcomeCommitted {
@@ -1351,11 +1343,7 @@ impl MigrationDrain {
         }
         Ok(bytes
             + largest_rival * remaining_barriers
-            + state
-                .effects()
-                .filter(|(_, debt)| debt.next().is_some())
-                .count() as u128
-                * 512)
+            + state.pending_effects().count() as u128 * 512)
     }
 }
 
@@ -1377,10 +1365,7 @@ impl Budget {
             .attempts
             .iter()
             .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Debt);
-        let effects = state
-            .effects()
-            .filter(|(_, debt)| debt.next().is_some())
-            .map(|entry| packed_size(&entry));
+        let effects = state.pending_effects().map(|entry| packed_size(&entry));
         let fixed = state.clear.as_ref().map_or(0, packed_size) + state.controls.size();
         held.clone().count() <= self.debt
             && held.map(size).chain(effects).sum::<usize>() + fixed <= self.debt_bytes
