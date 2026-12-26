@@ -506,6 +506,14 @@ pub(super) fn lane_contract(world: &World, mode: &str, expected: &str) {
     assert_eq!(contract.stdout, expected.as_bytes());
 }
 
+pub(super) fn also_codex(source: &mut Value) {
+    source["workspaces"]["lab"]["tools"]["lane"]["lane"] = json!(["claude", "codex"]);
+}
+
+pub(super) fn codex() -> Value {
+    json!({"lane": "lane", "provider": "codex", "model": "gpt-6.3-astra", "effort": "high"})
+}
+
 pub(super) fn headless() -> Value {
     json!({"lane": "lane", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
 }

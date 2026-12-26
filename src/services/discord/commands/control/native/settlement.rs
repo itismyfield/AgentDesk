@@ -563,7 +563,6 @@ pub(in super::super) async fn settle(
                 || !fence.targets.originals.is_empty()
                 || !fence.targets.markers.is_empty()
                 || !fence.targets.reservations.is_empty()
-                || current.pending_user_dispatch.is_some()
                 || current.cancel_token.is_some())
         {
             return Err("channel no longer idle".into());
