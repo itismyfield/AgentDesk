@@ -4051,7 +4051,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             };
             core.world().sessions[0].report(status);
             let stored = StoredRuntime::at(dir);
-            let mut before = stored.restart(case.shared.clone());
+            let mut before = runtime.block_on(stored.restart(case.shared.clone()));
             Arc::get_mut(&mut before)
                 .unwrap()
                 .restart
@@ -4062,7 +4062,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 _ => 4,
             };
             runtime.block_on(record_reply(&before, &case, dir, &record, count));
-            let shared = stored.restart(before);
+            let shared = runtime.block_on(stored.restart(before));
             activity::forget_for_tests(&case.owner.logical_key);
             if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
                 case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));

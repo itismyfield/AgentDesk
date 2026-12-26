@@ -876,7 +876,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                         .unwrap();
                 }
                 let stored = StoredRuntime::at(settlement.path());
-                let mut before = stored.restart(case.shared.clone());
+                let mut before = stored.restart(case.shared.clone()).await;
                 if case.provider == ProviderKind::Claude && matches!(surface, "cancel" | "agent") {
                     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::restarted_stop_tests::record_reply;
                     Arc::get_mut(&mut before).unwrap().restart.current_generation = 1;
@@ -885,7 +885,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                     let recorded = if surface == "previous" { "previous-turn" } else { "turn-nonce" };
                     record_running_turn(case, &before, recorded).await;
                 }
-                let shared = stored.restart(before);
+                let shared = stored.restart(before).await;
                 let registry = Arc::new(HealthRegistry::new());
                 if surface != "unserved" {
                     registry
