@@ -170,7 +170,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
         return function(self.root, "runtime/resources-owner.json", data, **kwargs)
 
     def test_live_socket_requires_matching_explicit_witness(self):
-        path, identity = self.bind("runtime/herdr/socket")
+        path, identity = self.bind("hc")
         with self.assertRaises(files.InstanceError):
             files.validate_tree(self.root)
         self.positive(files.validate_tree, self.root, live_sockets={path: identity})
@@ -180,7 +180,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
 
     def test_only_declared_pg_hc_and_keeper_paths_are_allowed(self):
         paths = [self.bind(relative) for relative in
-                 ("postgres/socket/.s.PGSQL.25432", ".s.PGSQL.25432", "runtime/herdr/socket",
+                 ("postgres/socket/.s.PGSQL.25432", ".s.PGSQL.25432", "hc",
                   "runtime/keeper.sock")]
         witnesses = dict(paths)
         self.positive(files.validate_tree, self.root, live_sockets=witnesses)
@@ -217,9 +217,9 @@ class InstanceLiveFilesTests(unittest.TestCase):
             files.validate_tree(self.root, live_sockets={path: (metadata.st_dev, metadata.st_ino)})
 
     def test_socket_replacement_private_ancestor_and_uid_are_checked(self):
-        path, identity = self.bind("runtime/herdr/socket")
+        path, identity = self.bind("hc")
         path.unlink()
-        _, replacement = self.bind("runtime/herdr/socket")
+        _, replacement = self.bind("hc")
         self.assertNotEqual(identity, replacement)
         with self.assertRaises(files.InstanceError):
             files.validate_tree(self.root, live_sockets={path: identity})
@@ -239,15 +239,15 @@ class InstanceLiveFilesTests(unittest.TestCase):
         external = outside / "socket"
         listener.bind(str(external))
         external_identity = external.stat()
-        self.root.joinpath("runtime/herdr/socket").symlink_to(external)
+        self.root.joinpath("hc").symlink_to(external)
         with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, live_sockets={self.root / "runtime/herdr/socket":
+            files.validate_tree(self.root, live_sockets={self.root / "hc":
                                 (external_identity.st_dev, external_identity.st_ino)})
-        self.root.joinpath("runtime/herdr/socket").unlink()
-        self.root.joinpath("runtime/herdr").rmdir()
-        self.root.joinpath("runtime/herdr").symlink_to(outside, target_is_directory=True)
+        self.root.joinpath("hc").unlink()
+        self.root.joinpath("runtime/tmux").rmdir()
+        self.root.joinpath("runtime/tmux").symlink_to(outside, target_is_directory=True)
         with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, live_sockets={self.root / "runtime/herdr/socket":
+            files.validate_tree(self.root, live_sockets={self.root / "runtime/tmux/socket":
                                 (external_identity.st_dev, external_identity.st_ino)})
         self.assertTrue(external.is_socket())
 

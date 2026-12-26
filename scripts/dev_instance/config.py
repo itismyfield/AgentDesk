@@ -11,7 +11,7 @@ import sys
 import subprocess
 from pathlib import Path
 
-from .files import InstanceError, _open_dir, safe_absolute
+from .files import InstanceError, _open_dir, hc_socket, safe_absolute
 from .profile import PROVIDERS
 
 CODEX_SLOTS = '.adk/dev/codex-login'
@@ -441,7 +441,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "mcp": {"endpoint": "", "access_key_env": ""},
         },
         "session_hosts": {"herdr_core": {"endpoints": {hc["endpoint_key"]: {
-            "execution_node": instance_id, "socket_path": hc["socket"],
+            "execution_node": instance_id, "socket_path": str(hc_socket(root)),
         }}, "channels": dict.fromkeys(channels, hc["endpoint_key"])}},
         "config_hot_reload": False,
     }

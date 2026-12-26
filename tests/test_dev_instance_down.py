@@ -456,7 +456,7 @@ class Owner(resources.ResourceOwner):
         self._startup, self._started = self.deadline, True
         pg, hosts = self.manifest['postgres'], self.manifest['hosts']
         name = '.s.PGSQL.' + str(pg['port'])
-        hc = Path(hosts['herdr']['socket'])
+        hc = self.root / 'hc'
         for kind, cwd, path, mode, aliases in (
                 ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
                 ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
@@ -661,7 +661,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         process, parent = self._fixture_keeper(r'''
 import select, socket, subprocess, sys
 from pathlib import Path
-from scripts.dev_instance import host, keeper, resources
+from scripts.dev_instance import keeper, resources
 from scripts.dev_instance.manifest import read_json
 PANE = """
 import os, signal, socket
@@ -674,14 +674,13 @@ with socket.socket(socket.AF_UNIX) as pane:
 """
 from tests.test_dev_instance_down import SERVE
 class Owner(resources.ResourceOwner):
+    def _launch(self, argv, **options):
+        return super()._launch([sys.executable, '-c', SERVE, options['env']['HC_SOCKET'], '755'],
+                               env={**self.environment, 'PANE': PANE}, cwd=str(self.root), stdout=subprocess.PIPE)
+
     def start(self):
         self._startup = self.deadline
-        def spawn(*args, **kwargs):
-            return self._spawn('hc', [sys.executable, '-c', SERVE, kwargs['env']['HC_SOCKET'], '755'],
-                               env={**self.environment, 'PANE': PANE}, stdout=subprocess.PIPE)
-        self._hc = host.start_hc(self.root.parent, self.root.name, self.spec['hc_bin'], {},
-            deadline=self.deadline, live_sockets=self.sockets, spawn=spawn)
-        self._listener(Path(self.manifest['hosts']['herdr']['socket']), self._hc.child)
+        self._start_hc()
         with self._hc.child.stdout as ready:
             if not select.select([ready], [], [], self._remaining())[0] or not ready.readline():
                 raise TimeoutError()

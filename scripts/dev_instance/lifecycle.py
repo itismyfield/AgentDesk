@@ -88,6 +88,15 @@ def _pid_alive(pid):
         raise CleanupPending(None) from None
 
 
+def wait_gone(pid, deadline):
+    if type(pid) is not int or pid <= 1 or pid == os.getpid():
+        raise CleanupPending(None)
+    while _pid_alive(pid):
+        if time.monotonic() >= deadline:
+            raise CleanupPending(None)
+        time.sleep(.02)
+
+
 def _process_root(pid):
     try:
         if sys.platform.startswith('linux'):

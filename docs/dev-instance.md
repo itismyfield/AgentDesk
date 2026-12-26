@@ -208,16 +208,18 @@ Discord 답이나 해당 입력의 대화 기록이 없으면 통과하지 않�
 
 ## 호스트 선언과 기동 전 경계
 
-manifest와 receipt의 `hosts`는 전용 tmux 소켓과 hc 소켓의 위치를 고정한다.
-바이너리가 검사하는 v1 선언의 `hosts.herdr.socket`이 hc 소켓 경로다.
+v1 manifest와 receipt의 `hosts.herdr.socket`은 `runtime/herdr/socket`으로 고정한다.
+`session_hosts.herdr_core`와 `HC_SOCKET`은 인스턴스 루트 바로 아래 `hc`를 쓴다.
+macOS에서 holder 이름까지 포함한 소켓 경로가 103바이트 이내여야 한다.
 실행 노드와 선호 노드 모두 인스턴스 UUID를 쓴다. 바이너리는
 `AGENTDESK_TEST_MANIFEST`로 지정한 선언을 루트, 설정, receipt와 대조한다.
 
 tmux는 `runtime/tmux/socket`과 `AdkTest-<uuid>` 이름 공간을 쓴다.
 keeper는 `HC_SOCKET`을 지정하고 `herdr-core serve`를 직접 실행한다.
-이미 소켓이나 소유 기록이 있으면 기동을 거부한다. 기동한 자식의 PID와 시작 시각은
-`runtime/hc-owner.json`에 보관한다. 종료할 때 원래 자식 핸들과 기록을 대조하고,
-소켓 상대 PID와 시작 시각이 일치하면 `server.stop`으로 터미널과 holder까지 함께 종료한다.
+이미 소켓이나 소유 기록이 있으면 기동을 거부한다. macOS에서 launchd가 서버를
+맡으면 실행기의 정상 종료와 서버 실행 파일을 확인한다. keeper는 소켓 상대 PID와 시작 시각을
+`runtime/hc-owner.json`에 보관한다. 종료할 때 기록과 연결 상대를 대조한 뒤
+`server.stop`으로 터미널과 holder를 함께 종료하고 서버 PID가 사라졌는지 확인한다.
 hc 프로세스에만 종료 신호를 보내면 holder가 서버를 다시 띄울 수 있다.
 
 ## 명시적 기동과 정리

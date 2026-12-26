@@ -105,8 +105,12 @@ def _open_parent(root: Path, relative: str | Path, private=False) -> tuple[int, 
         raise InstanceError("instance child directory is invalid") from None
 
 
+def hc_socket(root):
+    return root / "hc"
+
+
 def hc_holder_socket(path, hc):
-    return path.parent == hc.parent and re.fullmatch(r"socket\.holder\.[0-9a-f]{8}\.sock", path.name)
+    return path.parent == hc.parent and re.fullmatch(re.escape(hc.name) + r"\.holder\.[0-9a-f]{8}\.sock", path.name)
 
 
 def _socket_witnesses(root, live_sockets):
@@ -120,8 +124,9 @@ def _socket_witnesses(root, live_sockets):
     try:
         declaration = json.loads(read_regular_text(root / "manifest.json"))
         port = declaration["postgres"]["port"]
-        hc = Path(declaration["hosts"]["herdr"]["socket"])
-        if type(port) is not int or port not in range(25432, 25448) or hc != root / "runtime/herdr/socket":
+        hc = hc_socket(root)
+        if type(port) is not int or port not in range(25432, 25448) or (
+                declaration["hosts"]["herdr"]["socket"] != str(root / "runtime/herdr/socket")):
             raise ValueError()
         allowed = {root / "postgres/socket" / f".s.PGSQL.{port}", root / f".s.PGSQL.{port}",
                    hc, root / "runtime/keeper.sock",

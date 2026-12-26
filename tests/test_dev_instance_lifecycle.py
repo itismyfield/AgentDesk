@@ -893,14 +893,17 @@ class ResourceAuthorityTests(ResourceFixture):
             return launcher
 
         try:
-            with mock.patch.object(owner, "_launch", side_effect=handoff), mock.patch.object(
-                    resources.host, "launchd_executable", return_value=Path(self.spec["hc_bin"]), create=True):
+            with (mock.patch.object(owner, "_launch", side_effect=handoff),
+                  mock.patch.object(resources, "sys", platform="darwin"),
+                  mock.patch.object(resources.host, "launchd_executable", return_value=Path(self.spec["hc_bin"]))):
                 owner._start_hc()
             server, = servers
             entry, = owner.witness()["resources"]
             self.assertEqual((entry["pid"], entry["state"]), (server.pid, "LIVE"))
             self.assertTrue(owner.close(time.monotonic() + self.spec["stop_grace"]))
-            self.assertEqual(server.poll(), 0)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(server.pid, 0)
+            self.assertEqual(server.wait(timeout=5), 0)
             self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
         finally:
             for server in servers:

@@ -95,15 +95,6 @@ def _erase(descriptor, entries, prefix=(), root=None):
             raise InstanceError("cleanup entry changed before deletion")
 
 
-def _wait_gone(pid, deadline):
-    if type(pid) is not int or pid <= 1 or pid == os.getpid():
-        raise lifecycle.CleanupPending(None)
-    while lifecycle._pid_alive(pid):
-        if time.monotonic() >= deadline:
-            raise lifecycle.CleanupPending(None)
-        time.sleep(.02)
-
-
 def _crashed_keeper_owner(owner):
     try:
         return (owner.get('state') in {'RUNNING', 'HOLD'}
@@ -132,12 +123,11 @@ def _terminate_resources(root, owner, deadline):
                 daemon = dict(pid=child['pid'], start_identity=owner.get('hc', {}).get('start_identity'))
                 if not Path(lifecycle._process_root(child['pid'])).is_relative_to(root):
                     raise lifecycle.CleanupPending(None)
-                host.stop_hc(root / 'runtime/herdr/socket', daemon, deadline)
-                _wait_gone(child['pid'], deadline)
+                host.stop_hc(root, daemon, deadline)
             else:
                 lifecycle.terminate_owned_pid(root, child['pid'], grace)
             for pane in panes:
-                _wait_gone(pane, deadline)
+                lifecycle.wait_gone(pane, deadline)
         else:
             lifecycle.terminate_owned_pid(root, child['pid'], grace)
 
@@ -185,15 +175,15 @@ def _quiesce(manifest, owner, run, deadline):
             owner = {**owner, 'reaped':True, 'resources':[
                 {**child, 'state':'STOPPED', 'exit_confirmed':True} for child in owner['resources']]}
 
-        _wait_gone(owner.get('keeper_pid'), deadline)
+        lifecycle.wait_gone(owner.get('keeper_pid'), deadline)
         if type(owner.get('resources')) is not list:
             raise lifecycle.CleanupPending(None)
         for child in owner['resources']:
             if type(child) is not dict or (not owner.get('reaped') and type(child.get('exitcode')) is not int):
                 raise lifecycle.CleanupPending(None)
-            _wait_gone(child.get('pid'), deadline)
+            lifecycle.wait_gone(child.get('pid'), deadline)
     if run is not None:
-        _wait_gone(run.get('pid'), deadline)
+        lifecycle.wait_gone(run.get('pid'), deadline)
     return owner
 
 

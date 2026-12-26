@@ -8,12 +8,13 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import time
 
 from .config import build_config, postgres_connections
-from . import host
+from . import host, lifecycle
 from .host import _peer_pid
-from .files import InstanceError, _open_parent, hc_holder_socket, safe_absolute
+from .files import InstanceError, _open_parent, hc_holder_socket, hc_socket, safe_absolute
 from .manifest import child_environment, read_json, resource_spec, validate
 
 
@@ -58,7 +59,7 @@ class CleanupPending(InstanceError):
 
 def live_terminals(manifest, labels, deadline):
     root = Path(manifest["root"])
-    endpoint = manifest["hosts"]["herdr"]
+    endpoint = host.hc_endpoint(manifest)
     owner = read_json(root / host.OWNER_FILE)
     if owner["instance_id"] != root.name or owner["endpoint"] != endpoint:
         raise InstanceError("hc owner differs from declaration")
@@ -67,7 +68,7 @@ def live_terminals(manifest, labels, deadline):
 
 
 def witness_holders(root, daemon, sockets):
-    hc = root / "runtime/herdr/socket"
+    hc = hc_socket(root)
     paths = [path for path in safe_absolute(hc.parent).iterdir() if hc_holder_socket(path, hc)]
     if not paths:
         return
@@ -86,7 +87,7 @@ def witness_holders(root, daemon, sockets):
 def existing_resources(manifest):
     root, pg, hosts = Path(manifest["root"]), manifest["postgres"], manifest["hosts"]
     return (any(Path(pg["data_dir"]).iterdir()) or any(os.path.lexists(path) for path in
-            (root / (".s.PGSQL." + str(pg["port"])), hosts["herdr"]["socket"], hosts["tmux"]["socket"], root / host.OWNER_FILE)))
+            (root / (".s.PGSQL." + str(pg["port"])), hc_socket(root), hosts["tmux"]["socket"], root / host.OWNER_FILE)))
 
 
 class ResourceOwner:
@@ -160,10 +161,11 @@ class ResourceOwner:
             raise InstanceError("owned resource command failed: " + kind)
         return output.strip()
 
-    def _listener(self, path, child):
+    def _listener(self, path, child, hc_binary=None):
+        launchd = hc_binary is not None and sys.platform == "darwin"
         while True:
             remaining = self._remaining()
-            if child.poll() is not None:
+            if child.poll() is not None and (not launchd or child.returncode != 0):
                 raise InstanceError("owned resource exited before readiness")
             try:
                 before = path.lstat()
@@ -179,8 +181,10 @@ class ResourceOwner:
                         os.fchdir(previous)
                         os.close(previous)
                         os.close(parent)
-                    if _peer_pid(stream) != child.pid:
-                        self._blocked = True
+                    pid = _peer_pid(stream)
+                    if pid != child.pid and (not launchd or pid <= 1 or pid == os.getpid()
+                                             or host.launchd_executable(pid) != hc_binary
+                                             or child.wait(timeout=self._remaining()) != 0):
                         raise InstanceError("resource socket belongs to a foreign process")
                 after = path.lstat()
                 if (not stat.S_ISSOCK(after.st_mode) or after.st_uid != os.geteuid()
@@ -188,7 +192,7 @@ class ResourceOwner:
                     self._blocked = True
                     raise InstanceError("resource socket identity changed")
                 self.sockets[str(path)] = (after.st_dev, after.st_ino)
-                return child.pid
+                return pid
             except (FileNotFoundError, ConnectionRefusedError):
                 time.sleep(min(0.05, self._remaining()))
             except (OSError, InstanceError):
@@ -270,16 +274,15 @@ class ResourceOwner:
             raise
 
     def _start_hc(self):
-        def create_hc(*args, **kwargs):
-            child = self._spawn("hc", *args, **kwargs)
-            path = Path(self.manifest["hosts"]["herdr"]["socket"])
-            self.hc["peer_pid"] = self._listener(path, child)
-            return child
+        def create_hc(argv, **options):
+            child = self._spawn("hc", argv, **options)
+            return child, self._listener(hc_socket(self.root), child, Path(argv[0]))
 
         self._hc = host.start_hc(
             self.root.parent, self.manifest["instance_id"], self.spec["hc_bin"], {},
             deadline=self._startup, live_sockets=self.sockets, spawn=create_hc)
-        self.hc["start_identity"] = self._hc.record["daemon"]["start_identity"]
+        self.items[-1] = self._hc
+        self.hc = dict(peer_pid=self._hc.pid, start_identity=self._hc.record["daemon"]["start_identity"])
 
     def _start_tmux(self):
         if self.tmux_bin is None:
@@ -291,7 +294,7 @@ class ResourceOwner:
     def _check_sockets(self, remove=False):
         pg = self.manifest["postgres"]
         owned = {str(self.root / (".s.PGSQL." + str(pg["port"]))),
-                 str(Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))), self.manifest["hosts"]["herdr"]["socket"],
+                 str(Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))), str(hc_socket(self.root)),
                  self.manifest["hosts"]["tmux"]["socket"]}
         for path, identity in self.sockets.items():
             parent, leaf = _open_parent(self.root, Path(path).relative_to(self.root))
@@ -327,10 +330,7 @@ class ResourceOwner:
                     else:
                         self._stop(child, deadline)
                     for pid in panes:
-                        while _alive(pid):
-                            if time.monotonic() >= deadline:
-                                raise CleanupPending(self)
-                            time.sleep(.02)
+                        lifecycle.wait_gone(pid, deadline)
                     self._adopt_pane_sockets(panes)
                 else:
                     self._stop(child, deadline, self.pg_shutdown if kind == "postgres" else signal.SIGTERM)
@@ -375,8 +375,8 @@ class ResourceOwner:
                 continue
             if (metadata.st_dev, metadata.st_ino) == identity and stat.S_ISSOCK(metadata.st_mode):
                 sockets[path] = list(identity)
-        entries = [{"kind": kind, "pid": child.pid, "exitcode": child.poll(),
-                    "state": "STOPPED" if child.returncode is not None else "LIVE"}
+        entries = [{"kind": kind, "pid": child.pid, "exitcode": (code := child.poll()),
+                    "state": "STOPPED" if code is not None else "LIVE"}
                    for kind, child in zip(self._kinds, self.items)]
         if self._helper is not None:
             entries.append({"kind": "helper", "pid": self._helper.pid, "exitcode": self._helper.poll()})

@@ -14,7 +14,8 @@ import subprocess
 import sys
 import time
 
-from .files import InstanceError, _open_parent, safe_absolute
+from . import lifecycle
+from .files import InstanceError, _open_parent, hc_socket, safe_absolute
 from .manifest import child_environment, read_json, validate
 
 OWNER_FILE = "runtime/hc-owner.json"
@@ -61,29 +62,18 @@ def _publish_owner(root, record):
         os.close(parent)
 
 
-class HcCleanupPending(InstanceError):
-    def __init__(self, child):
-        super().__init__("owned daemon cleanup pending")
-        self.child = child
+def hc_endpoint(manifest):
+    return manifest["hosts"]["herdr"] | {"socket": str(hc_socket(Path(manifest["root"])))}
 
 
-def _stop_owned(child, deadline=None):
-    remaining = lambda: 5 if deadline is None else max(0, deadline - time.monotonic())
-    if child.poll() is not None:
-        return
-    child.terminate()
-    try:
-        child.wait(timeout=remaining())
-    except subprocess.TimeoutExpired:
-        child.kill()
-        try:
-            child.wait(timeout=remaining())
-        except subprocess.TimeoutExpired:
-            raise HcCleanupPending(child) from None
+def launchd_executable(pid):
+    path = ctypes.create_string_buffer(4096)
+    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, len(path)) > 0:
+        return Path(os.fsdecode(path.value))
+    return None
 
 
 def process_start(pid):
-    """Read only the child PID returned by this wrapper's spawn handle."""
     if sys.platform == "darwin":
         buffer = ctypes.create_string_buffer(136)
         libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
@@ -132,40 +122,46 @@ def hc_request(path, daemon, method, params, deadline):
     return reply["result"]
 
 
-def stop_hc(path, daemon, deadline):
-    if hc_request(path, daemon, "server.stop", {}, deadline).get("stopped") is not True:
+def stop_hc(root, daemon, deadline, child=None):
+    if deadline is None:
+        deadline = time.monotonic() + 5
+    if hc_request(hc_socket(root), daemon, "server.stop", {}, deadline).get("stopped") is not True:
         raise InstanceError("hc shutdown not confirmed")
+    if child is not None and child.pid == daemon["pid"]:
+        child.wait(timeout=max(0, deadline - time.monotonic()))
+    else:
+        lifecycle.wait_gone(daemon["pid"], deadline)
 
 
 class HcOwner:
-    """Keep the original child handle; a receipt alone never authorizes a signal."""
-
-    def __init__(self, manifest, child, identity, record):
-        self.manifest = manifest
+    def __init__(self, root, child, identity, record):
+        self.root = root
         self.child = child
         self.identity = identity
         self.record = record
+        self.pid = record["daemon"]["pid"]
+
+    def poll(self):
+        if self.pid != self.child.pid and lifecycle._pid_alive(self.pid):
+            return None
+        return self.child.poll()
 
     def close(self, deadline=None):
-        root = Path(self.manifest["root"])
-        with _owner_lock(root):
-            if read_json(root / OWNER_FILE) != self.record:
+        with _owner_lock(self.root):
+            if read_json(self.root / OWNER_FILE) != self.record:
                 raise InstanceError("daemon receipt changed; cleanup refused")
-            if self.child.poll() is not None:
+            if self.poll() is not None:
                 return
-            if self.identity(self.child.pid) != self.record["daemon"]["start_identity"]:
+            if self.identity(self.pid) != self.record["daemon"]["start_identity"]:
                 raise InstanceError("daemon identity changed; cleanup refused")
-            if deadline is None:
-                deadline = time.monotonic() + 5
-            stop_hc(self.record["endpoint"]["socket"], self.record["daemon"], deadline)
-            self.child.wait(timeout=max(0, deadline - time.monotonic()))
+            stop_hc(self.root, self.record["daemon"], deadline, self.child)
 
 
-def start_hc(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
+def start_hc(base, instance_id, binary, ambient, *, spawn,
              identity=process_start, deadline=None, live_sockets=None):
     manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=live_sockets)
     root = Path(manifest["root"])
-    declared = manifest["hosts"]["herdr"]
+    declared = hc_endpoint(manifest)
     binary = safe_absolute(binary)
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise InstanceError("explicit hc binary unavailable")
@@ -173,7 +169,7 @@ def start_hc(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
     environment = child_environment(manifest, ambient)
     environment.update({
         "XDG_STATE_HOME": str(home / "state"), "XDG_DATA_HOME": str(home / "data"),
-        "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(Path(declared["socket"]).parent),
+        "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(root / "runtime/herdr"),
         "HC_SOCKET": declared["socket"],
         "SHELL": "/bin/sh", "TERM": "xterm-256color",
     })
@@ -184,21 +180,24 @@ def start_hc(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
                 raise InstanceError("existing hc resource cannot be adopted")
         if deadline is not None and time.monotonic() >= deadline:
             raise InstanceError("hc startup deadline expired")
-        child = spawn([str(binary), "serve"], env=environment, cwd=str(home),
-                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+        child, pid = spawn([str(binary), "serve"], env=environment, cwd=str(home),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         try:
-            record = {
-                "schema_version": 1, "instance_id": instance_id, "endpoint": declared,
-                "binary_sha256": binary_hash,
-                "daemon": {"pid": child.pid, "start_identity": identity(child.pid)},
-            }
-            if child.poll() is not None:
-                raise InstanceError("owned hc exited before receipt publication")
+            daemon = {"pid": pid, "start_identity": identity(pid)}
+        except BaseException:
+            lifecycle._stop_child(child, 5, deadline)
+            raise
+        record = {
+            "schema_version": 1, "instance_id": instance_id, "endpoint": declared,
+            "binary_sha256": binary_hash, "daemon": daemon,
+        }
+        owner = HcOwner(root, child, identity, record)
+        if owner.poll() is not None:
+            raise InstanceError("owned hc exited before receipt publication")
+        try:
             _publish_owner(root, record)
         except BaseException:
-            # Only this spawn handle is available; a disk PID never authorizes cleanup.
-            if child.poll() is None:
-                _stop_owned(child, deadline)
+            stop_hc(root, daemon, deadline, child)
             raise
-    return HcOwner(manifest, child, identity, record)
+    return owner

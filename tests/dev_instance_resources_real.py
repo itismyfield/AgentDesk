@@ -72,8 +72,7 @@ class RealResourceTests(ResourceFixture):
         self.assertTrue(owner.close(time.monotonic() + 10))
         self.assertTrue(all(child.poll() is not None for child in owner.items))
         self.assertEqual(owner.witness()["close_order"], ["hc", "tmux", "postgres"])
-        for endpoint in self.manifest["hosts"].values():
-            self.assertFalse(Path(endpoint["socket"]).exists())
+        self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
         self.assertTrue(owner.close(time.monotonic() + 1))
         self.report(owner, "private-pg-hc-up-down")
 
@@ -86,7 +85,7 @@ class RealResourceTests(ResourceFixture):
     def test_hc_shutdown_reaps_active_terminals_and_their_holder(self):
         owner = self.start_hc_only()
         try:
-            path = self.manifest["hosts"]["herdr"]["socket"]
+            path = self.root / "hc"
             daemon = owner._hc.record["daemon"]
             for provider in ("claude", "codex"):
                 params = dict(argv=["/bin/cat"], cwd=str(self.root), labels={"adk_provider": provider})
@@ -104,7 +103,7 @@ class RealResourceTests(ResourceFixture):
 
     def test_foreign_holder_socket_is_not_adopted_or_removed(self):
         owner = self.start_hc_only()
-        path = Path(self.manifest["hosts"]["herdr"]["socket"]).with_name("socket.holder.00000000.sock")
+        path = self.root / "hc.holder.00000000.sock"
         with socket.socket(socket.AF_UNIX) as foreign:
             try:
                 foreign.bind(str(path))
@@ -158,7 +157,7 @@ class RealResourceTests(ResourceFixture):
 
     def test_replaced_socket_holds_before_any_daemon_signal(self):
         owner = self.owner().start()
-        path = Path(self.manifest["hosts"]["herdr"]["socket"])
+        path = self.root / "hc"
         saved = path.with_name("owned-saved.sock")
         path.rename(saved)
         foreign = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

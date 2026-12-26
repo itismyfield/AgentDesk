@@ -490,7 +490,7 @@ allowed_bot_ids: [900003]
         key = hosts["herdr"]["endpoint_key"]
         self.assertEqual(configured["channels"], dict.fromkeys(manifest["profile"]["channels"], key))
         self.assertEqual(configured["endpoints"], {key: {
-            "execution_node": self.instance_id, "socket_path": hosts["herdr"]["socket"],
+            "execution_node": self.instance_id, "socket_path": str(root / "hc"),
         }})
         environment = child_environment(manifest, {"TMUX": "foreign", "TMUX_PANE": "%99"})
         self.assertEqual(environment["AGENTDESK_TEST_MANIFEST"], str(root / "manifest.json"))
@@ -513,7 +513,7 @@ allowed_bot_ids: [900003]
         binary = self.home / "fake-hc"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
-        calls = []
+        environment = {}
 
         class Child:
             pid = 812400
@@ -530,31 +530,28 @@ allowed_bot_ids: [900003]
         observed_start = [start]
 
         def spawn(argv, **options):
-            calls.append((argv, options))
+            self.assertEqual(argv, [str(binary), "serve"])
+            environment.update(options["env"])
             listener = socket.socket(socket.AF_UNIX)
             self.addCleanup(listener.close)
             listener.bind(options["env"]["HC_SOCKET"])
-            return child
+            return child, child.pid
 
         owner = start_hc(self.base, self.instance_id, binary,
-                            {"MEMENTO_ACCESS_KEY": SENTINEL, "DISCORD_TOKEN": SENTINEL},
-                            spawn=spawn, identity=lambda pid: observed_start[0])
-        self.assertEqual(calls[0][0], [str(binary), "serve"])
-        environment = calls[0][1]["env"]
-        self.assertEqual(environment["HC_SOCKET"], manifest["hosts"]["herdr"]["socket"])
+                         {"MEMENTO_ACCESS_KEY": SENTINEL, "DISCORD_TOKEN": SENTINEL},
+                         spawn=spawn, identity=lambda pid: observed_start[0])
+        self.assertEqual(environment["HC_SOCKET"], str(root / "hc"))
         self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "xdg"))
         self.assertNotIn(SENTINEL, json.dumps(environment))
-        self.assertTrue(calls[0][1]["close_fds"])
         receipt_path = root / OWNER_FILE
         receipt = read_json(receipt_path)
         self.assertEqual(receipt["instance_id"], self.instance_id)
         self.assertEqual(receipt["daemon"], {"pid": child.pid, "start_identity": start})
         with self.assertRaises(InstanceError):
-            start_hc(self.base, self.instance_id, binary, {}, spawn=spawn,
-                        identity=lambda pid: start)
-        self.assertEqual(len(calls), 1)
+            start_hc(self.base, self.instance_id, binary, {}, spawn=spawn, identity=lambda pid: start)
+        self.assertEqual(read_json(receipt_path), receipt)
         def respond(path, daemon, method, params, deadline):
-            child.ended = method == "server.stop" and daemon == receipt["daemon"] and path == environment["HC_SOCKET"]
+            child.ended = method == "server.stop" and daemon == receipt["daemon"] and str(path) == environment["HC_SOCKET"]
             return {"stopped": child.ended}
 
         rpc = mock.patch("scripts.dev_instance.host.hc_request", side_effect=respond)
@@ -580,7 +577,8 @@ allowed_bot_ids: [900003]
         self.assertIsNotNone(child.poll())
 
     def test_failed_hc_start_reaps_owned_child_or_returns_its_handle(self):
-        from scripts.dev_instance.host import start_hc, HcCleanupPending, OWNER_FILE
+        from scripts.dev_instance.host import start_hc, OWNER_FILE
+        from scripts.dev_instance.lifecycle import CleanupPending
         binary = self.home / "fake-hc"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
@@ -590,17 +588,15 @@ allowed_bot_ids: [900003]
 
             class Child:
                 pid = 812401
-                signals = []
                 ended = False
 
                 def poll(self):
                     return 0 if self.ended else None
 
                 def terminate(self):
-                    self.signals.append("term")
+                    pass
 
                 def kill(self):
-                    self.signals.append("kill")
                     self.ended = not held
 
                 def wait(self, timeout):
@@ -613,11 +609,10 @@ allowed_bot_ids: [900003]
             def unavailable(pid):
                 raise InstanceError("identity unavailable")
 
-            expected = HcCleanupPending if held else InstanceError
+            expected = CleanupPending if held else InstanceError
             with self.assertRaises(expected) as failure:
                 start_hc(self.base, self.instance_id, binary, {},
-                            spawn=lambda *args, **kwargs: child, identity=unavailable)
-            self.assertEqual(child.signals, ["term", "kill"])
+                         spawn=lambda *args, **kwargs: (child, child.pid), identity=unavailable)
             self.assertFalse((Path(manifest["root"]) / OWNER_FILE).exists())
             if held:
                 self.assertIs(failure.exception.child, child)
