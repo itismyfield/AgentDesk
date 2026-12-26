@@ -465,6 +465,65 @@ mod movement_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sender_moves_a_thread_known_only_from_its_completed_input_pg() {
+        use crate::db::intake_outbox as outbox;
+        use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
+        let (parent, child) = (7930708_u64, 7930709_u64);
+        let _root = RuntimeRoot::new();
+        let _id = local("mac-a");
+        let fixture = Fixture::new(&parent.to_string()).await;
+        let pool = &fixture.pool;
+        let delivery = execution::tests::thread_admission(&fixture, child, "mac-a").await;
+        let row = outbox::claim_pending_for_target(pool, "mac-a", "claude", "worker")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.id, delivery);
+        assert!(
+            outbox::mark_accepted(pool, delivery, "worker")
+                .await
+                .unwrap()
+        );
+        assert!(
+            outbox::mark_spawned(pool, delivery, "worker")
+                .await
+                .unwrap()
+        );
+        assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
+
+        let mut config = boot_config(("mac-a", &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        assert_eq!(
+            crate::services::tui_o::cutover::writer_policy_channel(child),
+            child
+        );
+        let (http, shared, _runtime) = runtime(pool, &Claude);
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let mut cleared = false;
+        let result = movement::apply(
+            IdleClear(&http, &shared),
+            &pick,
+            Some("mac-b"),
+            &mut cleared,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, WriteOutcome::Applied(_)));
+        placement(pool, &pick, parent, "mac-b").await;
+        placement(pool, &pick, child, "mac-b").await;
+        fixture.finish().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn receiver_accepts_the_family_the_gateway_sends_pg() {
         use crate::services::{
             cluster::node_registry::force_kill::Authority,
@@ -499,15 +558,6 @@ mod movement_tests {
         );
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         let _lookups = cutover::test_override::force_channel_lookups();
-        cutover::install_channel_lookup(
-            "claude",
-            Arc::new(move |id| {
-                Box::pin(async move {
-                    assert_eq!(id, child);
-                    Ok(Some(serde_json::from_value(json!({"id":child.to_string(),"name":"thread","type":11,"parent_id":parent.to_string()})).unwrap()))
-                })
-            }),
-        );
         let (http, shared, _runtime) = runtime(&pool, &Claude);
         let _rest = adk_discord::services::discord::shared_state::test_rest::install(http);
         shared
@@ -524,22 +574,25 @@ mod movement_tests {
             Some(registry),
             B,
         );
-        assert_eq!(movement::family(parent).unwrap(), vec![parent]);
-        let (status, reply) = post_to(
-            &app,
-            &format!("/channels/{parent}/clear"),
-            "100.64.0.5:1234",
-            &[
-                JSON,
-                ("x-agentdesk-forwarded-by", NODE),
-                ("x-agentdesk-session-owner", B),
-            ],
-            &json!({"provider":"claude","reason":"/node","idle_family":[parent,child]}).to_string(),
-        )
-        .await;
+        let path = format!("/channels/{parent}/clear");
+        let headers = [
+            JSON,
+            ("x-agentdesk-forwarded-by", NODE),
+            ("x-agentdesk-session-owner", B),
+        ];
+        let body =
+            json!({"provider":"claude","reason":"/node","idle_family":[parent,child]}).to_string();
+        let send = || post_to(&app, &path, "100.64.0.5:1234", &headers, &body);
+        let (status, reply) = send().await;
         assert_eq!(status.as_u16(), 200, "{reply}");
         assert_eq!(reply, json!({"Ok":[null,null]}));
-        assert_eq!(movement::family(parent).unwrap(), vec![parent, child]);
+        assert_eq!(cutover::writer_policy_channel(child), child);
+        let other = serde_json::from_value(
+            json!({"id":"7930707","name":"other","type":11,"parent_id":parent.to_string()}),
+        )
+        .unwrap();
+        assert!(cutover::record_thread_child(&other, true));
+        assert_eq!(send().await.0.as_u16(), 409);
         pool.close().await;
         db.drop().await;
     }
