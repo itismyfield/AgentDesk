@@ -1486,6 +1486,370 @@ async fn late_pull_request_response_cannot_reopen_a_merge_pg() {
     site.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn project_controls_track_only_related_live_sessions_through_both_stops_pg() {
+    use super::world::{SOON, World, thread};
+    for mode in ["finish", "immediate"] {
+        let mut world = World::open().await;
+        world.project("code", thread()).await;
+        world.add("code", "past", "초안").await;
+        let server = world.serve(SOON);
+        let past = world.turn().await;
+        world.write(&past).await;
+        world.status("code", "past", "done").await;
+        world.add("code", "a", "초안").await;
+        let turn = world.turn().await;
+        world
+            .until(&turn.run(), "run", |r| r["state"] == "started")
+            .await;
+        drop(server);
+        for (key, agent, status) in [
+            ("work", "lab-agent", "idle"),
+            ("management", "loose", "idle"),
+            ("past", "lab-agent", "disconnected"),
+        ] {
+            sqlx::query("INSERT INTO sessions (session_key, agent_id, status, thread_channel_id) VALUES ($1,$2,$3,$4)")
+                .bind(key).bind(agent).bind(status).bind(turn.channel.to_string()).execute(&world.site.pool).await.unwrap();
+        }
+        let site = &world.site;
+        let read = site.get("/projects/code").await;
+        let facts = &read["project"]["controls"];
+        assert_eq!(facts["sessions"], 1);
+        assert_eq!(facts["graph_denied"], "project_session_live");
+        assert!(facts["edit_denied"].is_null());
+        let items = "/projects/code/items";
+        let draft = site
+            .done("POST", items, json!({"id":"c","title":"새 일감"}))
+            .await;
+        assert_eq!(draft["item"]["status"], "draft");
+        let patch =
+            json!({"expected_revision":site.item("a").await["revision"],"title":"바꾼 제목"});
+        site.done("PATCH", "/projects/code/items/a", patch).await;
+        let edge = async |id: &str, before: &str| {
+            let body =
+                json!({"expected_revision":site.item(id).await["revision"],"depends_on":[before]});
+            site.send("PATCH", &format!("{items}/{id}"), body).await
+        };
+        edge("past", "a").await.refused(409, "project_session_live");
+        edge("a", "past").await.refused(409, "project_session_live");
+        let saved = edge("c", "a").await;
+        assert_eq!(saved.status.as_u16(), 200, "{}", saved.json());
+        assert_eq!(saved.json()["item"]["depends_on"], json!(["a"]));
+        site.done(
+            "POST",
+            items,
+            json!({"id":"d","title":"후속","depends_on":["c"]}),
+        )
+        .await;
+        edge("c", "d").await.refused(422, "dependency_cycle");
+        assert_eq!(site.item("c").await["depends_on"], json!(["a"]));
+        let stop = json!({"mode":mode,"reason":"중단","expected_control_epoch":read["project"]["control_epoch"]});
+        let reply = site.done("POST", "/projects/code/stop", stop.clone()).await;
+        assert_eq!(reply["project"]["control"], "stopping");
+        assert_eq!(reply["project"]["controls"]["can_resume"], false);
+        edge("c", "past").await.refused(409, "project_stopping");
+        site.send(
+            "POST",
+            "/projects/code/items/past/repin",
+            json!({"reason":"새 본문 반영"}),
+        )
+        .await
+        .refused(409, "project_stopping");
+        site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
+            .await
+            .refused(409, "not_stopped");
+        if mode == "finish" {
+            world.write(&turn).await;
+        }
+        let server = world.serve(SOON);
+        let settled = world
+            .until("/projects/code", "project", |p| p["control"] == "stopped")
+            .await;
+        assert_eq!(settled["controls"]["sessions"], 0);
+        assert_eq!(settled["controls"]["can_resume"], true);
+        assert!(edge("c", "past").await.status.is_success());
+        site.done("POST", "/projects/code/resume", json!({"reason":"계속"}))
+            .await;
+        site.send("POST", "/projects/code/stop", stop)
+            .await
+            .refused(409, "control_epoch_conflict");
+        world.close(server).await;
+    }
+}
+
+#[tokio::test]
+async fn planned_graph_explains_invalid_edges_and_only_the_next_ready_successors_pg() {
+    let site = Site::open().await;
+    let project = json!({"id":"code","workspace_id":"lab","name":"작성"});
+    site.done(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":pipeline("checked")}),
+    )
+    .await;
+    site.add("a").await;
+    site.add("b").await;
+    site.add("c").await;
+    site.add("d").await;
+    let edges = async |id: &str, deps: Value| {
+        let path = format!("/projects/code/items/{id}");
+        let body = json!({"expected_revision":site.item(id).await["revision"],"depends_on":deps});
+        site.send("PATCH", &path, body).await
+    };
+    assert!(edges("b", json!(["a"])).await.status.is_success());
+    assert!(edges("d", json!(["c", "a"])).await.status.is_success());
+    let cycle = edges("a", json!(["b"]))
+        .await
+        .refused(422, "dependency_cycle");
+    let path = cycle["context"]["path"].as_array().unwrap();
+    assert!(path.contains(&json!("a")) && path.contains(&json!("b")));
+    edges("b", json!(["a", "a"]))
+        .await
+        .refused(422, "dependency_repeated");
+    edges("b", json!(["absent"]))
+        .await
+        .refused(422, "dependency_not_found");
+    let read = site.get("/projects/code").await;
+    let tasks = &read["project"]["controls"]["tasks"];
+    assert_eq!(tasks[1]["ready_after"], "a");
+    assert_eq!(tasks[3]["depends_on"], json!(["a", "c"]));
+    assert!(tasks[3]["ready_after"].is_null());
+    assert_eq!(tasks[2]["status"], "ready");
+    let hold = json!({"expected_item_revision":tasks[1]["revision"], "waiting":{
+        "reason":"blocked","text":"대기","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}});
+    site.done("PUT", "/projects/code/items/b/waiting", hold)
+        .await;
+    let start = json!({"expected_revision":read["project"]["revision"], "status":"active"});
+    let active = site.done("PATCH", "/projects/code", start).await;
+    assert_eq!(active["project"]["status"], "active");
+    assert!(active["project"]["controls"]["tasks"][1]["ready_after"].is_null());
+    let stop = json!({"mode":"finish","reason":"기록만 늘어남","expected_control_epoch":read["project"]["control_epoch"]});
+    site.done("POST", "/projects/code/stop", stop).await;
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_misspelled_stop_precondition_cannot_stop_a_project_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let stop = json!({"mode":"immediate","reason":"점검","expected_epoch":3});
+    site.send("POST", "/projects/code/stop", stop)
+        .await
+        .refused(400, "invalid_body");
+    assert_eq!(
+        site.get("/projects/code").await["project"]["control"],
+        "running"
+    );
+    site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_revived_session_defers_one_issue_until_stopped_again_pg() {
+    use super::world::{SOON, World, thread};
+    use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
+
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |r| r["state"] == "started")
+        .await;
+    let site = &world.site;
+    let path = "/projects/code/stop";
+    site.done("POST", path, json!({"mode":"finish","reason":"점검"}))
+        .await;
+    world.write(&turn).await;
+    world
+        .until("/projects/code", "project", |p| p["control"] == "stopped")
+        .await;
+
+    upsert_hook_session_pg(
+        &site.pool,
+        HookSessionUpsert {
+            session_key: "again",
+            agent_id: Some("lab-agent"),
+            provider: &turn.provider,
+            status: "idle",
+            thread_channel_id: Some(&turn.channel.to_string()),
+            channel_id: Some(&turn.parent.to_string()),
+            instance_id: None,
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            turn_start_nonce: None,
+            dispatched_origin: false,
+        },
+    )
+    .await
+    .unwrap();
+    let children = [child(7), child(8)];
+    site.synced(&children).await;
+    let read = site.get("/projects/code").await;
+    let project = &read["project"];
+    assert_eq!(project["sources"]["github"]["status"], "ok", "{project}");
+    assert_eq!(site.item("issue-7").await["title"], "초안");
+    assert_eq!(site.item("issue-8").await["title"], "일 8");
+    assert_eq!(project["controls"]["stop_modes"], json!(["immediate"]));
+    site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
+        .await
+        .refused(409, "project_session_live");
+    let stop = json!({"mode":"immediate","reason":"세션 종료","expected_control_epoch":project["control_epoch"]});
+    site.done("POST", path, stop).await;
+    let stopped = world
+        .until("/projects/code", "project", |p| {
+            p["controls"]["can_resume"] == true
+        })
+        .await;
+    assert_eq!(stopped["controls"]["stop_modes"], json!([]));
+    site.synced(&children).await;
+    assert_eq!(site.item("issue-7").await["title"], "일 7");
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
+    use super::world::{SOON, World, headless, pending};
+    for mode in ["finish", "immediate"] {
+        for field in ["unknown", "external"] {
+            let world = World::open().await;
+            let (tool, answer) = if field == "unknown" {
+                ("lane-fix", Value::Null)
+            } else {
+                let mut answer = pending(json!({"deployment":73}));
+                answer["check_after_s"] = json!(3600);
+                ("land-fix", answer)
+            };
+            world.answers(tool, &answer);
+            world.project("code", headless()).await;
+            world.add("code", "fix", "초안").await;
+            let server = world.serve(SOON);
+            world
+                .until("/project-runs", "runs", |rs| {
+                    rs.as_array().unwrap().iter().any(|r| {
+                        if field == "unknown" {
+                            r["state"] == "unknown"
+                        } else {
+                            r["handle"]["deployment"] == 73 && !r["check_after"].is_null()
+                        }
+                    })
+                })
+                .await;
+            drop(server);
+            let site = &world.site;
+            let items = "/projects/code/items";
+            let next = site
+                .done("POST", items, json!({"id":"next","title":"새 일감"}))
+                .await;
+            let edge = json!({"expected_revision":next["item"]["revision"],"depends_on":["fix"]});
+            site.done("PATCH", "/projects/code/items/next", edge).await;
+            assert_eq!(site.item("next").await["depends_on"], json!(["fix"]));
+            site.done(
+                "POST",
+                items,
+                json!({"id":"later","title":"후속","depends_on":["next"]}),
+            )
+            .await;
+            assert_eq!(site.item("later").await["depends_on"], json!(["next"]));
+            let stopped = site
+                .done(
+                    "POST",
+                    "/projects/code/stop",
+                    json!({"mode":mode,"reason":"정지"}),
+                )
+                .await;
+            let facts = &stopped["project"]["controls"];
+            assert_eq!(facts[field], 1);
+            assert_eq!(facts["edit_denied"], "project_stopping");
+            assert_eq!(facts["can_resume"], false);
+            site.send(
+                "POST",
+                "/projects/code/items",
+                json!({"id":"b","title":"대기"}),
+            )
+            .await
+            .refused(409, "project_stopping");
+            site.send(
+                "POST",
+                "/projects/code/items/fix/actions",
+                json!({"action":"reopen","reason":"준비"}),
+            )
+            .await
+            .refused(409, "project_stopping");
+            site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
+                .await
+                .refused(409, "not_stopped");
+            let server = world.serve(SOON);
+            world.close(server).await;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn preparing_retry_keeps_the_failure_limit_until_resume_and_one_grant_pg() {
+    use super::world::{SOON, World, headless};
+    let world = World::open().await;
+    world
+        .shaped("code", headless(), |body| {
+            let stages = &mut body["pipeline"]["stages"];
+            stages[0]["limit"] = json!(1);
+            stages[0]["on_limit"] = json!(["retry", "accept", "stop"]);
+            stages[1]["run"]["with"] = json!({});
+            stages[3]["run"]["with"] = json!({"word":"초안"});
+        })
+        .await;
+    let server = world.serve(SOON);
+    world.add("code", "a", "제목").await;
+    let question = world.question("code", "a").await;
+    world.decide(&question, Some("stop")).await;
+    let failed = world.status("code", "a", "failed").await;
+    let site = &world.site;
+    let action = |p: &Value| {
+        json!({"action":"reopen","reason":"재시도","expected":{
+        "control_epoch":p["control_epoch"],"pipeline_revision":p["pipeline_revision"],"revision":failed["revision"]}})
+    };
+    let path = "/projects/code/items/a/actions";
+    let live = site.get("/projects/code").await;
+    site.send("POST", path, action(&live["project"]))
+        .await
+        .refused(409, "not_stopped");
+    let stopped = site
+        .done(
+            "POST",
+            "/projects/code/stop",
+            json!({"mode":"immediate","reason":"확인"}),
+        )
+        .await;
+    assert_eq!(
+        stopped["project"]["controls"]["tasks"][0]["retryable"],
+        true
+    );
+    let attempts = world.runs(&failed).await.len();
+    site.done("POST", path, action(&stopped["project"])).await;
+    assert_eq!(world.runs(&failed).await.len(), attempts);
+    assert_eq!(
+        site.get("/projects/code").await["project"]["controls"]["tasks"][0]["retryable"],
+        false
+    );
+    site.done("POST", "/projects/code/resume", json!({"reason":"계속"}))
+        .await;
+    let again = world.question("code", "a").await;
+    assert_ne!(again["id"], question["id"]);
+    world.called("lane-a", 1).await;
+    world.decide(&again, Some("retry")).await;
+    world.status("code", "a", "done").await;
+    world.called("lane-a", 2).await;
+    world.close(server).await;
+}
+
 #[tokio::test]
 async fn review_screenshot_in_one_issue_keeps_sibling_sync_pg() {
     let site = Site::open().await;

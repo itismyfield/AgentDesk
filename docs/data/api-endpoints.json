@@ -7551,7 +7551,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Carries an ETag.",
+    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists dependencies, the sole predecessor whose release would make it ready (ready_after), waiting reason, run state and retry eligibility. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7569,6 +7569,18 @@
     "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_revision_conflict` carries the stored revision; owner, repo and umbrella refusals are those of creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "expected_revision": {
         "description": "Project revision the caller read.",
         "location": "body",
@@ -7731,7 +7743,7 @@
   },
   {
     "category": "queue",
-    "description": "Add one item; no revision is needed. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
@@ -7797,7 +7809,7 @@
   },
   {
     "category": "queue",
-    "description": "Change item fields under `expected_revision`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change item fields under `expected_revision`. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -7949,6 +7961,12 @@
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "expected": {
+        "description": "Item revision, control_epoch and pipeline_revision. With these preconditions, reopen prepares a failed task only on a settled, stopped project. Resume is separate.",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "id": {
         "description": "Project id.",
@@ -8115,6 +8133,24 @@
     "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open and the sessions of its threads are closed. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_revision": {
+        "description": "Project revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Project id.",
         "location": "path",
@@ -8142,6 +8178,24 @@
     "description": "Resume a stopped project under a new control epoch. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_revision": {
+        "description": "Project revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Project id.",
         "location": "path",

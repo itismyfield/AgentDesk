@@ -31,7 +31,21 @@ export interface Board {
   finishedPages: number;
 }
 
-export const projectOptions = (id: string) => queryOptions({ queryKey: projectKey(id), queryFn: () => getProject(id), ...LIVE });
+export function olderProject(project: Project, known: Project) {
+  return known.revision > project.revision || known.pipeline_revision > project.pipeline_revision
+    || known.control_epoch > project.control_epoch || (known.controls?.event_seq ?? 0) > (project.controls?.event_seq ?? 0);
+}
+
+export const projectOptions = (id: string) => queryOptions({
+  queryKey: projectKey(id),
+  queryFn: async ({ client }) => {
+    const project = await getProject(id);
+    const known = client.getQueryData<Project>(projectKey(id));
+    if (project.id !== id || (known && olderProject(project, known))) throw new Error("Stale project");
+    return project;
+  },
+  ...LIVE,
+});
 
 export function mergeItems(previous: readonly ProjectItem[], next: readonly ProjectItem[]): ProjectItem[] {
   const merged = new Map(previous.map((item) => [item.id, item]));
