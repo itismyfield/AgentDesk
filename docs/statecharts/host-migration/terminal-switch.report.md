@@ -40,12 +40,16 @@ Before and MutNoHandOn were defects of this change, found while the model was wr
 their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_session` and
 `a_codex_conversation_outlives_restart_launches_that_took_no_prompt_until_a_clear`.
 
+## Results after retiring the moved placement (#7583)
+
+TLC 1.7.4: 11/11 configurations match the existing expected safety and liveness violations; the main configuration holds all rules. The completed move removes placement without changing the retired row's identity or the carried conversation.
+
 ## Replay against code
 
 | Model step | Code |
 |---|---|
 | Command, KeepOld, EndOld, RetireOld | `src/services/discord/commands/restart/herdr.rs` (the flow `/restart` runs under the channel's gate) after `Switch::admit` in `src/services/session_host/terminal_switch.rs` |
-| BeginMove | `Moving::settle` → `begin_switch` in `src/services/session_host/thread_host.rs`; no greeting is queued, the next input launches |
+| BeginMove | `unplace_retired_pg` compare-and-sets the exact retired predecessor to remove location and expected stamps before `Moving::settle` → `begin_switch` in `src/services/session_host/thread_host.rs`; no greeting is queued, the next input launches |
 | `noted` | `Switch::begin` → `begin_terminal_move` in `src/services/discord/runtime_store/channel_prefs.rs`, written before the old session is ended |
 | RequestClear | A clear waits on the channel lock held from `Switch::admit` through `Moving::settle`, ahead of the command, which takes that lock again before it opens the gate. A failed move releases the lock on the old host. |
 | Clear | `clear_session_memory` in `control/native.rs` drops the conversation via `forget_conversation` while preserving the engine. Expiry also drops the conversation. |
@@ -62,6 +66,7 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 - A daemon restart after the old session ended but before its row was retired drops the move without a
   message: the channel goes on at its old host. Claude resumes the conversation; Codex opens a new
   one that names the old one (`cut`).
+- A daemon restart after retirement but before the move postlude can still restore an old placement. The next input resolves it; the placement is removed for moves whose command completes.
 - A create that a dead daemon sent is assumed to be processed before the next turn asks for its key.
 - The model tries an input again when its session took it and began no turn. That is Claude's path. A
   Codex input is kept instead and the channel is told, so `InputsDelivered` reads "delivered or

@@ -202,6 +202,7 @@ pub enum Selected {
     Target(Box<Target>),
 }
 
+#[derive(Clone)]
 pub struct Target {
     pub pool: PgPool,
     pub row: hosted_execution::HostedObservation,

@@ -380,6 +380,67 @@ fn hand_waiting_inputs(node: &Node) -> (Handed, Option<WakeHook>) {
 }
 
 #[test]
+fn terminal_moves_a_retired_herdr_record_without_losing_the_selector_pg() {
+    use crate::services::session_host::registry::session_core_rig_tests::boot_config;
+    let name = "restart_channel_tests::terminal_moves_a_retired_herdr_record_without_losing_the_selector_pg";
+    let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        for (engine, host, id) in [
+            ("hc", HostKind::HerdrCore, "900812851"),
+            ("rex", HostKind::Rex, "900812852"),
+        ] {
+            let node = Node::bind(&rig, herdr::HostedState::Retired, None).await;
+            seed_selector(&node).await;
+            sqlx::query("UPDATE sessions SET status='disconnected' WHERE session_key=$1")
+                .bind(&node.key)
+                .execute(&node.pool)
+                .await
+                .unwrap();
+            let mut before = raw(&node).await;
+            let config = boot_config(
+                (herdr::NODE, &CHANNEL.to_string(), &ProviderKind::Claude),
+                HostKind::Herdr,
+                &[&cores[0], &cores[1]],
+            );
+            let mut config = serde_json::to_value(config).unwrap();
+            config["session_hosts"]["herdr"] = json!({
+                "endpoints":{"mini":{"mode":"user_default","execution_node":herdr::NODE,
+                    "socket_path":before["location"]["socket_addr"],"herdr_home":root.path(),
+                    "herdr_session":"agentdesk"}},
+                "channels":{CHANNEL.to_string():"mini"}
+            });
+            let config: crate::config::Config = serde_json::from_value(config).unwrap();
+            let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+            let data = data(&node);
+            let told = tokio::time::timeout(
+                WAIT,
+                switch_terminal_for_tests(&data, channel(), engine, id),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(switching(CHANNEL), Some(host), "{told:?}");
+            before["location"] = Value::Null;
+            before["expected"] = Value::Null;
+            assert_eq!(raw(&node).await, before);
+            assert_eq!(
+                selectors(&node).await,
+                (Some(SELECTOR.into()), Some(SELECTOR.into()))
+            );
+            end_switch(CHANNEL, false);
+            crate::services::session_host::terminal_switch::restore_choices(&node.pool)
+                .await
+                .unwrap();
+            assert_eq!(switching(CHANNEL), Some(host));
+            end_switch(CHANNEL, false);
+            node.finish().await;
+        }
+    });
+}
+
+#[test]
 fn clear_in_a_thread_after_terminal_drops_the_moved_conversation_pg() {
     let parent = Some(CHANNEL - 1);
     let Some((rig, cores, runtime, _root)) = terminal_child(
@@ -456,6 +517,7 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
     runtime.block_on(async {
         let (node, _hosts) = terminal_node(&rig, &cores, None).await;
         let [hc, rex] = &cores;
+        let before = raw(&node).await;
         let live = || hc.world().sessions[0].live;
         let data = data(&node);
         let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
@@ -507,6 +569,15 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
             ]
         );
         assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        let mut ended = before;
+        ended["state"] = json!("retired");
+        ended["location"] = Value::Null;
+        ended["expected"] = Value::Null;
+        assert_eq!(raw(&node).await, ended);
+        assert_eq!(
+            selectors(&node).await,
+            (Some(SELECTOR.into()), Some(SELECTOR.into()))
+        );
         assert!(items(&node).await.is_empty(), "no greeting is queued");
         assert!(rex.world().sessions.is_empty());
 
@@ -2606,6 +2677,12 @@ async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
     assert!(told.ends_with(&moved.map(String::from)), "{told:?}");
     assert_eq!(switching(CHANNEL), Some(HostKind::HerdrCore));
     assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+    let record = raw(node).await;
+    assert!(record["location"].is_null() && record["expected"].is_null());
+    assert_eq!(
+        selectors(node).await,
+        (Some(SELECTOR.into()), Some(SELECTOR.into()))
+    );
     assert!(!rex.world().sessions[0].live);
     assert!(test_turn::active(&node.shared, channel()).await.is_none());
     end_switch(CHANNEL, false);
@@ -2661,12 +2738,14 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
     };
     runtime.block_on(async {
         let (node, _hosts) = rex_node(&rig, &cores).await;
+        let before = raw(&node).await;
         cores[1].reachable(false);
         let told = ask_hc(&node, "900812843").await;
         let last = told.last().unwrap();
         assert!(last.contains("터미널 엔진을 바꾸지 않았습니다"), "{told:?}");
         assert!(told.iter().all(|text| !text.contains("인사말")), "{told:?}");
         assert_eq!(switching(CHANNEL), None);
+        assert_eq!(raw(&node).await, before);
         cores[1].reachable(true);
         assert!(cores[1].world().sessions[0].live);
         let told = ask_hc(&node, "900812844").await;

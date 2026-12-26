@@ -258,12 +258,12 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             return (said.into(), seed.filter(|_| own));
         }
     };
-    let ended = match target {
-        None => Ok(Applied::Vacant),
-        Some(target) => match expected {
-            Some(expected) => terminate(&shared, *target, expected, Arc::clone(&epoch)).await,
-            None => Ok(Applied::Retired),
-        },
+    let ended = match (target.as_deref(), expected) {
+        (Some(target), Some(expected)) => {
+            terminate(&shared, target.clone(), expected, Arc::clone(&epoch)).await
+        }
+        (Some(_), None) => Ok(Applied::Retired),
+        (None, _) => Ok(Applied::Vacant),
     };
     if absent == Some(true)
         && let Some(seed) = seed.as_mut()
@@ -285,7 +285,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().seed_admitted.take()) {
         probe().await;
     }
-    let ended = ended.map(|applied| {
+    let mut ended = ended.map(|applied| {
         if epoch.unchanged() {
             applied
         } else {
@@ -293,6 +293,12 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         }
     });
     if let Some(moving) = moving {
+        if let (Some(target), Ok(Applied::Retired | Applied::Ended | Applied::Pending)) =
+            (target, &ended)
+            && !hosted_execution::unplace_retired_pg(&target.pool, target.row).await
+        {
+            ended = Err(Applied::Failed.response().into());
+        }
         let ended = matches!(
             &ended,
             Ok(Applied::Vacant | Applied::Retired | Applied::Ended | Applied::Pending)
