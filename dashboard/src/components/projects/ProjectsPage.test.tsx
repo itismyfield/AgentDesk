@@ -88,7 +88,7 @@ const show = (connected = true) => act(async () => root.render(
 ));
 
 beforeEach(async () => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
   Object.assign(server, { items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
@@ -122,16 +122,20 @@ it("shows the issue and line when only part of a project synced", async () => {
   expect(container.textContent).not.toContain("owner/repo#7 18줄");
 });
 
-it("moves a card when the next revision arrives, before the card itself is read again", async () => {
+it("moves the card, phase and start time together when a new revision arrives", async () => {
   expect(columns()).toEqual({ 구현: ["a", "b"] });
   let release = () => {};
   server.hold = new Promise((resolve) => { release = resolve; });
-  server.items = [projectItemFixture({ id: "a", revision: 2, board_stage: "review", title: "새 제목" }), server.items[1]];
+  server.items = [projectItemFixture({ id: "a", revision: 2, board_stage: "review", phases: [{ stage: "review", kind: "reviewing", round: 1 }], stage_entered_at: "2026-12-20T02:30:00Z", title: "새 제목" }), server.items[1]];
   await change("project_item", "a", 2, { board_stage: "review" });
   await settle();
-  expect(columns()).toMatchObject({ 구현: ["b"], 리뷰: ["a"] });
+  expect(columns()).toEqual({ 구현: ["a", "b"] });
   release();
   await settle();
+  expect(columns()).toMatchObject({ 구현: ["b"], 리뷰: ["a"] });
+  const moved = container.querySelector('[data-board-card="a"]')!;
+  expect(moved.querySelector("time")?.dateTime).toBe("2026-12-20T02:30:00Z");
+  expect(moved.textContent).toContain("심사 중");
   expect(container.querySelector('[data-board-card="a"]')?.textContent).toContain("새 제목");
 
   server.items = [server.items[0], projectItemFixture({ id: "b", revision: 5, board_stage: "$done", status: "done" })];
@@ -231,7 +235,6 @@ it("keeps the board usable when one task cannot be read", async () => {
 
 const step = (id: string, state: string, attempt = 1) => ({ id, key: "one", state, attempt, started: attempt > 0, run_id: null, thread: null });
 const openItem = async (patch: Partial<ProjectItem>, detail: object) => {
-  vi.setSystemTime(new Date("2026-12-20T03:00:00Z"));
   server.items = [projectItemFixture({ id: "a", title: "issue-11376 설계 리뷰(884e2c0a1f): 대시보드", ...patch })];
   server.detail = detail;
   await act(async () => client.invalidateQueries());
@@ -242,40 +245,65 @@ const openItem = async (patch: Partial<ProjectItem>, detail: object) => {
 const shown = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
 const folds = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="project-item"] h3 button')];
 
-it.each<[string, Partial<ProjectItem>, object[], string, string, string | null, string | null]>([
-  ["진행 중", {}, [step("implement", "started", 2), step("review", "not_started", 0)], "진행 중 · 구현 · 2단계 중 1번째 · 2번째 시도", "리뷰", null, "단계0/2"],
-  ["진행 중", {}, [step("implement", "passed"), step("review", "started")], "진행 중 · 리뷰 · 2단계 중 2번째", "끝남", null, "단계1/2"],
-  ["기다림", { status: "waiting", pending: { reason: "seat", stage: "review", text: "시작할 자리가 나기를 기다려요" } }, [step("implement", "passed"), step("review", "reserved", 0)],
-    "기다림 · 시작할 자리가 나기를 기다려요 · 2단계 중 2번째", "리뷰", null, "단계1/2"],
-  ["기다림", { status: "needs_decision", waiting: { reason: "agent_question", text: "담당 에이전트: ada", decision_request_id: null }, pending: { reason: "review", stage: null, text: "담당 에이전트의 판단을 기다려요" } }, [step("implement", "needs_decision")],
-    "기다림 · 담당 에이전트의 판단을 기다려요 · 1단계 중 1번째", "구현", null, "단계0/1"],
-  ["결정 대기", { waiting: { reason: "approval", text: "배포본 953881cdd 위에서 이대로 진행할까요?", decision_request_id: "d-1" } }, [step("implement", "started"), step("review", "needs_decision")],
-    "결정 대기 · 리뷰 · 2단계 중 2번째", "답을 고르면 이어서 해요 · 결정 열기", "배포본 커밋 위에서 이대로 진행할까요?", "단계0/2"],
-  ["확인 필요", { status: "waiting", waiting: { reason: "hold", text: "배포를 기다려요", decision_request_id: null, condition: { kind: "after", at: "2026-12-27T00:00:00Z" } } }, [step("implement", "waiting", 0)],
-    "확인 필요 · 보류했어요", "12월 27일 09:00부터 이어서 해요", "배포를 기다려요", "단계0/1"],
-  ["실패", { status: "failed", waiting: { reason: "failed", text: "시험이 통과하지 못했어요", decision_request_id: null } }, [step("implement", "failed")],
-    "실패 · 구현에서 멈췄어요", "다시 할지 취소할지 에이전트에게 알려 주세요", "시험이 통과하지 못했어요", "단계0/1"],
-  ["준비 안 됨", { status: "draft", board_stage: "$todo" }, [step("implement", "waiting", 0)], "준비 안 됨 · 아직 시작할 수 없어요", "완료 기준을 적으면 시작해요", null, "단계0/1"],
-  ["끝남", { status: "done", board_stage: "$done" }, [step("implement", "waiting", 0)], "끝남 · 3시간 전", "더 할 일이 없어요", null, null],
-  ["취소됨", { status: "cancelled", board_stage: "$done" }, [step("implement", "passed"), step("review", "cancelled")], "취소됨 · 3시간 전", "더 할 일이 없어요", null, "단계1/2"],
-])("says what an item is, where it stands and what comes next: %s", async (label, patch, stages, now, next, why, summary) => {
-  await openItem(patch, { stages });
+const phase = (kind: string, stage = "implement", round = 1) => ({ kind, stage, round });
+
+it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, string | null]>([
+  ["고치는 중 (2번째)", "fixing", {}, [step("implement", "started", 2), step("review", "waiting", 0)], "리뷰", null, "단계0/2"],
+  ["심사 중", "reviewing", { board_stage: "review" }, [step("implement", "passed"), step("review", "started")], "끝남", null, "단계1/2"],
+  ["자리 기다림", "seat", { pending: { reason: "seat", stage: "review", text: "시작할 자리가 나기를 기다려요" } }, [step("implement", "passed"), step("review", "reserved", 0)],
+    "리뷰", "시작할 자리가 나기를 기다려요", "단계1/2"],
+  ["앞선 일감 기다림", "needs", { status: "waiting", board_stage: "$todo", pending: { reason: "needs", stage: null, text: "앞선 일감을 기다려요 · #1" } }, [],
+    "시작 전", "앞선 일감을 기다려요 · #1", null],
+  ["시험 결과 기다림", "result", { pending: { reason: "result", stage: "implement", text: "시험 결과를 기다려요" } }, [step("implement", "started")],
+    "끝남", "시험 결과를 기다려요", "단계0/1"],
+  ["코디 확인 기다림", "coord", { pending: { reason: "coord", stage: "review", text: "코디의 확인을 기다려요" } }, [],
+    "리뷰", "코디의 확인을 기다려요", null],
+  ["담당자 확인 기다림", "review", { status: "needs_decision", waiting: { reason: "agent_question", text: "담당 에이전트: ada", decision_request_id: null }, pending: { reason: "review", stage: null, text: "담당 에이전트의 판단을 기다려요" } }, [step("implement", "needs_decision")],
+    "구현", "담당 에이전트의 판단을 기다려요", "단계0/1"],
+  ["확인 기다림", "approval", { waiting: { reason: "approval", text: "배포본 953881cdd 위에서 이대로 진행할까요?", decision_request_id: "d-1" } }, [step("implement", "started"), step("review", "needs_decision")],
+    "답을 고르면 이어서 해요 · 결정 열기", "배포본 커밋 위에서 이대로 진행할까요?", "단계0/2"],
+  ["보류 중", "hold", { status: "waiting", waiting: { reason: "hold", text: "배포를 기다려요", decision_request_id: null, condition: { kind: "after", at: "2026-12-27T00:00:00Z" } } }, [step("implement", "waiting", 0)],
+    "12월 27일 09:00부터 이어서 해요", "배포를 기다려요", "단계0/1"],
+  ["실패", "failed", { status: "failed", waiting: { reason: "failed", text: "시험이 통과하지 못했어요", decision_request_id: null } }, [step("implement", "failed")],
+    "다시 할지 취소할지 에이전트에게 알려 주세요", "시험이 통과하지 못했어요", "단계0/1"],
+  ["준비 안 됨", "draft", { status: "draft", board_stage: "$todo" }, [step("implement", "waiting", 0)], "완료 기준을 적으면 시작해요", null, "단계0/1"],
+  ["끝남", "done", { status: "done", board_stage: "$done" }, [step("implement", "waiting", 0)], "더 할 일이 없어요", null, null],
+  ["취소됨", "cancelled", { status: "cancelled", board_stage: "$done" }, [step("implement", "passed"), step("review", "cancelled")], "더 할 일이 없어요", null, "단계1/2"],
+])("says what an item is, where it stands and what comes next: %s", async (label, kind, patch, stages, next, why, summary) => {
+  await openItem({ ...patch, phases: [phase(kind, patch.board_stage, 2)] }, { stages });
   expect(container.querySelector('[data-board-card="a"] [data-status-chip]')?.textContent).toBe(label);
-  expect(["item-title", "item-now", "item-next", "item-why"].map(shown)).toEqual(["#11376 설계 리뷰: 대시보드", now, next, why]);
+  expect(["item-title", "item-now", "item-next", "item-why"].map(shown)).toEqual(["#11376 설계 리뷰: 대시보드", label + "09:00부터 · 3시간", next, why]);
   expect(folds().map((fold) => fold.textContent)).toEqual(summary ? [summary] : []);
+});
+
+it("keeps parallel review and CI on the server clock and shows elapsed times for completed stages", async () => {
+  const phases = [phase("reviewing", "review"), phase("checking", "ci")];
+  const stages = [{ ...step("implement", "passed"), duration_ms: 122000 }, step("review", "reserved"), step("ci", "started")];
+  await openItem({ board_stage: "review", phases, stage_entered_at: "2026-12-20T02:53:00Z" }, { stages });
+  expect(columns()).toEqual({ 리뷰: ["a"] });
+  expect(shown("item-now")).toBe("심사 중 · 자동 검사 중11:53부터 · 7분");
+  await settle(60_000);
+  expect(shown("item-now")).toBe("심사 중 · 자동 검사 중11:53부터 · 8분");
+  expect(container.querySelector('[data-board-card="a"] time')?.textContent).toBe("11:53부터 · 8분");
+  await act(async () => folds()[0].click());
+  expect(document.querySelector('[data-testid="project-item"] li')?.textContent).toContain("통과 · 2분 2초");
+  Object.assign(server.items[0], { phases: [phase("reviewing", "review")], revision: 2, stage_entered_at: "2026-12-20T03:01:00Z" });
+  await change("project_item", "a", 2);
+  await settle();
+  expect(shown("item-now")).toBe("심사 중12:01부터 · 1분 미만");
 });
 
 it("keeps the details folded and opens each with one press as headings and lists", async () => {
   const body = "> **내 부탁** 2026-12-26 — 한눈에 보이게\n\n<!-- adk-stage:start -->\n기계용 표시\n<!-- adk-stage:end -->\n<details><summary>자세히</summary>\n\n- 첫째\n</details>";
   const unasked = { reason: "review", stage: null, text: "담당 에이전트의 판단을 기다려요" };
-  await openItem({ status: "needs_decision", pending: unasked }, { body, acceptance: [{ id: "c1", text: "한 줄 기준" }], stages: [step("implement", "needs_decision")] });
+  await openItem({ status: "needs_decision", phases: [phase("review")], pending: unasked }, { body, acceptance: [{ id: "c1", text: "한 줄 기준" }], stages: [step("implement", "needs_decision")] });
   const panel = document.querySelector('[data-testid="project-item"]')!;
   expect(folds().map((fold) => [fold.textContent, fold.getAttribute("aria-expanded")])).toEqual([["단계0/1", "false"], ["완료 기준1", "false"], ["이슈 본문", "false"]]);
   expect(panel.querySelector("header p")?.textContent).toBe("한눈에 보이게");
   expect(panel.querySelector("li")).toBeNull();
   await act(async () => folds().forEach((fold) => fold.click()));
   await settle();
-  expect([...panel.querySelectorAll("h2, li")].map((part) => part.textContent)).toEqual(expect.arrayContaining(["구현 · one기다림", "한 줄 기준", "자세히", "첫째"]));
+  expect([...panel.querySelectorAll("h2, li")].map((part) => part.textContent)).toEqual(expect.arrayContaining(["구현 · one담당자 확인 기다림", "한 줄 기준", "자세히", "첫째"]));
   expect(panel.textContent).not.toMatch(/기계용 표시|<!--|adk-/);
 });
 
