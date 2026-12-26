@@ -1077,7 +1077,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
     fn withholds(&mut self, key: &PieceKey) -> bool {
         self.store.ledger().excluded(key.unit()).is_some()
             || self.exclude_ended_thought(key.unit())
-            || !self.executed(self.piece_origins(key).0.as_ref())
+            || self.gate.current().epoch().is_some()
+                && !self.executed(self.piece_origins(key).0.as_ref())
     }
 
     fn set_live(&self, live: bool) {
