@@ -592,12 +592,16 @@ async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
         .await
         .unwrap();
     let http = Arc::new(serenity::Http::new(""));
-    let release = async {
-        tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    let cleared = {
+        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        tokio::pin!(clear);
+        let held = tokio::time::timeout(std::time::Duration::from_millis(1_200), &mut clear).await;
         sessions_lock.rollback().await.unwrap();
+        match held {
+            Ok(result) => result,
+            Err(_) => clear.await,
+        }
     };
-    let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
-    let (cleared, ()) = tokio::join!(clear, release);
 
     assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
     assert!(boundary_rows(&pool, channel).await.is_empty());

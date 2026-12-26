@@ -364,14 +364,20 @@ mod simple_timeout_2387_tests {
         run_worker: F,
     ) -> Result<String, String>
     where
-        F: FnOnce(std::sync::Arc<CancelToken>) -> Result<String, String> + Send + 'static,
+        F: FnOnce(
+                std::sync::Arc<CancelToken>,
+                std::sync::mpsc::Receiver<()>,
+            ) -> Result<String, String>
+            + Send
+            + 'static,
     {
         let label_owned = label.to_string();
         let cancel_token = std::sync::Arc::new(CancelToken::new());
         let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
         let (tx, rx) = std::sync::mpsc::channel();
+        let (snapshot, taken) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let result = run_worker(std::sync::Arc::clone(&cancel_for_worker));
+            let result = run_worker(std::sync::Arc::clone(&cancel_for_worker), taken);
             cancel_for_worker.clear_child_pid();
             let _ = tx.send(result);
         });
@@ -401,6 +407,7 @@ mod simple_timeout_2387_tests {
                 cancel_token.cancel_with_tmux_cleanup();
                 let child_pid = cancel_token.child_pid_value();
                 let child_pid_was_none = child_pid.is_none();
+                snapshot.send(()).unwrap();
                 if let Some(pid) = child_pid {
                     tracing::warn!(
                         provider = provider_name,
@@ -446,8 +453,13 @@ mod simple_timeout_2387_tests {
             Duration::from_millis(10),
             "codex 2387 regression",
             "codex",
-            |_cancel_token| {
-                std::thread::sleep(Duration::from_millis(40));
+            |cancel_token, taken| {
+                taken.recv_timeout(Duration::from_millis(40)).unwrap();
+                assert!(
+                    cancel_token
+                        .cancelled
+                        .load(std::sync::atomic::Ordering::Acquire)
+                );
                 Ok("codex natural completion".to_string())
             },
         );

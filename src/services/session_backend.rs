@@ -256,7 +256,7 @@ mod stream_tail_guard_tests {
             &assistant_line[split_at..],
             r#"{"type":"result","subtype":"success","result":"done","session_id":"sess-1"}"#
         );
-        std::fs::write(&output_path, first_chunk).unwrap();
+        std::fs::write(&output_path, format!("\n{first_chunk}")).unwrap();
 
         let (sender, receiver) = mpsc::channel();
         let reader_path = output_path.to_string_lossy().into_owned();
@@ -270,7 +270,10 @@ mod stream_tail_guard_tests {
             )
         });
 
-        thread::sleep(Duration::from_millis(50));
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_millis(50)),
+            Ok(StreamMessage::OutputOffset { offset: 1 })
+        ));
         assert!(receiver.try_recv().is_err());
         std::fs::OpenOptions::new()
             .append(true)
@@ -283,7 +286,7 @@ mod stream_tail_guard_tests {
         assert_eq!(
             result,
             ReadOutputResult::Completed {
-                offset: (first_chunk.len() + second_chunk.len()) as u64
+                offset: (1 + first_chunk.len() + second_chunk.len()) as u64
             }
         );
         let messages = receiver.try_iter().collect::<Vec<_>>();

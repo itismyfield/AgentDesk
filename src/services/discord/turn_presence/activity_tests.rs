@@ -938,7 +938,10 @@ async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await(
     let core = shared.core.lock().await;
     let read = reading_now(&shared, &ProviderKind::Claude, channel);
     tokio::pin!(read);
-    tokio::select! {_=&mut read=>panic!("read escaped held core"),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
+    assert!(
+        futures::poll!(&mut read).is_pending(),
+        "read escaped held core"
+    );
     assert!(
         lock(&probe.watch).key.is_none(),
         "Unbound allocated another watch or waited before invalidation"

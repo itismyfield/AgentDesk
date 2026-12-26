@@ -444,7 +444,7 @@ async fn promotion_owner_recovers_all_runtimes_when_cancel_precedes_first_poll_t
     assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runtimes() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
     STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);

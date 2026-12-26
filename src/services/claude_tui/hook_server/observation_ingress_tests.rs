@@ -774,29 +774,27 @@ fn a_herdr_hold_follows_only_the_execution_it_names() {
 #[test]
 fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
     use crate::services::tui_prompt_dedupe::{AFTER_CHECK, admit_herdr_execution};
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let ingress = Ingress::new();
     let (channel, tmux) = (7_432, "ingress-herdr-race");
     let (a, b, c) = (uuid(), uuid(), uuid());
     ingress.pane(tmux, channel, &a);
     admit_herdr_execution(tmux, "n1");
-    let (returned, early) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
     let refusal = Arc::new(Mutex::new(None));
-    let (done, seen, slot) = (returned.clone(), early.clone(), refusal.clone());
+    let slot = refusal.clone();
     AFTER_CHECK.with_borrow_mut(|after| {
         *after = Some(Box::new(move || {
+            let (done, returned) = mpsc::channel();
             let worker = std::thread::spawn(move || {
                 crate::services::tui_prompt_dedupe::withhold_herdr_execution(tmux, Some("n1"));
-                done.store(true, SeqCst);
+                let _ = done.send(());
             });
-            std::thread::sleep(Duration::from_millis(300));
-            seen.store(returned.load(SeqCst), SeqCst);
-            *slot.lock().unwrap() = Some(worker);
+            let waiting = matches!(
+                returned.recv_timeout(Duration::from_millis(300)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            *slot.lock().unwrap() = Some((worker, waiting));
         }))
     });
     ingress.transcript(&b);
@@ -805,9 +803,10 @@ fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
         ingress.claude_hook("UserPromptSubmit", &a, &payload, Some(&uuid())),
         202
     );
-    refusal.lock().unwrap().take().unwrap().join().unwrap();
+    let (worker, waiting) = refusal.lock().unwrap().take().unwrap();
+    worker.join().unwrap();
     assert!(
-        !early.load(SeqCst),
+        waiting,
         "the refusal returned while the hook was committing"
     );
     clear_claude_session_rotation(tmux);

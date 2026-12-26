@@ -578,7 +578,6 @@ async fn decision_boot_recovery_settles_each_interrupted_event_exactly_once_pg()
         .await;
     let waiting = rig.event("normal_wait", true).await;
     let unstarted = rig.event("not_started", false).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let boot = decisions::clock(&rig.pool).await.unwrap();
     let live = rig.event("resolving", false).await;
     let restarted = Rig::adopt(&rig.file).await;
@@ -628,7 +627,6 @@ async fn decision_original_closed_before_its_owner_adopted_leaves_at_adoption_pg
     rig.attempt_front("decision", true).await;
     let other = rig.other_input(1).await;
     rig.attempt_front("other", true).await;
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let boot = decisions::clock(&rig.pool).await.unwrap();
     assert_eq!(recover_before(&rig.pool, boot, |_| None).await.unwrap(), 1);
     assert_eq!(rig.state(&unknown).await.0, "unknown_closed");

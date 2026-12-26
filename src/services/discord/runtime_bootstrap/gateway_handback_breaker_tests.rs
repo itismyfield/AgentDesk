@@ -528,7 +528,25 @@ async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
             tokio::spawn(
                 async move { tenure_gate::sweep_allowed_at(&s, &p, system_sample()).await },
             );
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::test_support::wait::poll_within(
+            async || {
+                let waiting = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM pg_locks WHERE relation = 'worker_nodes'::regclass
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                     AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                )
+                .fetch_one(&mut *held)
+                .await
+                .map_err(|error| error.to_string())?;
+                waiting
+                    .then_some(())
+                    .ok_or_else(|| "worker lookup not blocked".into())
+            },
+            Duration::from_millis(300),
+            "tenure sweep waiting on worker_nodes",
+        )
+        .await
+        .unwrap();
         if close {
             crate::services::tui_o::ownership::gate(provider.as_str()).close();
         } else {
