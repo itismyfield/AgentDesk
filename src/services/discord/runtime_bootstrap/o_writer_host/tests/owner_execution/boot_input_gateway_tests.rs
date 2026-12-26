@@ -125,6 +125,290 @@ async fn first_gateway_input_between_actor_resume_and_writer_publication_is_deli
         })).await;
 }
 
+async fn ready_gateway(f: &Fixture) -> impl Sized + use<> {
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-a"), &[(f.channel, "mac-a")]);
+    let switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    prepare_gateway(f).await;
+    let policy = sqlx::query("UPDATE agents SET discord_channel_id=$1, preferred_intake_node_labels=jsonb_build_array('local') WHERE id='custody-agent'")
+        .bind(f.channel.to_string()).execute(f.shared.pg_pool.as_ref().unwrap()).await.unwrap();
+    assert_eq!(policy.rows_affected(), 1);
+    ready_for_placement(f).await;
+    let workspace =
+        crate::services::channel_roles::config_projection::default_workspace("custody-agent")
+            .unwrap();
+    std::fs::create_dir_all(workspace).unwrap();
+    f.shared.turn_view_reconciler.enable_test_http_reactions();
+    (hosts, switch)
+}
+
+async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {
+    let thread = serenity::ChannelId::new(f.channel * 10_000_000 + 1);
+    f.gateway_posts.add_thread(thread.get(), f.channel);
+    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+    let serenity::Channel::Guild(guild) =
+        adk_runtime::services::discord_http::admitted(thread.to_channel(&ctx.http))
+            .await
+            .unwrap()
+    else {
+        unreachable!()
+    };
+    let _writer = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+    assert!(cutover::record_thread_child(&guild, false));
+    let channels = cutover::boot_ownership()
+        .into_iter()
+        .filter(|(id, _, _)| *id == thread.get())
+        .collect();
+    let writers = host::start_managed(ShadowProvider::Claude, true, channels, || {
+        parts_with_rest(
+            &f.shared,
+            &ProviderKind::Claude,
+            Some(&TuiOConfig::default()),
+            Some(f.discord.http.clone()),
+        )
+    });
+    assert_eq!(writers.len(), 1);
+    f.handles.extend(writers);
+    crate::test_support::wait::poll_within(
+        async || {
+            host::channel_accepts(thread.get())
+                .then_some(())
+                .ok_or_else(|| {
+                    format!(
+                        "thread writer unavailable: {:?}",
+                        host::channel_startup_failure(thread.get())
+                    )
+                })
+        },
+        Duration::from_secs(5),
+        "thread writer ready before gateway intake",
+    )
+    .await
+    .unwrap();
+    thread
+}
+
+#[derive(Clone, Copy)]
+enum Stall {
+    Direct(usize, bool),
+    Thread(usize),
+    Parent(usize),
+    Cold,
+}
+
+async fn check_stall(f: &mut Fixture, stall: Stall) {
+    use crate::services::discord::{
+        queue_io::input_owner::ingress, runtime_store, session_runtime,
+    };
+    let _host = ready_gateway(f).await;
+    let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let mut starts = boot_probe::observe_turn_starts();
+    let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
+        unreachable!()
+    };
+    let owned = matches!(stall, Stall::Direct(_, true));
+    if !matches!(stall, Stall::Direct(..)) {
+        let thread = ready_thread_writer(f).await;
+        let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+        new_message.channel_id = thread;
+        if matches!(stall, Stall::Cold) {
+            assert!(session_runtime::known_thread_parent(thread).is_none());
+            assert!(
+                cutover::boot_snapshot()
+                    .unwrap()
+                    .child(thread.get())
+                    .is_none()
+            );
+        } else {
+            assert_eq!(
+                session_runtime::observe_intake_channel(&ctx.http, thread)
+                    .await
+                    .effective_channel_id()
+                    .get(),
+                f.channel
+            );
+        }
+    }
+    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+    let channel = new_message.channel_id.get();
+    let reads = discord_mock::hang_channel_reads(
+        channel,
+        match stall {
+            Stall::Direct(n, _) | Stall::Thread(n) => n,
+            Stall::Parent(_) => 0,
+            Stall::Cold => 2,
+        },
+    );
+    let parent = if let Stall::Parent(n) = stall {
+        Some(discord_mock::hang_channel_reads(f.channel, n))
+    } else {
+        None
+    };
+    let hung = parent.as_ref().unwrap_or(&reads);
+    let data = f.gateway_data();
+    let event = serenity::FullEvent::Message {
+        new_message: new_message.clone(),
+    };
+    let mut intake =
+        Box::pin(ingress::ADOPTS.scope(owned, router::handle_event(ctx, &event, &data)));
+    tokio::select! {
+        started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the first channel read actually stalled"),
+        r = &mut intake => panic!("admission finished before stalled read: {r:?}"),
+    }
+    assert_eq!(reads.1.reaction_count(f.message), 0);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    if matches!(stall, Stall::Cold) {
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("retry without resend"),
+            r = &mut intake => panic!("discarded before recovery: {r:?}"),
+        }
+        assert_eq!(reads.1.reaction_count(f.message), 0);
+        assert!(starts.try_recv().is_err());
+        hung.1.release.notify_waiters();
+    }
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    tokio::time::timeout_at(end, intake)
+        .await
+        .expect("admission within the first reaction window")
+        .unwrap();
+    let posts = f.gateway_posts.written_texts();
+    assert!(
+        posts.iter().all(|text| !text.starts_with("⛔")),
+        "{posts:?}"
+    );
+    let started = tokio::time::timeout_at(end, starts.recv())
+        .await
+        .unwrap_or_else(|_| panic!("turn did not start: {posts:?}"));
+    assert_eq!(started, Some((channel, f.message, owned)));
+    assert!(
+        reads.1.reaction_count(f.message) > 0,
+        "no first reaction at dispatch"
+    );
+    if matches!(stall, Stall::Cold) {
+        new_message.id = serenity::MessageId::new(f.message + 1);
+        let foreign = crate::services::discord::Data {
+            provider: ProviderKind::Codex,
+            ..f.gateway_data()
+        };
+        let foreign_event = serenity::FullEvent::Message { new_message };
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            Box::pin(router::handle_event(ctx, &foreign_event, &foreign)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads.1.reaction_count(f.message + 1), 0);
+    }
+    drop((parent, reads));
+    deliver_gateway(f, &event).await;
+    assert!(starts.try_recv().is_err(), "redelivery or foreign dispatch");
+    assert!(
+        f.gateway_posts
+            .written_texts()
+            .iter()
+            .all(|text| !text.starts_with("⛔"))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registered_gateway_read_timeout_has_one_intake_budget_pg() {
+    const CASE: &str =
+        "boot_input_gateway_tests::registered_gateway_read_timeout_has_one_intake_budget_pg";
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::registered_gateway_read_timeout_has_one_intake_budget_pg"
+    )) {
+        return;
+    }
+    for (channel, stall) in [
+        (73_369_882, Stall::Direct(usize::MAX, false)),
+        (73_369_883, Stall::Direct(1, false)),
+        (73_369_887, Stall::Direct(usize::MAX, true)),
+    ] {
+        scenario(CASE, channel, "mac-a", |f| Box::pin(check_stall(f, stall))).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cold_thread_waits_before_intake_then_recovers_once_pg() {
+    scenario(
+        "boot_input_gateway_tests::cold_thread_waits_before_intake_then_recovers_once_pg",
+        73_369_884,
+        "mac-a",
+        |f| Box::pin(check_stall(f, Stall::Cold)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn known_thread_input_runs_once_after_a_channel_read_hangs_pg() {
+    const CASE: &str =
+        "boot_input_gateway_tests::known_thread_input_runs_once_after_a_channel_read_hangs_pg";
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::known_thread_input_runs_once_after_a_channel_read_hangs_pg"
+    )) {
+        return;
+    }
+    for (channel, stall) in [
+        (73_369_885, Stall::Thread(usize::MAX)),
+        (73_369_886, Stall::Parent(usize::MAX)),
+        (73_369_888, Stall::Parent(1)),
+    ] {
+        scenario(CASE, channel, "mac-a", |f| Box::pin(check_stall(f, stall))).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cold_thread_recovery_preserves_gateway_order_pg() {
+    scenario(
+        "boot_input_gateway_tests::cold_thread_recovery_preserves_gateway_order_pg",
+        73_369_889,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                let _host = ready_gateway(f).await;
+                let thread = ready_thread_writer(f).await;
+                let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
+                    unreachable!()
+                };
+                new_message.channel_id = thread;
+                let first = serenity::FullEvent::Message {
+                    new_message: new_message.clone(),
+                };
+                new_message.id = serenity::MessageId::new(f.message + 1);
+                new_message.content = "second".into();
+                let second = serenity::FullEvent::Message { new_message };
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let _effect = boot_probe::override_boot_effect_for_tests(move |request| {
+                    tx.send(request.user_msg_id.get()).unwrap();
+                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+                });
+                let hung = discord_mock::hang_channel_reads(thread.get(), 1);
+                let mut a = Box::pin(deliver_gateway(f, &first));
+                tokio::select! {
+                    _ = hung.1.entered.notified() => (),
+                    () = &mut a => panic!("first message did not stall"),
+                }
+                let mut b = Box::pin(deliver_gateway(f, &second));
+                tokio::select! {
+                    () = &mut b => panic!("later message overtook stalled original"),
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => (),
+                }
+                hung.1.release.notify_waiters();
+                tokio::join!(a, b);
+                assert_eq!(rx.try_recv().unwrap(), f.message);
+                assert_eq!(rx.try_recv().unwrap(), f.message + 1);
+                assert!(rx.try_recv().is_err());
+            })
+        },
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
     scenario(
