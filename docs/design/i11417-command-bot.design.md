@@ -195,7 +195,7 @@ C = D/commands/
 
 ## 9. 상태 차트 및 실행 실패 경로
 
-새 docs/statecharts/command-interaction/CommandInteraction.tla: 하나의 interaction이 수신·소유 노드 전달·실행·응답에 이르는 경합을 모델링.
+구현 단계에서 `docs/statecharts/command-interaction/CommandInteraction.tla`에 하나의 interaction을 수신하고 소유 노드로 전달해 실행·응답하는 과정의 경합을 모델링한다.
 기존 docs/statecharts/chat-cards/ChatCardInteraction.tla: picker 상태·owner/TTL/revision 경합 검토·갱신.
 기존 docs/statecharts/catch-up-frontier/CatchUpCommandReplay.tla: 처리된 명령 replay 의미를 유지하고, command interaction 결과에 대한 non-turn 검증을 별도 모델에 연결. 기존 reply 증거를 약화하지 않는다.
 기존 GatewayLease/GatewayBootShutdown 계열은 이번 변경의 대상이 아니다. 모델 및 cfg, expected TSV는 구현 때 갱신한다.
