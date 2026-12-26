@@ -35,7 +35,7 @@ use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
 use adk_runtime::services::session_host::registry::{
-    CoreExecution, Execution, NotEnded, execution_host,
+    CoreExecution, Execution, NotEnded, end_reader, execution_host,
 };
 use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
@@ -1122,7 +1122,11 @@ where
 {
     use TerminationResult::{Indeterminate, Refused};
     let (pane, ended) = match &target {
-        Execution::Core(_) => (None, false),
+        Execution::Core(_) => {
+            let read = end_reader(record).filter(|_| idle.is_some());
+            let ended = tokio::task::spawn_blocking(move || read.is_some_and(|read| read().ended));
+            (None, ended.await.map_err(|why| Refused(why.to_string()))?)
+        }
         Execution::Herdr(target) => {
             let read_target = target.clone();
             match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads())
@@ -1152,7 +1156,7 @@ where
     }
     let target = match target {
         Execution::Core(core) => {
-            end_core(*core, unsent, idle.is_some()).await?;
+            end_core(*core, unsent, idle.is_some() && !ended).await?;
             #[cfg(any(test, feature = "test-support"))]
             run_probe(&AFTER_CLOSE).await;
             return retire_confirmed(pool, row, record).await;

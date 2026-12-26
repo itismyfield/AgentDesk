@@ -63,11 +63,15 @@ impl RexHost {
         }
     }
 
-    fn owns_block(&self, target: Terminal<'_>, key: &str, sole: bool) -> Result<bool, HostError> {
-        let params = json!({"session_id": target.session});
+    fn blocks(&self, session: &str) -> Result<Option<Vec<Value>>, HostError> {
+        let params = json!({"session_id": session});
         let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
+        Ok(listed.and_then(|it| it["blocks"].as_array().cloned()))
+    }
+
+    fn owns_block(&self, target: Terminal<'_>, key: &str, sole: bool) -> Result<bool, HostError> {
         let ours = |block: &Value| block["block_id"] == target.block && block["label"] == key;
-        let blocks = listed.as_ref().and_then(|it| it["blocks"].as_array());
+        let blocks = self.blocks(target.session)?;
         Ok(blocks.is_some_and(|all| (!sole || all.len() == 1) && all.iter().any(ours)))
     }
 
@@ -244,9 +248,12 @@ impl InteractiveSessionHost for RexHost {
             return Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing));
         }
         let params = json!({"session_id": target.session, "block_id": target.block});
-        self.cli
-            .api("block.close", &params, MUTATION_WAIT)
-            .map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
+        let closed = self.cli.api("block.close", &params, MUTATION_WAIT);
+        if matches!(self.blocks(target.session), Ok(Some(left)) if left.is_empty()) {
+            let emptied = self.terminate(session);
+            tracing::info!(session = target.session, ?emptied, "rex emptied session");
+        }
+        closed.map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
     }
 
     fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
