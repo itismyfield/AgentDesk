@@ -703,3 +703,42 @@ async fn secret_corpus_672_actual_card_posts_hide_sentinels_and_error_result_bod
     assert_eq!(writer.store().ledger().next_serial(), 1344);
     assert_eq!(writer.store().ledger().violation(), None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn minimal_empty_poll_and_inner_call_settle_after_late_result() {
+    use crate::services::tui_o::store::{ledger::tool_cards::CardEntry, tool_card_switch::Level};
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let mut stream =
+        UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(pieces::ToolCardInputs {
+            known: Default::default(),
+            recorded_cards: Default::default(),
+            switch: Arc::new(|| Level::Minimal),
+        });
+    let mut inner: serde_json::Value = serde_json::from_slice(&tool("inner", "Bash").line).unwrap();
+    inner["isVirtual"] = true.into();
+    let mut poll: serde_json::Value = serde_json::from_slice(&tool("poll", "Poll").line).unwrap();
+    poll["message"]["content"][0]["input"] = serde_json::json!({});
+    for record in [
+        tool("root", "REPL"),
+        result("root"),
+        body("first"),
+        captured(poll),
+        result("poll"),
+        captured(serde_json::json!({"type":"data-flow-records","records":[
+            {"tool_use_id":"tool-root","inner_call_index":0,"tool_name":"Bash"}
+        ]})),
+        captured(inner),
+        body("last"),
+        result("inner"),
+    ] {
+        let work = stream.derive(&record);
+        for rows in std::mem::take(&mut stream.cards.as_mut().unwrap().closed) {
+            writer.record(CardEntry::Closed { rows }.into()).unwrap();
+        }
+        deliver_all(&mut writer, &work).await;
+    }
+    assert_eq!(harness.port.posts(), ["-# ▸ REPL  ✓", "answer", "answer"]);
+    assert_eq!(stream.tool_card_debt(), 0);
+}

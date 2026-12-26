@@ -47,6 +47,15 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
                 .flat_map(|message| message.lines())
                 .any(|line| line.starts_with("`/fast`") && line.contains("Claude·Codex만"))
         );
+        assert!(
+            messages
+                .iter()
+                .flat_map(|message| message.lines())
+                .any(
+                    |line| line.starts_with("`/tool-call detail|minimal|off|status` — ")
+                        && line.contains("같은 묶음 안의 개수")
+                )
+        );
         let mut expected = registered_set.clone();
         if provider == ProviderKind::Antigravity {
             expected.remove("/terminal");
@@ -149,7 +158,7 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
             .iter()
             .map(|choice| choice.name.as_ref())
             .collect::<Vec<_>>(),
-        ["on", "off", "status"]
+        ["detail", "minimal", "off", "status"]
     );
     assert!(command.description.as_ref().unwrap().chars().count() <= 100);
     assert!(SLASH_COMMAND_RISKS.contains(&("/tool-call", CommandRisk::Mutating)));
