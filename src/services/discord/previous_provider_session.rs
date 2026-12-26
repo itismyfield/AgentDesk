@@ -3,7 +3,7 @@ use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
 use super::recovery_engine::herdr_server_replaced::{canonical_lookup, canonical_row};

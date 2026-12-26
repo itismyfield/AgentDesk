@@ -4,7 +4,7 @@ use super::*;
 type Action = Box<dyn FnOnce(&mut ChannelMailboxState) + Send>;
 pub struct Message(Action);
 impl Message {
-    pub(crate) fn run(self, state: &mut ChannelMailboxState) {
+    pub(in crate::services::turn_orchestrator) fn run(self, state: &mut ChannelMailboxState) {
         (self.0)(state);
     }
     pub(crate) fn refuse(self) {

@@ -91,7 +91,6 @@ pub mod github;
 pub mod ui;
 
 pub mod services {
-    pub(crate) use adk_runtime::services::agent_protocol;
     pub(crate) use adk_runtime::services::agy_acp;
     pub(crate) use adk_runtime::services::channel_roles;
     pub(crate) use adk_runtime::services::claude;
@@ -108,7 +107,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::process;
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
-    pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_usage;
     pub(crate) use adk_runtime::services::session_forwarding;

@@ -105,9 +105,6 @@ pub struct PurgeQueueResult {
     /// (only possible when `clear_cancelled_active_anchor` was requested and
     /// the anchored token was already cancelled).
     pub(crate) cleared_active_anchor: bool,
-    /// Own queue/marker entries the empty save and marker delete could unlink; `None` = unknown.
-    #[allow(dead_code)]
-    pub(crate) own_files_removed: Option<usize>,
     /// In-memory queue length when the purge replied, after any rollback.
     #[allow(dead_code)]
     pub queue_len_after: usize,

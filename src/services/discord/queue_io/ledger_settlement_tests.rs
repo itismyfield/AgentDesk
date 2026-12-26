@@ -97,7 +97,6 @@ async fn front(mailbox: &ChannelMailboxHandle) -> Option<Intervention> {
 
 async fn actor_take(
     shared: &Arc<SharedData>,
-    channel: ChannelId,
     mailbox: &ChannelMailboxHandle,
 ) -> Option<Intervention> {
     if mailbox.has_blocking_active_turn().await.unwrap() {
@@ -165,10 +164,10 @@ async fn released_mailbox_delivers_a_same_body_new_id() {
     let token = Arc::new(CancelToken::new());
     assert!(mailbox_try_start_turn(&shared, channel, token, UserId::new(1), occupant).await);
     let mailbox = enqueue(&shared, channel, queued(handoff.get(), HANDOFF_BODY)).await;
-    assert!(actor_take(&shared, channel, &mailbox).await.is_none());
+    assert!(actor_take(&shared, &mailbox).await.is_none());
     assert_eq!(disk_queue_ids(&shared, channel), [handoff.get()]);
     mailbox_finish_turn(&shared, &provider, channel).await;
-    let first = actor_take(&shared, channel, &mailbox).await.unwrap();
+    let first = actor_take(&shared, &mailbox).await.unwrap();
     assert_eq!(
         (first.message_id, first.text.as_str()),
         (handoff, HANDOFF_BODY)
@@ -178,7 +177,7 @@ async fn released_mailbox_delivers_a_same_body_new_id() {
 
     let fresh = MessageId::new(1_000_000_006_288_103);
     enqueue(&shared, channel, queued(fresh.get(), HANDOFF_BODY)).await;
-    let delivered = actor_take(&shared, channel, &mailbox).await.unwrap();
+    let delivered = actor_take(&shared, &mailbox).await.unwrap();
     assert_eq!(delivered.message_id, fresh);
     assert_eq!(delivered.text, HANDOFF_BODY);
     assert!(disk_queue_ids(&shared, channel).is_empty());

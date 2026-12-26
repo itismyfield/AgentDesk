@@ -63,11 +63,6 @@ impl Ticket {
         Ok(Self(raw.to_string()))
     }
 
-    /// The ticket a queue input derives from its sources, so its retries name one admission.
-    pub(super) fn of_sources(original: &PendingQueueItem) -> Self {
-        Self(format!("src-{}", digest(&sources::identity(original))))
-    }
-
     fn prefix(&self) -> String {
         format!("tk:{}:", self.0)
     }

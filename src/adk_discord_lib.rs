@@ -284,15 +284,14 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::turn_orchestrator::ChannelMailboxRegistry;
         use crate::services::turn_orchestrator::HasPendingSoftQueueResult;
+        pub(super) use crate::services::turn_orchestrator::Intervention;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
             ChannelMailboxSnapshot, QueueExitEvent, QueueExitKind,
         };
-        pub(super) use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::ui::ai_screen::{HistoryItem, HistoryType};
         pub(super) use bot_runtime::Data;
-        pub(super) use bot_runtime::Error;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
@@ -323,8 +322,6 @@ pub mod services {
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]
         use mailbox_ops::mailbox_try_start_turn;
-
-        pub(in crate::services::discord) use mailbox_probe::mailbox_has_blocking_active_turn;
 
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;

@@ -27,7 +27,6 @@ impl CancelQueueCapture {
 pub struct PurgeCounts {
     pub drained: usize,
     pub disk_files_removed: usize,
-    pub(crate) own_files_removed: Option<usize>,
     pub queue_len_after: Option<usize>,
     pub refused_reason: Option<String>,
     pub(crate) loss: Option<CancelQueueLoss>,
@@ -38,7 +37,6 @@ impl From<crate::services::turn_orchestrator::PurgeQueueResult> for PurgeCounts 
         Self {
             drained: result.drained,
             disk_files_removed: result.disk_files_removed,
-            own_files_removed: result.own_files_removed,
             queue_len_after: Some(result.queue_len_after),
             refused_reason: None,
             loss: None,

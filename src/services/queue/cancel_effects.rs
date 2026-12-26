@@ -78,7 +78,6 @@ async fn force_purge<R: QueueCancelPort>(
         return ownerless_empty(provider, channel_id).then(|| PurgeCounts {
             drained: 0,
             disk_files_removed: 0,
-            own_files_removed: Some(0),
             queue_len_after: None,
             refused_reason: None,
             loss: None,

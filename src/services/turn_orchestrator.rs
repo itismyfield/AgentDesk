@@ -917,7 +917,6 @@ fn purge_queue(
         tracing::warn!(%channel_id, %error, "mailbox purge refused");
         let _ = reply.send(PurgeQueueResult {
             queued_head_refused: true,
-            own_files_removed: Some(0),
             queue_len_after: state.v2_len().unwrap_or_default(),
             ..Default::default()
         });
@@ -929,7 +928,6 @@ fn purge_queue(
     }
     let _ = reply.send(PurgeQueueResult {
         cleared_active_anchor: released,
-        own_files_removed: Some(0),
         queue_len_after: state.v2_len().unwrap_or_default(),
         ..Default::default()
     });
