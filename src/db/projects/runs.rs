@@ -530,7 +530,7 @@ async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> 
                 return Ok(false);
             };
             if let Some(run) = case.runs.iter_mut().find(|run| run.id == id) {
-                run.evidence["waiting_condition"] = json!(true);
+                run.evidence["waiting_condition"] = json!(condition);
             } else {
                 return Ok(false);
             }
@@ -963,6 +963,29 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<b
     Ok(limit.is_none_or(|limit| held < i64::from(*limit)))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn suspended_ms() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    let clocks = (libc::CLOCK_BOOTTIME, libc::CLOCK_MONOTONIC);
+    #[cfg(target_os = "macos")]
+    let clocks = (libc::CLOCK_MONOTONIC_RAW, libc::CLOCK_UPTIME_RAW);
+    let read = |clock| {
+        let mut at = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: at is a writable timespec for the duration of clock_gettime.
+        let result = unsafe { libc::clock_gettime(clock, &mut at) };
+        (result == 0).then(|| at.tv_sec * 1000 + at.tv_nsec / 1_000_000)
+    };
+    Some((read(clocks.0)? - read(clocks.1)?).max(0))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn suspended_ms() -> Option<i64> {
+    None
+}
+
 pub async fn consume(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -1071,6 +1094,9 @@ pub async fn consume(
             run.state = State::Consumed;
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
             run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+            if let Some(slept) = minutes.and_then(|_| suspended_ms()) {
+                run.evidence["suspended_ms"] = json!(slept);
+            }
         }
         run.node_id = Some(node.to_owned());
         run.check_after = None;

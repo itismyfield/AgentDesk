@@ -89,7 +89,15 @@ pub async fn list(
     let sources = board::sources(&mut tx, &id, scope.sync_minutes()).await;
     let sources = sources.map_err(database_unavailable)?;
     let sources = sources.ok_or_else(|| error(missing("project", &id)))?;
-    let page = board::items(&mut tx, &id, by, before, query.limit + 1).await;
+    let page = board::items(
+        &mut tx,
+        &id,
+        &scope.config.workspaces,
+        by,
+        before,
+        query.limit + 1,
+    )
+    .await;
     let mut rows = page.map_err(database_unavailable)?;
     let next_cursor = next_cursor(&mut rows, limit, &within, |row| json!(row.0));
     let page = ProjectItemListResponse {
@@ -107,7 +115,7 @@ async fn read(scope: &Scope, conn: &mut PgConnection, id: &str, item: &str) -> A
         id: Some(item),
         ..ItemFilter::default()
     };
-    let cards = board::items(conn, id, by, None, 1).await;
+    let cards = board::items(conn, id, &scope.config.workspaces, by, None, 1).await;
     let card = cards.map_err(database_unavailable)?.pop();
     let (_, card) = card.ok_or_else(|| error(missing("item", item)))?;
     if let (Value::Object(view), Value::Object(card)) = (&mut view, json!(card)) {

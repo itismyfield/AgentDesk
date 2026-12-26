@@ -108,7 +108,11 @@ impl Runner {
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
-        for (run, workspace) in runs::callable(&self.pool, &self.node).await? {
+        let slept = runs::suspended_ms();
+        for (mut run, workspace) in runs::callable(&self.pool, &self.node).await? {
+            if run.node_id.as_ref() == Some(&self.node) && run.deadline_at.is_some() {
+                super::account_sleep(&self.pool, config, &mut run, slept).await?;
+            }
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
             }

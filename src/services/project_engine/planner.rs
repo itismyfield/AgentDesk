@@ -230,11 +230,28 @@ impl Room {
 
 impl Engine {
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
+        self.tick_with_sleep(config, runs::suspended_ms()).await
+    }
+
+    pub(crate) async fn tick_with_sleep(
+        &self,
+        config: &Config,
+        slept: Option<i64>,
+    ) -> Result<Option<DateTime<Utc>>> {
         if crate::db::global_stop::current(&self.pool).await?.is_some() {
             return Ok(None);
         }
         runs::name_models(&self.pool).await?;
-        let opened = runs::live(&self.pool, &config.workspaces).await?;
+        let mut opened = runs::live(&self.pool, &config.workspaces).await?;
+        for run in opened.iter_mut().flat_map(|open| &mut open.case.runs) {
+            let local = run
+                .node_id
+                .as_deref()
+                .is_some_and(|id| id == self.node || id == agent::THREADS);
+            if local && run.open() && run.deadline_at.is_some() {
+                super::account_sleep(&self.pool, config, run, slept).await?;
+            }
+        }
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;
@@ -275,7 +292,7 @@ impl Engine {
         let Some(seq) = finished().fetch_optional(&mut *tx).await? else {
             return Ok(());
         };
-        let owner = decision::asker(config, &project);
+        let owner = project.asker(&config.workspaces);
         let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         let at = Place {
             project: id,

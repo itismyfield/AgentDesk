@@ -3,8 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Case, Criteria, Executor, Kind, Outcome, OutputKind, Part, Run, Stage,
-    Work,
+    Artifact, Ask, BUDGET_STAGE, Case, Criteria, Executor, Kind, Outcome, OutputKind, Part, Run,
+    Stage, Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -38,6 +38,12 @@ pub(super) fn title(open: &Open, run: &Run) -> String {
     };
     let item = &open.item;
     let name: String = item.title.chars().take(TITLE_CHARS).collect();
+    if run.owner_first() {
+        let stage = Ask::public_text(stage, true);
+        let name = Ask::reason(&name);
+        let key = Ask::reason(&key);
+        return format!("{} {stage}{key}: {name}", item.id);
+    }
     format!("{} {stage}{key}{kind}: {name}", item.id)
 }
 
@@ -76,11 +82,6 @@ pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
         listed.push(json!({"class": "answer", "reasons": reasons, "from": by.id}));
     }
     listed
-}
-
-pub(super) fn safe_reason(text: &str) -> String {
-    let clean = crate::utils::redact::redact_known_secrets(text);
-    crate::utils::format::safe_prefix(&clean, 1024).to_owned()
 }
 
 pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {

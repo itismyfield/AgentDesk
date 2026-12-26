@@ -170,6 +170,17 @@ where
 }
 
 impl Project {
+    pub fn asker<'a>(&'a self, workspaces: &'a Workspaces) -> &'a str {
+        self.decision_agent
+            .as_deref()
+            .or_else(|| {
+                workspaces
+                    .get(&self.workspace_id)
+                    .map(|by| &*by.decision_agent)
+            })
+            .unwrap_or_default()
+    }
+
     pub fn editable(&self) -> Result<()> {
         if self.control == Control::Stopping {
             return Err(conflict(

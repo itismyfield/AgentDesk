@@ -150,7 +150,7 @@ impl Scope {
 
     async fn card(&self, id: &str) -> AppResult<ProjectCard> {
         let mut tx = self.snapshot().await?;
-        let card = board::project(&mut tx, id, self.sync_minutes()).await;
+        let card = board::project(&mut tx, id, &self.config).await;
         let card = card.map_err(error)?;
         card.ok_or_else(|| error(missing("project", id)))
     }
@@ -328,8 +328,7 @@ pub async fn list(scope: Scope, headers: HeaderMap, query: Asked<Wanted>) -> App
         status: query.status,
     };
     let mut tx = scope.snapshot().await?;
-    let minutes = scope.sync_minutes();
-    let page = board::projects(&mut tx, by, before, query.limit + 1, minutes).await;
+    let page = board::projects(&mut tx, by, before, query.limit + 1, &scope.config).await;
     let mut projects = page.map_err(database_unavailable)?;
     let at = |last: &ProjectCard| json!([last.created_at, last.id]);
     let next_cursor = next_cursor(&mut projects, limit, &within, at);

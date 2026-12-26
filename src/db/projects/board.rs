@@ -2,14 +2,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
-use super::{Activity, Control, ProjectStatus, StopMode};
+use super::{Activity, Control, Project, ProjectStatus, StopMode, Workspaces};
+use crate::db::agents::AgentChannelBindings;
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::domain::pipeline::{ItemStatus, Owner};
+use crate::domain::pipeline::{Ask, ItemStatus, Owner};
 
 pub const TODO: &str = "$todo";
 pub const DONE: &str = "$done";
@@ -226,8 +228,54 @@ pub struct ItemFilter<'a> {
     pub waiting: bool,
 }
 
+async fn questions(conn: &mut PgConnection, ids: &[&str], workspaces: &Workspaces) -> Read<Value> {
+    let rows = sqlx::query(
+        "SELECT to_jsonb(p) AS project, r.item_uid, r.kind='limit' AS structured,
+                r.input#>>'{ask,question}' AS topic, r.evidence->'limit_review' AS review,
+                a.provider, a.provider_channels, a.discord_channel_id, a.discord_channel_alt,
+                a.discord_channel_cc, a.discord_channel_cdx
+         FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+         JOIN projects p ON p.id=i.project_id
+         JOIN agents a ON a.id=r.evidence#>>'{limit_review,recipient,0}'
+         WHERE i.project_id=ANY($1) AND r.state <> 'settled' AND r.revoked_at IS NULL
+           AND r.evidence#>'{limit_review,sent}'='true'::jsonb
+           AND r.evidence#>>'{limit_review,escalation}' IS NULL
+         ORDER BY r.reserved_at, r.id",
+    )
+    .bind(ids)
+    .fetch_all(conn)
+    .await?;
+    let mut waiting: HashMap<Uuid, String> = HashMap::new();
+    for row in rows {
+        let Json(project): Json<Project> = row.try_get("project")?;
+        let review: Value = row.try_get("review")?;
+        let who = project.asker(workspaces);
+        let agent = AgentChannelBindings::from_row(&row)?;
+        let Some(provider) = agent.resolved_primary_provider_kind() else {
+            continue;
+        };
+        let channel = agent
+            .primary_channel()
+            .as_deref()
+            .and_then(crate::config::channel_snowflake);
+        if channel.is_none() || review["recipient"] != json!([who, provider.as_str(), channel]) {
+            continue;
+        }
+        let topic = Ask::public_text(row.try_get("topic")?, row.try_get("structured")?);
+        let sent = review["sent_at"].as_str().unwrap_or("미기록");
+        let text = waiting.entry(row.try_get("item_uid")?).or_default();
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!(
+            "담당 에이전트: {who}\n질문: {topic}\n물은 시각: {sent}"
+        ));
+    }
+    Ok(json!(waiting))
+}
+
 macro_rules! listed {
-    ($rest:expr) => {
+    ($questions:literal, $rest:expr) => {
         concat!(
             "WITH approvals AS (
                  SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.title
@@ -240,23 +288,15 @@ macro_rules! listed {
                  SELECT i.*, CASE
                      WHEN i.board_stage = '$done' THEN NULL
                      WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
-                         'reason', 'approval', 'text', a.title, 'decision_request_id', a.request_id)
+                         'reason', 'approval', 'text', concat_ws(E'\n\n', a.title, q.text),
+                         'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
-                         'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition)
-                     ELSE (SELECT jsonb_build_object('reason', 'agent_question',
-                         'text', concat('담당 에이전트: ', r.evidence->'limit_review'->'recipient'->>0,
-                           E'\n질문: ', r.evidence->'limit_review'->>'topic',
-                           E'\n물은 시각: ', r.evidence->'limit_review'->>'sent_at'),
-                         'decision_request_id', NULL)
-                         FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled'
-                           AND r.revoked_at IS NULL AND r.kind = 'limit'
-                           AND r.evidence->'limit_review'->'sent' = 'true'::jsonb
-                           AND r.evidence->'limit_review'->>'escalation' IS NULL
-                           AND jsonb_typeof(r.evidence->'limit_review'->'recipient'->0) = 'string'
-                           AND jsonb_typeof(r.evidence->'limit_review'->'topic') = 'string'
-                           AND jsonb_typeof(r.evidence->'limit_review'->'sent_at') = 'string'
-                         ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting
-                 FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid) ",
+                         'reason', i.hold_reason, 'text', concat_ws(E'\n\n', i.hold_text, q.text),
+                         'condition', i.hold_condition)
+                     WHEN q.text IS NOT NULL THEN jsonb_build_object(
+                         'reason', 'agent_question', 'text', q.text) END AS waiting
+                 FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid
+                 CROSS JOIN LATERAL (SELECT ", $questions, "::jsonb->>i.uid::text AS text) q) ",
             $rest
         )
     };
@@ -309,7 +349,7 @@ pub async fn projects(
     by: ProjectFilter<'_>,
     before: Option<(DateTime<Utc>, String)>,
     limit: i64,
-    sync_minutes: u64,
+    config: &crate::config::Config,
 ) -> Read<Vec<ProjectCard>> {
     let (at, last) = before.unzip();
     let rows: Vec<CardRow> = sqlx::query_as(
@@ -342,13 +382,16 @@ pub async fn projects(
     .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
-    let ids: Vec<_> = rows.iter().map(|row| row.0.id.clone()).collect();
+    let ids: Vec<_> = rows.iter().map(|row| row.0.id.as_str()).collect();
+    let pending = questions(conn, &ids, &config.workspaces).await?;
     let counted: Vec<(String, String, i64, i64)> = sqlx::query_as(listed!(
+        "$2",
         "SELECT project_id, board_stage, COUNT(*), COUNT(waiting) FROM listed
          WHERE project_id = ANY($1) AND eval IS NULL
          GROUP BY project_id, board_stage ORDER BY board_stage"
     ))
     .bind(ids)
+    .bind(pending)
     .fetch_all(conn)
     .await?;
     let mut stages: HashMap<String, Vec<_>> = HashMap::new();
@@ -368,7 +411,12 @@ pub async fn projects(
             } += stage.count;
             card.stage_counts.push(stage);
         }
-        card.sources.github = source(card.umbrella_issue.is_some(), synced, failed, sync_minutes);
+        card.sources.github = source(
+            card.umbrella_issue.is_some(),
+            synced,
+            failed,
+            config.github.sync_interval_minutes,
+        );
         card
     });
     Ok(cards.collect())
@@ -377,13 +425,13 @@ pub async fn projects(
 pub async fn project(
     conn: &mut PgConnection,
     id: &str,
-    sync_minutes: u64,
+    config: &crate::config::Config,
 ) -> super::error::Result<Option<ProjectCard>> {
     let by = ProjectFilter {
         id: Some(id),
         ..ProjectFilter::default()
     };
-    let Some(mut card) = projects(conn, by, None, 1, sync_minutes).await?.pop() else {
+    let Some(mut card) = projects(conn, by, None, 1, config).await?.pop() else {
         return Ok(None);
     };
     let (description, Json(stages)): (String, Json<Vec<Column>>) = sqlx::query_as(
@@ -394,7 +442,7 @@ pub async fn project(
     .bind(id)
     .fetch_one(&mut *conn)
     .await?;
-    card.controls = Some(controls(conn, id).await?);
+    card.controls = Some(controls(conn, id, &config.workspaces).await?);
     let column = |id: &str, name: &str, kind: &str| Column {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -412,7 +460,11 @@ pub async fn project(
     Ok(Some(card))
 }
 
-async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<ProjectControls> {
+async fn controls(
+    conn: &mut PgConnection,
+    id: &str,
+    workspaces: &Workspaces,
+) -> super::error::Result<ProjectControls> {
     let project = super::find(conn, id).await?;
     let activity = Activity::read(conn, id).await?;
     let quiet = activity.quiet().is_ok();
@@ -422,7 +474,8 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
-    let rows: Vec<Json<ProjectTaskState>> = sqlx::query_scalar(listed!(
+    let pending = questions(conn, &[id], workspaces).await?;
+    let rows: Vec<Json<ProjectTaskState>> = sqlx::query_scalar(listed!("$3",
         "SELECT jsonb_build_object('id', i.id, 'title', i.title, 'revision', i.revision,
             'status', i.status, 'run_state', r.state,
             'waiting', COALESCE(i.waiting->>'text', i.status_reason->'waiting'->0->>'reason',
@@ -443,7 +496,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
          LEFT JOIN LATERAL (SELECT state FROM stage_runs WHERE item_uid=i.uid AND state <> 'settled'
              ORDER BY state='unknown' DESC, state='started' DESC, reserved_at LIMIT 1) r ON true
          WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
-    )).bind(id).bind(can_resume).fetch_all(conn).await?;
+    )).bind(id).bind(can_resume).bind(pending).fetch_all(conn).await?;
     let denied = |check: super::error::Result<()>| {
         check
             .err()
@@ -490,11 +543,13 @@ pub async fn sources(
 pub async fn items(
     conn: &mut PgConnection,
     project: &str,
+    workspaces: &Workspaces,
     by: ItemFilter<'_>,
     before: Option<i64>,
     limit: i64,
 ) -> Read<Vec<(i64, ProjectItemCard)>> {
-    let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!(
+    let pending = questions(conn, &[project], workspaces).await?;
+    let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!("$7",
         "SELECT i.item_seq, jsonb_build_object(
                     'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
                     'status', i.status, 'title', i.title, 'board_stage', i.board_stage,
@@ -530,6 +585,7 @@ pub async fn items(
     .bind(by.waiting)
     .bind(before)
     .bind(limit)
+    .bind(pending)
     .fetch_all(&mut *conn)
     .await?;
     let mut cards: Vec<_> = rows

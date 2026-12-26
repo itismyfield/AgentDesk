@@ -77,6 +77,35 @@ async fn mark(
     Ok(())
 }
 
+async fn account_sleep(
+    pool: &PgPool,
+    config: &Config,
+    run: &mut Run,
+    observed: Option<i64>,
+) -> Result<()> {
+    let Some(total) = observed else { return Ok(()) };
+    let advance = |by: &mut Run| {
+        let previous = by.evidence["suspended_ms"].as_i64()?;
+        let delta = total.checked_sub(previous)?;
+        if delta < 1000 {
+            return None;
+        }
+        let pause = chrono::Duration::try_milliseconds(delta)?;
+        by.deadline_at = Some(by.deadline_at?.checked_add_signed(pause)?);
+        by.evidence["suspended_ms"] = json!(total);
+        Some(())
+    };
+    if advance(run).is_some() {
+        mark(pool, config, run, |current, _| {
+            if current.node_id == run.node_id {
+                advance(current);
+            }
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 async fn end(pool: &PgPool, config: &Config, run: &Run, outcome: Outcome, why: &str) -> Result<()> {
     let change = |open: &mut Open| Ok(open.case.end(run.id, outcome, why)?);
     runs::change(pool, &config.workspaces, run.item_uid, false, ACTOR, change).await?;

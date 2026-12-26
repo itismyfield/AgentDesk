@@ -222,6 +222,35 @@ pub struct Run {
 }
 
 impl Ask {
+    pub fn public_text(text: &str, structured: bool) -> String {
+        let prose =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphabetic() && !c.is_ascii());
+        let visible = |word: &&str| {
+            !word.contains('\\')
+                && word.split_once('/').is_none_or(|(a, b)| {
+                    if structured {
+                        !a.is_empty()
+                            && !a.contains([':', '.', '=', '~'])
+                            && !b.contains('.')
+                            && !b.starts_with('/')
+                    } else {
+                        prose(a) && prose(b)
+                    }
+                })
+        };
+        let clean = crate::utils::redact::redact_known_secrets(text);
+        let shown = clean
+            .split_whitespace()
+            .filter(visible)
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::utils::format::safe_prefix(&shown, 1024).to_owned()
+    }
+
+    pub fn reason(text: &str) -> String {
+        Self::public_text(text, false)
+    }
+
     pub(super) fn new(question: String, options: Vec<AskOption>) -> Self {
         Self {
             question,
@@ -253,6 +282,16 @@ impl Executor {
 }
 
 impl Run {
+    pub fn owner_first(&self) -> bool {
+        match self.kind {
+            Kind::Limit => {
+                matches!(&self.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
+            }
+            Kind::Ask => self.evidence["waiting_condition"]["kind"] == "item_released",
+            _ => false,
+        }
+    }
+
     pub fn at(&self, stage: &str, key: &str) -> bool {
         self.stage_id == stage && self.instance_key == key
     }

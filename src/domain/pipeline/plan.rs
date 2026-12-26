@@ -203,7 +203,11 @@ impl Case {
         link: &str,
         fits: impl Fn(&str) -> bool,
     ) -> Option<String> {
-        let asked = &run.input.ask.as_ref()?.question;
+        let question = &run.input.ask.as_ref()?.question;
+        let public = run
+            .owner_first()
+            .then(|| Ask::public_text(question, run.kind == Kind::Limit));
+        let asked = public.as_deref().unwrap_or(question);
         let decides = run.kind == Kind::Work;
         let taken = decides.then(|| self.taken_as_best(&run.input));
         let taken = taken.unwrap_or_default();
@@ -272,7 +276,7 @@ impl Case {
     fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> Vec<Run> {
         let mut asked = self.runs.iter().rev();
         let held = asked
-            .find(|run| run.evidence["waiting_condition"] == true)
+            .find(|run| !run.evidence["waiting_condition"].is_null())
             .filter(|run| run.open() || self.asks_again(board, run));
         let question = self.budget(board);
         let mut runs = Vec::new();
@@ -298,8 +302,9 @@ impl Case {
                 };
                 match run {
                     Ok(mut run) => {
-                        if held.is_some() {
-                            run.evidence["waiting_condition"] = json!(true);
+                        if let Some(previous) = held {
+                            run.evidence["waiting_condition"] =
+                                previous.evidence["waiting_condition"].clone();
                         }
                         runs.push(run);
                     }
@@ -397,8 +402,8 @@ impl Case {
             plan.wait(place, "judging", None);
             return None;
         }
-        if let Some((class, count)) = self.over_limit(stage, key, &history) {
-            let ask = self.limit_ask(stage, class, count, &history);
+        if let Some((class, rounds)) = self.over_limit(stage, key, &history) {
+            let ask = self.limit_ask(stage, class, rounds.len(), &history);
             return self.pace(place, &history, Kind::Limit, Some(ask), plan);
         }
         let ask = match &stage.run {
@@ -617,21 +622,36 @@ impl Case {
         stage: &Stage,
         key: &str,
         history: &[&'a Run],
-    ) -> Option<(&'a str, usize)> {
+    ) -> Option<(&'a str, BTreeMap<i32, &'a Run>)> {
         let reset = self.reset(&stage.id, key);
-        let mut missed: BTreeMap<&str, BTreeSet<i32>> = BTreeMap::new();
+        let mut missed: BTreeMap<&str, BTreeMap<i32, &Run>> = BTreeMap::new();
         for run in history.iter().filter(|run| run.attempt > reset) {
             let judged = run.failures.iter().flatten();
             for failure in judged.filter(|failure| failure.from.is_some()) {
                 let own = stage.on_fail.get(&failure.class) == Some(&stage.id);
                 if run.ended(Outcome::Rejected) || own && run.ended(Outcome::Failed) {
                     let rounds = missed.entry(&failure.class).or_default();
-                    rounds.insert(run.attempt);
+                    rounds.insert(run.attempt, *run);
                 }
             }
         }
-        let mut missed = missed.into_iter().map(|(class, by)| (class, by.len()));
-        missed.find(|(class, count)| *count >= stage.limit(class))
+        missed
+            .into_iter()
+            .find(|(class, rounds)| rounds.len() >= stage.limit(class))
+    }
+
+    pub fn limit_attempts(&self, run: &Run) -> Vec<(&Run, &str)> {
+        let Some(stage) = self.definition.stage(&run.stage_id) else {
+            return Vec::new();
+        };
+        let prior = |old: &&Run| {
+            old.beside(run) && old.attempt < run.attempt && old.fits(&run.input_digest)
+        };
+        let history: Vec<_> = self.runs.iter().filter(prior).collect();
+        let Some((class, rounds)) = self.over_limit(stage, &run.instance_key, &history) else {
+            return Vec::new();
+        };
+        rounds.into_values().rev().map(|old| (old, class)).collect()
     }
 
     fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
