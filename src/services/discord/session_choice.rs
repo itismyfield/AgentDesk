@@ -1,0 +1,787 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use adk_discord::services::discord::a2ui::{OPENUI, Surface};
+use adk_discord::services::discord::turn_presence::activity::choice_window::{
+    CHOICE_WINDOWS, ChoiceWindow, admitted_execution,
+};
+use poise::serenity_prelude::{ChannelId, ComponentInteraction, Context, Http, MessageId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::http::{dispatch_channel_card, dispatch_channel_edit};
+use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
+use crate::config::session_hosts::local_node;
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::services::channel_roles::config_projection::channel_a2ui_enabled;
+use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
+use crate::services::claude_tui::hook_server::{
+    CHOICE_REQUESTS, ChoiceRequest, choice_answer, choice_request, settle_choice_request,
+};
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::model::BlockedKind;
+use crate::services::session_host::registry::CoreExecution;
+use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
+use crate::utils::redact::redact_known_secrets;
+
+const PREFIX: &str = "sc:";
+const KEY: &str = "session_choice:";
+const SHOWN_CHARS: usize = 900;
+const LONG_PROMPT: &str = "permission prompt";
+const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
+const CONFIRM_EVERY: Duration = Duration::from_millis(200);
+const RETRY: Duration = Duration::from_secs(3);
+
+const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
+const MOVED: &str = "누른 답을 보내기 전에 창이 바뀌어 보내지 않았어요.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Open,
+    Clicked,
+    Sending,
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    AllowOnce,
+    Deny,
+    Option(usize, String),
+}
+
+impl Answer {
+    fn key(&self) -> Option<HostKey> {
+        match self {
+            Self::AllowOnce => HostKey::digit(1),
+            Self::Deny => Some(HostKey::Escape),
+            Self::Option(number, _) => HostKey::digit(*number),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Prompt {
+    title: String,
+    text: String,
+    note: Option<String>,
+    request: Option<(u64, String)>,
+    choices: Vec<Answer>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Card {
+    boot: Uuid,
+    node: Option<String>,
+    provider: String,
+    bot: String,
+    nonce: String,
+    opened: Uuid,
+    channel: u64,
+    message: u64,
+    state: State,
+    revision: u64,
+    shown: u64,
+    picked: Option<(usize, u64)>,
+    result: Option<String>,
+    prompt: Prompt,
+}
+
+fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
+    let record = window.record;
+    let permission = record.kind == Some(BlockedKind::Permission);
+    match asked {
+        ChoiceRequest::Bash(command) => {
+            permission
+                && (record.says(&format!("approve Bash: {}", collapsed(command)))
+                    || (command.chars().count() > SHOWN_CHARS && record.says(LONG_PROMPT)))
+        }
+        ChoiceRequest::Edit(path) => {
+            permission && record.says(&format!("approve Update: {}", collapsed(path)))
+        }
+        ChoiceRequest::Question { title, options } => {
+            let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
+            record.kind == Some(BlockedKind::Question)
+                && record.says(&collapsed(&format!(
+                    "answer: {title} ({})",
+                    labels.join(" · ")
+                )))
+        }
+    }
+}
+
+fn unseen(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+fn whole(text: &str) -> (String, bool) {
+    let shown: String = redact_known_secrets(text)
+        .chars()
+        .filter(|c| !unseen(*c))
+        .take(SHOWN_CHARS)
+        .collect::<String>()
+        .replace("```", "'''");
+    let whole = shown == text;
+    (shown, whole)
+}
+
+fn describe(window: &ChoiceWindow) -> Prompt {
+    let question = window.record.kind == Some(BlockedKind::Question);
+    let title = match question {
+        true => "Claude가 질문했어요",
+        false => "Claude가 권한을 요청했어요",
+    };
+    let mut prompt = Prompt {
+        title: title.into(),
+        text: "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into(),
+        note: None,
+        request: None,
+        choices: Vec::new(),
+    };
+    let Some((seq, id, asked)) = choice_request(&window.nonce, |asked| asked_in(window, asked))
+    else {
+        return prompt;
+    };
+    prompt.request = Some((seq, id));
+    let (tool, text, can_allow) = match asked {
+        ChoiceRequest::Bash(command) => ("Bash", command, true),
+        ChoiceRequest::Edit(path) => ("Edit", path, false),
+        ChoiceRequest::Question { title, options } => {
+            let lines = options.iter().enumerate().map(|(at, (label, about))| {
+                let dash = if about.is_empty() { "" } else { " — " };
+                format!("{}. {label}{dash}{about}", at + 1)
+            });
+            let text = format!("{title}\n\n{}", lines.collect::<Vec<_>>().join("\n"));
+            let (shown, whole) = whole(&text);
+            prompt.text = shown;
+            if whole {
+                prompt.choices = options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, (label, _))| Answer::Option(at + 1, label))
+                    .collect();
+            } else {
+                prompt.note = Some("질문이 다 보이지 않아 터미널에서만 답할 수 있어요.".into());
+            }
+            return prompt;
+        }
+    };
+    let (shown, whole) = whole(&text);
+    prompt.text = format!("{tool}\n```\n{shown}\n```");
+    if whole && can_allow {
+        prompt.choices.push(Answer::AllowOnce);
+    } else {
+        prompt.note = Some("요청이 다 보이지 않아 거절만 누를 수 있어요.".into());
+    }
+    prompt.choices.push(Answer::Deny);
+    prompt
+}
+
+impl Card {
+    fn body(&self) -> Result<Value, Error> {
+        let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
+        let mut children = vec![json!("text")];
+        let mut nodes = vec![text("text", &self.prompt.text)];
+        if let Some(line) = self.result.as_ref().or(self.prompt.note.as_ref()) {
+            children.push(json!("line"));
+            nodes.push(text("line", line));
+        }
+        for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
+            let mut buttons = Vec::new();
+            for (at, choice) in choices.iter().enumerate() {
+                let index = row * 5 + at;
+                let (label, style) = match choice {
+                    Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
+                    Answer::Deny => ("거절".to_owned(), "danger"),
+                    Answer::Option(number, label) => {
+                        let label = format!("{number}. {label}");
+                        (label.chars().take(40).collect(), "primary")
+                    }
+                };
+                nodes.push(text(&format!("label{index}"), &label));
+                nodes.push(
+                    json!({"id":index.to_string(),"component":"Button","variant":style,
+                    "child":format!("label{index}"),"action":{"event":{"name":"choice"}}}),
+                );
+                buttons.push(json!(index.to_string()));
+            }
+            children.push(json!(format!("row{row}")));
+            nodes.push(json!({"id":format!("row{row}"),"component":"Row","children":buttons}));
+        }
+        nodes.push(
+            json!({"id":"root","component":"Card","title":self.prompt.title,"children":children}),
+        );
+        let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes}}))?;
+        let id = |index: &str| {
+            format!(
+                "{PREFIX}{}:{}:{}:{index}",
+                self.nonce,
+                self.opened.simple(),
+                self.revision
+            )
+        };
+        let closed = self.message == 0 || self.state != State::Open;
+        Ok(json!(surface.render_as(id, closed)?.message))
+    }
+
+    fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
+        self.boot == boot
+            && self.opened == window.opened
+            && self.nonce == window.nonce
+            && (self.prompt.request.is_none()
+                || prompt.request.is_none()
+                || self.prompt.request == prompt.request)
+    }
+}
+
+#[derive(Clone)]
+struct Row {
+    raw: String,
+    card: Card,
+}
+
+impl Row {
+    async fn load(pool: &PgPool, nonce: &str) -> Result<Option<Self>, Error> {
+        let raw = sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key=$1")
+            .bind(format!("{KEY}{nonce}"))
+            .fetch_optional(pool)
+            .await?;
+        raw.map(|raw| {
+            let card = serde_json::from_str(&raw)?;
+            Ok(Self { raw, card })
+        })
+        .transpose()
+    }
+
+    async fn change(
+        &mut self,
+        pool: &PgPool,
+        change: impl FnOnce(&mut Card),
+    ) -> Result<bool, Error> {
+        let mut card = self.card.clone();
+        change(&mut card);
+        let raw = serde_json::to_string(&card)?;
+        let done = sqlx::query(
+            "WITH won AS (UPDATE kv_meta SET value=$3 WHERE key=$1 AND value=$2 RETURNING 1)
+            SELECT pg_notify('adk_session_choice','')::text FROM won",
+        )
+        .bind(format!("{KEY}{}", self.card.nonce))
+        .bind(&self.raw)
+        .bind(&raw)
+        .fetch_optional(pool)
+        .await?;
+        if done.is_some() {
+            *self = Self { raw, card };
+        }
+        Ok(done.is_some())
+    }
+
+    async fn settle(&mut self, pool: &PgPool, http: &Http) -> Result<bool, Error> {
+        let card = &self.card;
+        if card.shown < card.revision {
+            let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
+            match dispatch_channel_edit(http, channel, message, card.body()?).await {
+                Ok(_) => {}
+                Err(error) if super::http::is_unknown_message(&error) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if !self.change(pool, |card| card.shown = card.revision).await? {
+                return Ok(false);
+            }
+        }
+        if self.card.state != State::Closed {
+            return Ok(false);
+        }
+        let done = sqlx::query("DELETE FROM kv_meta WHERE key=$1 AND value=$2")
+            .bind(format!("{KEY}{}", self.card.nonce))
+            .bind(&self.raw)
+            .execute(pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
+async fn enabled(http: &Arc<Http>, channel: ChannelId) -> Result<bool, Error> {
+    if channel_a2ui_enabled(channel, None) {
+        return Ok(true);
+    }
+    let parent = match session_runtime::known_thread_parent(channel) {
+        Some(parent) => Some(parent.into()),
+        None => session_runtime::checked_thread_parent(http, channel).await?,
+    };
+    Ok(parent.is_some_and(|parent| channel_a2ui_enabled(parent, None)))
+}
+
+pub(super) async fn click(
+    pool: &PgPool,
+    http: &Arc<Http>,
+    i: &ComponentInteraction,
+    provider: &ProviderKind,
+) -> Result<bool, Error> {
+    let fields: Vec<_> = i.data.custom_id.split(':').collect();
+    let ["sc", nonce, opened, revision, index] = fields.as_slice() else {
+        return Ok(false);
+    };
+    let (Ok(opened), Ok(revision), Ok(index)) = (
+        opened.parse::<Uuid>(),
+        revision.parse::<u64>(),
+        index.parse::<usize>(),
+    ) else {
+        return Ok(false);
+    };
+    if i.user.bot || i.guild_id.is_none() {
+        return Ok(false);
+    }
+    let Some(mut row) = Row::load(pool, nonce).await? else {
+        return Ok(false);
+    };
+    let card = &row.card;
+    let current = card.state == State::Open
+        && card.opened == opened
+        && card.revision == revision
+        && card.shown == revision
+        && card.channel == i.channel_id.get()
+        && card.message == i.message.id.get()
+        && card.provider == provider.as_str()
+        && index < card.prompt.choices.len();
+    if !current || !enabled(http, i.channel_id).await? {
+        return Ok(false);
+    }
+    row.change(pool, |card| {
+        card.state = State::Clicked;
+        card.picked = Some((index, i.user.id.get()));
+    })
+    .await
+}
+
+pub(super) async fn component(
+    ctx: &Context,
+    i: &ComponentInteraction,
+    data: &Data,
+) -> Result<bool, Error> {
+    if !i.data.custom_id.starts_with(PREFIX) {
+        return Ok(false);
+    }
+    i.defer_ephemeral(ctx).await?;
+    let taken = match &data.shared.pg_pool {
+        Some(pool) => click(pool, &ctx.http, i, &data.provider).await,
+        None => Err("postgres unavailable".into()),
+    };
+    let answer = match taken {
+        Ok(true) => "선택을 받았어요. 결과는 카드에 표시할게요.",
+        Ok(false) => "이미 답했거나 닫힌 선택이에요.",
+        Err(error) => {
+            tracing::warn!(%error, "session choice click unconfirmed");
+            "선택을 받았는지 확인하지 못했어요. 카드를 확인해 주세요."
+        }
+    };
+    i.edit_response(ctx, text_reply::edit().content(answer))
+        .await?;
+    Ok(true)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Sent {
+    Busy,
+    Unread,
+    Changed,
+    Refused,
+    Confirmed(String),
+    Elsewhere,
+    Unconfirmed,
+}
+
+fn send(
+    window: &ChoiceWindow,
+    card: &Card,
+    at: usize,
+    owner: impl FnOnce() -> Option<HostedExecution>,
+    claim: impl FnOnce() -> bool,
+) -> Sent {
+    let (Some((_, id)), Some(choice)) = (&card.prompt.request, card.prompt.choices.get(at)) else {
+        return Sent::Changed;
+    };
+    let waiting = HostStatusObservation::Reported(window.record);
+    let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
+        let execution = owner().ok_or(Sent::Unread)?;
+        if execution.execution_nonce != window.nonce || execution.owner != window.owner {
+            return Err(Sent::Changed);
+        }
+        let core = CoreExecution::of(&execution).ok_or(Sent::Changed)?;
+        let key = choice.key().ok_or(Sent::Changed)?;
+        let seen = core.host().observe_status(core.session());
+        if matches!(seen, HostStatusObservation::Unavailable(_)) {
+            return Err(Sent::Unread);
+        }
+        if seen != waiting || !claim() {
+            return Err(Sent::Changed);
+        }
+        let current = || {
+            let windows = CHOICE_WINDOWS.borrow();
+            windows.get(&card.channel).and_then(Option::as_ref) == Some(window)
+                && choice_request(&window.nonce, |asked| asked_in(window, asked))
+                    .map(|(seq, id, _)| (seq, id))
+                    == card.prompt.request
+        };
+        match core.press_in(window.record, key, current) {
+            None => Err(Sent::Changed),
+            Some(Ok(HostMutation::Refused(_))) => Err(Sent::Refused),
+            Some(_) => Ok(core),
+        }
+    });
+    let core = match pressed {
+        None => return Sent::Busy,
+        Some(Err(unsent)) => return unsent,
+        Some(Ok(core)) => core,
+    };
+    let deadline = std::time::Instant::now() + CONFIRM_WITHIN;
+    let mut released = false;
+    loop {
+        if !released {
+            let seen = core.host().observe_status(core.session());
+            released = seen != waiting && !matches!(seen, HostStatusObservation::Unavailable(_));
+        }
+        if released && let Some(answer) = choice_answer(&window.nonce, id) {
+            match choice {
+                Answer::AllowOnce => return Sent::Confirmed("이번 한 번 허용했어요.".into()),
+                Answer::Deny => return Sent::Elsewhere,
+                Answer::Option(number, label) if answer.as_str() == Some(label.as_str()) => {
+                    return Sent::Confirmed(format!("{number}. {label}"));
+                }
+                Answer::Option(..) if answer.is_string() => return Sent::Elsewhere,
+                _ => {}
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Sent::Unconfirmed;
+        }
+        std::thread::sleep(CONFIRM_EVERY);
+    }
+}
+
+struct Worker {
+    shared: Arc<SharedData>,
+    pool: PgPool,
+    provider: ProviderKind,
+    channel: u64,
+    nonce: Option<String>,
+    done: Option<(Uuid, Option<u64>)>,
+    boot: Uuid,
+}
+
+impl Worker {
+    fn window(&self) -> Option<ChoiceWindow> {
+        let windows = CHOICE_WINDOWS.borrow();
+        let window = windows.get(&self.channel)?.as_ref()?;
+        window
+            .belongs(&self.shared, &self.provider)
+            .then(|| window.clone())
+    }
+
+    async fn step(&mut self) -> Result<Option<Duration>, Error> {
+        let window = self.window();
+        let nonce = self
+            .nonce
+            .as_ref()
+            .or_else(|| window.as_ref().map(|w| &w.nonce));
+        let Some(nonce) = nonce else { return Ok(None) };
+        let row = Row::load(&self.pool, nonce).await?;
+        let now = window.map(|window| {
+            let prompt = describe(&window);
+            (window, prompt)
+        });
+        let http = self.shared.serenity_http_or_token_fallback();
+        let http = http.ok_or("discord client unavailable")?;
+        if let Some(mut row) = row {
+            self.nonce = Some(row.card.nonce.clone());
+            let wait = self.advance(&mut row, now.as_ref()).await?;
+            if !row.settle(&self.pool, &http).await? {
+                return Ok(Some(wait));
+            }
+        }
+        self.nonce = None;
+        let Some((window, prompt)) = now else {
+            return Ok(None);
+        };
+        if self.window().as_ref() != Some(&window) {
+            return Ok(Some(Duration::ZERO));
+        }
+        let answered = self.done.is_some_and(|(opened, request)| {
+            opened == window.opened
+                && (prompt.request.is_none() || prompt.request.as_ref().map(|r| r.0) == request)
+        });
+        if !answered && enabled(&http, self.channel.into()).await? {
+            self.post(&http, &window, prompt).await?;
+            return Ok(Some(Duration::ZERO));
+        }
+        Ok(Some(pg_wakeup::FALLBACK))
+    }
+
+    async fn post(
+        &mut self,
+        http: &Http,
+        window: &ChoiceWindow,
+        prompt: Prompt,
+    ) -> Result<(), Error> {
+        let mut card = Card {
+            boot: self.boot,
+            node: local_node(),
+            provider: self.provider.as_str().into(),
+            bot: self.shared.token_hash.clone(),
+            nonce: window.nonce.clone(),
+            opened: window.opened,
+            channel: self.channel,
+            message: 0,
+            state: State::Open,
+            revision: u64::from(!prompt.choices.is_empty()),
+            shown: 0,
+            picked: None,
+            result: None,
+            prompt,
+        };
+        let channel = ChannelId::new(self.channel);
+        let message = dispatch_channel_card(http, channel, &card.body()?).await?;
+        card.message = message.id.get();
+        self.nonce = Some(card.nonce.clone());
+        self.done = Some((card.opened, card.prompt.request.as_ref().map(|r| r.0)));
+        sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(format!("{KEY}{}", card.nonce))
+            .bind(serde_json::to_string(&card)?)
+            .execute(&self.pool)
+            .await?;
+        self.done = None;
+        Ok(())
+    }
+
+    async fn advance(
+        &mut self,
+        row: &mut Row,
+        now: Option<&(ChoiceWindow, Prompt)>,
+    ) -> Result<Duration, Error> {
+        let same = now.filter(|(window, prompt)| row.card.shows(self.boot, window, prompt));
+        let idle = pg_wakeup::FALLBACK;
+        let Some((window, prompt)) = same else {
+            if row.card.state != State::Closed {
+                let ours = row.card.boot == self.boot;
+                let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
+                let why = match (ours, seen, row.card.state) {
+                    (false, ..) => RESTARTED,
+                    (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
+                    (.., State::Clicked) => MOVED,
+                    _ => "카드를 누르기 전에 창이 닫혔어요. 터미널이나 일반 글로 답했을 수 있어요.",
+                };
+                self.finish(row, why.to_owned(), seen).await?;
+            }
+            return Ok(RETRY);
+        };
+        match row.card.state {
+            State::Open if row.card.prompt != *prompt => {
+                let prompt = prompt.clone();
+                row.change(&self.pool, |card| {
+                    (card.prompt, card.result) = (prompt, None);
+                    card.revision += 1;
+                })
+                .await?;
+                Ok(idle)
+            }
+            State::Clicked => self.answer(row, window).await,
+            State::Sending => {
+                let why = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
+                self.finish(row, why.into(), true).await?;
+                Ok(RETRY)
+            }
+            State::Open | State::Closed => Ok(idle),
+        }
+    }
+
+    async fn finish(&mut self, row: &mut Row, result: String, over: bool) -> Result<(), Error> {
+        let request = row.card.prompt.request.as_ref().map(|r| r.0);
+        if row.card.boot == self.boot {
+            self.done = Some((row.card.opened, request));
+        }
+        let closed = row
+            .change(&self.pool, |card| {
+                card.state = State::Closed;
+                card.revision += 1;
+                card.result = Some(result);
+            })
+            .await?;
+        if closed
+            && over
+            && let Some(request) = request
+        {
+            settle_choice_request(&row.card.nonce, request);
+        }
+        Ok(())
+    }
+
+    async fn answer(&mut self, row: &mut Row, window: &ChoiceWindow) -> Result<Duration, Error> {
+        let (at, user) = row.card.picked.ok_or("session choice lost its pick")?;
+        let channel = ChannelId::new(self.channel);
+        let (shared, provider) = (self.shared.clone(), self.provider.clone());
+        let (pool, window) = (self.pool.clone(), window.clone());
+        let mut claimed = row.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let (sent, claimed) = tokio::task::spawn_blocking(move || {
+            let card = claimed.card.clone();
+            let owner = || runtime.block_on(admitted_execution(&shared, &provider, channel));
+            let claim = || {
+                let claim = claimed.change(&pool, |card| card.state = State::Sending);
+                runtime.block_on(claim).unwrap_or(false)
+            };
+            let sent = send(&window, &card, at, owner, claim);
+            (sent, claimed)
+        })
+        .await?;
+        *row = claimed;
+        let who = format!("<@{user}>");
+        let result = match sent {
+            Sent::Busy => return Ok(CONFIRM_EVERY),
+            Sent::Unread => return Ok(RETRY),
+            Sent::Refused => {
+                row.change(&self.pool, |card| {
+                    (card.state, card.picked) = (State::Open, None);
+                    card.revision += 1;
+                    card.result = Some("키를 보내지 못했어요. 다시 눌러 주세요.".into());
+                })
+                .await?;
+                return Ok(pg_wakeup::FALLBACK);
+            }
+            Sent::Changed => MOVED.to_owned(),
+            Sent::Confirmed(what) => format!("{who}: {what}"),
+            Sent::Elsewhere => "다른 곳에서 먼저 답했어요.".to_owned(),
+            Sent::Unconfirmed => {
+                format!("{who}의 답을 보냈지만 결과를 확인하지 못했어요. 터미널을 확인해 주세요.")
+            }
+        };
+        self.finish(row, result, true).await?;
+        Ok(RETRY)
+    }
+
+    async fn run(mut self) {
+        let mut windows = CHOICE_WINDOWS.subscribe();
+        let mut requests = CHOICE_REQUESTS.subscribe();
+        let mut clicks = pg_wakeup::subscribe(&self.pool, pg_wakeup::Topic::SessionChoice);
+        loop {
+            windows.borrow_and_update();
+            requests.borrow_and_update();
+            clicks.begin_read();
+            let wait = match self.step().await {
+                Ok(None) => return,
+                Ok(Some(wait)) => wait,
+                Err(error) => {
+                    tracing::warn!(%error, channel_id = self.channel, "session choice deferred");
+                    RETRY
+                }
+            };
+            tokio::select! {
+                _ = windows.changed() => {}
+                _ = requests.changed() => {}
+                () = clicks.changed() => {}
+                () = tokio::time::sleep_until(Instant::now() + wait) => {}
+            }
+        }
+    }
+}
+
+async fn stored_channels(
+    shared: &SharedData,
+    provider: &ProviderKind,
+) -> Result<HashMap<u64, Option<String>>, Error> {
+    let pool = shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let rows =
+        sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE starts_with(key,$1)")
+            .bind(KEY)
+            .fetch_all(pool)
+            .await?;
+    let ours = |card: &Card| {
+        card.bot == shared.token_hash
+            && card.provider == provider.as_str()
+            && card.node == local_node()
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Card>(raw).ok())
+        .filter(ours)
+        .map(|card| (card.channel, Some(card.nonce)))
+        .collect())
+}
+
+pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
+    let mut windows = CHOICE_WINDOWS.subscribe();
+    let mut serving: HashMap<tokio::task::Id, u64> = HashMap::new();
+    let mut workers = JoinSet::new();
+    let boot = Uuid::new_v4();
+    let mut pending = loop {
+        let Some(data) = shared.upgrade() else { return };
+        match stored_channels(&data, &provider).await {
+            Ok(channels) => break channels,
+            Err(error) => tracing::warn!(%error, "session choice recovery deferred"),
+        }
+        drop(data);
+        tokio::time::sleep(pg_wakeup::FALLBACK).await;
+    };
+    loop {
+        let Some(data) = shared.upgrade() else { return };
+        let Some(pool) = &data.pg_pool else { return };
+        for (&channel, window) in windows.borrow_and_update().iter() {
+            if window
+                .as_ref()
+                .is_some_and(|window| window.belongs(&data, &provider))
+            {
+                pending.entry(channel).or_insert(None);
+            }
+        }
+        for (channel, nonce) in pending.drain() {
+            if serving.values().any(|known| *known == channel) {
+                continue;
+            }
+            let worker = Worker {
+                boot,
+                shared: data.clone(),
+                pool: pool.clone(),
+                provider: provider.clone(),
+                channel,
+                nonce,
+                done: None,
+            };
+            serving.insert(workers.spawn(worker.run()).id(), channel);
+        }
+        drop(data);
+        tokio::select! {
+            changed = windows.changed() => if changed.is_err() { return },
+            Some(ended) = workers.join_next_with_id() => {
+                let id = match ended {
+                    Ok((id, ())) => id,
+                    Err(error) => {
+                        tracing::error!(%error, "session choice worker failed");
+                        error.id()
+                    }
+                };
+                serving.remove(&id);
+            }
+        }
+    }
+}
+
+pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    if *provider == ProviderKind::Claude && shared.pg_pool.is_some() {
+        let follow = follow(Arc::downgrade(shared), provider.clone());
+        super::task_supervisor::spawn_observed("session_choice", follow);
+    }
+}

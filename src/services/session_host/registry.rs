@@ -591,6 +591,22 @@ impl CoreExecution {
             .unwrap_or_else(|why| Ok(HostMutation::Refused(why)))
     }
 
+    pub fn press_in(
+        &self,
+        window: super::model::Osc7501Record,
+        key: HostKey,
+        current: impl FnOnce() -> bool,
+    ) -> Option<Result<HostMutation, HostError>> {
+        let send = || {
+            let expected = super::model::HostStatusObservation::Reported(window);
+            (current() && self.host.observe_status(self.session()) == expected)
+                .then(|| self.host.send_keys(self.session(), &[key]))
+        };
+        self.admitted(self.permit(Mutation::Input), send)
+            .ok()
+            .flatten()
+    }
+
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
         let send = || match self.adopted {
             None => self.host.interrupt(self.session(), INTERRUPT_WAIT),
