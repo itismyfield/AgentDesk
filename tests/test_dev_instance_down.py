@@ -21,6 +21,30 @@ from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper
 from scripts.dev_instance.files import write_private_json
 
 
+SERVE = r"""
+import json, os, socket, subprocess, sys
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(sys.argv[1])
+    for alias in sys.argv[3:]:
+        os.link(sys.argv[1], alias)
+    os.chmod(sys.argv[1], int(sys.argv[2], 8))
+    listener.listen(8)
+    listener.settimeout(60)
+    pane = subprocess.Popen([sys.executable, '-c', os.environ['PANE']]) if 'PANE' in os.environ else None
+    try:
+        while True:
+            with listener.accept()[0] as client:
+                line = client.makefile('rb').readline()
+                if line and json.loads(line)['method'] == 'server.stop':
+                    client.sendall(b'{"jsonrpc":"2.0","id":1,"result":{"stopped":true}}\n')
+                    break
+    finally:
+        if pane:
+            pane.terminate()
+            pane.wait()
+"""
+
+
 class InstanceDownTests(unittest.TestCase):
     def setUp(self):
         self.fixture = fixture.InstanceDeclarationTests()
@@ -426,10 +450,7 @@ import os, socket, sys, uuid
 from pathlib import Path
 from scripts.dev_instance import keeper, resources
 from scripts.dev_instance.manifest import read_json
-SERVE = ("import os,socket,sys,time\n"
-         "s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1])\n"
-         "[os.link(sys.argv[1],alias) for alias in sys.argv[3:]]\n"
-         "os.chmod(sys.argv[1],int(sys.argv[2],8));s.listen(8);time.sleep(60)\n")
+from tests.test_dev_instance_down import SERVE
 class Owner(resources.ResourceOwner):
     def start(self):
         self._startup, self._started = self.deadline, True
@@ -651,22 +672,16 @@ with socket.socket(socket.AF_UNIX) as pane:
     print(os.getpid(), flush=True)
     signal.pause()
 """
-SERVER = """
-import signal, subprocess, sys
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-with subprocess.Popen([sys.executable, '-c', sys.argv[1]]) as child:
-    try:
-        signal.pause()
-    finally:
-        child.terminate()
-"""
+from tests.test_dev_instance_down import SERVE
 class Owner(resources.ResourceOwner):
     def start(self):
         self._startup = self.deadline
         def spawn(*args, **kwargs):
-            return self._spawn('hc', [sys.executable, '-c', SERVER, PANE], stdout=subprocess.PIPE)
+            return self._spawn('hc', [sys.executable, '-c', SERVE, kwargs['env']['HC_SOCKET'], '755'],
+                               env={**self.environment, 'PANE': PANE}, stdout=subprocess.PIPE)
         self._hc = host.start_hc(self.root.parent, self.root.name, self.spec['hc_bin'], {},
             deadline=self.deadline, live_sockets=self.sockets, spawn=spawn)
+        self._listener(Path(self.manifest['hosts']['herdr']['socket']), self._hc.child)
         with self._hc.child.stdout as ready:
             if not select.select([ready], [], [], self._remaining())[0] or not ready.readline():
                 raise TimeoutError()

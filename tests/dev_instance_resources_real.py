@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import host, resources
-from scripts.dev_instance.files import InstanceError
+from scripts.dev_instance.files import InstanceError, validate_tree
 from tests.test_dev_instance_lifecycle import ResourceFixture
 
 
@@ -76,6 +76,45 @@ class RealResourceTests(ResourceFixture):
             self.assertFalse(Path(endpoint["socket"]).exists())
         self.assertTrue(owner.close(time.monotonic() + 1))
         self.report(owner, "private-pg-hc-up-down")
+
+    def start_hc_only(self):
+        owner = self.owner()
+        owner._startup = owner.deadline
+        owner._start_hc()
+        return owner
+
+    def test_hc_shutdown_reaps_active_terminals_and_their_holder(self):
+        owner = self.start_hc_only()
+        try:
+            path = self.manifest["hosts"]["herdr"]["socket"]
+            daemon = owner._hc.record["daemon"]
+            for provider in ("claude", "codex"):
+                params = dict(argv=["/bin/cat"], cwd=str(self.root), labels={"adk_provider": provider})
+                host.hc_request(path, daemon, "terminal.run", params, time.monotonic() + 2)
+            self.assertEqual(len(resources.live_terminals(self.manifest, {}, time.monotonic() + 2)), 2)
+            pids = resources._descendants(daemon["pid"]) | {daemon["pid"]}
+            sockets = owner.witness()["sockets"]
+            validate_tree(self.root, live_sockets={key: tuple(value) for key, value in sockets.items()})
+        finally:
+            owner.close(time.monotonic() + self.spec["stop_grace"])
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
+
+    def test_foreign_holder_socket_is_not_adopted_or_removed(self):
+        owner = self.start_hc_only()
+        path = Path(self.manifest["hosts"]["herdr"]["socket"]).with_name("socket.holder.00000000.sock")
+        with socket.socket(socket.AF_UNIX) as foreign:
+            try:
+                foreign.bind(str(path))
+                foreign.listen(1)
+                before = path.lstat()
+                with self.assertRaises(InstanceError):
+                    owner.witness()
+            finally:
+                owner.close(time.monotonic() + self.spec["stop_grace"])
+            self.assertTrue(os.path.samestat(before, path.lstat()))
 
     def test_hc_start_failure_rolls_back_actual_postgres(self):
         owner = self.owner()

@@ -217,7 +217,8 @@ tmux는 `runtime/tmux/socket`과 `AdkTest-<uuid>` 이름 공간을 쓴다.
 keeper는 `HC_SOCKET`을 지정하고 `herdr-core serve`를 직접 실행한다.
 이미 소켓이나 소유 기록이 있으면 기동을 거부한다. 기동한 자식의 PID와 시작 시각은
 `runtime/hc-owner.json`에 보관한다. 종료할 때 원래 자식 핸들과 기록을 대조하고,
-처음 확인한 기기와 inode가 일치하는 소켓만 지운다.
+소켓 상대 PID와 시작 시각이 일치하면 `server.stop`으로 터미널과 holder까지 함께 종료한다.
+hc 프로세스에만 종료 신호를 보내면 holder가 서버를 다시 띄울 수 있다.
 
 ## 명시적 기동과 정리
 
@@ -270,8 +271,9 @@ Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield
 User-Agent를 사용한다.
 
 `down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
-keeper는 자기 hc·tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
-남은 소켓만 그 기록에 올리고, 닫을 때 server 아래 프로세스가 끝난 뒤 남은 그 소켓을 지운다.
+keeper는 hc의 `server.status`에 나온 holder PID와 소켓 상대 PID를 대조하고 기기와 inode를 기록한다.
+holder 소켓은 hc가 종료하면서 지운다. keeper는 자기 hc·tmux 서버의 하위 프로세스가 만들었거나
+주인 PID가 이미 끝난 `tmp/cc-socks/<pid>.sock`을 기록하고, 하위 프로세스 종료 뒤 같은 기기와 inode의 소켓만 지운다.
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical
 `$HOME/.adk/dev/instances/<uuid>` 하나를 삭제하고 `REMOVED`를 반환한다.

@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -101,6 +103,40 @@ def process_start(pid):
     raise InstanceError("owned daemon start identity unavailable")
 
 
+def _peer_pid(stream):
+    if sys.platform == "darwin":
+        return struct.unpack("i", stream.getsockopt(0, 2, 4))[0]
+    if sys.platform.startswith("linux"):
+        return struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+    raise InstanceError("owned socket peer identity unavailable")
+
+
+def hc_request(path, daemon, method, params, deadline):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(max(.001, min(2, deadline - time.monotonic())))
+        stream.connect(str(safe_absolute(path)))
+        pid = _peer_pid(stream)
+        if daemon != {"pid": pid, "start_identity": process_start(pid)}:
+            raise InstanceError("hc socket owner changed")
+        query = dict(jsonrpc="2.0", id=1, method=method, params=params)
+        stream.sendall((json.dumps(query) + "\n").encode())
+        with stream.makefile("rb") as reader:
+            line = reader.readline(2 * 1024 * 1024)
+    try:
+        reply = json.loads(line)
+    except ValueError as error:
+        raise InstanceError("invalid hc response") from error
+    if (not line.endswith(b"\n") or not isinstance(reply, dict) or reply.get("id") != 1
+            or "error" in reply or not isinstance(reply.get("result"), dict)):
+        raise InstanceError("invalid hc response")
+    return reply["result"]
+
+
+def stop_hc(path, daemon, deadline):
+    if hc_request(path, daemon, "server.stop", {}, deadline).get("stopped") is not True:
+        raise InstanceError("hc shutdown not confirmed")
+
+
 class HcOwner:
     """Keep the original child handle; a receipt alone never authorizes a signal."""
 
@@ -119,7 +155,10 @@ class HcOwner:
                 return
             if self.identity(self.child.pid) != self.record["daemon"]["start_identity"]:
                 raise InstanceError("daemon identity changed; cleanup refused")
-            _stop_owned(self.child, deadline)
+            if deadline is None:
+                deadline = time.monotonic() + 5
+            stop_hc(self.record["endpoint"]["socket"], self.record["daemon"], deadline)
+            self.child.wait(timeout=max(0, deadline - time.monotonic()))
 
 
 def start_hc(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,

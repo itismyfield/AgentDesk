@@ -510,17 +510,12 @@ allowed_bot_ids: [900003]
         class Child:
             pid = 812400
             ended = False
-            signals = 0
 
             def poll(self):
                 return 0 if self.ended else None
 
-            def terminate(self):
-                self.signals += 1
-                self.ended = True
-
             def wait(self, timeout):
-                return 0
+                return self.poll()
 
         child = Child()
         start = {"platform": "darwin", "seconds": 100, "micros": 1}
@@ -550,24 +545,30 @@ allowed_bot_ids: [900003]
             start_hc(self.base, self.instance_id, binary, {}, spawn=spawn,
                         identity=lambda pid: start)
         self.assertEqual(len(calls), 1)
+        def respond(path, daemon, method, params, deadline):
+            child.ended = method == "server.stop" and daemon == receipt["daemon"] and path == environment["HC_SOCKET"]
+            return {"stopped": child.ended}
+
+        rpc = mock.patch("scripts.dev_instance.host.hc_request", side_effect=respond)
+        rpc.start()
+        self.addCleanup(rpc.stop)
         observed_start[0] = {**start, "micros": 2}
         with self.assertRaises(InstanceError):
             owner.close()
-        self.assertEqual(child.signals, 0)
+        self.assertIsNone(child.poll())
         observed_start[0] = start
         foreign = {**receipt, "instance_id": str(uuid.uuid4())}
         receipt_path.write_text(json.dumps(foreign))
         with self.assertRaises(InstanceError):
             owner.close()
-        self.assertEqual(child.signals, 0)
+        self.assertIsNone(child.poll())
         receipt_path.write_text(json.dumps(receipt))
         from scripts.dev_instance.host import _owner_lock
         with _owner_lock(root):
             with self.assertRaises(InstanceError):
                 owner.close()
-        self.assertEqual(child.signals, 0)
+        self.assertIsNone(child.poll())
         owner.close()
-        self.assertEqual(child.signals, 1)
         self.assertIsNotNone(child.poll())
 
     def test_failed_hc_start_reaps_owned_child_or_returns_its_handle(self):

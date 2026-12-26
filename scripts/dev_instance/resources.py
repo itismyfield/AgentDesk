@@ -7,14 +7,13 @@ import re
 import signal
 import socket
 import stat
-import struct
 import subprocess
-import sys
 import time
 
 from .config import build_config, postgres_connections
 from . import host
-from .files import InstanceError, _open_parent, safe_absolute
+from .host import _peer_pid
+from .files import InstanceError, _open_parent, hc_holder_socket, safe_absolute
 from .manifest import child_environment, read_json, resource_spec, validate
 
 
@@ -57,34 +56,31 @@ class CleanupPending(InstanceError):
         self.owner = owner
 
 
-def _peer_pid(stream):
-    if sys.platform == "darwin":
-        return struct.unpack("i", stream.getsockopt(0, 2, 4))[0]
-    if sys.platform.startswith("linux"):
-        return struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
-    raise InstanceError("owned socket peer identity unavailable")
-
-
 def live_terminals(manifest, labels, deadline):
     root = Path(manifest["root"])
     endpoint = manifest["hosts"]["herdr"]
     owner = read_json(root / host.OWNER_FILE)
     if owner["instance_id"] != root.name or owner["endpoint"] != endpoint:
         raise InstanceError("hc owner differs from declaration")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(max(.001, min(2, deadline - time.monotonic())))
-        stream.connect(str(safe_absolute(endpoint["socket"])))
-        pid = _peer_pid(stream)
-        if owner["daemon"] != {"pid": pid, "start_identity": host.process_start(pid)}:
-            raise InstanceError("hc socket owner changed")
-        query = dict(jsonrpc="2.0", id=1, method="terminal.list", params={"labels": labels})
-        stream.sendall((json.dumps(query) + "\n").encode())
-        with stream.makefile("rb") as reader:
-            line = reader.readline(2 * 1024 * 1024)
-        reply = json.loads(line)
-        if not line.endswith(b"\n") or reply.get("id") != 1 or "error" in reply:
-            raise InstanceError("invalid hc terminal list")
-        return reply["result"]["terminals"]
+    result = host.hc_request(endpoint["socket"], owner["daemon"], "terminal.list", {"labels": labels}, deadline)
+    return result["terminals"]
+
+
+def witness_holders(root, daemon, sockets):
+    hc = root / "runtime/herdr/socket"
+    paths = [path for path in safe_absolute(hc.parent).iterdir() if hc_holder_socket(path, hc)]
+    if not paths:
+        return
+    status = host.hc_request(hc, daemon, "server.status", {}, time.monotonic() + 2)
+    holders = {holder["pid"] for holder in status["holders"]}
+    for path in paths:
+        before = path.lstat()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.settimeout(.2)
+            stream.connect(str(safe_absolute(path)))
+            if _peer_pid(stream) not in holders or not os.path.samestat(before, path.lstat()):
+                raise InstanceError("hc holder socket owner changed")
+        sockets.setdefault(str(path), (before.st_dev, before.st_ino))
 
 
 def existing_resources(manifest):
@@ -344,8 +340,10 @@ class ResourceOwner:
                     raise CleanupPending(self)
                 self._close_order.append(kind)
             self._check_sockets(remove=True)
-        except (InstanceError, OSError, subprocess.TimeoutExpired):
-            raise CleanupPending(self) from None
+        except CleanupPending:
+            raise
+        except (InstanceError, OSError, subprocess.TimeoutExpired) as error:
+            raise CleanupPending(self) from error
         self._closed = True
         return True
 
@@ -367,6 +365,8 @@ class ResourceOwner:
         for kind, child in zip(self._kinds, self.items):
             if kind in ("tmux", "hc") and child.poll() is None:
                 self._adopt_pane_sockets(_descendants(child.pid))
+                if kind == "hc" and self._hc:
+                    witness_holders(self.root, self._hc.record["daemon"], self.sockets)
         sockets = {}
         for path, identity in self.sockets.items():
             try:

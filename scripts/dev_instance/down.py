@@ -127,10 +127,15 @@ def _terminate_resources(root, owner, deadline):
         if child['kind'] == 'postgres':
             lifecycle.terminate_owned_pid(root, child['pid'], grace, (signal.SIGINT, signal.SIGQUIT, signal.SIGKILL))
         elif child['kind'] in ('tmux', 'hc') and lifecycle._pid_alive(child['pid']):
-            if child['kind'] == 'hc' and host.process_start(child['pid']) != owner.get('hc', {}).get('start_identity'):
-                raise lifecycle.CleanupPending(None)
             panes = resources._descendants(child['pid'])
-            lifecycle.terminate_owned_pid(root, child['pid'], grace)
+            if child['kind'] == 'hc':
+                daemon = dict(pid=child['pid'], start_identity=owner.get('hc', {}).get('start_identity'))
+                if not Path(lifecycle._process_root(child['pid'])).is_relative_to(root):
+                    raise lifecycle.CleanupPending(None)
+                host.stop_hc(root / 'runtime/herdr/socket', daemon, deadline)
+                _wait_gone(child['pid'], deadline)
+            else:
+                lifecycle.terminate_owned_pid(root, child['pid'], grace)
             for pane in panes:
                 _wait_gone(pane, deadline)
         else:
@@ -208,6 +213,13 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
+        if owner and _crashed_keeper_owner(owner):
+            hc = next(child['pid'] for child in owner['resources'] if child['kind'] == 'hc')
+            if lifecycle._pid_alive(hc):
+                start = owner.get('hc', {}).get('start_identity')
+                if host.process_start(hc) != start:
+                    raise lifecycle.CleanupPending(None)
+                resources.witness_holders(root, dict(pid=hc, start_identity=start), sockets)
         manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=sockets, check_head=False,
                             allow_missing_directories=True, teardown=True)
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}
