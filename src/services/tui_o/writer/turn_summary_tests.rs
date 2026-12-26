@@ -309,6 +309,38 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
         dev: 1,
         ino: 2,
     };
+    let finish = |payload: serde_json::Value| {
+        let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+        derive.enter_source(&source);
+        derive.derive(&event("task_started", Some("ours"), None));
+        derive.derive(&codex_body("ours-answer"));
+        derive.derive(&record(json!({"type":"event_msg","payload":payload})))
+    };
+    let normal = finish(json!({"type":"task_complete","turn_id":"ours",
+        "error":null,"message":"Connection refused"}));
+    let quota = finish(json!({"type":"task_complete","turn_id":"ours",
+        "codex_error_info":"quota_exceeded","error":{"message":"Connection refused"}}));
+    let http = finish(json!({"type":"task_complete","turn_id":"ours",
+        "codex_error_info":{"http_connection_failed":{"http_status_code":503}},
+        "error":{"code":"ECONNREFUSED","message":"Request failed"}}));
+    assert_eq!(
+        (
+            pieces(&normal).len(),
+            summaries(&normal)[0].payload.starts_with("-# ✅"),
+            pieces(&quota)[0]
+                .payload
+                .contains("Codex 계정 사용량 한도에 도달했어요."),
+            summaries(&quota)[0]
+                .payload
+                .contains("같은 요청을 다시 보내 주세요."),
+            pieces(&http)[0].payload.as_str(),
+            summaries(&http)[0]
+                .payload
+                .contains("같은 요청을 다시 보내 주세요."),
+        ),
+        (1, true, true, false, other, false),
+        "{normal:?} {quota:?} {http:?}"
+    );
     for (info, message, expected, hinted) in [
         (json!("model_not_found"), refused, model, false),
         (json!("unauthorized"), refused, login, false),

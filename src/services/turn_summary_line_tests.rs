@@ -371,12 +371,15 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
         "message":{"content":[{"type":"text","text":refused}]}});
     let mut result = json!({"type":"result","is_error":true,"result":refused});
     let ended = FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result));
+    let generic = json!({"type":"assistant","isApiErrorMessage":true,"error":"server_error",
+        "message":{"content":[{"type":"text","text":"Request failed"}]}});
+    let clarified = FailureEvidence::terminal(claude_failure(&generic), claude_failure(&result));
     let coded =
         json!({"type":"result","is_error":true,"result":"Request failed","error":"ECONNREFUSED"});
     for failure in [&assistant, &result, &coded]
         .map(claude_failure)
         .into_iter()
-        .chain([ended])
+        .chain([ended, clarified])
     {
         assert_eq!(
             render(failure.unwrap().into(), None, None),
