@@ -516,6 +516,7 @@ pub(super) async fn set_selector(
     executor: impl sqlx::PgExecutor<'_>,
     session_row_id: i64,
     session: &str,
+    turn_started: Option<chrono::DateTime<chrono::Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sessions
@@ -523,11 +524,13 @@ pub(super) async fn set_selector(
              claude_session_id_recorded_at = NOW()
          WHERE id = $1
            AND (claude_session_id, raw_provider_session_id) IS DISTINCT FROM ($2, $2)
-           AND NOT COALESCE(provider_resume_fence->>'execution_nonce'
-                            = hosted_execution->>'execution_nonce', FALSE)",
+           AND (NOT COALESCE(provider_resume_fence->>'execution_nonce'
+                             = hosted_execution->>'execution_nonce', FALSE)
+                OR (provider = 'codex' AND $3 > (provider_resume_fence->>'set_at')::timestamptz))",
     )
     .bind(session_row_id)
     .bind(session)
+    .bind(turn_started)
     .execute(executor)
     .await
     .map(drop)
@@ -560,7 +563,7 @@ pub async fn bind_published_source_pg(
         return Ok(HostedCasOutcome::Stale);
     }
     if let Some((session, ..)) = source {
-        set_selector(&mut *tx, observed.session_id, session)
+        set_selector(&mut *tx, observed.session_id, session, None)
             .await
             .map_err(database)?;
     }
