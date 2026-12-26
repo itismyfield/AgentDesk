@@ -175,14 +175,13 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     homes::write(&pool, &id, 0, Uuid::new_v4(), Some("desk-A"))
         .await
         .unwrap();
-    let inherited = inherited_node_override(&pool, &provider, thread)
-        .await
-        .unwrap();
-    assert!(
-        node_summary(&[], None, inherited.as_deref()).starts_with("부모에서 이어받음: `desk-A`")
-    );
-    assert!(
-        node_summary(&[], Some("desk-B"), inherited.as_deref()).starts_with("현재 선택: `desk-B`")
+    assert_eq!(inherited_settings_parent(thread).unwrap().0, parent);
+    assert_eq!(
+        channel_node_override(&pool, &provider, parent)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("desk-A")
     );
 
     let mut config = crate::config::Config::default();
@@ -192,10 +191,7 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     }]))
     .unwrap();
     crate::config_live_reload::install(config);
-    let stopped = inherited_node_override(&pool, &provider, thread)
-        .await
-        .unwrap();
-    assert_eq!(stopped, None);
+    assert!(inherited_settings_parent(thread).is_none());
     pool.close().await;
     db.drop().await;
 }

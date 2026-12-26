@@ -34,7 +34,7 @@ VARIABLES
     fails, changes, boot, output, misclassified, recovered_gateway,
     postAdm, postChg, postFail \* admission and environmental counters at raw start
 
-vars == <<move, pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+vars == <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* gateway abstracts the current registered SharedData, active lifecycle and allowed channel.
 \* Lease is the start-decision sample; a later loss keeps existing hosts under the same gate.
@@ -229,7 +229,7 @@ Fairness ==
 
 Init == BootInit /\ move = "off"
 Next == RefreshNext /\ UNCHANGED move
-Spec == Init /\ [][Next]_vars /\ Fairness
+Spec == Init /\ [][Next]_<<vars,move>> /\ Fairness
 
 TypeOK ==
     /\ ReadMode \in {"custody", "snapshot"}
@@ -299,7 +299,7 @@ ExactEnd(c) ==
 CommitMove(family) ==
     /\ move.frozen /\ move.exact = family
     /\ pg' \in Owners \ {pg} /\ changes' = changes + 1
-    /\ move' = [move EXCEPT !.link = [c \in family |-> "none"],
+    /\ move' = [move EXCEPT !.link = [c \in family |-> MaxChange+1],
                   !.owner = [c \in family |-> pg'], !.home = pg',
                   !.exact = {}, !.frozen = FALSE]
 
@@ -325,9 +325,9 @@ MoveNext(family) ==
 Aligned(family) ==
     /\ move.home = pg /\ (move.frozen => Ready(family))
     /\ move.delivered \subseteq move.arrived
-    /\ \A c \in family : move.owner[c] = pg /\ move.link[c] \in {"none", changes}
+    /\ \A c \in family : move.owner[c] = pg /\ move.link[c] \in {MaxChange+1, changes}
 
 Parent == {"parent"}
-MoveSpec == MoveInit(Parent) /\ [][MoveNext(Parent)]_vars
+MoveSpec == MoveInit(Parent) /\ [][MoveNext(Parent)]_<<vars,move>>
 MoveAligned == Aligned(Parent)
 ====

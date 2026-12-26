@@ -65,21 +65,11 @@ pub(in crate::services::discord) async fn channel_node_override(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> Result<Option<String>, sqlx::Error> {
-    let identity = OwnerIdentity::new(provider.as_str(), &channel_id.get().to_string());
+    let policy = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
+    let identity = OwnerIdentity::new(provider.as_str(), &policy.to_string());
     homes::read(pool, &identity)
         .await
         .map(|row| row.and_then(|preference| preference.home_instance_id))
-}
-
-async fn inherited_node_override(
-    pool: &sqlx::PgPool,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-) -> Result<Option<String>, sqlx::Error> {
-    match inherited_settings_parent(channel_id) {
-        Some((parent, _)) => channel_node_override(pool, provider, parent).await,
-        None => Ok(None),
-    }
 }
 
 #[cfg(unix)]
@@ -149,25 +139,16 @@ async fn list_online_node_choices(
         .cluster
         .lease_ttl_secs
         .max(1);
-    let mut nodes =
+    let nodes =
         crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl_secs).await?;
-    nodes.sort_by(|left, right| {
-        let left_id = left
-            .get("instance_id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let right_id = right
-            .get("instance_id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        left_id.cmp(right_id)
-    });
-    Ok(nodes
+    let mut choices: Vec<_> = nodes
         .iter()
         .filter(|node| node_supports_intake_provider(node, provider.as_str()))
         .filter_map(node_choice_from_json)
-        .take(NODE_PICKER_MAX_OPTIONS - 1)
-        .collect())
+        .collect();
+    choices.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    choices.truncate(NODE_PICKER_MAX_OPTIONS - 1);
+    Ok(choices)
 }
 
 fn node_selection_rejection(
@@ -254,22 +235,6 @@ fn build_node_picker_components(
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
-fn node_summary(
-    nodes: &[NodeChoice],
-    selected_instance_id: Option<&str>,
-    inherited: Option<&str>,
-) -> String {
-    let current = match (selected_instance_id, inherited) {
-        (Some(node), _) => format!("현재 선택: `{node}`"),
-        (None, Some(node)) => format!("부모에서 이어받음: `{node}`"),
-        (None, None) => "현재 선택: `기본 라우팅`".to_owned(),
-    };
-    let count = nodes.len();
-    format!(
-        "{current}\n사용 가능한 intake 노드 {count}개를 찾았습니다. 선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."
-    )
-}
-
 /// /node — Pick the cluster node that should run this channel's session
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
@@ -330,19 +295,12 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let preference = homes::read(pool, &identity).await?;
     let revision = preference.as_ref().map_or(0, |row| row.revision);
     let selected = preference.and_then(|row| row.home_instance_id);
-    let inherited = match selected {
-        Some(_) => None,
-        None => inherited_node_override(pool, &ctx.data().provider, channel_id).await?,
-    };
+    let current = selected.as_deref().unwrap_or("기본 라우팅");
     let components = build_node_picker_components(&nodes, selected.as_deref());
     let posted = text_reply::send(
         ctx,
         CreateReply::default()
-            .content(node_summary(
-                &nodes,
-                selected.as_deref(),
-                inherited.as_deref(),
-            ))
+            .content(format!("현재 선택: `{current}`\n선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."))
             .components(components),
     )
     .await?
@@ -384,6 +342,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     }
 
     let message_id = component.message.id;
+    prune_node_picker_pending();
     let Some(pending) = NODE_PICKER_PENDING
         .get(&message_id)
         .map(|entry| entry.clone())
@@ -395,15 +354,6 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         )
         .await;
     };
-    if Instant::now().duration_since(pending.updated_at) > NODE_PICKER_TTL {
-        NODE_PICKER_PENDING.remove(&message_id);
-        return ephemeral_reply(
-            ctx,
-            component,
-            "이 node picker가 만료됐습니다. `/node`를 다시 실행하세요.",
-        )
-        .await;
-    }
     if pending.owner != user_id {
         return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
     }
@@ -467,7 +417,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     #[cfg(unix)]
     let result = movement::apply(
-        ctx,
+        &ctx.http,
         &data.shared,
         &pending,
         selected_instance.as_deref(),

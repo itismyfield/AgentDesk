@@ -561,7 +561,8 @@ async fn settle(
             return Err("native clear overlaps an unconfirmed launch".into());
         }
         if idle_only
-            && (fence.episode.is_some()
+            && (current.v2_queue != Some((0, false))
+                || fence.episode.is_some()
                 || !fence.targets.originals.is_empty()
                 || !fence.targets.markers.is_empty()
                 || !fence.targets.reservations.is_empty()
@@ -753,6 +754,19 @@ pub(crate) async fn clear_idle(
     for &id in channels {
         let channel = ChannelId::new(id);
         let owner = owners.channel(id).await.map_err(|_| false)?;
+        let state = owner.try_lock().map_err(|_| false)?;
+        if state
+            .settlement()
+            .clear_fence()
+            .is_some_and(|c| !c.confirmed())
+            || state
+                .settlement()
+                .attempts()
+                .any(|(_, a)| a.phase.awaits_native_clear() && a.attribution.is_some())
+        {
+            return Err(false);
+        }
+        drop(state);
         let mailbox = shared.mailbox(channel);
         mailbox
             .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)

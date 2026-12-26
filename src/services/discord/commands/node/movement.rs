@@ -24,7 +24,7 @@ pub(crate) fn family(parent: u64) -> Result<Vec<u64>> {
 }
 
 async fn clear(
-    ctx: &serenity::Context,
+    http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     old: &str,
     channels: &[u64],
@@ -35,7 +35,7 @@ async fn clear(
     match forward::resolve_forward_target(&state, Some(old), pool).await {
         ForwardResolution::Local if state.cluster_instance_id.as_deref() == Some(old) => {
             super::super::control::native::settlement::clear_idle(
-                &ctx.http,
+                http,
                 shared,
                 channels,
                 &actor.to_string(),
@@ -54,7 +54,7 @@ async fn clear(
 }
 
 pub(super) async fn apply(
-    ctx: &serenity::Context,
+    http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     pick: &NodePickerPending,
     next: Option<&str>,
@@ -76,13 +76,15 @@ pub(super) async fn apply(
         custody::lock(&mut tx, &id).await?;
         let owner = read_latest_owner_in_tx(&mut tx, &id).await?;
         ensure!(owner.as_ref().is_none_or(|o| o.status == "active"));
-        let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND (routing_state='held' OR NOT replay_only AND status IN ('pending','claimed','accepted','spawned','dispatched')))")
+        let busy:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2
+               AND (routing_state='held' OR NOT replay_only AND status IN ('pending','claimed','accepted','spawned','dispatched')))")
             .bind(provider).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
         ensure!(!busy);
         rows.push((id, owner));
     }
     let (id, owner) = &rows[0];
-    let home = homes::read(pool, id).await?;
+    let home = homes::read(&mut *tx, id).await?;
     if home.as_ref().map_or(0, |h| h.revision) != pick.revision {
         return Ok(WriteOutcome::Conflict(home));
     }
@@ -100,7 +102,17 @@ pub(super) async fn apply(
         rows.iter()
             .all(|(_, owner)| owner.as_ref().is_none_or(|o| o.owner_instance_id == old))
     );
-    let proofs = clear(ctx, shared, old, &channels, pick.owner)
+    for (id, _) in &rows {
+        let unsafe_session:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
+             AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected') OR active_dispatch_id IS NOT NULL
+               OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
+               OR hosted_execution->'ownership' IS NOT NULL OR hosted_execution->'owner'->>'owner_node' <> $3
+               OR status='idle' AND instance_id <> $3))")
+            .bind(provider).bind(id.raw_channel_id()).bind(old).fetch_one(&mut *tx).await?;
+        ensure!(!unsafe_session);
+    }
+    let proofs = clear(http, shared, old, &channels, pick.owner)
         .await
         .map_err(|partial| {
             *cleared = partial;
@@ -124,6 +136,10 @@ pub(super) async fn apply(
                 .bind(host.row).bind(host.locator).bind(serde_json::to_value(record)?).execute(&mut *tx).await?;
             ensure!(changed.rows_affected() == 1);
         }
+        let attached:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
+           AND (hosted_execution IS NOT NULL OR active_dispatch_id IS NOT NULL OR raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL))")
+            .bind(provider).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
+        ensure!(!attached);
         if let Some(o) = owner {
             ensure!(matches!(
                 transfer_owner_in_tx(&mut tx, id, old, o.generation, target).await?,
@@ -139,6 +155,13 @@ pub(super) async fn apply(
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;
     ensure!(matches!(outcome, WriteOutcome::Applied(_)));
     tx.commit().await?;
+    ensure!(
+        homes::read(pool, id).await?.as_ref()
+            == match &outcome {
+                WriteOutcome::Applied(saved) => Some(saved),
+                _ => None,
+            }
+    );
     if let WriteOutcome::Applied(saved) = &outcome
         && let Some(boot) = cutover::boot_snapshot()
     {
