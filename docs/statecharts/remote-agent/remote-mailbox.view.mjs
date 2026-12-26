@@ -9,11 +9,17 @@ const labels = {
   timed_out: "Expired, notice queued",
   final: "Final answer queued",
 };
-export const state = (v) => labels[v.phase];
-export const group = (v) => ["registered","sending"].includes(v.phase) ? "Handoff"
+export const state = (v) => !v.partCount ? labels[v.phase]
+  : v.inFlightPart ? "Awaiting receipt or history"
+  : v.confirmedPrefix.length === v.partCount ? "All parts confirmed" : "Ready for next part";
+export const group = (v) => v.partCount ? "Delivery" : ["registered","sending"].includes(v.phase) ? "Handoff"
   : ["progress","accepted"].includes(v.phase) ? "Awaiting" : "Settled";
-export const colors = {Handoff:"blue",Awaiting:"tan",Settled:"teal"};
+export const colors = {Handoff:"blue",Awaiting:"tan",Settled:"teal",Delivery:"blue"};
 const actions = {
+  Reserve: "reserve whole publication",
+  QueueAnswer: "original destination",
+  BeginPart: "persist attempt",
+  Receipt: "confirm next receipt",
   Claim: "home reserves the only attempt",
   Accepted: "HTTP success",
   Rejected: "definite registration failure",
