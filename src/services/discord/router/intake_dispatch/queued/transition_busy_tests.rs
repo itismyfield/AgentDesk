@@ -546,9 +546,8 @@ async fn drain_routed(f: &Fixture) {
     assert_eq!(items.len(), 1);
     let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
     let at = (f.provider.clone(), f.channel);
-    start_owner_front(&f.deps(), at, &items[0], "operator".into(), owner)
-        .await
-        .unwrap();
+    let result = start_owner_front(&f.deps(), at, &items[0], "operator".into(), owner).await;
+    assert_eq!(result, Ok(IntakeExecution::Executed));
     assert_eq!(settled.await.unwrap(), Ok(()));
     assert!(f.items().await.is_empty());
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
