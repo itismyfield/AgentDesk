@@ -16,6 +16,18 @@ impl ClaudeStopTurnIdentity {
         latest_claude_user_turn_identity(Path::new(output_path))
     }
 
+    #[cfg(unix)]
+    pub(super) fn matches(
+        &self,
+        uuid: &str,
+        receipt: &crate::services::turn_orchestrator::native_settlement::Receipt,
+    ) -> bool {
+        self.user_entry_id.as_deref() == Some(uuid)
+            && receipt.source.path == self.output_path
+            && receipt.source.ino == self.file_identity.1
+            && (receipt.row, receipt.end) == (self.user_line_start, self.user_line_end)
+    }
+
     pub(super) fn still_current(&self) -> bool {
         latest_claude_user_turn_identity(Path::new(&self.output_path)).as_ref() == Some(self)
     }
