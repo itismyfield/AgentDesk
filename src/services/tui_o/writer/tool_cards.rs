@@ -44,6 +44,7 @@ pub(super) struct ToolCardRun {
     recorded: HashMap<UnitKey, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
+    early_errors: HashMap<String, String>,
     scripts: Scripts,
     pub(super) entries: Vec<CardEntry>,
     pub(super) edits: Edits,
@@ -62,6 +63,7 @@ impl ToolCardRun {
             recorded: HashMap::new(),
             unpublished: HashMap::new(),
             repl_calls: ReplCalls::default(),
+            early_errors: HashMap::new(),
             scripts: Scripts::default(),
             entries: Vec::new(),
             edits: Edits::default(),
@@ -233,10 +235,34 @@ impl ToolCardRun {
             if let Some(id) = self.pending_repl(eval)
                 && self.change_repl(&id, ReplChange::Settled(failed))
                 && failed
+                && let Some(error) = self.early_errors.remove(&id)
+                && let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == error)
             {
-                self.repl_calls.failure = Some((eval, id));
+                row.meta.repl_parent = Some(id);
             }
         }
+    }
+
+    fn fold_virtual_error(&mut self, id: &str) -> bool {
+        let Some(eval) = self.repl_calls.errors.get(id) else {
+            return false;
+        };
+        let mut candidates = self.rows.iter().chain(self.edits.rows()).filter(|row| {
+            row.accepts_inner()
+                && matches!(row.status, '?' | '✗')
+                && (eval.is_none() || row.meta.repl_eval == *eval)
+        });
+        let Some(parent) = candidates.next() else {
+            return false;
+        };
+        if candidates.next().is_some() {
+            return false;
+        }
+        if parent.status == '✗' {
+            return true;
+        }
+        self.early_errors.insert(parent.meta.id.clone(), id.into());
+        false
     }
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
@@ -262,14 +288,18 @@ impl ToolCardRun {
         };
         if !known
             && !self.inputs.recorded_cards.contains(&key)
-            && let Some((parent, index)) = self.repl_calls.parents.get(&row.meta.id)
-            && index.is_none_or(|index| {
-                self.edits.change_repl(
-                    parent,
-                    ReplChange::Inner(index, row.meta.label.clone()),
-                    &mut self.entries,
-                )
-            })
+            && (self.fold_virtual_error(&row.meta.id)
+                || self
+                    .repl_calls
+                    .parents
+                    .get(&row.meta.id)
+                    .is_some_and(|(parent, index)| {
+                        self.edits.change_repl(
+                            parent,
+                            ReplChange::Inner(*index, row.meta.label.clone()),
+                            &mut self.entries,
+                        )
+                    }))
         {
             return vec![Derived::Excluded {
                 unit_key: key,
@@ -340,12 +370,19 @@ impl ToolCardRun {
         self.edits.resolve(id, status);
     }
 
+    pub(super) fn close_turn(&mut self) -> Vec<Derived> {
+        let pieces = self.close();
+        self.edits.finish_repls(&mut self.entries);
+        pieces
+    }
+
     pub(super) fn close(&mut self) -> Vec<Derived> {
         let Some(last) = self.rows.last() else {
             return Vec::new();
         };
         let key = card_key(&last.key);
         let rows = std::mem::take(&mut self.rows);
+        self.early_errors.clear();
         self.recorded
             .extend(rows.iter().map(|row| (row.key.clone(), false)));
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
@@ -449,21 +486,19 @@ impl Scripts {
 pub struct ReplCalls {
     seen: HashSet<(String, u64)>,
     pending: Vec<(String, u64, String)>,
-    failure: Option<(u64, String)>,
+    errors: HashMap<String, Option<u64>>,
     overlapped: bool,
-    parents: HashMap<String, (String, Option<u64>)>,
+    parents: HashMap<String, (String, u64)>,
 }
 
 impl ReplCalls {
     pub fn parent(&self, id: &str) -> Option<String> {
-        self.parents
-            .get(id)
-            .and_then(|(parent, index)| index.map(|_| parent.clone()))
+        self.parents.get(id).map(|(parent, _)| parent.clone())
     }
 
     pub fn observe(&mut self, value: &Value) {
         self.parents.clear();
-        let mut failure = self.failure.take();
+        self.errors.clear();
         if value["type"] == "data-flow-records" {
             let live = value["snapshot"] != true;
             for call in value["records"].as_array().into_iter().flatten() {
@@ -474,18 +509,15 @@ impl ReplCalls {
             for block in content.into_iter().flatten() {
                 if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
                     if let Some((parent, index)) = self.proven_parent(name) {
-                        self.parents.insert(id.into(), (parent, Some(index)));
+                        self.parents.insert(id.into(), (parent, index));
                     } else if block["type"] == "tool_use"
                         && name == "REPL"
                         && id.starts_with("repl-error-")
-                        && let Some((eval, parent)) = &failure
-                        && block
-                            .pointer("/input/evalId")
-                            .and_then(Value::as_u64)
-                            .is_none_or(|n| n == *eval)
                     {
-                        self.parents.insert(id.into(), (parent.clone(), None));
-                        failure = None;
+                        self.errors.insert(
+                            id.into(),
+                            block.pointer("/input/evalId").and_then(Value::as_u64),
+                        );
                     }
                 }
             }
@@ -713,7 +745,9 @@ fn fold_repl_calls(rows: &mut Vec<Line<'_>>) -> Option<String> {
     }
     let mut counts: Vec<(&str, usize)> = Vec::new();
     let folded = |row: &Line<'_>| {
-        (row.status == '✓' || row.hidden_inner()) && row.meta.repl_parent.as_ref() == Some(&repl.id)
+        row.meta.label != "REPL"
+            && (row.status == '✓' || row.hidden_inner())
+            && row.meta.repl_parent.as_ref() == Some(&repl.id)
     };
     let early = rows
         .iter()

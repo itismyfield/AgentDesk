@@ -612,7 +612,7 @@ impl UnitDeriver {
                         continue;
                     }
                     if let Some(cards) = &mut self.cards {
-                        out.extend(cards.close());
+                        out.extend(cards.close_turn());
                     }
                     if let Some(summary) = &mut self.summary {
                         match boundary {

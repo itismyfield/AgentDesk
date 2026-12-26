@@ -57,7 +57,7 @@ impl Row {
             ReplChange::Settled(failed) if self.status == '?' => {
                 self.status = if *failed { '✗' } else { '✓' };
             }
-            ReplChange::Inner(index, label) if self.accepts_inner() => {
+            ReplChange::Inner(index, label) if self.meta.minimal && self.meta.label == "REPL" => {
                 if self.meta.repl_calls.iter().any(|(seen, _)| seen == index) {
                     return false;
                 }
@@ -110,6 +110,16 @@ pub(crate) struct CardState {
 }
 
 impl CardState {
+    fn release_finished(&mut self) {
+        if !self.dirty
+            && self.original.iter().enumerate().all(|(at, row)| {
+                self.edited.get(at).copied().unwrap_or(row.status) != '?' && !row.accepts_inner()
+            })
+        {
+            self.release_rows();
+        }
+    }
+
     fn release_rows(&mut self) {
         *self = Self {
             members: std::mem::take(&mut self.members),
@@ -199,6 +209,7 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             );
         }
         CardEntry::Repl { key, at, change } => {
+            let posted = state.tool_card_message(&key).is_some();
             let Some(card) = state.tool_cards.groups.get_mut(&key) else {
                 return state.violate("REPL update missing card".into());
             };
@@ -207,6 +218,9 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             };
             if let ReplChange::Dispatch(eval) = change {
                 row.meta.repl_eval = eval;
+                if posted {
+                    card.release_finished();
+                }
             } else {
                 card.changes.push((at, change));
                 card.dirty = true;
@@ -223,11 +237,8 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
                 return state.violate("tool card edit changed membership".into());
             }
             card.dirty = false;
-            if statuses.contains(&'?') || card.original.iter().any(Row::accepts_inner) {
-                card.edited = statuses;
-            } else {
-                card.release_rows();
-            }
+            card.edited = statuses;
+            card.release_finished();
         }
     }
 }
@@ -238,13 +249,8 @@ pub(super) fn posted(state: &mut LedgerState, serial: u64) {
     };
     if piece.unit_key.kind == UnitKind::Tool
         && let Some(card) = state.tool_cards.groups.get_mut(&piece.unit_key)
-        && !card.dirty
-        && card
-            .original
-            .iter()
-            .all(|row| row.status != '?' && !row.accepts_inner())
     {
-        card.release_rows();
+        card.release_finished();
     }
 }
 

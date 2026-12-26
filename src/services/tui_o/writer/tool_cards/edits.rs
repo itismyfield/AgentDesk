@@ -105,7 +105,7 @@ impl Edits {
         }
         let minimal = row.meta.minimal;
         if !matches!(change, ReplChange::Dispatch(_)) {
-            if !row.accepts_inner() {
+            if row.status != '?' && !row.accepts_inner() {
                 self.calls.remove(id);
             }
             edit.dirty = true;
@@ -119,7 +119,37 @@ impl Edits {
     }
 
     pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.cards.values().flat_map(|edit| &edit.rows)
+        self.cards
+            .values()
+            .chain(self.settled.values())
+            .flat_map(|edit| &edit.rows)
+    }
+
+    pub(in crate::services::tui_o::writer) fn retain_visible(
+        &mut self,
+        visible: impl Fn(&UnitKey) -> bool,
+    ) {
+        self.cards.retain(|key, _| visible(key));
+        self.settled.retain(|key, _| visible(key));
+        self.calls.retain(|_, (key, _)| visible(key));
+        self.reset_deadline();
+    }
+
+    pub(super) fn finish_repls(&mut self, entries: &mut Vec<CardEntry>) {
+        for (key, edit) in self.cards.iter_mut().chain(&mut self.settled) {
+            for (at, row) in edit.rows.iter_mut().enumerate() {
+                if row.status != '?' && row.accepts_inner() {
+                    row.meta.repl_eval = None;
+                    self.calls.remove(&row.meta.id);
+                    entries.push(CardEntry::Repl {
+                        key: key.clone(),
+                        at,
+                        change: ReplChange::Dispatch(None),
+                    });
+                }
+            }
+        }
+        self.settled.retain(|_, edit| edit.accepts_late_results());
     }
 
     pub(super) fn forget_settled(&mut self) {
@@ -195,6 +225,10 @@ impl Edits {
         {
             self.settled.insert(key.clone(), edit);
         }
+        self.reset_deadline();
+    }
+
+    fn reset_deadline(&mut self) {
         if self.cards.values().all(|edit| !edit.dirty) {
             self.due = None;
         }
