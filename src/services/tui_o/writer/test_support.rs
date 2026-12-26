@@ -450,31 +450,22 @@ impl Harness {
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
             .unwrap()
             .unwrap();
-        let port = Arc::new(FakePort::default());
-        let ledger = runtime
-            .path()
-            .join("o_store")
-            .join(channel_id.to_string())
-            .join("ledger.jsonl");
-        *port.ledger.lock().unwrap() = Some(ledger);
-        let (gate, lease) = (
-            Arc::new(OwnershipGate::default()),
-            Arc::new(FakeLease::default()),
-        );
-        Self {
+        let harness = Self {
             channel_id,
             _runtime: runtime,
             store,
-            gate,
-            port,
-            lease,
+            gate: Arc::default(),
+            port: Arc::default(),
+            lease: Arc::default(),
             alarms: Alarms {
                 channel: channel_id,
                 raised: Arc::default(),
                 cleared: Arc::default(),
                 readers: Arc::default(),
             },
-        }
+        };
+        *harness.port.ledger.lock().unwrap() = Some(ledger_path(&harness));
+        harness
     }
 
     pub fn channel(&self) -> ChannelStore {
@@ -548,12 +539,12 @@ pub fn outcome(writer: &mut Writer, native_key: &str) -> Option<PieceOutcome> {
 }
 
 pub fn ledger_path(harness: &Harness) -> PathBuf {
-    let dir = harness
+    harness
         ._runtime
         .path()
         .join("o_store")
-        .join(harness.channel_id.to_string());
-    dir.join("ledger.jsonl")
+        .join(harness.channel_id.to_string())
+        .join("ledger.jsonl")
 }
 
 pub fn age_ledger_past_resend_wait(harness: &Harness) {
@@ -589,20 +580,25 @@ pub fn switched_over(body: &[u8]) -> (Harness, PathBuf, SourceId) {
     switched_over_on(CHANNEL, body)
 }
 pub fn switched_over_on(channel: u64, body: &[u8]) -> (Harness, PathBuf, SourceId) {
-    let mut bound = None;
-    let harness = Harness::build_channel(channel, |runtime| {
-        let path = runtime.join("t.jsonl");
-        std::fs::write(&path, body).unwrap();
-        let source_id = source_id_for("s1", &path).unwrap();
-        bound = Some((path, source_id.clone()));
-        let (delivery_start, prefix_hash) = (body.len() as u64, hex::encode(Sha256::digest(body)));
+    switched_over_with_session(channel, "s1", body)
+}
+
+pub(super) fn switched_over_with_session(
+    channel: u64,
+    session: &str,
+    body: &[u8],
+) -> (Harness, PathBuf, SourceId) {
+    let harness = Harness::before_adoption(channel);
+    let path = harness._runtime.path().join("t.jsonl");
+    std::fs::write(&path, body).unwrap();
+    let source = source_id_for(session, &path).unwrap();
+    let harness = harness.initialize(|_| {
         vec![InitSource {
-            source_id,
-            delivery_start,
-            prefix_hash,
+            source_id: source.clone(),
+            delivery_start: body.len() as u64,
+            prefix_hash: hex::encode(Sha256::digest(body)),
         }]
     });
-    let (path, source) = bound.unwrap();
     (harness, path, source)
 }
 pub async fn polls(count: u32) {
