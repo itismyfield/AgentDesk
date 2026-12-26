@@ -499,7 +499,7 @@ impl BootChannels {
             .unwrap_or(&self.fallback_site)
     }
 
-    pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
+    pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
         let site = self.sites.get(&policy)?;
         let home = match site {

@@ -1,8 +1,6 @@
 use super::*;
 use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
 use futures::StreamExt as _;
 use std::future::Future;
@@ -95,10 +93,8 @@ pub(in crate::services::discord) async fn prepare(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
-    let (shadow, kind) = match provider {
-        ProviderKind::Claude => (ShadowProvider::Claude, RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
-        _ => return,
+    let Some(kind) = tui_kind(provider) else {
+        return;
     };
     let channels: Vec<_> = snapshot
         .proactive_channels()
@@ -115,10 +111,7 @@ pub(in crate::services::discord) async fn prepare(
     let read = |channel| async move {
         let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
-                let read =
-                    execution::read_observation(pool, provider.as_str(), channel, local, || {
-                        legacy_present(provider, channel, shadow)
-                    });
+                let read = execution::read_observation(pool, provider.as_str(), channel, local);
                 read_with_deadline("owner_execution.prepare", read)
                     .await
                     .map_err(|_| {
@@ -145,6 +138,14 @@ pub(in crate::services::discord) async fn prepare(
     }
 }
 
+fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
+    match provider {
+        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
+        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
+}
+
 #[cfg(all(test, unix))]
 mod child_view_tests;
 #[cfg(test)]
@@ -154,38 +155,24 @@ pub(super) fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
 }
 
-fn legacy_present(
-    _provider: &ProviderKind,
-    channel: u64,
-    shadow: ShadowProvider,
-) -> Result<bool, String> {
-    use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
-    let events = ChannelBindingLog::new(channel, shadow).binding_events_since(channel, 0)?;
-    let Some(event) = events.last() else {
-        return Ok(false);
-    };
-    match binding_context::observe_spawn_nonce_marker(&event.tmux_session) {
-        SpawnNonceMarker::Absent => Ok(false),
-        SpawnNonceMarker::Known(_) => Ok(true),
-        SpawnNonceMarker::Unreadable => Err("local native marker unreadable".into()),
-    }
-}
-
 #[derive(PartialEq)]
 struct Authority {
     managed: bool,
     external: bool,
     owner: Option<(String, i64)>,
-    binding: Option<serde_json::Value>,
+    binding: Option<execution::SessionRef>,
 }
 
 async fn read_authority(
     read_pool: &sqlx::PgPool,
     provider: &str,
     channels: &[u64],
-    local: &str,
 ) -> Option<std::collections::HashMap<u64, Authority>> {
     let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
+    let policies: Vec<_> = channels
+        .iter()
+        .map(|&id| cutover::writer_policy_channel(id).to_string())
+        .collect();
     let read = sqlx::query_as::<
         _,
         (
@@ -205,29 +192,23 @@ async fn read_authority(
              SELECT raw_channel_id, owner_instance_id, generation FROM intake_session_owners
              WHERE provider = $1 AND status = 'active' AND raw_channel_id = ANY($2::TEXT[])
          )
-         SELECT c.ch, m.channel_id IS NOT NULL OR x.channel_id IS NOT NULL, x.channel_id IS NOT NULL,
-                o.owner_instance_id, o.generation,
-                CASE WHEN m.channel_id IS NOT NULL AND o.generation IS NOT NULL THEN (
-                    SELECT r.replay_preserved #> '{projection,binding}'
-                    FROM intake_outbox d JOIN intake_outbox r ON r.id = d.routing_receipt_id
-                    WHERE d.provider = $1 AND d.channel_id = c.ch
-                      AND d.owner_instance_id = $3 AND d.owner_generation = o.generation
-                      AND d.routing_receipt_id IS NOT NULL
-                      AND r.replay_preserved #> '{projection,binding}' IS NOT NULL
-                    ORDER BY d.id DESC LIMIT 1
-                ) END
-         FROM UNNEST($2::TEXT[]) AS c(ch)
+         SELECT c.ch, m.channel_id IS NOT NULL OR (h.home_instance_id IS NOT NULL AND o.generation IS NOT NULL),
+                x.record -> 'ownership' IS NOT NULL,
+                o.owner_instance_id, o.generation, x.record
+         FROM UNNEST($2::TEXT[], $3::TEXT[]) AS c(ch, policy)
          LEFT JOIN managed m ON m.channel_id = c.ch
+         LEFT JOIN channel_home_preferences h ON h.provider=$1 AND h.raw_channel_id=c.policy
          LEFT JOIN LATERAL (
-             SELECT channel_id FROM sessions
-             WHERE channel_id = c.ch AND hosted_execution -> 'ownership' IS NOT NULL
-             LIMIT 1
+             SELECT hosted_execution AS record FROM sessions
+             WHERE channel_id=c.ch AND hosted_execution IS NOT NULL
+               AND (provider=$1 OR hosted_execution -> 'ownership' IS NOT NULL)
+             ORDER BY (hosted_execution -> 'ownership' IS NOT NULL) DESC, id DESC LIMIT 1
          ) x ON TRUE
          LEFT JOIN active_owners o ON o.raw_channel_id = c.ch",
     )
     .bind(provider)
     .bind(&ids)
-    .bind(local)
+    .bind(&policies)
     .fetch_all(read_pool)
     .instrument(pg_census::path("owner_cleanup.execution_authority"));
     let Ok(Ok(rows)) = read_with_deadline("owner_cleanup.execution_authority", read).await else {
@@ -236,13 +217,15 @@ async fn read_authority(
     let rows =
         rows.into_iter()
             .filter_map(|(ch, managed, external, executor, generation, binding)| {
-                let owner = executor.zip(generation);
+                let binding = executor.as_deref().and_then(|node| {
+                    execution::SessionRef::from_hosted(binding.as_ref(), provider, &ch, node).ok()
+                });
                 Some((
                     ch.parse().ok()?,
                     Authority {
                         managed,
                         external,
-                        owner,
+                        owner: executor.zip(generation),
                         binding,
                     },
                 ))
@@ -250,19 +233,14 @@ async fn read_authority(
     Some(rows.collect())
 }
 
-type Installed = (
-    std::sync::Weak<execution::OwnerPermit>,
-    Option<serde_json::Value>,
-);
-static INSTALLED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(String, u64), Installed>>,
-> = std::sync::LazyLock::new(Default::default);
+type Installed = std::collections::HashMap<(String, u64), std::sync::Weak<execution::OwnerPermit>>;
+static INSTALLED: std::sync::LazyLock<std::sync::Mutex<Installed>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn remember_installed(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
     channel: u64,
-    authority: Option<&Authority>,
 ) {
     let permit = snapshot
         .execution(channel)
@@ -271,11 +249,11 @@ fn remember_installed(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = (provider.as_str().to_owned(), channel);
-    match (permit, authority) {
-        (Some(permit), Some(authority)) => {
-            installed.insert(key, (Arc::downgrade(&permit), authority.binding.clone()));
+    match permit {
+        Some(permit) => {
+            installed.insert(key, Arc::downgrade(&permit));
         }
-        _ => {
+        None => {
             installed.remove(&key);
         }
     }
@@ -286,15 +264,14 @@ fn settled(
     provider: &ProviderKind,
     channel: u64,
     local: &str,
-    shadow: ShadowProvider,
     authority: &Authority,
 ) -> bool {
     let view = snapshot.execution(channel);
+    if authority.external {
+        return view.is_some_and(|view| view.refuses_execution());
+    }
     let Some((executor, generation)) = &authority.owner else {
-        return match view {
-            Some(view) => authority.external && view.refuses_execution(),
-            None => !authority.managed,
-        };
+        return view.is_none() && !authority.managed;
     };
     if !authority.managed && executor == local {
         return view.is_none();
@@ -309,21 +286,12 @@ fn settled(
     let Ok(permit) = &view.permit else {
         return false;
     };
-    let installed = INSTALLED
+    INSTALLED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&(provider.as_str().into(), channel))
-        .is_some_and(|(held, binding)| {
-            std::sync::Weak::ptr_eq(held, &Arc::downgrade(permit)) && *binding == authority.binding
-        });
-    let local_intact = installed
-        && match &authority.binding {
-            Some(binding) => {
-                execution::validate_local(provider.as_str(), channel, local, binding).is_ok()
-            }
-            None => legacy_present(provider, channel, shadow) == Ok(false),
-        };
-    local_intact
+        .is_some_and(|held| std::sync::Weak::ptr_eq(held, &Arc::downgrade(permit)))
+        && authority.binding.as_ref() == Some(&permit.session_ref)
         && permit.executor == local
         && permit.generation == *generation
         && permit.gate().current().epoch().is_some()
@@ -335,19 +303,15 @@ pub(super) struct Settled(std::collections::HashMap<u64, Authority>);
 fn local_channels(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
-) -> Option<(ShadowProvider, Vec<u64>)> {
+) -> Option<Vec<u64>> {
     snapshot.refresh_child_records();
-    let (shadow, kind) = match provider {
-        ProviderKind::Claude => (ShadowProvider::Claude, RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
-        _ => return None,
-    };
+    let kind = tui_kind(provider)?;
     let channels = snapshot
         .proactive_channels()
         .into_iter()
         .filter(|channel| snapshot.kind(*channel) == Some(kind))
         .collect();
-    Some((shadow, channels))
+    Some(channels)
 }
 
 impl Settled {
@@ -362,7 +326,7 @@ impl Settled {
         let Some(snapshot) = cutover::boot_snapshot() else {
             return self.0.is_empty();
         };
-        let Some((shadow, channels)) = local_channels(&snapshot, provider) else {
+        let Some(channels) = local_channels(&snapshot, provider) else {
             return self.0.is_empty();
         };
         let Ok(local) = o_writer_host::local_id(snapshot.configured_id(), Duration::ZERO).await
@@ -372,7 +336,7 @@ impl Settled {
         if channels.len() != self.0.len()
             || !channels.iter().all(|&channel| {
                 self.0.get(&channel).is_some_and(|authority| {
-                    settled(&snapshot, provider, channel, &local, shadow, authority)
+                    settled(&snapshot, provider, channel, &local, authority)
                 })
             })
         {
@@ -406,7 +370,7 @@ pub(super) async fn refresh(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return Some(Settled::default());
     };
-    let Some((shadow, channels)) = local_channels(&snapshot, provider) else {
+    let Some(channels) = local_channels(&snapshot, provider) else {
         return Some(Settled::default());
     };
     if channels.is_empty() {
@@ -415,9 +379,9 @@ pub(super) async fn refresh(
     let local =
         super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
     let authority = match (pool, &local) {
-        (Some(pool), Ok(local)) => {
+        (Some(pool), Ok(_)) => {
             let read_pool = snapshot.execution_read_pool(pool);
-            read_authority(&read_pool, provider.as_str(), &channels, local).await
+            read_authority(&read_pool, provider.as_str(), &channels).await
         }
         _ => None,
     };
@@ -426,7 +390,7 @@ pub(super) async fn refresh(
             .as_ref()
             .and_then(|all| all.get(&channel))
             .zip(local.as_ref().ok())
-            .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, shadow, row))
+            .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, row))
     };
     let mut changed = Vec::new();
     for channel in channels {
@@ -441,15 +405,9 @@ pub(super) async fn refresh(
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read_pool = snapshot.execution_read_pool(pool);
-                let (result, pool_wait_us, execution_us) = execution::read_refresh(
-                    pool,
-                    &read_pool,
-                    provider.as_str(),
-                    channel,
-                    local,
-                    || legacy_present(provider, channel, shadow),
-                )
-                .await;
+                let (result, pool_wait_us, execution_us) =
+                    execution::read_refresh(pool, &read_pool, provider.as_str(), channel, local)
+                        .await;
                 (result, Some(pool_wait_us), execution_us)
             }
             (None, _) => (
@@ -483,9 +441,8 @@ pub(super) async fn refresh(
             }
             Ok(permit) => permit,
         };
-        let read = authority.as_ref().and_then(|all| all.get(&channel));
         if snapshot.resume_execution(channel, permit.as_ref()) {
-            remember_installed(&snapshot, provider, channel, read);
+            remember_installed(&snapshot, provider, channel);
             record_readmission(provider.as_str(), channel);
             continue;
         }
@@ -521,7 +478,7 @@ pub(super) async fn refresh(
             }
         }
         snapshot.install_execution(channel, permit.map(Ok));
-        remember_installed(&snapshot, provider, channel, read);
+        remember_installed(&snapshot, provider, channel);
         record_readmission(provider.as_str(), channel);
     }
     let all_settled = changed.into_iter().all(stable);

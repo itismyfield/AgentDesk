@@ -264,7 +264,7 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
     let _selected = select(&ProviderKind::Claude, channel, "mac-b", "mac-a");
     let delivery = execution::tests::admission(&pool, "claude", channel, "mac-b").await;
     let snapshot = cutover::boot_snapshot().unwrap();
-    let permit = execution::read(&pool, "claude", channel, "mac-b", || Ok(false))
+    let permit = execution::read(&pool, "claude", channel, "mac-b")
         .await
         .unwrap()
         .unwrap();
@@ -301,16 +301,10 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
     let original = origin(&pool, "claude", channel, "mac-b", delivery).await;
     snapshot.install_execution(
         channel,
-        Some(Ok(execution::read(
-            &pool,
-            "claude",
-            channel,
-            "mac-b",
-            || Ok(false),
-        )
-        .await
-        .unwrap()
-        .unwrap())),
+        Some(Ok(execution::read(&pool, "claude", channel, "mac-b")
+            .await
+            .unwrap()
+            .unwrap())),
     );
     let port = io.port_for(channel).await.unwrap();
     let first_port = port.clone();
@@ -778,7 +772,7 @@ async fn owner_refresh_foreign_executor_after_transient_failure_stays_suspended_
     let _selected = select(&ProviderKind::Claude, channel, "mac-b", "mac-a");
     execution::tests::admission(&pool, "claude", channel, "mac-b").await;
     let snapshot = cutover::boot_snapshot().unwrap();
-    let permit = execution::read(&pool, "claude", channel, "mac-b", || Ok(false))
+    let permit = execution::read(&pool, "claude", channel, "mac-b")
         .await
         .unwrap()
         .unwrap();

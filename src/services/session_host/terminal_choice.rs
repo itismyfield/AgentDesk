@@ -6,6 +6,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 pub(super) struct Choices {
     #[cfg(unix)]
     pub(super) orders: HashMap<u64, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    pub(super) homes: HashMap<u64, (i64, Option<String>)>,
     pub(super) saved: HashMap<u64, HostKind>,
     pub(super) switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
     pub(super) live: HashMap<u64, HostKind>,

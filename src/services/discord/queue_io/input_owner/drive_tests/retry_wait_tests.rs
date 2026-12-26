@@ -456,6 +456,15 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
     );
 }
 
+fn pass_signals() -> (Settled, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let (pass, passes) = tokio::sync::mpsc::unbounded_channel();
+    let settled: Settled = Arc::new(move || {
+        let _ = pass.send(());
+        Box::pin(async {})
+    });
+    (settled, passes)
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     use crate::services::claude_tui::busy_inject::Screen;
@@ -484,15 +493,19 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let (settled, mut passes) = pass_signals();
     let drive = Arc::new(Drive {
         shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, before, answer),
-        settled: None,
+        settled: Some(settled),
     });
     wake(drive);
+    await_within(passes.recv(), WAIT_CAP)
+        .await
+        .expect("modal held");
     at(channel, NOTICE_START, 1_200_000).await;
     let after = snapshot(&mailbox).await;
     assert!(
@@ -503,7 +516,9 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     assert!(after["readiness_holds"].is_null(), "untimed: {after}");
     assert_eq!(after["retained_inputs"], json!([]), "unretained: {after}");
     lost.store(true, Ordering::SeqCst);
-    at(channel, NOTICE_START, 1_810_000).await;
+    at(channel, NOTICE_START, 1_800_000).await;
+    await_within(async { while passes.recv().await.is_some() {} }, WAIT_CAP).await;
+    assert!(wall_ms(channel) <= NOTICE_START + 1_810_000);
     let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "{after}");
     let kept = &after["retained_inputs"][0];
@@ -829,25 +844,25 @@ async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
             held.store(true, Ordering::SeqCst);
             Completion::Held(NoKey::new(cause, reason))
         };
+        let (settled, mut passes) = pass_signals();
         let drive = Arc::new(Drive {
             shutdown: None,
             notice: Some(notice),
             mailbox: mailbox.clone(),
             channel,
             handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
-            settled: None,
+            settled: Some(settled),
         });
         wake(drive.clone());
-        at(channel, NOTICE_START, 100).await;
+        await_within(passes.recv(), Duration::from_millis(100))
+            .await
+            .unwrap();
         assert!(refused.load(Ordering::SeqCst), "{reason}");
         assert!(submissions.try_recv().is_err());
         ready.store(true, Ordering::SeqCst);
         wake(drive);
-        assert_eq!(
-            await_within(submissions.recv(), WAIT_CAP).await.as_deref(),
-            Some("input 0"),
-            "{reason}"
-        );
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        assert_eq!(submissions.try_recv().as_deref(), Ok("input 0"), "{reason}");
         at(channel, NOTICE_START, 125_000).await;
         let after = snapshot(&mailbox).await;
         assert_eq!(after["items"], json!([]), "{reason}: {after}");
@@ -1220,15 +1235,18 @@ async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_d
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let (settled, mut passes) = pass_signals();
     wake(Arc::new(Drive {
         shutdown: Some(shared.restart.grant_fence()),
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, before, answer),
-        settled: None,
+        settled: Some(settled),
         notice: None,
     }));
-    at(channel, NOTICE_START, 5_000).await;
+    await_within(passes.recv(), Duration::from_secs(5))
+        .await
+        .unwrap();
     let held = snapshot(&mailbox).await;
     assert!(!held["readiness_holds"].is_null(), "{held}");
 
@@ -1241,8 +1259,11 @@ async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_d
     assert_eq!(stopped["items"].as_array().map(Vec::len), Some(1));
 
     shared.restart.input_grants.set_stopped(false);
+    await_within(passes.recv(), Duration::from_secs(60))
+        .await
+        .unwrap();
     at(channel, NOTICE_START, 3_660_000).await;
-    let after = settled(&mailbox).await;
+    let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "{after}");
     assert_eq!(after["retained_inputs"], json!([]), "{after}");
     assert_eq!(handed.load(Ordering::SeqCst), tried + 1);
