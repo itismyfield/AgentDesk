@@ -1,6 +1,3 @@
-//! Shared receipts as a read-only view over a channel's local ledger: a rejection or approval of
-//! a piece PostgreSQL holds a receipt for reads as settled; ledger and shared rows stay as written.
-
 use std::collections::BTreeMap;
 
 use sqlx::Row;
@@ -11,25 +8,20 @@ use super::o_piece_delivery::{LedgerError, kind_name, provider_name, to_pg};
 use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceDisposition, PieceRecord};
 
-/// A piece as stored: provider, native key, kind and index.
 type Stored = (String, String, String, i64);
 
 #[derive(Default)]
 pub enum ReceiptOverlay {
-    /// No re-post hook is installed; the local ledger decides alone.
     #[default]
     Disabled,
-    /// The channel's receipted pieces, each with the payload hash it was admitted under.
     Known {
         channel: u64,
         receipted: BTreeMap<Stored, String>,
     },
-    /// The read failed or held a row this build cannot read; nothing reads as settled.
     Unknown(String),
 }
 
 impl ReceiptOverlay {
-    /// One read of the channel's receipted pieces by `sender` under this build's identity rules.
     pub(crate) async fn load(pool: &PgPool, channel: u64, sender: u64) -> Self {
         match receipted(pool, channel, sender).await {
             Ok(receipted) => Self::Known { channel, receipted },
@@ -37,7 +29,6 @@ impl ReceiptOverlay {
         }
     }
 
-    /// Whether a shared receipt resolves this local attempt with the same key and payload.
     fn settles(&self, record: &PieceRecord) -> bool {
         let Self::Known { channel, receipted } = self else {
             return false;
@@ -58,7 +49,6 @@ impl ReceiptOverlay {
                 .is_some_and(|sha| *sha == payload_sha256(&record.payload))
     }
 
-    /// The ledger's disposition, with a receipted rejection or approval read as settled.
     pub(crate) fn disposition(
         &self,
         ledger: &LedgerState,
@@ -77,7 +67,6 @@ impl ReceiptOverlay {
         }
     }
 
-    /// As [`LedgerState::blocked`], less the rejections a receipt resolved.
     pub(crate) fn blocked(&self, ledger: &LedgerState) -> Option<(u64, u16)> {
         (0..ledger.next_serial())
             .filter_map(|serial| ledger.piece(serial))

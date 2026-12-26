@@ -112,7 +112,6 @@ fn a_restored_bound_execution_admits_notices_but_never_reopens_a_closing_or_reti
     );
     assert!(restore_execution_fence(&stored));
     assert!(try_notice_fence(&configured, &nonce, || ()).is_ok());
-    // A target built later shares the restored entry instead of adding a second candidate.
     let target = HerdrTarget::new_for_test(
         endpoint.clone(),
         transport(&rig.server, Vec::new()),

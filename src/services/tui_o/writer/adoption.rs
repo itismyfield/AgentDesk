@@ -21,7 +21,6 @@ use crate::services::tui_o::store::InitSource;
 const PAST_BUDGET_BYTES: u64 = 128 << 20;
 const PAST_BUDGET_SOURCES: usize = 64;
 
-/// Why a pin or its recheck did not take the channel, with the line it is logged as.
 #[derive(Debug)]
 pub struct Refused {
     pub hold: Hold,
@@ -59,8 +58,6 @@ impl From<Refused> for String {
     }
 }
 
-/// The sources a binding log names: every bound one in seq order, and those only named as an old
-/// or parent source. A bind still pending refuses the log; a superseded one does not.
 pub fn logged(events: &[BindingEvent]) -> Result<(Vec<&SourceId>, Vec<&SourceId>), Refused> {
     let (mut bound, mut named, mut pending) = (Vec::new(), Vec::new(), Vec::<&BindingEvent>::new());
     for event in events {
@@ -103,8 +100,6 @@ pub fn logged(events: &[BindingEvent]) -> Result<(Vec<&SourceId>, Vec<&SourceId>
     Ok((bound, named))
 }
 
-/// Whether a source the channel's log binds already holds bytes; an unreadable log says no, and
-/// the empty-channel checks then refuse it.
 pub fn holds_output<B: BindingEvents>(bindings: &B, channel: u64) -> bool {
     let Ok(events) = bindings.binding_events_since(channel, 0) else {
         return false;
@@ -116,11 +111,9 @@ pub fn holds_output<B: BindingEvents>(bindings: &B, channel: u64) -> bool {
     bound.iter().any(|source| len(source) > 0)
 }
 
-/// A source as first read: its init starts at `len`, over bytes hashing to `hash`.
 #[derive(Clone, Debug)]
 pub(super) struct Pinned {
     source: SourceId,
-    /// The file's identity as this read opened it; `source` may keep a dev a reboot renumbered.
     live: (u64, u64),
     len: u64,
     modified: Option<SystemTime>,
@@ -128,7 +121,6 @@ pub(super) struct Pinned {
 }
 
 impl Pinned {
-    /// A stat only: the same file, the same length and the same modification time.
     pub(super) fn unchanged(&self) -> Result<(), String> {
         let path = self.source.path.display();
         let meta = stat::path(&self.source.path);
@@ -160,8 +152,6 @@ struct Turns {
     open: bool,
 }
 
-/// What neither Legacy nor O posts: turn ends and the TUI's own bookkeeping. Anything else
-/// may post or start a turn.
 pub(super) fn quiet(record: &Value) -> bool {
     let field = |value: &Value, key| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let attachment = record.get("attachment").unwrap_or(&Value::Null);
@@ -197,7 +187,6 @@ impl Turns {
     }
 }
 
-/// Why a read of `0..len` failed: the file did not end at `len` as a record end, or anything else.
 enum Unread {
     Short(String),
     Other(String),
@@ -232,7 +221,6 @@ pub(super) fn codex_end(source: &SourceId) -> Result<Pinned, String> {
     Ok(pinned)
 }
 
-/// Reads `0..len` of `source` once: its hash, and for the current source its turns.
 fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned, Unread> {
     let path = source.path.display();
     let io = |error: std::io::Error| Unread::Other(format!("source {path}: {error}"));
@@ -478,8 +466,6 @@ fn pin_frontier(
         ));
     }
     let mut pinned = vec![head];
-    // Only the newest past sources within budget that still exist are pinned; a later bind of any
-    // other has no cursor, so O's rotation holds it as a pending boundary instead of posting it.
     pinned.extend(pin_past(&bound, require_close)?);
     verify_named(named.iter().copied())?;
     Ok(Snapshot {
@@ -544,7 +530,6 @@ fn verify_named<'a>(sources: impl IntoIterator<Item = &'a SourceId>) -> Result<(
     Ok(())
 }
 
-/// The sources bound before the current one, newest first and each once.
 fn past_of<'a>(bound: &[&'a SourceId]) -> Vec<&'a SourceId> {
     let Some(&current) = bound.last() else {
         return Vec::new();

@@ -1,8 +1,3 @@
-//! One registry entry is one mailbox actor incarnation. A purge
-//! (`registry_purge.rs`) can replace it, so follow-up to an accepted request is
-//! bound to the handle that sent it, never re-resolved by channel. The re-mint
-//! fence is the exception: every incarnation shares it (`remint_fence.rs`).
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -13,7 +8,6 @@ use super::{
 };
 
 impl ChannelMailboxState {
-    /// The state a newly spawned actor starts from, sharing the channel's fence.
     pub(super) fn spawned(channel_id: ChannelId, fence: remint_fence::FenceCell) -> Self {
         Self {
             claim_log: claim_observation::ClaimLog::spawned(channel_id),

@@ -1,6 +1,3 @@
-//! Raw spool and capture cursors. Frames are fsynced before the cursor moves, so a restart
-//! re-derives from the spool; recovery proves the segments cover every retained byte.
-
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::fs::{self, File};
@@ -19,14 +16,11 @@ use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, stat};
 use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId};
 
-/// A segment takes no more appends past this size; GC removes whole segments.
 pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
-/// Per-channel spool ceiling; reaching it pauses the source instead of dropping records.
 pub const SPOOL_CAP_BYTES: u64 = 1 << 30;
 const MIN_READABLE_IDENTITY_VERSION: u32 = 2;
 const READABLE_IDENTITY_VERSION_COUNT: usize =
     (IDENTITY_VERSION - MIN_READABLE_IDENTITY_VERSION + 1) as usize;
-/// Replay keeps each segment's body-selection version; new appends roll forward to current rules.
 pub const READABLE_IDENTITY_VERSIONS: [u32; READABLE_IDENTITY_VERSION_COUNT] = {
     let mut versions = [0; READABLE_IDENTITY_VERSION_COUNT];
     let mut index = 0;
@@ -41,10 +35,8 @@ pub const READABLE_IDENTITY_VERSIONS: [u32; READABLE_IDENTITY_VERSION_COUNT] = {
 pub struct Cursor {
     pub source: SourceId,
     pub captured_through: u64,
-    /// Hex sha256 of source bytes `0..captured_through`.
     pub prefix_hash: String,
     pub retired: bool,
-    /// Absent unless an operator's transition cleanup retired the source; never written as null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_cleanup: Option<TransitionCleanup>,
 }
@@ -71,7 +63,6 @@ pub use retention::{
     VerifiedEnd,
 };
 
-/// A spooled span: a complete record, or bytes capture consumed without one (a torn first line).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpoolFrame {
     Record(CapturedRecord),
@@ -97,7 +88,6 @@ impl SpoolFrame {
         matches!(self, Self::Skipped { start, .. } if *start != origin || origin == 0)
     }
 
-    /// One line: `r <start> <end> <raw>` or `s <start> <end>`; raw lines never hold a newline.
     fn encode(&self, out: &mut Vec<u8>) {
         match self {
             Self::Record(record) => {
@@ -157,7 +147,6 @@ struct Segment {
     identity_version: u32,
 }
 
-/// One source's cursor and retained segments; `origin` is where its spool began.
 #[derive(Clone, Debug)]
 pub(super) struct SourceSpool {
     cursor: Cursor,
@@ -187,7 +176,6 @@ impl SourceSpool {
     }
 }
 
-/// File-name key; dev/ino keep distinct files apart even if a lossy path collides.
 #[cfg_attr(test, tracing::instrument(level = "trace", skip_all))]
 pub fn source_key(source: &SourceId) -> String {
     hex::encode(&Sha256::digest(source_key_input(source).as_bytes())[..16])
@@ -283,7 +271,6 @@ struct SegmentScan {
     torn: bool,
 }
 
-/// Streams a segment's frames; a last line without its newline is an unfinished append.
 fn scan_segment(path: &Path, visit: impl FnMut(SpoolFrame)) -> Result<SegmentScan, StoreError> {
     let mut reader = BufReader::new(File::open(path)?);
     let (header, body_offset) = read_header(path, &mut reader)?;
@@ -337,14 +324,12 @@ fn read_header(path: &Path, reader: &mut impl BufRead) -> Result<(SegmentHeader,
     Ok((header, line.len() as u64))
 }
 
-/// Checks spooled bytes past the cursor against the source; returns the prefix hash through `end`.
 fn verify_tail(cursor: &Cursor, tail: &[SpoolFrame], end: u64) -> io::Result<Option<String>> {
     let (source, from) = (&cursor.source, cursor.captured_through);
     let Ok(mut file) = File::open(&source.path) else {
         return Ok(None);
     };
     let meta = stat::file(&file)?;
-    // A renumbered dev passes here; the prefix hash below proves the file.
     let replaced = file_match(source, file_identity(&meta)) == FileMatch::Other;
     if replaced || meta.len() < end {
         return Ok(None);
@@ -366,8 +351,6 @@ fn verify_tail(cursor: &Cursor, tail: &[SpoolFrame], end: u64) -> io::Result<Opt
     Ok(same.then(|| hex::encode(hasher.finalize())))
 }
 
-/// Proves coverage of `[retained, cursor]`, finishes a logged GC, then settles a spool tail past the cursor.
-/// `gc` is the source's logged GC chain; `violated` withholds every deletion.
 fn recover_source(
     dir: &Path,
     key: &str,
@@ -428,7 +411,6 @@ fn recover_source(
             }
         }
         if start < retained && !violated {
-            // Only a segment matching a logged span exactly is deleted; its entry is durable.
             let end = match &certified {
                 Some(scan) => scan.end,
                 None => {
@@ -551,7 +533,6 @@ fn recover_source(
     })
 }
 
-/// Rebuilds every source: init sources default to their delivery start, later ones to offset 0.
 pub(super) fn recover_sources(
     dir: &Path,
     init: &Initialized,
@@ -620,8 +601,6 @@ fn visit_sources<T>(
         .collect()
 }
 
-/// Frames a batch contiguously after the spool end. One leading skip is allowed: the torn first
-/// line of a source that began mid-file, before anything was spooled.
 fn frames_for(spool: &SourceSpool, batch: &CaptureBatch) -> Result<Vec<SpoolFrame>, StoreError> {
     let mut pos = spool.end();
     let at_origin = spool.segments.is_empty() && pos == spool.origin && spool.origin > 0;
@@ -713,7 +692,6 @@ impl ChannelStore {
         self.spool_generation += 1;
     }
 
-    /// Spools a capture batch and fsyncs it, then moves the cursor; `prefix_hash` covers `0..captured_through`.
     pub fn append_spool(
         &mut self,
         batch: &CaptureBatch,
@@ -735,7 +713,6 @@ impl ChannelStore {
             if used + bytes.len() as u64 > store.spool_cap {
                 return Err(StoreError::SpoolFull);
             }
-            // A frameless older segment covers no bytes and would share the rollover's name.
             if let Some(last) = spool.segments.last()
                 && last.identity_version != IDENTITY_VERSION
                 && last.start == last.end
@@ -869,8 +846,6 @@ impl ChannelStore {
         })
     }
 
-    /// Streams retained frames up to the cursor, oldest first, for re-derivation.
-    /// A read I/O error also stops the channel's writes until it is reopened.
     pub fn for_each_frame(
         &mut self,
         source: &SourceId,
@@ -915,8 +890,6 @@ impl ChannelStore {
         })
     }
 
-    /// Deletes the oldest segment the cursor has passed. The caller vouches that every unit in it
-    /// is settled in the ledger; a source without a decided owed start is refused.
     pub fn gc_oldest_segment(&mut self, source: &SourceId) -> Result<(), StoreError> {
         self.mutate(|store| {
             if store.ledger.violation().is_some() {
@@ -941,7 +914,6 @@ impl ChannelStore {
             if segment.end > spool.cursor.captured_through {
                 return Err(rejected("cursor has not passed the segment"));
             }
-            // A segment without frames covers no bytes, so it leaves the GC chain as it is.
             let (source, segment_start, through) = (source.clone(), segment.start, segment.end);
             if segment_start < through {
                 store.write_ledger(LedgerEntry::SpoolGc {
@@ -996,7 +968,6 @@ mod tests {
     }
 
     impl Fixture {
-        /// Channel 7 over a transcript holding `body`; `delivery_start` makes it an init source.
         fn new(body: &[u8], delivery_start: Option<u64>) -> Self {
             let runtime = tempfile::tempdir().unwrap();
             let path = runtime.path().join("t.jsonl");
@@ -1073,7 +1044,6 @@ mod tests {
         result.err().expect("expected a halt").reason
     }
 
-    /// Attaches a new source and spools `L1`, then `L2` as a second batch.
     fn two_batches(fixture: &Fixture, channel: &mut ChannelStore) -> SourceCapture {
         channel.attach_source(&fixture.source).unwrap();
         let mut capture = SourceCapture::open(fixture.source.clone(), 0).unwrap();
@@ -1600,7 +1570,6 @@ mod tests {
         let mut channel = fixture.open().unwrap();
         channel.segment_max = 1;
         let mut capture = two_batches(&fixture, &mut channel);
-        // A crash between a segment header and its first frame leaves a segment with no frames.
         let header = SegmentHeader {
             source_id: fixture.source.clone(),
             start_offset: 6,
@@ -1662,7 +1631,6 @@ mod tests {
         }
         set_version(&old, 2);
         let old_bytes = fs::read(&old).unwrap();
-        // An older binary that crashed between a segment header and its first frame.
         let header = SegmentHeader {
             source_id: fixture.source.clone(),
             start_offset: 6,
@@ -1690,7 +1658,6 @@ mod tests {
             lines(&mut fixture.open().unwrap(), &fixture.source),
             ["L1", "L2", "L3"]
         );
-        // Versions only move forward along the spool.
         set_version(&segments[1], 2);
         set_version(&old, 3);
         assert_eq!(reason(fixture.open()), HaltReason::StoreDamage);

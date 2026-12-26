@@ -1,6 +1,3 @@
-//! A child store's logical retirement: one transition at a time, compared by lifecycle generation
-//! and input epoch. A retired child stays O's; only its writer and refresh candidacy end.
-
 use std::sync::PoisonError;
 
 use super::super::BootChannels;
@@ -11,7 +8,6 @@ use crate::services::tui_o::store::thread_children::ChildLifecycle;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Active,
-    /// One retirement or supersede is in flight; inputs are held and counted meanwhile.
     Moving,
     Retired,
 }
@@ -20,7 +16,6 @@ enum Phase {
 pub(super) struct Lifecycle {
     phase: Phase,
     generation: u64,
-    /// Inputs seen by this process; any input stales a ticket pinned before it.
     epoch: u64,
 }
 
@@ -48,7 +43,6 @@ impl RetirementTicket {
 }
 
 impl ChildEntries {
-    /// Boot reads the child's mark once; a mark it cannot read whole never retires the child.
     pub(super) fn rehydrate(&self, channel: u64, store: &OStore) {
         let life = match store.read_child_lifecycle(channel) {
             Ok(None) => Lifecycle::default(),
@@ -100,21 +94,17 @@ impl BootChannels {
         Some(change(&mut entries.get_mut(&channel)?.life))
     }
 
-    /// Whether `channel` is a known child whose store is retired or mid-transition, so no writer
-    /// hosts it and no refresh visits it.
     pub(crate) fn child_dormant(&self, channel: u64) -> bool {
         self.with_life(channel, |life| life.phase != Phase::Active)
             .unwrap_or(false)
     }
 
-    /// `output_channels` without dormant children: what hosting and the owner refresh visit.
     pub fn proactive_channels(&self) -> std::collections::BTreeSet<u64> {
         let mut channels = self.output_channels();
         channels.retain(|channel| !self.child_dormant(*channel));
         channels
     }
 
-    /// Pins a resolved, active child's generation and input epoch for one retirement request.
     pub(crate) fn child_retirement_ticket(&self, channel: u64) -> Option<RetirementTicket> {
         let entries = self
             .children
@@ -135,7 +125,6 @@ impl BootChannels {
             .collect()
     }
 
-    /// Takes the child's transition only for the generation and epoch the ticket pinned.
     pub(crate) fn begin_child_retirement(&self, ticket: &RetirementTicket) -> bool {
         let pinned = Lifecycle {
             phase: Phase::Active,
@@ -152,7 +141,6 @@ impl BootChannels {
         .unwrap_or(false)
     }
 
-    /// Returns a transition this ticket took and did not commit; the store stays active.
     pub(crate) fn abort_child_retirement(&self, ticket: &RetirementTicket) {
         self.with_life(ticket.channel, |life| {
             if life.phase == Phase::Moving && life.generation == ticket.generation {
@@ -161,8 +149,6 @@ impl BootChannels {
         });
     }
 
-    /// Publishes the retirement mark for the transition this ticket holds. `Ok(false)`: an input
-    /// arrived first, so the store stayed or became active again under a new generation.
     pub(crate) fn commit_child_retirement(
         &self,
         ticket: &RetirementTicket,
@@ -177,7 +163,6 @@ impl BootChannels {
         if unchanged != Some(true) {
             return Ok(false);
         }
-        // Written with no entry lock held, so the epoch is compared again after it.
         if let Err(error) = self.publish_child_mark(ticket.channel, ticket.generation, true) {
             self.abort_child_retirement(ticket);
             return Err(error);
@@ -193,7 +178,6 @@ impl BootChannels {
             .map(|()| false)
     }
 
-    /// Replaces a retirement mark with a new active generation over the same store.
     fn supersede_child_retirement(&self, channel: u64) -> Result<(), String> {
         let retired = self.with_life(channel, |life| {
             (life.phase == Phase::Retired).then(|| {
@@ -215,8 +199,6 @@ impl BootChannels {
         published
     }
 
-    /// An input at the child's placement or claim boundary stales older tickets and supersedes a
-    /// retirement; `Err` holds it while a transition is in flight or the mark cannot be replaced.
     pub(crate) fn child_input_arrived(&self, channel: u64) -> Result<(), String> {
         let phase = self.with_life(channel, |life| {
             life.epoch += 1;

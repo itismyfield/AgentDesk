@@ -17,7 +17,7 @@ cd "${AGENTDESK_REPO_DIR:?}"
 AGENTDESK_ROOT_DIR="${AGENTDESK_ROOT_DIR:?}" ./scripts/deploy-release.sh
 ```
 
-이 스크립트가 필요한 빌드, macOS 서명, 바이너리 승격, 재시작 및 health 검증을 관리한다. `agentdesk deploy` CLI는 이 스크립트가 거부하는 `--skip-review`를 넘기는 구형 경로이므로 사용하지 않는다. `--skip-health`도 지원되지 않는다.
+이 스크립트가 필요한 빌드, macOS 서명, 바이너리 승격, 재시작 및 health 검증을 관리한다. 리뷰와 health 검증을 건너뛰는 옵션은 지원되지 않는다.
 
 - macOS에서 detach 안내가 나오면 스크립트가 출력한 로그 경로를 확인한다. 시작 명령의 반환이나 로컬 단계를 끝냈다는 메시지는 배포 성공이 아니다. 피어가 설정된 배포에서는 피어 결과까지 포함한 최종 `Deploy Complete` 또는 `DEPLOY FAILED`를 확인한다.
 - 이미 조사한 특정 degraded 사유 하나 때문에만 승인된 배포가 막힐 때는 `AGENTDESK_DEPLOY_ALLOW_DEGRADED`에 관측된 사유와 전체 일치하는 정규식 하나를 지정할 수 있다. 쉼표로 이어 쓴 목록은 거부된다. 서버·DB·대시보드 실패까지 허용하는 우회 옵션은 아니다. 거부·롤백 시 사유와 기존 바이너리의 상태를 확인한다.

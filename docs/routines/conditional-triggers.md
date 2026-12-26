@@ -135,7 +135,7 @@ Send this body to `POST /api/automations/control` to stop all of it, or use `"sc
 {"action":"stop","scope":"all","reason":"maintenance"}
 ```
 
-Send this to the same route, press **Stop everything** on the dashboard's Routines page, or run `agentdesk global-stop --reason maintenance`. `{"action":"resume","scope":"all"}`, **Resume everything** and `agentdesk global-stop --resume` undo it. Only a local process, the dashboard opened on this host or a holder of the server token may do this. A `caller_channel_id` is refused.
+On the host, use the configured local Full-server API: `agentdesk api POST /api/automations/control '{"action":"stop","scope":"all","reason":"maintenance"}'`. To resume, send `agentdesk api POST /api/automations/control '{"action":"resume","scope":"all"}'`. The dashboard’s Routines page offers the same **Stop everything** and **Resume everything** actions. Only a local process, the dashboard opened on this host or a holder of the server token may do this. A `caller_channel_id` is refused.
 
 The stop is one row in the database that every node reads. A node that was off reads it when it starts. While it is there:
 

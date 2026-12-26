@@ -1,5 +1,3 @@
-//! One authenticated native prefix with the analysis of its last input. The memo lives and dies
-//! with the seed, so a reopened source never answers from an older file.
 use super::super::super::input_facts::native::{
     Barrier, Evidence, MembershipReceipt, Projection, Registration, Running,
     registrations_fingerprint, terminal::RawWitness,
@@ -24,16 +22,12 @@ struct Key {
     raw: Option<RawWitness>,
 }
 
-/// Which registrations of a snapshot a stamp spells: those observed from this source, or those
-/// a channel's reply anchors settle over.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Use {
     Observed,
     Anchored,
 }
 
-/// A registry generation: revisions come from one process-wide counter on every load and
-/// publication, so equal non-empty revisions name equal registrations.
 #[derive(PartialEq)]
 struct Generation {
     revisions: Vec<u64>,
@@ -41,7 +35,6 @@ struct Generation {
     devices: Vec<u64>,
 }
 
-/// The registrations' fingerprint and, for observation only, their spelling as the analysis key.
 #[derive(Clone)]
 pub(super) struct Stamp {
     pub(super) spelled: Option<Arc<[u8]>>,
@@ -53,7 +46,6 @@ pub(super) struct Stamp {
 struct Memo {
     kept: Option<(Key, Analyzed)>,
     stamped: [Option<(Generation, Stamp)>; 2],
-    /// Inputs reduced through this seed, for the cost tests.
     #[cfg(any(test, feature = "test-support"))]
     reduced: usize,
 }
@@ -90,7 +82,6 @@ impl Seed {
         self.projection().map_or(0, Projection::closed_through)
     }
 
-    /// A record the prefix cannot take ends the seed until its source is reopened.
     pub(super) fn append(&mut self, record: &CapturedRecord) {
         if let Ok(projection) = &mut self.projection
             && let Err(error) = projection.append(record)
@@ -109,8 +100,6 @@ impl Seed {
         closed
     }
 
-    /// The stamp of `registrations`, computed once per registry generation of a channel's
-    /// devices; a snapshot without revisions has no generation and is stamped every time.
     pub(super) fn stamp_prepared(
         &self,
         used: Use,
@@ -199,8 +188,6 @@ impl Seed {
     }
 }
 
-/// Every field of every registration in order, as it is stored. Derived equality would fold
-/// path spellings that a barrier digest tells apart, and serialization alone skips derived fields.
 fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
     let fields: Vec<_> = registrations
         .iter()

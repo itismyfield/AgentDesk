@@ -121,7 +121,6 @@ async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
     assert_eq!(start.elapsed(), seconds(10));
 }
 
-/// Answers every history read with a full page of chatter just inside the read timeout.
 struct SlowPages;
 
 impl DiscordPort for SlowPages {
@@ -305,7 +304,6 @@ async fn a_live_tool_post_keeps_its_strict_confirmation_without_an_answer_alarm(
     assert!(harness.alarms.taken().is_empty());
 }
 
-/// A writer opened after a restart learns O's newest post from the recovered ledger.
 #[tokio::test(start_paused = true)]
 async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
     let harness = Harness::new();

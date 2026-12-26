@@ -1,9 +1,6 @@
-//! Runs one channel's capture and delivery phases in spool order.
-
 use super::*;
 use crate::services::tui_o::writer;
 
-/// [`run_projecting`] that also publishes what the channel still owes, beside its count.
 pub(super) async fn run_publishing<P, L, A, B>(
     writer: ChannelWriter<P, L, A>,
     provider: ShadowProvider,
@@ -90,8 +87,6 @@ where
             break;
         }
         next = Some(POLL_INTERVAL);
-        // Producers' wakes (new output, clear, cancel, restart witness) and bindings reach re-post
-        // here; a timer wake with unchanged inputs keeps its quiet turn off PostgreSQL.
         if matches!(wake, idle::Wake::Signal) {
             actor.writer.wake_repost();
         }
@@ -137,7 +132,6 @@ where
                 hold = Some("reposted");
                 progress.publish(actor.progress());
             }
-            // Retention health advances on the observation even when output waits for input.
             if !actor.writer.is_stopped() {
                 actor.sources.publish_reader_count(&mut actor.writer);
             }
@@ -312,7 +306,6 @@ where
         }
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
-        // A held input notice can survive without replay once its evidence is durable.
         if sources_resumed
             && restart_ready
             && !position.unsealed
@@ -329,14 +322,11 @@ where
             actor.writer.stop(alarm);
         }
         progress.publish(position);
-        // A writer that stopped in this poll ends now, so its readiness drops before the next poll.
         if actor.writer.is_stopped() {
             break;
         }
         let channel = actor.writer.channel();
         let herdr = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
-        // A turn-mode carried turn closes on this read too, and a thread child's store retires on
-        // it. Read only while a reader waits on it, so a channel nobody asks about adds no reads.
         if herdr
             || crate::services::tui_o::turn_mode::transcript_turns(channel)
             || crate::services::tui_o::cutover::thread_child(channel)
@@ -346,11 +336,9 @@ where
                 owing.published.send_replace(actor.undelivered(asked));
             }
         }
-        // Explicit signals drain new work promptly. A timer keeps the stop boundary before delivery.
         if matches!(wake, idle::Wake::Signal) && hold.is_none() && position.debt != 0 {
             next = Some(Duration::ZERO);
         }
-        // Buffered projections stay in the deriver until a new record or restart witness arrives.
         hold = if !sources_resumed {
             Some("resume")
         } else if !restart_ready {
@@ -420,8 +408,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         hosted
     }
 
-    /// No debt, or only input notices each waiting on its retry or an unchanged dependency, so
-    /// an unchanged stamp may stand in for the poll that would re-judge them.
     pub(super) fn debt_waits(&mut self) -> bool {
         let notices = self.notice_debt_open();
         let debt = self.progress().debt;

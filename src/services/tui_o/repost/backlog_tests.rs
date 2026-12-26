@@ -164,7 +164,6 @@ async fn receipt(pool: &PgPool, key: &PieceKey, message_id: u64) {
     );
 }
 
-/// Pool acquires one actual turn makes under its own census path, `tui_o.repost`.
 async fn borrowed(
     turn: &mut ChannelTurn<Io>,
     writer: &mut Writer,
@@ -183,8 +182,6 @@ async fn advance(by: Duration) {
     tokio::time::resume();
 }
 
-/// A quiet turn borrows no PostgreSQL until new output, a wake, a new runner or the refresh;
-/// an open slot behind a receipt keeps every turn reading so its expiry is still settled.
 #[tokio::test]
 async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     let db = TestPostgresDb::create().await;
@@ -216,7 +213,6 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     PIECE_READS.with(|reads| reads.set(0));
     writer.guards.store(0, Ordering::SeqCst);
 
-    // One minute of 1 s polls, as the idle-observation log counts them: only the refresh reads.
     let (mut reading, mut total) = (Vec::new(), 0);
     for second in 0..59 {
         let acquires = borrowed(&mut turn, &mut writer, &census).await;
@@ -259,7 +255,6 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     );
     assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
     PIECE_READS.with(|reads| reads.set(0));
-    // Clear, cancel and rescope reach the hook as this one wake (`publishing.rs`).
     RepostHook::<Writer>::wake(&mut turn);
     assert!(
         borrowed(&mut turn, &mut writer, &census).await > 0,
@@ -282,7 +277,6 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     );
     assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
 
-    // Grant, then a receipt, then a new runner's full turns: the open slot stays visible.
     let other = tempfile::tempdir().unwrap();
     let open = admit_on(&pool, &mut sidecar(&other), &[(4, "open")], "open payload").await;
     let granted = super::super::admission_tests::next_grant(&pool, &open[0]).await;
@@ -305,8 +299,6 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     db.drop().await;
 }
 
-/// A probe waiting for its first pass made every 1 s poll read PostgreSQL; the turn now stays
-/// quiet until that pass is due, reads the moment it is, and a wake still reads at once.
 #[tokio::test]
 async fn waiting_probe_borrows_no_pg_until_its_pass_is_due_pg() {
     let db = TestPostgresDb::create().await;

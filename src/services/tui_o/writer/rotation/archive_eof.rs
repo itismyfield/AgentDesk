@@ -1,5 +1,3 @@
-//! Proves an archived transcript ends exactly at its durable capture cursor.
-
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -31,7 +29,6 @@ fn archive_path(provider: ShadowProvider, source: &SourceId) -> Option<PathBuf> 
     Some(path.into())
 }
 
-/// Candidate discovery grants no permission to retire the source.
 pub(super) fn candidate(provider: ShadowProvider, source: &SourceId) -> bool {
     archive_path(provider, source)
         .is_some_and(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
@@ -54,7 +51,6 @@ fn regular_fingerprint(path: &Path) -> io::Result<Fingerprint> {
 }
 
 impl VerifiedArchiveEof {
-    /// The caller also checks its reader obligations immediately before the cursor write.
     pub(super) fn recheck(&self, current: &Cursor, wall_now: SystemTime) -> io::Result<()> {
         if current != &self.cursor {
             return Err(invalid("archive cursor changed after validation"));

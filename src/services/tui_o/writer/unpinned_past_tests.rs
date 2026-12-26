@@ -1,16 +1,10 @@
-//! A past source bound before O started is held when bound again unless it was pinned.
-
 use super::*;
 use crate::services::tui_o::store::rotation::Boundary;
 
-/// A channel adopted over `t.jsonl` after it rotated from `p.jsonl`, which holds two old units
-/// and is pinned at its end only when `pinned`.
 fn adopted(pinned: bool) -> (Harness, [(PathBuf, SourceId); 2], Arc<FakeBindings>) {
     adopted_as(pinned, false)
 }
 
-/// As `adopted`, with the log naming `p.jsonl` by an empty session when `unnamed`, as a Claude
-/// hook may before it fills the session in.
 fn adopted_as(
     pinned: bool,
     unnamed: bool,

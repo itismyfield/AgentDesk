@@ -36,7 +36,6 @@ enum Observation {
 const END_WINDOW: Duration = Duration::from_millis(80);
 const END_POLL: Duration = Duration::from_millis(10);
 
-/// A subsequent owner, including after a restart, must re-observe the same server and root.
 #[derive(Deserialize, Serialize)]
 struct CloseEvidence {
     record: HostedExecution,
@@ -88,7 +87,6 @@ impl PlacedPendingTarget {
         self.target.termination_fence()
     }
 
-    /// A missing pane proves end only when the durable close evidence also proves its root gone.
     pub fn observe(&self, created: SystemTime) -> Result<Option<PlacedPendingClose>, String> {
         match self.observe_state(created)? {
             Observation::Ended => Ok(None),
@@ -178,7 +176,6 @@ impl PlacedPendingClose {
         }
     }
 
-    /// Prepare the durable proof before the final shell check and the pinned close.
     pub(crate) fn pin(self, fence: &TerminationFence) -> Result<HerdrTarget, HerdrGateRefusal> {
         let gate = &self.target.0;
         if !Arc::ptr_eq(&gate.fence, &fence.0.fence) {

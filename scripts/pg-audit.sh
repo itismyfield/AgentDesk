@@ -33,6 +33,6 @@ fi
 
 require_fixed_string "postgres pool is required for API friction capture; sqlite fallback is unavailable" src/services/api_friction/mod.rs
 require_fixed_string "postgres pool is required for API friction processing; sqlite fallback is unavailable" src/services/api_friction/issues.rs
-require_fixed_string "PG outbox rows are authoritative whenever a pool is configured." src/services/message_outbox.rs
+require_fixed_string "enqueue lifecycle notification via postgres:" src/services/message_outbox.rs
 
 echo "pg-audit: category-5 guard passed"

@@ -1,5 +1,3 @@
-//! Headless turn start results shared by the Discord router and the routine and schedule runners.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadlessTurnStartOutcome {
     pub turn_id: String,
@@ -50,7 +48,6 @@ impl HeadlessTurnStartOutcome {
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum HeadlessTurnStartStatus {
-        // Owner admission stays dormant until its production ingress is wired.
         Accepted => "accepted",
         Queued => "queued",
         Injected => "injected",
@@ -93,7 +90,6 @@ impl std::error::Error for HeadlessTurnStartError {}
 const ORIGINAL_START_DEFERRED: &str = "original bridge start deferred; caller retry required";
 
 impl HeadlessTurnStartError {
-    /// A watcher recovery held the channel past the start wait; nothing started, so retry later.
     pub fn original_start_deferred() -> Self {
         Self::Internal(ORIGINAL_START_DEFERRED.into())
     }

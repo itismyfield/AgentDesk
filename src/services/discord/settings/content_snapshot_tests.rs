@@ -44,7 +44,6 @@ fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
         assert!(render_peer_agent_guidance("self").is_none());
         fs::write(&config, replacement).unwrap();
         assert_eq!(render_peer_agent_guidance("self").unwrap(), edited);
-        invalidate_peer_guidance_cache_for_tests();
         assert_eq!(
             peer_directory("self", false)
                 .unwrap()
@@ -53,7 +52,6 @@ fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
                 .text,
             edited
         );
-        assert!(peer_guidance_cache().lock().unwrap().entries.is_empty());
         fs::copy(
             Path::new(crate::runtime_layout::REPO_ROOT).join("prompts/peer-agent-directory.md"),
             &config,
@@ -71,5 +69,13 @@ fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
             "{second}"
         );
         assert!(!second.contains("Snapshot Peer"), "{second}");
+        assert_eq!(
+            peer_directory("self", false)
+                .unwrap()
+                .render()
+                .unwrap()
+                .text,
+            second
+        );
     });
 }

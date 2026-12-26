@@ -1,7 +1,5 @@
 use super::{Projection, ShadowProvider, origin, project, record};
 
-/// Typed input showing an attempt-tagged header nobody recorded, alone or quoted mid-text, is a
-/// person's terminal input and gets its notice; the untagged relay header still gets none.
 #[test]
 fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();

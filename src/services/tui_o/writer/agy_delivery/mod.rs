@@ -1,5 +1,3 @@
-//! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
-
 #[cfg(unix)]
 pub mod autonomous;
 #[cfg(unix)]
@@ -135,7 +133,6 @@ pub trait Transport {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> impl Future<Output = Result<Vec<Evidence>, String>> + Send;
-    /// Discord can return an empty page when the bot lacks history permission.
     fn check_history_access(&self, channel: u64)
     -> impl Future<Output = Result<(), String>> + Send;
 }
@@ -296,7 +293,6 @@ impl<'a> Replay<'a> {
         Self::open_journal(store, gate, epoch, plan, Some(lease))
     }
 
-    /// Reopens a durable obligation after its original mailbox row or lease has been cleared.
     pub(crate) fn recover(
         store: &'a mut ChannelStore,
         gate: &'a OwnershipGate,
@@ -356,7 +352,6 @@ impl<'a> Replay<'a> {
             .map_or(0, |piece| piece.source.end)
     }
 
-    /// Runs one durable transition. Reopen after a Store or Authority error.
     pub(crate) async fn advance(
         &mut self,
         port: &(impl Transport + Sync),

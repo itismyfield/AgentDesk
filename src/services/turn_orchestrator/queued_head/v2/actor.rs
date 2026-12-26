@@ -77,8 +77,6 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    /// Adopts the channel's queue file in one actor turn unless its owner already holds it; an
-    /// owner of another file or namespace refuses, and a legacy backlog is left to drain first.
     pub async fn v2_ensure(&self, path: PathBuf, namespace: String) -> Result<(), String> {
         self.v2_turn(move |slot, v1| ensure(slot, v1.waiting, path, namespace))
             .await
@@ -115,7 +113,6 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    /// Adopts the channel's own queue file under its bot's namespace unless its owner holds it.
     pub async fn v2_ensure_channel(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
@@ -125,8 +122,6 @@ impl ChannelMailboxHandle {
         self.v2_ensure(path, namespace).await
     }
 
-    /// Adopts the channel's queue file when it parses as V2 and nothing holds the channel yet, so
-    /// a queue kept only on disk answers through its owner; whether an owner then holds it.
     pub async fn v2_adopt_kept_file(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
@@ -202,7 +197,6 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// The channel's own queue file and its bot's namespace, as the owner adopts them.
 fn ensure(
     slot: &mut Option<Owner>,
     v1_holds: bool,

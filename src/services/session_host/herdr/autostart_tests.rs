@@ -1,6 +1,3 @@
-//! The refusals an absent default socket meets before any binary runs, through `assess` and the
-//! `ensure` entry, in a temporary HOME; no herdr is involved.
-
 use super::spawn::{Context, Ensured, ensure, ensure_at, scoped_context};
 use super::*;
 
@@ -24,7 +21,6 @@ impl Home {
         self.home.join(".config/herdr/herdr.sock")
     }
 
-    /// No binary can be found: every install dir this host has is excluded.
     fn env(&self) -> Environment {
         Environment {
             home: Some(self.home.clone()),

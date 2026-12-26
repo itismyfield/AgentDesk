@@ -1,4 +1,3 @@
-//! Async boot owns disk reads; mutation gates receive only restored memory evidence.
 use super::{
     Unverified,
     grant_store::{FileGrantStore, GrantRestoration},

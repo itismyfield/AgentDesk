@@ -27,7 +27,6 @@ pub enum IdentityError {
     ChildDeliveryHeld,
 }
 
-/// For diagnostics and lifecycle checks that send no body: a pending adoption stays pending.
 pub fn peek_o_owns_tui_output_for_channel(
     channel_id: u64,
     kind: Option<RuntimeHandoffKind>,
@@ -115,8 +114,6 @@ impl IdentityError {
     }
 }
 
-/// A channel outside the selection is Legacy's unless the boot config binds it as a TUI, whose
-/// body is held rather than sent by Legacy.
 fn outside_selection(snapshot: &BootChannels, channel_id: u64) -> Result<bool, IdentityError> {
     if snapshot.tui_bound(channel_id) {
         return Err(IdentityError::UnselectedTui);
@@ -130,7 +127,6 @@ fn decide_with_snapshot(
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
     let snapshot = snapshot.ok_or(IdentityError::MissingSnapshot)?;
-    // A verified empty list is O off: decided before any destination or kind is resolved.
     if snapshot.channels().is_empty() {
         return outside_selection(snapshot, channel_id);
     }
@@ -140,11 +136,9 @@ fn decide_with_snapshot(
     if snapshot.unresolved_child(channel_id).is_some() {
         return Err(IdentityError::ChildDeliveryHeld);
     }
-    // The parent selects the policy. A known thread offers the kind of its own execution.
     let child = match snapshot.child(channel_id) {
         Some(child) => Some(child.map_err(|_| IdentityError::ChildHeld)?),
         None => {
-            // Membership comes before runtime lookup so unrelated Legacy channels stay independent.
             if !snapshot.channels().contains(&channel_id) {
                 return outside_selection(snapshot, channel_id);
             }
@@ -159,7 +153,6 @@ fn decide_with_snapshot(
     {
         return Err(IdentityError::ChildDeliveryHeld);
     }
-    // A committed member without a configured kind keeps Legacy out until its binding returns.
     if expected.is_none() {
         return Ok(true);
     }
@@ -170,7 +163,6 @@ fn decide_with_snapshot(
             actual: kind,
         });
     }
-    // A member's boot kind is always a TUI kind, so from here the channel is selected.
     if snapshot.execution(channel_id).is_some() {
         return Ok(true);
     }

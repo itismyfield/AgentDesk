@@ -44,7 +44,6 @@ fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
     )
 }
 
-/// A purge whose empty save failed rolls its queue back, and its reply must say so.
 #[tokio::test]
 async fn purge_reports_the_queue_it_rolled_back_after_a_failed_empty_save() {
     let temp = tempfile::tempdir().unwrap();

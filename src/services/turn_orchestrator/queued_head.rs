@@ -1,5 +1,3 @@
-//! A queued head reserved for a busy Claude TUI: its durable phase, the sources already submitted,
-//! and the check every queue write runs while a head is reserved. Nothing here submits input.
 use super::active_source_dedup::strip_source_message_id_from_intervention;
 use super::dispatch_reservation::queue_unread;
 use std::path::Path;
@@ -16,7 +14,6 @@ pub struct SourceIdentity {
     pub queued_generation: u64,
 }
 
-/// The primary, its generation and every source in order; terminal checks use the sources alone.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueueIdentity {
     pub primary: u64,
@@ -104,8 +101,6 @@ impl NativeQueueClear {
     }
 }
 
-/// Reserved: no paste has started. MayHaveSent: a paste may have reached the pane. Unknown: it may
-/// have, and nothing resolves that on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadPhase {
@@ -123,7 +118,6 @@ pub struct PersistedHeadInjection {
     pub attempt: Option<v2_types::HeadAttempt>,
 }
 
-/// The part of a channel snapshot beyond its items; written only while one of them is set.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotMeta {
     #[serde(default)]
@@ -186,8 +180,6 @@ pub(super) fn parse_snapshot(
 
 pub use compat::snapshot_json;
 
-/// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
-/// an error for a file that cannot be read or parsed, legacy or not.
 fn read_snapshot_meta(path: &Path) -> Result<Option<SnapshotMeta>, String> {
     match compat::read(path).map_err(queue_unread)? {
         None => Ok(None),
@@ -201,8 +193,6 @@ fn read_snapshot_meta(path: &Path) -> Result<Option<SnapshotMeta>, String> {
     }
 }
 
-/// Whether an actorless force purge must keep this namespace's files: its queue file holds a head
-/// or submitted sources, or cannot be read or parsed.
 pub(super) fn purge_keeps(queue_file: &Path) -> bool {
     let reason = match read_snapshot_meta(queue_file) {
         Ok(None) => return false,
@@ -214,7 +204,6 @@ pub(super) fn purge_keeps(queue_file: &Path) -> bool {
     true
 }
 
-/// The payload a reserved head is compared by: no clock or override field, every segment kept.
 pub fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueueItem {
     let epoch = std::time::SystemTime::UNIX_EPOCH;
     let mut canonical =
@@ -229,7 +218,6 @@ pub fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueu
     canonical
 }
 
-/// The actor's copy of the channel's snapshot metadata, read from disk once per namespace.
 #[derive(Default)]
 pub(super) struct HeadLedger {
     v2: Option<v2::Owner>,
@@ -298,8 +286,6 @@ impl HeadLedger {
     }
 }
 
-/// Reads this namespace's head and terminal record before the first write; a snapshot the
-/// reader cannot classify refuses, so no write replaces state it never read.
 pub(super) fn adopt(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -318,7 +304,6 @@ pub(super) fn adopt(
     let (provider, token_hash) = (&persistence.provider, &persistence.token_hash);
     let path = pending_queue_file_path(provider, token_hash, channel_id)
         .ok_or_else(|| format!("pending queue root unavailable for channel {channel_id}"))?;
-    // A file a clear could not rewrite holds no head or record this actor may adopt.
     ledger.meta = match state.remint_fence.trusts_queue(&key) {
         true => read_snapshot_meta(&path)?.unwrap_or_default(),
         false => SnapshotMeta::default(),
@@ -334,7 +319,6 @@ pub(super) fn meta_value(meta: &SnapshotMeta) -> Option<serde_json::Value> {
         .then(|| serde_json::to_value(meta).expect("snapshot metadata serializes"))
 }
 
-/// After a queue write landed: its metadata is what disk holds, and the namespace is trusted again.
 impl ChannelMailboxState {
     pub(super) fn record_queue_write(&mut self) {
         self.queued_head.persisted_meta = meta_value(&self.queued_head.meta);
@@ -344,8 +328,6 @@ impl ChannelMailboxState {
     }
 }
 
-/// Refuses unless the metadata on disk is what this owner last wrote; a file a clear could not
-/// rewrite is no record at all.
 fn validate_disk(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
@@ -404,8 +386,6 @@ pub(super) fn release_for_clear(
     };
 }
 
-/// Adds the submitted sources a trusted queue file records to the ledger before a clear rewrites
-/// it; an unreadable file adds none.
 pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, path: &Path) {
     let disk = match read_snapshot_meta(path) {
         Ok(disk) => disk.unwrap_or_default(),
@@ -433,7 +413,6 @@ fn reap(ledger: &mut HeadLedger) {
 fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
     let payload = |mut item: PendingQueueItem| {
         item.queue_notice_claimed = None;
-        // Restoring queue age may fill absent source clocks; clocks are not frozen payload.
         for source in &mut item.source_message_queued_generations {
             source.enqueued_at_epoch_us = None;
         }
@@ -501,8 +480,6 @@ pub(super) fn is_head(
         && same_queue_payload(canonical_item(item, channel_id), head.original.clone())
 }
 
-/// Runs before every queue write: submitted sources leave every item and a reserved head must
-/// still lead the queue unchanged, or the write is refused.
 pub(super) fn prepare_write(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -522,8 +499,6 @@ pub(super) fn prepare_write(
     }
 }
 
-/// Removes from every queued item each source the terminal record names with its generation, so
-/// a restored or merged item keeps its other sources; an item left with nothing is dropped.
 fn strip_submitted_sources(state: &mut ChannelMailboxState, channel_id: ChannelId) {
     let terminal = &state.queued_head.meta.terminal_identities;
     let submitted: Vec<&SourceIdentity> = terminal.iter().flat_map(|t| &t.sources).collect();
@@ -552,14 +527,12 @@ fn strip_submitted_sources(state: &mut ChannelMailboxState, channel_id: ChannelI
     }
 }
 
-/// Whether every source of `intervention` was already submitted under its generation.
 pub(super) fn all_sources_submitted(state: &ChannelMailboxState, item: &Intervention) -> bool {
     let terminal = &state.queued_head.meta.terminal_identities;
     let submitted = |s: &SourceIdentity| terminal.iter().any(|t| t.sources.contains(s));
     !terminal.is_empty() && QueueIdentity::of(item).sources.iter().all(submitted)
 }
 
-/// Whether the reserved head leads the queue, so a full drain keeps one item.
 pub(super) fn protected_len(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -576,13 +549,10 @@ pub(super) fn protected_len(
     )
 }
 
-/// Whether the merge candidate is the reserved head, which no later input may join.
 pub(super) fn holds_front(state: &ChannelMailboxState) -> bool {
     state.queued_head.meta.head_injection.is_some()
 }
 
-/// `TakeNextSoft`'s answer while a reserved or unresolved head holds the front, or the record
-/// cannot be read; `None` lets it run.
 pub(super) fn withhold_take(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -597,8 +567,6 @@ pub(super) fn withhold_take(
     Some(withheld)
 }
 
-/// Runs after the closed gate: an actor holding a V2 owner serves or refuses every queue-changing
-/// arm there, so the V1 handlers never write beside it.
 pub(super) fn route_v2(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -607,14 +575,11 @@ pub(super) fn route_v2(
     v2::control::route(state, channel_id, msg)
 }
 
-/// A turn claim never starts ahead of a reserved or unresolved head, nor over an unreadable record.
 pub(super) fn blocks_claims(
     state: &mut ChannelMailboxState,
     (channel_id, persistence): (ChannelId, Option<&QueuePersistenceContext>),
     (message, order, front): (u64, super::TurnAdmissionOrder, Option<&v2::Front>),
 ) -> bool {
-    // A V2 owner holds the file the V1 check cannot read: only the front it claimed starts by
-    // presenting that front, and any other claim follows the owner's typed order.
     if let Some(owner) = &state.queued_head.v2 {
         return match front {
             Some(front) => !owner.claimed(message, front),

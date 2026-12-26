@@ -1,5 +1,3 @@
-//! Confirmed Codex execution ends. An End alone never proves a successor or retires a reader.
-
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -39,7 +37,6 @@ pub enum EndBasis {
     HerdrClear,
 }
 
-/// The validated immutable context values; unrelated future launch fields never enter this format.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextSnapshot {
@@ -222,13 +219,10 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
         }
 }
 
-/// Missing is empty; malformed, foreign or oversized files are unavailable and remain untouched.
 pub fn read(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
     read_records(root, channel).map(|(records, _)| records)
 }
 
-/// Returns existing records only after any sealed evidence is durably published.
-/// Every consumer retry, including restore, must cross this boundary before using a seal.
 pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let (records, bytes) = read_records(root, channel)?;
@@ -289,7 +283,6 @@ fn encode(records: &[CodexEnd]) -> Result<Vec<u8>, String> {
     .map_err(|error| error.to_string())
 }
 
-/// Appends under one read/validate/replace lock. A retry cannot replace the identity of an End.
 pub fn append(root: &Path, record: &CodexEnd) -> Result<Appended, String> {
     if !valid(record, record.channel)
         || record.successor.is_some()
@@ -323,7 +316,6 @@ pub fn append(root: &Path, record: &CodexEnd) -> Result<Appended, String> {
     publish(root, record.channel, &bytes)
 }
 
-/// Fills only an existing End's empty seal; identical retries re-establish directory durability.
 pub(crate) fn seal(
     root: &Path,
     channel: u64,
@@ -385,12 +377,10 @@ impl ChannelStore {
             .map(|root| path(root, self.init.channel))
     }
 
-    /// Strictly reads this channel's existing End records beside its store.
     pub(crate) fn codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
         read(self.runtime_root()?, self.init.channel)
     }
 
-    /// Reads this channel's records only after existing sealed evidence is durable.
     pub(crate) fn durable_codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
         read_durable(self.runtime_root()?, self.init.channel)
     }

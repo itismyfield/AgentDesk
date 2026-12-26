@@ -3,7 +3,6 @@ use crate::services::discord::inject_disposition as disposition;
 
 pub(crate) enum InjectionMsg {
     Head(super::queued_head::HeadMsg),
-    /// A held boot restore's settle probe; see `dispatch_reservation/held_settle.rs`.
     Held(super::dispatch_reservation::held_settle::HeldSettleMsg),
 }
 
@@ -42,7 +41,6 @@ pub(super) fn head_withheld(state: &ChannelMailboxState) -> TakeNextSoftResult {
     }
 }
 
-/// The provider this actor last persisted for; `None` on an actor that has not persisted yet.
 pub(super) fn actor_provider(state: &ChannelMailboxState) -> Option<&ProviderKind> {
     state
         .last_persistence

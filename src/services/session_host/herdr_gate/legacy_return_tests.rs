@@ -59,7 +59,6 @@ fn endpoint() -> HerdrEndpoint {
     HerdrEndpoint::new(
         "test-node",
         "herdr.default",
-        // The endpoint needs an absolute socket path, which takes a drive prefix on Windows.
         std::path::Path::new(if cfg!(windows) {
             r"C:\adk\herdr.sock"
         } else {
@@ -80,8 +79,6 @@ pub fn ended(record: &HostedExecution) -> RetiredEnd {
     .unwrap()
 }
 
-/// Reads each pid as its `RecordedProcess` names, against a record whose starts are
-/// `linux-ticks:<pid>`; a pid not named is unreadable. Counts the existence reads.
 struct PidOs(HashMap<u32, pane_probe::RecordedProcess>, AtomicU64);
 impl PidOs {
     fn new(root: pane_probe::RecordedProcess, provider: pane_probe::RecordedProcess) -> Self {
@@ -131,7 +128,6 @@ fn timed(state: HostedState) -> HostedExecution {
     r
 }
 
-/// The pane as a restarted server restores it: another shell, alone.
 fn other_shell(provider: PaneProvider) -> PaneReading {
     let root = ProcessStamp {
         pid: 200,
@@ -140,8 +136,6 @@ fn other_shell(provider: PaneProvider) -> PaneReading {
     PaneReading::Present { root, provider }
 }
 
-// Another lone shell ends the execution only when its recorded root and provider are both proven
-// absent; a live, reused or unreadable one, another pane state or no launch evidence keeps it.
 #[test]
 fn root_replaced_requires_two_proven_absences() {
     use pane_probe::RecordedProcess::{ExactAlive, ProvenAbsent, Replaced, Unreadable};
@@ -170,7 +164,6 @@ fn root_replaced_requires_two_proven_absences() {
     unproven.expected = None;
     let os = PidOs::new(ProvenAbsent, ProvenAbsent);
     assert!(!confirmed_ended(&os, &unproven, &restored));
-    // A missing pane or the recorded root alone ends it as before, with no process read.
     let own = PaneReading::Present {
         root: r.expected.as_ref().unwrap().root.clone(),
         provider: PaneProvider::Exited,
@@ -180,8 +173,6 @@ fn root_replaced_requires_two_proven_absences() {
     }
 }
 
-// A retired execution whose pane came back as another lone shell is a legacy return's end once
-// both recorded processes are proven absent, and not while its root lives.
 #[test]
 fn legacy_return_root_replaced_both_absent() {
     use pane_probe::RecordedProcess::{ExactAlive, ProvenAbsent};

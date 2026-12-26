@@ -1,6 +1,3 @@
-//! The notice ledger format becomes mandatory before its first new entry is appended, and the
-//! scheduled-fire evidence format before its first such entry.
-
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -9,8 +6,6 @@ use std::sync::PoisonError;
 use super::durable;
 
 const FILE_NAME: &str = "input_notice.floor";
-/// A build whose ledger reader drops `isMeta` rows refuses a scheduled fire's evidence, so the
-/// deploy guard needs this floor's reader capability before it rolls back.
 const SCHEDULED_FILE_NAME: &str = "scheduled_input_notice.floor";
 
 pub(super) fn before_append(store_root: &Path, enabled: bool) -> io::Result<()> {
@@ -56,8 +51,6 @@ mod refusal_fixture {
     }
 }
 
-/// Whether `channel`'s ledger under `runtime_root` already holds its frozen notice cohort, read
-/// without recovering it; a missing or unreadable ledger proves nothing.
 pub(crate) fn migration_recorded(runtime_root: &Path, channel: u64) -> bool {
     use super::ledger::{LedgerEntry, LedgerLine, input_notices::NoticeEntry};
     let channel_dir = runtime_root

@@ -1,6 +1,3 @@
-//! A thread's host, judged as two separate facts: the parent's policy for its next execution, and
-//! the execution this process last judged for it. The raw boot `session_hosts` read is unchanged.
-
 use crate::services::provider::ProviderKind;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -13,7 +10,6 @@ use crate::config::session_hosts::boot::{
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
 
-/// The host a channel's next new execution follows. It grants no execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolicyHost {
     Hosted {
@@ -21,7 +17,6 @@ pub enum PolicyHost {
         via_parent: Option<u64>,
     },
     Unconfigured,
-    /// An unresolved child: read as neither host.
     Unknown(&'static str),
 }
 
@@ -168,7 +163,6 @@ pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     }
 }
 
-/// The host of the execution a synchronous reader acts on now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Execution {
     Hosted(ChannelEndpoint),
@@ -227,7 +221,6 @@ pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: Reatt
     true
 }
 
-/// Records the turn host's final judgement of a thread; `None` (refused or returning) forgets it.
 pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>) {
     if !matches!(relation(channel), Relation::Child { .. }) {
         return;

@@ -1,6 +1,3 @@
-//! Thread child writers stay stoppable, so a child store retires only after its exact writer
-//! generation settled. Nothing here deletes a store or touches a parent or sibling.
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{LazyLock, Mutex};
@@ -19,13 +16,10 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 
 static KEPT: LazyLock<Mutex<BTreeMap<u64, ManagedWriterHandle>>> = LazyLock::new(Mutex::default);
 
-/// Keeps each thread child's handle for its retirement; every other writer is left to the
-/// gateway lifecycle and returned detached.
 pub fn keep_stoppable(handles: Vec<ManagedWriterHandle>) -> Vec<JoinHandle<()>> {
     let mut detached = Vec::new();
     for handle in handles {
         if cutover::thread_child(handle.channel) {
-            // A replaced handle is of a host that already released the channel's claim.
             locked(&KEPT).insert(handle.channel, handle);
         } else {
             detached.push(handle.into_detached());
@@ -47,13 +41,11 @@ impl RetirementRequest {
     }
 }
 
-/// This process's child stores, as the thread GC boundary reaches them.
 pub struct ChildStores;
 
 impl ChildStore for ChildStores {
     type Pinned = RetirementRequest;
 
-    /// None unless `thread` is an active child this process hosts a writer for.
     fn pin(&self, thread: u64) -> Option<RetirementRequest> {
         RetirementRequest::hosted(cutover::child_retirement_ticket(thread)?)
     }
@@ -82,7 +74,6 @@ impl ChildStore for ChildStores {
     }
 }
 
-/// Returns the child's transition unless the retirement committed.
 struct Transition<'a> {
     snapshot: &'a BootChannels,
     ticket: RetirementTicket,
@@ -116,7 +107,6 @@ async fn retire_child(
     if readiness.hosted_by(channel) != Some(writer) {
         return Err("another writer generation hosts the child".into());
     }
-    // An absent actor or a stale poll is no proof that nothing is owed.
     no_debt(channel, &[]).await?;
     let kept = {
         let mut kept = locked(&KEPT);

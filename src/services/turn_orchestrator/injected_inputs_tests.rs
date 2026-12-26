@@ -24,8 +24,6 @@ fn context() -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Claude, "inject-order-test", None)
 }
 
-/// The actor never takes a delivered message back, by enqueue or by start, yet still takes
-/// input that merges it with a message not yet delivered.
 #[tokio::test]
 async fn an_injected_message_is_neither_enqueued_nor_started_again() {
     let _root = crate::config::TestRuntimeRootGuard::new();

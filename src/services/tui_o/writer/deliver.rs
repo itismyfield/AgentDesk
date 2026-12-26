@@ -1,6 +1,3 @@
-//! One channel's delivery. For each piece: take the delivery lease, then under the ownership gate
-//! fsync `Prepared` and start the POST, record the result, and settle unclear ones.
-
 use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
@@ -37,32 +34,25 @@ mod notice_migration;
 mod notice_retry;
 mod prepared;
 mod repost;
-mod usage_footer;
-// Test seams for the writer tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
+mod usage_footer;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_access::{forget_posted_for_tests, last_posted, note_posted_for_tests};
 
-/// A POST still unanswered by then is treated as uncertain and settled from history.
 pub const POST_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Posted, settled, already delivered or excluded; recheck the ledger before advancing.
     Done,
-    /// Another holder has the delivery lease; retry this item later.
     LeaseBusy,
-    /// The gateway is not Owned; retry this item once ownership returns.
     NoGateway,
     Stopped,
     Withheld,
 }
 
-/// Highest message id O posted per channel in this process; Legacy keeps its live panel below it.
 static LAST_POSTED: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
 
-/// A restarted process learns O's newest post from the recovered ledger, not a later post.
 pub fn seed_last_posted(channel: u64, ledger: &LedgerState) {
     let posted =
         (0..ledger.next_serial()).filter_map(|serial| match ledger.piece(serial)?.outcome {
@@ -108,7 +98,6 @@ fn shared_post_count(store: &ChannelStore) -> Arc<AtomicUsize> {
     count
 }
 
-/// Counts one POST from before its request exists until the request is dropped, ended or aborted.
 struct Running(Arc<AtomicUsize>);
 
 impl Running {
@@ -126,7 +115,6 @@ impl Drop for Running {
 
 type Request = Pin<Box<dyn Future<Output = PostOutcome> + Send>>;
 
-/// A POST admitted under the gate: finished on its first poll, or still running.
 enum Started {
     Done(PostOutcome),
     Running(Request),
@@ -149,7 +137,6 @@ impl Started {
 }
 
 enum Refusal {
-    /// The `Prepared` append failed, so no POST was created for it.
     Store {
         detail: String,
         unsent: Option<Box<Unsent>>,
@@ -159,7 +146,6 @@ enum Refusal {
     Later,
 }
 
-/// A writer's first stop, the store I/O error behind it, and a prepared piece it never posted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StopCause {
     pub alarm: WriterAlarm,
@@ -167,8 +153,6 @@ pub struct StopCause {
     pub unsent: Option<Unsent>,
 }
 
-/// Rides in the POST task so the delivery lease is released only once that task can no longer
-/// send; it goes back to the writer if the writer is still waiting.
 struct LeaseReturn<H> {
     held: Option<H>,
     back: Option<oneshot::Sender<H>>,
@@ -222,31 +206,25 @@ pub struct ChannelWriter<P, L, A> {
     alarms: A,
     stopped: Option<StopCause>,
     paused: bool,
-    /// The channel's shared POST count, retained across writer replacement.
     posts: Option<Arc<AtomicUsize>>,
-    /// The channel's re-post turn, run from the same actor turn as its posts.
     repost: Option<Box<dyn RepostHook<Self>>>,
     repost_live: RepostLive,
     repost_stops: Vec<watch::Receiver<bool>>,
-    /// Shared receipts read at start; a receipted rejection or approval reads as settled.
     receipts: ReceiptOverlay,
     reply_anchors: Option<super::reply_anchor::Anchors>,
     unanchored: Option<(crate::services::tui_o::shadow::SourceId, usize)>,
 }
 
-/// Whether a re-post request may still leave: re-post on and the writer neither stopped nor gone.
 #[derive(Default)]
 struct RepostLive(Arc<AtomicBool>);
 
 impl Drop for RepostLive {
-    /// A request still running after its writer was dropped never sends again.
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
-    /// A violation or an unapproved latest refusal stops the recovered channel before any POST.
     pub fn new(
         store: ChannelStore,
         gate: Arc<OwnershipGate>,
@@ -257,7 +235,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Self::with_receipts(store, gate, port, lease, alarms, ReceiptOverlay::Disabled)
     }
 
-    /// As [`Self::new`], judging the recovered refusals with the shared receipts read before start.
     pub fn with_receipts(
         store: ChannelStore,
         gate: Arc<OwnershipGate>,
@@ -317,7 +294,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         writer
     }
 
-    /// As [`Self::with_receipts`] over the receipts `repost` reads first, then gives it the turn.
     pub async fn hosted(
         store: ChannelStore,
         gate: Arc<OwnershipGate>,
@@ -333,7 +309,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Self::with_receipts(store, gate, port, lease, alarms, receipts).with_repost(repost)
     }
 
-    /// Gives the writer its re-post turn, if its host has one.
     pub fn with_repost(mut self, hook: Option<Box<dyn RepostHook<Self>>>) -> Self {
         self.repost = hook;
         self
@@ -389,7 +364,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         (&self.store, self.retry_cycle.as_mut())
     }
 
-    /// The ledger's approved retries less those a shared receipt already settled.
     pub(super) fn resume_pieces(&self) -> Vec<(u64, PieceRecord)> {
         let ledger = self.store.ledger();
         let open = |piece: &PieceRecord| {
@@ -445,12 +419,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.alarms.reconcile_boundary_pending(self.channel, count);
     }
 
-    /// Stops the channel once; only the first stop raises its alarm.
     pub fn stop(&mut self, alarm: WriterAlarm) -> Step {
         self.stop_with(alarm, None)
     }
 
-    /// The store's I/O error is read now, as the error that caused the first stop is just behind it.
     fn stop_with(&mut self, alarm: WriterAlarm, unsent: Option<Unsent>) -> Step {
         self.repost_live.0.store(false, Ordering::SeqCst);
         if self.stopped.is_none() {
@@ -468,7 +440,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Step::Stopped
     }
 
-    /// Appends one ledger entry; a store error or a violation the entry exposed stops the channel.
     pub(super) fn record(&mut self, entry: LedgerEntry) -> Result<(), Step> {
         let posted = match entry {
             LedgerEntry::Posted { serial, msg_id, .. } => Some((serial, msg_id)),
@@ -573,7 +544,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
     }
 
-    /// Originals and the single local retry share the lease, durable prepare and first POST poll.
     pub(super) async fn send_piece(
         &mut self,
         piece: &PieceWork,
@@ -621,8 +591,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let native = self.native_notices.as_ref();
         let store = &mut self.store;
         let retry_cycle = &mut self.retry_cycle;
-        // The first poll of the request runs under the gate, so no request starts after a
-        // transition; the rest runs outside the lock.
         let admitted = poll_fn(|cx| {
             Poll::Ready(gate.admit(|epoch| {
                 if stops.iter().any(|stop| *stop.borrow())
@@ -679,7 +647,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     boot.first_post(serial, epoch);
                     Ok(Started::poll(post, running, cx))
                 }).unwrap_or_else(|reason| Err(match reason {
-                    // Notice-only contention rotates the notice; the delivery lease was not the cause.
                     super::input_notices::admission::NoticeRefusal::Busy => {
                         Refusal::Withheld("input notice admission busy")
                     }
@@ -727,7 +694,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             Some(Ok(started)) => started,
         };
-        // Admitted under an owned gateway, so the pause is over for health as well.
         if std::mem::take(&mut self.paused) {
             crate::services::tui_o::alarm::gateway_resumed(channel);
         }
@@ -761,7 +727,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(join)) => PostOutcome::Uncertain(format!("post task ended: {join}")),
                     Err(_) => {
-                        // Settle only after the aborted request is gone.
                         task.abort();
                         let _ = (&mut task).await;
                         PostOutcome::Uncertain("post timed out".into())
@@ -772,7 +737,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
     }
 
-    /// Settles the one `Prepared` without a result, if any, before anything else is posted.
     pub(super) async fn settle_open(&mut self) -> Result<(), Step> {
         self.settle_open_at(None, true).await
     }
@@ -973,7 +937,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         ChannelWriter::settle_open(self).await.is_ok() && self.store.ledger().unresolved().is_none()
     }
 
-    /// Rechecks the actor's channel and retained-source policy at the final grant boundary.
     fn guard(&self) -> Result<(), String> {
         if let Some(cause) = &self.stopped {
             return Err(format!("writer stopped: {:?}", cause.alarm));
@@ -1035,7 +998,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             local_retry: None,
             reply_to: Some(reply),
         };
-        // As for an original: a failed append created no request, and recovery may drop it.
         if let Err(error) = self.store.append_ledger(prepared()) {
             let detail = format!("{error:?}");
             let alarm = WriterAlarm::Halted {
@@ -1065,7 +1027,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             other => PostOutcome::Uncertain(format!("{other:?}")),
         };
         async move {
-            // The re-post's Prepared is the open one; it settles like any other piece.
             let Some((serial, open)) = self.store.ledger().unresolved() else {
                 return;
             };

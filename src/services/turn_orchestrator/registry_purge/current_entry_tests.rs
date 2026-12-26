@@ -1,5 +1,3 @@
-//! A completion may retire only its own actor, claim history and captured signals.
-
 use super::super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, ChannelMailboxSnapshot, ClaimObservation,
 };

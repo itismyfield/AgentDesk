@@ -307,7 +307,6 @@ impl ToolCardRun {
         {
             out.extend(self.close());
         }
-        // Recorded Card and NonCard dispositions precede today's switch, including global off.
         let mode = match self.rows.first() {
             Some(first) if first.meta.minimal => Level::Minimal,
             Some(_) => Level::Detail,

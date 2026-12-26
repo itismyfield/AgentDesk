@@ -1,5 +1,3 @@
-//! Unplaced Pending resolution through the production launch, the socket host and the gate's
-//! residue removal, against a server that keeps workspaces, panes and their processes.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -161,7 +159,6 @@ impl Workspace {
     }
 }
 
-/// What the server holds; a pane write other than input removes its pane.
 #[derive(Default)]
 struct Herdr {
     tabs: Tabs,
@@ -170,14 +167,11 @@ struct Herdr {
     procs: HashMap<u32, Proc>,
     next: u32,
     lose_reply: Option<&'static str>,
-    /// Labels arrive as a launch from before the marker sent them.
     bare_labels: bool,
-    /// Removal requests are answered but change nothing.
     ignore_removals: bool,
     creates: usize,
     inputs: usize,
     removed: Vec<String>,
-    /// Lets a test drop the launch awaiter before the server acknowledges input.
     on_input: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
 }
 
@@ -213,7 +207,6 @@ impl Herdr {
         pid
     }
 
-    /// A workspace with one pane whose shell is alone in the foreground.
     fn workspace(&mut self, label: &str) -> String {
         self.next += 1;
         let id = format!("w{}", self.next);
@@ -230,7 +223,6 @@ impl Herdr {
         pane
     }
 
-    /// Another pane in `pane`'s workspace, as a person splits it.
     fn split(&mut self, pane: &str) -> String {
         let shell = self.spawn(1, vec!["HOME=/x".into()]);
         let workspace = self
@@ -244,7 +236,6 @@ impl Herdr {
         split
     }
 
-    /// The pane's shell runs a provider whose environment names `context`.
     fn run(&mut self, pane: &str, context: &Path) {
         let shell = self.shells[pane];
         let environ = vec![format!("AGENTDESK_BINDING_CONTEXT={}", context.display())];
@@ -364,7 +355,6 @@ impl Herdr {
     }
 }
 
-/// The process table behind the server's panes.
 struct RigOs(Shared);
 
 impl ProcessOs for RigOs {
@@ -412,7 +402,6 @@ impl ProcessOs for RigOs {
     }
 }
 
-/// A channel's row on PG, the stateful server and a host over it.
 struct Rig {
     _root: crate::config::TestRuntimeRootGuard,
     db: crate::db::test_postgres_db::TestPostgresDb,
@@ -496,7 +485,6 @@ impl Rig {
         self.herdr.lock().unwrap()
     }
 
-    /// The production launch; its command starts a provider naming the launch's own context.
     async fn launch(
         &self,
         host: &Arc<dyn HerdrLaunchHost>,
@@ -568,7 +556,6 @@ impl Rig {
         }
     }
 
-    /// A launch whose create reply is lost after the server made its pane.
     async fn lost_create(&self, host: &Arc<dyn HerdrLaunchHost>) -> String {
         self.state().lose_reply = Some("workspace.create");
         let outcome = self.launch(host).await;
@@ -627,7 +614,6 @@ impl Rig {
     }
 }
 
-/// Another execution of this channel, launched earlier, with its own context file.
 fn parent_identity(
     rig: &Rig,
     pane: &str,
@@ -687,7 +673,6 @@ async fn a_lost_create_reply_leaves_one_shell_that_is_removed_before_one_fresh_l
     let personal = rig.state().workspace(KEY);
     let pending = rig.record().await;
 
-    // A removal the server does not carry out is not confirmed: the row stays and nothing launches.
     rig.state().ignore_removals = true;
     let held = rig.resolve(&host, &n).await;
     assert!(
@@ -748,7 +733,6 @@ impl HerdrTurnPorts for TurnPorts<'_> {
     }
 
     fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
-        // The old row is still visible here, before the next launch installs its Pending.
         let lookup = Handle::current().block_on(herdr_turn::load(&self.rig.pool, &self.rig.owner));
         let HostedLookup::Found(row) = lookup else {
             panic!("{lookup:?}");
@@ -945,7 +929,6 @@ async fn unrecorded_launch_adopts_its_provider_beside_a_same_named_workspace_pg(
     rig.end().await;
 }
 
-/// This node's registry over the rig's server and process table, as the terminate service reads it.
 fn registry(rig: &Rig) -> HerdrRegistry {
     let mut host = launch_host(&rig.server);
     let (endpoint, transport) = host.pop_endpoint_for_test().unwrap();
@@ -956,7 +939,6 @@ fn registry(rig: &Rig) -> HerdrRegistry {
     HerdrRegistry::with_transport(endpoint, transport).with_reads((witness, os))
 }
 
-/// Requests that named `pane`.
 fn requests_to(rig: &Rig, pane: &str) -> usize {
     let conns = rig.server.conns.lock().unwrap();
     let named = |request: &Option<Value>| {
@@ -967,7 +949,6 @@ fn requests_to(rig: &Rig, pane: &str) -> usize {
     conns.iter().filter(|(request, _)| named(request)).count()
 }
 
-/// The row is as it was, no pane was removed and nothing launched again.
 async fn unchanged(rig: &Rig, pending: &HostedExecution, why: &str) {
     assert_eq!(&rig.record().await, pending, "{why}");
     let herdr = rig.state();
@@ -1018,14 +999,12 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
         );
         unchanged(&rig, &pending, "residue_touched").await;
         rig.state().drop_pane(&split);
-        // A context this runtime cannot read is not someone else's: the row stays held.
         let m_bytes = std::fs::read(&m_context).unwrap();
         std::fs::write(&m_context, b"{").unwrap();
         let held = rig.resolve(&host, &n).await;
         assert!(matches!(held, Resolution::Held(_)), "{held:?}");
         unchanged(&rig, &pending, "unreadable context").await;
         std::fs::write(&m_context, m_bytes).unwrap();
-        // M under another launch's marker is not where its create put it: held, nothing closed.
         let stray = {
             let mut herdr = rig.state();
             let k = uuid::Uuid::new_v4().simple().to_string();
@@ -1048,7 +1027,6 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
             }
         }
         rig.state().drop_pane(&stray);
-        // Unrecorded execution M is closed only with the switch on and its end confirmed.
         switch(false);
         let held = rig.resolve(&host, &n).await;
         assert!(
@@ -1094,7 +1072,6 @@ fn panes_the_resolver_cannot_attribute_hold_the_row_and_are_never_written_pg() {
     });
 }
 
-/// Delegates to the socket host, pausing before the channel's panes are read.
 struct Paused {
     inner: Arc<dyn HerdrLaunchHost>,
     reached: Mutex<Option<mpsc::Sender<()>>>,
