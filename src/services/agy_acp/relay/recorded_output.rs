@@ -63,7 +63,7 @@ pub fn prompt_action(key: TurnKey) -> String {
     format!("foreground-prompt:{}", key.nonce)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordedTerminal {
     Stop(StopReason),
     Refused,

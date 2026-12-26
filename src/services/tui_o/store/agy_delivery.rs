@@ -476,7 +476,10 @@ impl<'a> Journal<'a> {
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
             .ok_or_else(|| damage("recorded agy journal is missing"))?;
-        Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None)
+        crate::services::herdr_launch::clear_epoch::admit_recorded(
+            plan.key.destination.get(),
+            || Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None),
+        )?
     }
 
     fn open_at(
@@ -537,14 +540,19 @@ impl<'a> Journal<'a> {
         }
         let dir = recorded_dir(root, lease.key.destination.get(), only_new)?
             .ok_or_else(|| damage("recorded agy journal is missing"))?;
-        Self::live_at(
-            Backing::Recorded { failed: false },
-            &dir,
-            lease,
-            (execution_nonce, inputs, transcript),
-            origin,
-            only_new,
-        )
+        crate::services::herdr_launch::clear_epoch::admit_recorded(
+            lease.key.destination.get(),
+            || {
+                Self::live_at(
+                    Backing::Recorded { failed: false },
+                    &dir,
+                    lease,
+                    (execution_nonce, inputs, transcript),
+                    origin,
+                    only_new,
+                )
+            },
+        )?
     }
 
     #[cfg(unix)]
@@ -703,15 +711,19 @@ impl<'a> Journal<'a> {
         key: TurnKey,
     ) -> Result<(PathBuf, JournalLock, Option<State>), StoreError> {
         let path = dir.join(format!("{}.json", key.id));
+        let lock = JournalLock(Some(Self::lock(dir, key)?));
+        let state = read_state(&path)?;
+        Ok((path, lock, state))
+    }
+
+    fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-        let lock =
-            durable::LockedFile::try_lock(options.open(dir.join(format!("{}.lock", key.id)))?)?;
-        let lock = JournalLock(Some(lock));
-        let state = read_state(&path)?;
-        Ok((path, lock, state))
+        Ok(durable::LockedFile::try_lock(
+            options.open(dir.join(format!("{}.lock", key.id)))?,
+        )?)
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -798,6 +810,18 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
         Ok(_) => Err(damage("invalid agy delivery directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
+    let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
+        return Ok(false);
+    };
+    match Journal::lock(&dir, key) {
+        Ok(_) => Ok(false),
+        Err(error) if error.would_block() => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
