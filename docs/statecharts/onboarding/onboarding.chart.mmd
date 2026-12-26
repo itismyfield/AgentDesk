@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> None
+    None --> Checking : Begin or resume
+    Checking --> Waiting : Missing input or failed check
+    Waiting --> Checking : Resubmit and recheck
+    Checking --> Saved : Check current evidence and apply or reuse
+    Saved --> Checking : Check again
+    Saved --> Observed : Read actual reply on Discord
+    Observed --> Checking : Begin again
+    Checking --> None : Interrupt
+    Waiting --> None : Interrupt
+    Saved --> None : Interrupt
+    Observed --> None : Interrupt

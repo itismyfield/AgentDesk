@@ -119,14 +119,13 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Config { .. }
         | Commands::Routine { .. }
         | Commands::Api(_)
+        | Commands::Onboarding { .. }
         | Commands::Doctor(_)
         | Commands::BuildInfo => true,
 
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
-        | Commands::Init
         | Commands::Cluster { .. }
-        | Commands::Reconfigure
         | Commands::EmitLaunchdPlist(..)
         | Commands::RestartDcserver(_)
         | Commands::DiscordSendfile(_)
@@ -193,14 +192,7 @@ pub(crate) fn execute(
             }
             Ok(())
         }
-        Commands::Init => {
-            super::handle_init(false);
-            Ok(())
-        }
-        Commands::Reconfigure => {
-            super::handle_init(true);
-            Ok(())
-        }
+        Commands::Onboarding { input } => super::init::onboarding(input.as_deref()),
         Commands::EmitLaunchdPlist(args) => {
             exit_for_cli(super::init::handle_emit_launchd_plist(&args))
         }
@@ -529,7 +521,7 @@ mod exit_json_tests {
     #[test]
     fn command_supports_json_rejects_text_only_commands() {
         assert!(!command_supports_json(&Commands::Dashboard));
-        assert!(!command_supports_json(&Commands::Init));
+        assert!(command_supports_json(&Commands::Onboarding { input: None }));
     }
 }
 

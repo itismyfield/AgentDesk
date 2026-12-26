@@ -11,7 +11,8 @@ use crate::{
     },
 };
 
-const TOPICS: [(&str, &str); 14] = [
+const TOPICS: [(&str, &str); 15] = [
+    ("onboarding", "웹 없이 처음 설정하고 중단된 설정 이어가기"),
     ("automation", "알림 예약, 루틴 등록, 조건 감시와 중지"),
     ("decisions", "사용자에게 선택지를 보내고 답 받기"),
     ("discord", "채널과 스레드의 글 읽기"),
@@ -52,6 +53,7 @@ struct Guide<'a> {
 
 fn operation(topic: &str) -> Option<String> {
     let body = match topic {
+        "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
             r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. 요청한 사람이 조회하고 멈출 수 있도록 requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 

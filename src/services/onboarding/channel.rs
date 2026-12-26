@@ -2,6 +2,7 @@ use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+#[cfg(test)]
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 
@@ -9,14 +10,6 @@ use super::{
     ChannelMapping, CompleteBody, DISCORD_API_BASE, discord_list_guild_channels,
     init::{load_onboarding_config, onboarding_config_path},
 };
-
-pub(super) fn apply_runtime_config_defaults<R>(
-    state: &AppState<R>,
-    body: &CompleteBody,
-) -> CompleteBody {
-    let live = crate::config_live_reload::current();
-    apply_config_defaults(live.as_deref().unwrap_or(&state.config), body)
-}
 
 pub(super) fn apply_config_defaults(
     config: &crate::config::Config,
@@ -88,21 +81,6 @@ pub(super) fn validate_category(mapping: &ChannelMapping) -> Result<(), String> 
         }
     }
     Ok(())
-}
-
-pub(super) fn fingerprint_categories(payload: &mut serde_json::Value, channels: &[ChannelMapping]) {
-    let categories: std::collections::BTreeMap<_, _> = channels
-        .iter()
-        .filter_map(|mapping| {
-            mapping
-                .category
-                .as_ref()
-                .map(|category| (mapping.role_id.trim(), category))
-        })
-        .collect();
-    if !categories.is_empty() {
-        payload["categories"] = json!(categories);
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,7 +175,7 @@ pub struct OnboardingChannelsResponse {
     guilds: Vec<OnboardingGuild>,
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<&'static str>,
+    pub(super) error: Option<&'static str>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -297,6 +275,145 @@ pub async fn channels_post(
     body: ChannelsBody,
 ) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
     load_channels(body.token).await
+}
+
+pub(super) async fn targets(
+    body: &CompleteBody,
+    checkpoint: Option<&super::OnboardingCompletionState>,
+) -> Result<Vec<super::ResolvedChannelMapping>, String> {
+    use super::admitted;
+    use poise::serenity_prelude::{ApplicationFlags as Flags, GuildId, Http};
+    let denied = "Check Discord bot tokens, guild membership, Message Content intent, View Channel, Read Message History, Send Messages and Manage Channels for creation";
+    let id = body
+        .guild_id
+        .trim()
+        .parse::<std::num::NonZeroU64>()
+        .map_err(|_| "Invalid guild ID")?;
+    let id = GuildId::new(id.get());
+    let command = body
+        .command_token
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Provide command_token")?;
+    let tokens = [
+        Some(command),
+        Some(body.token.as_str()),
+        body.provider_token_2.as_deref(),
+        body.notify_token.as_deref(),
+    ];
+    let mut distinct = std::collections::BTreeSet::new();
+    if tokens.into_iter().flatten().any(|token| {
+        !distinct.insert(token) || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic())
+    }) {
+        return Err(denied.into());
+    }
+    let http = Http::new(command);
+    let guild = admitted(http.get_guild(id)).await.map_err(|_| denied)?;
+    let channels = admitted(http.get_channels(id)).await.map_err(|_| denied)?;
+    let mut members = Vec::new();
+    for token in tokens.into_iter().flatten() {
+        let http = Http::new(token);
+        let bot = admitted(http.get_current_user())
+            .await
+            .map_err(|_| denied)?;
+        if token != command && body.notify_token.as_deref() != Some(token) {
+            let app = admitted(http.get_current_application_info())
+                .await
+                .map_err(|_| denied)?;
+            if !app.flags.is_some_and(|flags| {
+                flags.intersects(
+                    Flags::GATEWAY_MESSAGE_CONTENT | Flags::GATEWAY_MESSAGE_CONTENT_LIMITED,
+                )
+            }) {
+                return Err("Enable the provider bot Message Content intent and recheck".into());
+            }
+        }
+        let member = admitted(http.get_member(id, bot.id))
+            .await
+            .map_err(|_| denied)?;
+        members.push(member);
+    }
+    resolve_targets(body, checkpoint, &channels, |scope, creating| {
+        members.iter().enumerate().all(|(i, member)| {
+            use poise::serenity_prelude::Permissions;
+            let rights = scope.map_or_else(
+                || guild.member_permissions(member),
+                |c| guild.user_permissions_in(c, member),
+            );
+            rights.contains(
+                Permissions::VIEW_CHANNEL
+                    | Permissions::READ_MESSAGE_HISTORY
+                    | Permissions::SEND_MESSAGES,
+            ) && (i != 0 || !creating || rights.contains(Permissions::MANAGE_CHANNELS))
+        })
+    })
+}
+use poise::serenity_prelude::{ChannelType, GuildChannel};
+fn resolve_targets(
+    body: &CompleteBody,
+    checkpoint: Option<&super::OnboardingCompletionState>,
+    channels: &[GuildChannel],
+    permitted: impl Fn(Option<&GuildChannel>, bool) -> bool,
+) -> Result<Vec<super::ResolvedChannelMapping>, String> {
+    use super::ChannelResolutionKind::*;
+    let denied =
+        "Check View Channel, Read Message History, Send Messages and Manage Channels for creation";
+    let mut resolved = Vec::new();
+    for m in &body.channels {
+        let name = super::desired_channel_name(m)?;
+        let provided = super::is_discord_channel_id(&m.channel_id);
+        let prior = checkpoint.and_then(|s| {
+            s.channels.iter().find(|c| {
+                c.role_id == m.role_id
+                    && c.requested_channel_name == name
+                    && (!provided || c.channel_id == m.channel_id.trim())
+            })
+        });
+        let wanted = prior
+            .map(|c| c.channel_id.as_str())
+            .or_else(|| provided.then_some(m.channel_id.trim()));
+        let mut matches = channels.iter().filter(|c| {
+            c.kind == ChannelType::Text
+                && wanted.map_or(c.name == name, |v| c.id.to_string() == v)
+                && m.category
+                    .as_ref()
+                    .is_none_or(|v| c.parent_id.is_some_and(|p| p.to_string() == *v))
+        });
+        let current = matches.next();
+        if matches.next().is_some() || (wanted.is_some() && current.is_none()) {
+            return Err("Select a unique text channel in this guild and category".into());
+        }
+        let scope = match (&m.category, current) {
+            (Some(parent), None) => Some(
+                channels
+                    .iter()
+                    .find(|c| c.kind == ChannelType::Category && c.id.to_string() == *parent)
+                    .ok_or(denied)?,
+            ),
+            _ => current,
+        };
+        if !permitted(scope, current.is_none()) {
+            return Err(denied.into());
+        }
+        let mut target = match current {
+            Some(c) => m.resolved(
+                &c.id.to_string(),
+                &c.name,
+                if prior.is_some() {
+                    Checkpoint
+                } else if provided {
+                    ProvidedId
+                } else {
+                    ExistingChannel
+                },
+            )?,
+            None => m.resolved("", &name, CreatedChannel)?,
+        };
+        target.created = prior.is_some_and(|c| c.created);
+        resolved.push(target);
+    }
+    super::validate_unique_resolved_channels(&resolved)?;
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -448,9 +565,41 @@ mod tests {
             create_payload("dev-gem", &plain),
             json!({"name": "dev-gem", "type": 0, "topic": "test topic"})
         );
-        let mut fingerprint = json!({"channels": []});
-        fingerprint_categories(&mut fingerprint, &[plain]);
-        assert_eq!(fingerprint, json!({"channels": []}));
+    }
+
+    #[test]
+    fn explicit_and_checkpoint_channel_ids_require_current_access() {
+        use super::super::{
+            ChannelResolutionKind, OnboardingCompletionStage, OnboardingRerunPolicy,
+            build_onboarding_completion_state,
+        };
+        let mut body = request();
+        let mut channel = GuildChannel::default();
+        channel.id = poise::serenity_prelude::ChannelId::new(777);
+        channel.name = "dev-gem".into();
+        channel.kind = ChannelType::Text;
+        body.channels[0].category = None;
+        body.channels[0].channel_id = "777".into();
+        let channels = [channel];
+        assert!(resolve_targets(&body, None, &channels, |_, _| false).is_err());
+        assert!(resolve_targets(&body, None, &[], |_, _| true).is_err());
+        body.channels[0].channel_id.clear();
+        let found = resolve_targets(&body, None, &channels, |_, creating| !creating).unwrap();
+        let state = build_onboarding_completion_state(
+            "request",
+            "111",
+            "codex",
+            OnboardingRerunPolicy::ReuseExisting,
+            OnboardingCompletionStage::ChannelsResolved,
+            true,
+            &found,
+        );
+        assert!(resolve_targets(&body, Some(&state), &[], |_, _| true).is_err());
+        assert!(resolve_targets(&body, Some(&state), &channels, |_, _| false).is_err());
+        let reused =
+            resolve_targets(&body, Some(&state), &channels, |_, creating| !creating).unwrap();
+        assert_eq!(reused[0].resolution, ChannelResolutionKind::Checkpoint);
+        assert_eq!(reused[0].channel_id, "777");
     }
 
     #[tokio::test]
@@ -473,18 +622,39 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let body = apply_config_defaults(&config(), &request());
-        let result = super::super::resolve_channel_mapping(
-            &reqwest::Client::new(),
+        let name = super::super::desired_channel_name(&body.channels[0]).unwrap();
+        let url = format!("http://{addr}");
+        let client = reqwest::Client::new();
+        let listed = discord_list_guild_channels(&client, &body.token, &url, &body.guild_id)
+            .await
+            .unwrap();
+        use poise::serenity_prelude::ChannelId;
+        let mut other = GuildChannel::default();
+        other.id = ChannelId::new(777);
+        other.name = listed[0]["name"].as_str().unwrap().into();
+        other.parent_id = Some(ChannelId::new(
+            listed[0]["parent_id"].as_str().unwrap().parse().unwrap(),
+        ));
+        other.kind = ChannelType::Text;
+        let mut category = GuildChannel::default();
+        category.kind = ChannelType::Category;
+        category.id = ChannelId::new(333);
+        let targets = resolve_targets(&body, None, &[other, category], |scope, creating| {
+            creating && scope.is_some_and(|c| c.id.get() == 333)
+        })
+        .unwrap();
+        assert!(targets[0].channel_id.is_empty());
+        let result = super::super::discord_create_text_channel(
+            &client,
             &body.token,
-            &format!("http://{addr}"),
+            &url,
             &body.guild_id,
+            &name,
             &body.channels[0],
-            None,
         )
         .await
         .unwrap();
-        assert!(result.created);
-        assert_eq!(result.channel_id, "888");
+        assert_eq!(result["id"], "888");
         let payload = rx.recv().await.unwrap();
         assert_eq!(
             payload,

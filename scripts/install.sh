@@ -139,12 +139,12 @@ Recommended path:
   1. Use the listed archive if available, or build from source
      cargo build --release
   2. Initialize the runtime
-     ./target/release/agentdesk init
+     ./target/release/agentdesk onboarding
   3. Start the server and run diagnostics
      ./target/release/agentdesk dcserver
      ./target/release/agentdesk doctor
 
-Use the service path printed by \`agentdesk init\` when registering a systemd --user service.
+Run agentdesk guide onboarding for JSON input and optional systemd --user registration.
 Docs: $docs_url
 EOF
       ;;
@@ -155,12 +155,12 @@ Recommended path:
   1. Use the listed archive if available, or build from source
      cargo build --release
   2. Initialize the runtime
-     .\\target\\release\\agentdesk.exe init
+     .\\target\\release\\agentdesk.exe onboarding
   3. Start the server and run diagnostics
      .\\target\\release\\agentdesk.exe dcserver
      .\\target\\release\\agentdesk.exe doctor
 
-Use the NSSM / sc.exe service path printed by \`agentdesk.exe init\`.
+Run agentdesk.exe guide onboarding for JSON input on stdin and optional NSSM registration.
 Docs: $docs_url
 EOF
       ;;
