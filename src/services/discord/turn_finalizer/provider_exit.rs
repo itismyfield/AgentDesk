@@ -69,29 +69,30 @@ impl Exited<'_> {
             return Ok(Vec::new());
         }
         let mut ended = Vec::new();
+        let mut responding = false;
         for (id, ticket) in self.attempts {
-            let Some(attempt) = settlement.attempt(&id) else {
-                continue;
-            };
-            if !matches!(
-                attempt.phase,
-                AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
-            ) || settlement.native_control_ends(&id)
-                || state.native_ticket(&id).as_ref() != Some(&ticket)
+            if let Some(input) = settlement.attempt(&id)
+                && !settlement.native_control_ends(&id)
+                && state.native_ticket(&id) == Some(ticket)
             {
-                continue;
+                match input.phase {
+                    AttemptPhase::Receipted { .. } => responding = true,
+                    AttemptPhase::Keyed { .. } => (),
+                    _ => continue,
+                }
+                let attr = input
+                    .attribution
+                    .as_ref()
+                    .ok_or("missing exit attribution")?;
+                ended.push((id, attr.original_group()));
             }
-            let group = attempt
-                .attribution
-                .as_ref()
-                .ok_or("missing exit attribution")?
-                .original_group();
-            ended.push((id, group));
         }
         if ended.is_empty() {
             return Ok(ended);
         }
-        retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
+        if responding {
+            retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
+        }
         if let Some((row, record)) = live {
             retire_confirmed(pool, row, record)
                 .await
@@ -114,7 +115,8 @@ impl Exited<'_> {
             provider_start = process.map(|process| process.start.as_str()),
             exit_code,
             herdr_event,
-            "provider execution ended during its turn"
+            responding,
+            "provider execution ended"
         );
         match release_hold(nonce) {
             HoldRelease::Released => Ok(ended),
