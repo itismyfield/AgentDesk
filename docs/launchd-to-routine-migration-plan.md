@@ -377,11 +377,8 @@ moment because these jobs write/report Memento state. Job 10 is retired.
 
 ### Per-routine observability
 
-Use `GET /api/routines/<id>/runs?limit=10` for each attached routine
-(the documented `/api/routines/runs/search` endpoint requires a
-non-empty `q` parameter, so the empty-`q` listing approach does not
-work). Also use `GET /api/routines/metrics?agent_id=<id>` for
-aggregate counts.
+Use `GET /api/routines/<id>/runs?limit=10` for each attached routine.
+Also use `GET /api/routines/metrics?agent_id=<id>` for aggregate counts.
 
 ## Rollback
 
