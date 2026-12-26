@@ -44,7 +44,7 @@ pub fn in_child(path: &str) -> bool {
 pub fn switch(on: bool) {
     let live = crate::config_live_reload::current();
     let mut config = live.map(|c| (*c).clone()).unwrap_or_default();
-    config.runtime.herdr_terminate_enabled = on.then_some(true);
+    config.runtime.session_terminate_enabled = on.then_some(true);
     crate::config_live_reload::install(config);
 }
 

@@ -176,19 +176,6 @@ pub(super) fn onboarding_channel(
     Ok(channel)
 }
 
-pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
-    config.agy_acp.enabled = true;
-    let herdr = &mut config.session_hosts.herdr;
-    if cfg!(unix)
-        && let Some(key) = &herdr.default_endpoint
-        && let Some(host) = herdr.endpoints.get(key)
-        && config.cluster.instance_id.as_deref().map(str::trim) == Some(host.execution_node.trim())
-    {
-        let channels = &mut herdr.channels;
-        channels.entry(channel_id.into()).or_insert(key.clone());
-    }
-}
-
 pub(super) fn merge_org_channels(
     existing: &str,
     channels: &[InitChannel],

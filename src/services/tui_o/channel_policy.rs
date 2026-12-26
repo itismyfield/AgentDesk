@@ -267,8 +267,7 @@ impl BootChannels {
             let channel = binding.channel_id;
             let id = channel.to_string();
             ensure!(
-                !config.session_hosts.herdr.channels.contains_key(&id)
-                    && !config.session_hosts.tmux_channels.contains(&id)
+                !config.session_hosts.tmux_channels.contains(&id)
                     && self.kind(channel).is_none()
                     && !config
                         .agents

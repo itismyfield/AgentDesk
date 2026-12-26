@@ -15,8 +15,10 @@ pub enum EndpointMode {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
-    #[serde(default, skip_serializing_if = "crate::config::is_default")]
+    #[serde(default, skip_serializing, deserialize_with = "super::ignore_retired")]
     pub herdr: HerdrSection,
+    #[serde(default, skip_serializing, deserialize_with = "super::ignore_retired")]
+    pub default_endpoint: (),
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub herdr_core: CoreSection,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
@@ -118,6 +120,10 @@ pub struct BootSessionHosts {
 }
 
 impl BootSessionHosts {
+    pub fn core_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
+        self.cores.get(&channel)
+    }
+
     pub fn herdr_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
         self.channels.get(&channel)
     }
@@ -139,7 +145,7 @@ impl BootSessionHosts {
     }
 
     pub fn channel_endpoints(&self) -> BTreeMap<u64, &str> {
-        self.channels
+        self.cores
             .iter()
             .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
             .collect()
@@ -190,7 +196,7 @@ pub fn has_herdr_endpoint(channel: u64) -> bool {
 }
 
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
-    with_boot(|boot| boot.and_then(|boot| boot.cores.get(&channel)).cloned())
+    with_boot(|boot| boot.and_then(|boot| boot.core_endpoint(channel)).cloned())
 }
 
 pub fn local_cores() -> Vec<ChannelEndpoint> {

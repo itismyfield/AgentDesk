@@ -134,7 +134,7 @@ fn child(phase: &str) {
         let mut live = crate::config_live_reload::current()
             .map(|config| (*config).clone())
             .unwrap_or_default();
-        live.runtime.herdr_terminate_enabled = Some(true);
+        live.runtime.session_terminate_enabled = Some(true);
         crate::config_live_reload::install(live);
         let _gone = rig.hide_panes();
         let result = terminate_registered_herdr(registry.as_ref(), pool.clone(), request(), "rerun".into());

@@ -26,67 +26,7 @@ pub(super) fn build_core_checks(
     checks.push(fd_headroom::check_file_descriptor_headroom());
     checks.extend(check_mailbox_consistency(snapshot));
     checks.extend(configuration_audit::checks(cfg));
-    if let Some(check) = user_default_check(cfg, snapshot) {
-        checks.push(check);
-    }
     checks
-}
-
-fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option<Check> {
-    if cfg.session_hosts.herdr.endpoints.is_empty() {
-        return None;
-    }
-    let health = snapshot.body.as_ref().and_then(|body| body.get("herdr"));
-    let evidence = health
-        .cloned()
-        .unwrap_or_else(|| json!({"reason": "health_unavailable"}));
-    let ready = health.is_some_and(|view| {
-        !view
-            .get("migration_refused")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && !view
-                .get("restart_required")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            && cfg.session_hosts.herdr.endpoints.keys().all(|key| {
-                view.get("endpoints")
-                    .and_then(|v| v.get(key))
-                    .and_then(|v| v.get("policy"))
-                    .and_then(|v| v.get("next_restart_ready"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-            })
-    });
-    let detail = format!(
-        "UserDefault last observed fresh readiness={ready}; startup proof is independent. {}",
-        evidence
-    );
-    let mut evidence = evidence;
-    if let Some(checker) = snapshot
-        .body
-        .as_ref()
-        .and_then(|body| body.get("herdr_checker"))
-    {
-        evidence["checker_evidence"] = checker.clone();
-    }
-    let tmpl = CheckTemplate::new(
-        "herdr_user_default",
-        CheckGroup::Core,
-        "Herdr user server policy",
-    )
-    .with_subsystem("health")
-    .with_fix_safety(FixSafety::NotFixable)
-    .with_evidence(evidence);
-    let check = if ready {
-        tmpl.ok(detail)
-    } else {
-        tmpl.warn(
-            detail,
-            "Inspect each endpoint's node, next_restart_ready, startup_proof, reason/action and checker diagnostics. Run bare herdr manually on its execution node if absent; repair its user config and retry. Doctor does not write config, create a daemon, or restart servers.",
-        )
-    };
-    Some(check)
 }
 
 fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
@@ -282,5 +222,5 @@ fn config_audit_evidence(report: &Value) -> Value {
 }
 
 #[cfg(test)]
-#[path = "herdr_policy_tests.rs"]
+#[path = "core_checks_tests.rs"]
 mod tests;

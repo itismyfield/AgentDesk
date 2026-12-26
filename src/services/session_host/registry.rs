@@ -20,7 +20,6 @@ use super::model::{
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
-use super::turn_switch::herdr_turn_switched_on_for;
 #[cfg(unix)]
 use super::{
     HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
@@ -47,7 +46,6 @@ struct Registered {
     kind: HostKind,
     default_socket: Option<fn() -> Option<PathBuf>>,
     open: fn(&Path) -> Opened,
-    takes_turns: fn(&ProviderKind) -> bool,
     input_waits_for_still_screen: bool,
     #[cfg(unix)]
     list: Option<fn(&mut Command, Option<&Path>)>,
@@ -91,22 +89,11 @@ const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
     )
 };
 
-const HOSTS: [Registered; 3] = [
-    Registered {
-        kind: HostKind::Herdr,
-        default_socket: None,
-        open: |_| Ok(None),
-        takes_turns: herdr_turn_switched_on_for,
-        input_waits_for_still_screen: false,
-        #[cfg(unix)]
-        list: None,
-        onboarding: None,
-    },
+const HOSTS: [Registered; 2] = [
     Registered {
         kind: HostKind::HerdrCore,
         default_socket: Some(hc_socket),
         open: herdr_core,
-        takes_turns: |_| true,
         input_waits_for_still_screen: true,
         #[cfg(unix)]
         list: Some(list_hc),
@@ -119,7 +106,6 @@ const HOSTS: [Registered; 3] = [
         kind: HostKind::Rex,
         default_socket: Some(rex_socket),
         open: rex,
-        takes_turns: |_| true,
         input_waits_for_still_screen: false,
         #[cfg(unix)]
         list: Some(list_rex),
@@ -297,8 +283,8 @@ fn run_install(_: &str, _: Duration) -> Result<(), String> {
     Err("engine install is not supported on this platform".into())
 }
 
-pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
-    registered(kind).is_some_and(|host| (host.takes_turns)(provider))
+pub fn takes_turns(kind: HostKind, _: &ProviderKind) -> bool {
+    registered(kind).is_some()
 }
 
 pub fn input_waits_for_still_screen(kind: HostKind) -> bool {

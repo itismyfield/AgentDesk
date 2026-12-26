@@ -284,7 +284,7 @@ fn before_replacement(fx: &Fixture, ports: &mut Ports<'_>) {
 fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let results = [None, Some(false), Some(true)].map(|terminate| {
         let result = model_selection(terminate);
-        eprintln!("herdr_terminate_enabled={terminate:?} replacement={result:?}");
+        eprintln!("session_terminate_enabled={terminate:?} replacement={result:?}");
         result
     });
     assert_eq!(results, [Ok(()), Ok(()), Ok(())]);

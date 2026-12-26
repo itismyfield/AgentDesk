@@ -139,9 +139,7 @@ fn filtered_checks(report: &Value, status: &str) -> Value {
 }
 
 fn without_checker_evidence(mut check: Value) -> Value {
-    if check.get("id").and_then(Value::as_str) == Some("herdr_user_default")
-        && let Some(evidence) = check.get_mut("evidence").and_then(Value::as_object_mut)
-    {
+    if let Some(evidence) = check.get_mut("evidence").and_then(Value::as_object_mut) {
         evidence.remove("checker_evidence");
     }
     check
@@ -327,15 +325,6 @@ pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
             summary
         }
     }
-}
-
-pub(crate) fn doctor_json(config: &crate::config::Config) -> Value {
-    let mut response = latest_startup_doctor_response_json();
-    let evidence = crate::services::session_host::policy::diagnostics::doctor_evidence(config);
-    if evidence.as_object().is_some_and(|value| !value.is_empty()) {
-        response["herdr_checker"] = evidence;
-    }
-    response
 }
 
 pub(crate) fn latest_startup_doctor_response_json() -> Value {
@@ -671,5 +660,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "startup/herdr_checker_tests.rs"]
-mod herdr_checker_tests;
+#[path = "startup/checker_tests.rs"]
+mod checker_tests;

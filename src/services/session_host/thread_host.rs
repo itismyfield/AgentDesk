@@ -4,9 +4,7 @@ use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
-use crate::config::session_hosts::boot::{
-    ChannelEndpoint, core_endpoint, herdr_endpoint, local_cores, local_node,
-};
+use crate::config::session_hosts::boot::{ChannelEndpoint, core_endpoint, local_cores, local_node};
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
 
@@ -96,13 +94,12 @@ pub(crate) fn selected_home(channel: u64) -> Option<String> {
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    let boot = |channel: u64| core_endpoint(channel).or_else(|| herdr_endpoint(channel));
-    let (configured, via_parent) = match boot(channel) {
+    let (configured, via_parent) = match core_endpoint(channel) {
         Some(endpoint) => (Some(endpoint), None),
         None => match relation(channel) {
             Relation::NotChild => (None, None),
             Relation::Unresolved => return PolicyHost::Unknown("thread parent unresolved"),
-            Relation::Child { parent } => (boot(parent), Some(parent)),
+            Relation::Child { parent } => (core_endpoint(parent), Some(parent)),
         },
     };
     let selected = selected_home(via_parent.unwrap_or(channel));
@@ -125,9 +122,7 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             None => return PolicyHost::Unknown("chosen session host is not on this node"),
         },
     };
-    if endpoint.host != HostKind::Herdr {
-        endpoint.herdr_session = build_hosted_session_name(channel);
-    }
+    endpoint.herdr_session = build_hosted_session_name(channel);
     PolicyHost::Hosted {
         endpoint,
         via_parent,

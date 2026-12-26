@@ -400,7 +400,7 @@ mod movement_tests {
             (force_config_for_test(config), force_boot(boot))
         };
         let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-        config.runtime.herdr_terminate_enabled = Some(true);
+        config.runtime.session_terminate_enabled = Some(true);
         crate::config_live_reload::install(config.clone());
         let _a = boot(&config);
         let (http, shared, _root) = runtime(&rig.pool, &provider);

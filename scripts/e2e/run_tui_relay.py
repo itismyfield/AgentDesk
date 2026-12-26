@@ -993,7 +993,7 @@ def _record_marker_counts(
 def _input_refusals(window: assertions.Window) -> list[dict[str, Any]]:
     return [_message_debug_summary(message) for message in window.raw_messages
             if "runs only on the gateway with its writer ready" in str(message.get("content") or "")
-            or "herdr turn refused: o_writer_not_ready" in str(message.get("content") or "")]
+            or "session turn refused: o_writer_not_ready" in str(message.get("content") or "")]
 
 
 def _merge_record_into_result(

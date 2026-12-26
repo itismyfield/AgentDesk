@@ -123,7 +123,7 @@ impl LiveTerminateSwitch {
 
     pub(super) fn set(&self, enabled: Option<bool>) {
         let mut config = self.0.clone();
-        config.runtime.herdr_terminate_enabled = enabled;
+        config.runtime.session_terminate_enabled = enabled;
         crate::config_live_reload::install(config);
     }
 }
@@ -412,7 +412,7 @@ impl P11TerminationRig {
         }
         let switches = LiveSwitches(LiveTerminateSwitch::new());
         let mut config = switches.0.0.clone();
-        config.runtime.herdr_terminate_enabled = Some(true);
+        config.runtime.session_terminate_enabled = Some(true);
         config.runtime.herdr_turn_enabled = Some(true);
         crate::config_live_reload::install(config);
         switches
@@ -534,7 +534,7 @@ pub struct LiveSwitches(LiveTerminateSwitch);
 impl LiveSwitches {
     pub fn set_terminate(&self, enabled: Option<bool>) {
         let mut config = self.0.0.clone();
-        config.runtime.herdr_terminate_enabled = enabled;
+        config.runtime.session_terminate_enabled = enabled;
         config.runtime.herdr_turn_enabled = Some(true);
         crate::config_live_reload::install(config);
     }

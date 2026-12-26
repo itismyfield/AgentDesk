@@ -1,13 +1,7 @@
 use super::*;
-use crate::config::load_from_path;
+use crate::config::{is_default, load_from_path};
 
 const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}";
-
-fn endpoint(node: &str, socket: &str, home: &str) -> String {
-    format!(
-        "{{mode: user_default, execution_node: {node}, socket_path: {socket}, herdr_home: {home}, herdr_session: agentdesk}}"
-    )
-}
 
 fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
     let path = root.join("agentdesk.yaml");
@@ -24,66 +18,25 @@ fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
     load_from_path(&path)
 }
 
-fn herdr(endpoints: &str, channels: &str) -> String {
-    format!("session_hosts: {{herdr: {{endpoints: {endpoints}, channels: {channels}}}}}")
-}
-
 #[test]
-fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuses_the_rest() {
+fn retired_host_settings_are_ignored_without_accepting_unknown_engines() {
     let root = tempfile::tempdir().unwrap();
-    let socket_path = root.path().join("herdr").join("agentdesk.sock");
-    let socket = serde_json::to_string(&socket_path).unwrap();
-    let home = serde_json::to_string(&root.path().join("herdr")).unwrap();
-    let node = if cfg!(unix) { "mac-mini" } else { "mac-book" };
-    let mini = format!("{{mini: {}}}", endpoint(node, &socket, &home));
-    let config = load(root.path(), &herdr(&mini, "{'41': mini, '42': mini}")).unwrap();
-    let boot = BootSessionHosts::from_config(&config).unwrap();
-    assert_eq!(boot.local_node(), Some("mac-mini"));
-    assert_eq!(
-        boot.channels().keys().copied().collect::<Vec<_>>(),
-        [41, 42]
-    );
-    let bound = boot.herdr_endpoint(41).unwrap();
-    assert_eq!(
-        (bound.key.as_str(), bound.execution_node.as_str()),
-        ("mini", node)
-    );
-    assert_eq!(bound.socket_path, socket_path);
-    assert!(boot.herdr_endpoint(43).is_none());
-
-    let relative = endpoint("mac-mini", "herdr.sock", &home);
-    let no_node = endpoint("' '", &socket, &home);
-    let cases = [
-        ("channel 0", herdr(&mini, "{'0': mini}")),
-        ("not a channel id", herdr(&mini, "{dash: mini}")),
-        ("unknown endpoint", herdr(&mini, "{'41': book}")),
-        ("unregistered", herdr(&mini, "{'99': mini}")),
-        ("non-TUI provider", herdr(&mini, "{'43': mini}")),
-        (
-            "relative socket",
-            herdr(&format!("{{mini: {relative}}}"), "{}"),
-        ),
-        ("empty node", herdr(&format!("{{mini: {no_node}}}"), "{}")),
-        (
-            "unknown key",
-            "session_hosts: {herdr: {endpoint: {}}}".into(),
-        ),
-        (
-            "retired submit guard setting",
-            "session_hosts: {claude_guard_channels: [41]}".into(),
-        ),
-        (
-            "misspelled submit guard setting",
-            "session_hosts: {claude_guard_channelz: [41]}".into(),
-        ),
-    ];
-    for (case, section) in cases {
-        assert!(
-            load(root.path(), &section).is_err(),
-            "{case} must refuse boot"
-        );
-    }
-
+    let config = load(root.path(), concat!(
+        "session_hosts: {herdr: {default_endpoint: gone, channels: {'41': gone}}, default_endpoint: gone}\n",
+        "runtime: {herdr_turn_enabled: true, herdr_codex_turn_enabled: true, ",
+        "herdr_cancel_enabled: true, herdr_terminate_enabled: true}"
+    )).unwrap();
+    assert!(is_default(&config.session_hosts));
+    assert!(is_default(&config.runtime));
+    assert!(onboarding_default(&config).is_none());
+    assert!(load(root.path(), "session_hosts: {unknown: {}}").is_err());
+    let active = load(
+        root.path(),
+        "runtime: {session_cancel_enabled: true, session_terminate_enabled: false}",
+    )
+    .unwrap();
+    assert_eq!(active.runtime.session_cancel_enabled, Some(true));
+    assert_eq!(active.runtime.session_terminate_enabled, Some(false));
     let empty = load(root.path(), "").unwrap();
     assert!(crate::config::is_default(&empty.session_hosts));
     let serialized = serde_json::to_value(&empty).unwrap();
@@ -91,20 +44,15 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
         serialized.get("session_hosts").is_none(),
         "nothing is written for an empty section"
     );
-    let boot = BootSessionHosts::from_config(&empty).unwrap();
-    assert!(boot.channels().is_empty());
     let changed = |old: &Config, new: &Config| {
         crate::config_live_reload::restart_required_changes(old, new).contains(&"session_hosts")
     };
     assert!(!changed(&empty, &empty.clone()));
-    assert!(
-        changed(&empty, &config),
-        "a session_hosts edit needs a restart"
-    );
+    assert!(!changed(&empty, &config));
 }
 
 #[test]
-fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
+fn core_check_reads_provider_keys_as_the_installed_resolver_does() {
     use crate::services::provider::ProviderKind;
     use crate::services::provider_hosting as hosting;
     let root = tempfile::tempdir().unwrap();
@@ -122,12 +70,9 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         load_from_path(&path).unwrap()
     };
-    let herdr_endpoint = EndpointConfig {
-        mode: EndpointMode::UserDefault,
+    let endpoint = CoreConfig {
         execution_node: "mac-mini".into(),
-        socket_path: root.path().join("herdr.sock"),
-        herdr_home: root.path().join("herdr"),
-        herdr_session: "agentdesk".into(),
+        socket_path: root.path().join("core.sock"),
     };
     let mut mismatched = Vec::new();
     for (providers, provider, channel, tui) in [
@@ -169,11 +114,9 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         ),
     ] {
         let mut config = load(providers);
-        let herdr = &mut config.session_hosts.herdr;
-        herdr
-            .endpoints
-            .insert("mini".into(), herdr_endpoint.clone());
-        herdr.channels.insert(channel.to_string(), "mini".into());
+        let core = &mut config.session_hosts.rex;
+        core.endpoints.insert("mini".into(), endpoint.clone());
+        core.channels.insert(channel.to_string(), "mini".into());
         let installed = {
             let _lock = hosting::TEST_CONFIG_LOCK
                 .lock()
@@ -223,7 +166,10 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
     let load = |hosts: String| load(root.path(), &format!("session_hosts: {{{hosts}}}"));
     let hc = format!("herdr_core: {{endpoints: {here}, channels: {{'41': here}}}}");
     let rex = format!("rex: {{endpoints: {here}, default_endpoint: here}}");
-    let config = load(format!("{hc}, {rex}")).unwrap();
+    let config = load(format!(
+        "{hc}, {rex}, herdr: {{default_endpoint: gone, channels: {{'41': gone}}}}"
+    ))
+    .unwrap();
     let boot = BootSessionHosts::from_config(&config).unwrap();
     assert!(boot.channels().is_empty());
     let placed = |channel| {
@@ -250,8 +196,6 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
     let changed = crate::config_live_reload::restart_required_changes(&alone, &config);
     assert!(changed.contains(&"session_hosts"));
 
-    let home = serde_json::to_string(&root.path().join("herdr")).unwrap();
-    let book = endpoint("mac-book", &socket, &home);
     let twice = core("mac-mini", &socket);
     for (case, hosts) in [
         (
@@ -259,16 +203,8 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
             format!("{hc}, rex: {{endpoints: {here}, channels: {{'41': here}}}}"),
         ),
         (
-            "Herdr and a core for a channel",
-            format!("{hc}, herdr: {{endpoints: {{book: {book}}}, channels: {{'41': book}}}}"),
-        ),
-        (
             "two defaults",
             format!("{rex}, herdr_core: {{endpoints: {here}, default_endpoint: here}}"),
-        ),
-        (
-            "Herdr and a core as the default",
-            format!("{rex}, herdr: {{endpoints: {{book: {book}}}, default_endpoint: book}}"),
         ),
         (
             "an unknown endpoint",
@@ -300,6 +236,14 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
         (
             "a channel without a TUI",
             format!("rex: {{endpoints: {here}, channels: {{'43': here}}}}"),
+        ),
+        (
+            "not a channel id",
+            format!("rex: {{endpoints: {here}, channels: {{dash: here}}}}"),
+        ),
+        (
+            "zero channel id",
+            format!("rex: {{endpoints: {here}, channels: {{'0': here}}}}"),
         ),
         ("an unknown key", "rex: {endpoint: {}}".to_owned()),
     ] {

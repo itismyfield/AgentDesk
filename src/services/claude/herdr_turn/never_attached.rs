@@ -42,7 +42,7 @@ pub(super) fn refusal(
              --reason never-attached` (keeps the queue) or /clear (drops the queue)"
         ),
         (Ok(()), _) => {
-            "ending it needs runtime.herdr_terminate_enabled, which is off: termination \
+            "ending it needs runtime.session_terminate_enabled, which is off: termination \
              is disabled here (herdr runbook: never-attached execution)"
                 .to_string()
         }

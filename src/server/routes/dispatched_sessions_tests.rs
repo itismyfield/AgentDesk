@@ -438,7 +438,7 @@ async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
     let pool = db.connect_and_migrate_with_max_connections(4).await;
     let mut state = pg_route_state(pool.clone(), None);
     let config = Arc::make_mut(&mut state.config);
-    config.runtime.herdr_terminate_enabled = Some(true);
+    config.runtime.session_terminate_enabled = Some(true);
     crate::config_live_reload::install(config.clone());
     sqlx::query("INSERT INTO agents (id, name) VALUES ('routine-owner', 'routine-owner')")
         .execute(&pool)
@@ -736,7 +736,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             let mut state = pg_route_state(pool.clone(), None);
             state.health_registry = Some(registry.clone());
             let config = Arc::make_mut(&mut state.config);
-            config.runtime.herdr_terminate_enabled = Some(true);
+            config.runtime.session_terminate_enabled = Some(true);
             config.runtime.herdr_turn_enabled = Some(true);
             crate::config_live_reload::install(config.clone());
             let mut owner = owner(&channel_id.to_string());

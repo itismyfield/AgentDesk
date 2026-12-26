@@ -536,7 +536,7 @@ pub(crate) fn boot(
     let mut live = crate::config_live_reload::current()
         .map(|config| (*config).clone())
         .unwrap_or_default();
-    live.runtime.herdr_terminate_enabled = Some(true);
+    live.runtime.session_terminate_enabled = Some(true);
     crate::config_live_reload::install(live);
     let endpoint = real.endpoint();
     let host = crate::services::session_host::SocketHerdrLaunchHost::new(

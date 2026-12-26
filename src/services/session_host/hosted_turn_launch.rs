@@ -60,9 +60,6 @@ pub fn claude(
     ports: &dyn HerdrTurnPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    if kind == HostKind::Herdr {
-        return dispatch::execute_planned(turn, child, ports, sender);
-    }
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
     let source = |turn: &HerdrTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
@@ -122,9 +119,6 @@ pub fn codex(
     ports: &dyn CodexHerdrPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    if kind == HostKind::Herdr {
-        return codex_turn::execute_planned(turn, child, ports, sender);
-    }
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
     place.running(turn.row)?;

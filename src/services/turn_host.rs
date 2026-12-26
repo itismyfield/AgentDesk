@@ -94,7 +94,7 @@ impl HerdrRefusal {
     pub fn reason_code(&self) -> &'static str {
         match self {
             Self::HostUnconfigured => "host_unconfigured",
-            Self::HostedHerdrUnconfigured { .. } => "hosted_herdr_unconfigured",
+            Self::HostedHerdrUnconfigured { .. } => "hosted_session_unconfigured",
             Self::ProviderUnsupported { .. } => "provider_unsupported",
             Self::EndpointNotLocal { .. } => "endpoint_not_local",
             Self::HostedRowUnreadable { .. } => "hosted_row_unreadable",
@@ -108,7 +108,7 @@ impl HerdrRefusal {
 
 impl std::fmt::Display for HerdrRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("herdr turn refused: ")?;
+        f.write_str("session turn refused: ")?;
         f.write_str(self.reason_code())?;
         match self {
             Self::HostedHerdrUnconfigured { state } => write!(f, "(state={state:?})"),

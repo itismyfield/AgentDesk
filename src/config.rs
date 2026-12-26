@@ -652,13 +652,7 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
-    let migrated = session_idle::migrate(&contents)
-        .map_err(|error| match error.downcast::<serde_yaml::Error>() {
-            Ok(yaml) => redacted_yaml_error(yaml),
-            Err(other) => other,
-        })
-        .with_context(|| format!("Failed to migrate config {}", path.display()))?;
-    let config = serde_yaml::from_str::<Config>(migrated.as_deref().unwrap_or(&contents))
+    let config = serde_yaml::from_str::<Config>(&contents)
         .map_err(redacted_yaml_error)
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
@@ -669,9 +663,6 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
     register_config_secrets(&config);
     audit_config_file_permissions_if_secret_bearing(path, &config);
     validate_config(&config).with_context(|| format!("Invalid config {}", path.display()))?;
-    if let Some(migrated) = migrated {
-        session_idle::persist(path, &contents, &migrated)?;
-    }
     Ok(config)
 }
 

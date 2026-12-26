@@ -1422,7 +1422,7 @@ fn fast_off_in_a_thread_relaunches_on_the_parent_model_only_when_the_old_session
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let allow_termination = |allowed| {
         let mut config = crate::config::Config::default();
-        config.runtime.herdr_terminate_enabled = Some(allowed);
+        config.runtime.session_terminate_enabled = Some(allowed);
         crate::config_live_reload::install(config);
     };
     let (rig, core) = (HerdrRig::start(), FakeCore::start(HostKind::HerdrCore));

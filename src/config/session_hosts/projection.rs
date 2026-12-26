@@ -15,10 +15,6 @@ pub(crate) struct Projection {
 impl Projection {
     pub(crate) fn of(boot: &BootSessionHosts) -> Self {
         let mut hosts = boot.config.clone();
-        for endpoint in hosts.herdr.endpoints.values_mut() {
-            endpoint.execution_node = endpoint.execution_node.trim().to_owned();
-        }
-        hosts.herdr.default_endpoint = None;
         for (host, section) in [
             (HostKind::HerdrCore, &mut hosts.herdr_core),
             (HostKind::Rex, &mut hosts.rex),
@@ -30,11 +26,6 @@ impl Projection {
                 .collect();
         }
         hosts.tmux_channels.clear();
-        hosts.herdr.channels = boot
-            .channels
-            .iter()
-            .map(|(id, endpoint)| (id.to_string(), endpoint.key.clone()))
-            .collect();
         Self {
             hosts,
             local_node: boot.local_node.clone(),
@@ -55,7 +46,7 @@ impl Projection {
         );
         Ok(BootSessionHosts {
             config: self.hosts,
-            channels: assigned.herdr,
+            channels: Default::default(),
             cores: assigned.cores,
             local_node: self.local_node.map(|node| node.trim().to_owned()),
         })
@@ -85,12 +76,6 @@ pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Decoded> {
         .and_then(serde_json::Value::as_object_mut)
     {
         hosts.remove("claude_guard_channels");
-        if let Some(herdr) = hosts
-            .get_mut("herdr")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            herdr.remove("idle_workspace_minutes");
-        }
     }
     let projection: Projection = serde_json::from_value(projection)?;
     Ok(Decoded::Known(projection.into_hosts()?))

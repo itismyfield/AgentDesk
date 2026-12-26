@@ -300,8 +300,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 }
             }
             if name == "new-thread" && kind != "antigravity" {
-                config["runtime"]["herdr_cancel_enabled"] = json!(true);
-                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["runtime"]["session_cancel_enabled"] = json!(true);
+                config["runtime"]["session_terminate_enabled"] = json!(true);
                 config["discord"]["bots"]["provider"]["auth"] =
                     json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
@@ -310,16 +310,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     json!({"allowed_tools":["Read","Grep","Glob"]});
             }
             if name == "idle-first-http-retained" {
-                config["runtime"]["herdr_terminate_enabled"] = json!(false);
+                config["runtime"]["session_terminate_enabled"] = json!(false);
             }
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
             if name == "active-clear" {
-                config["runtime"]["herdr_cancel_enabled"] = json!(true);
+                config["runtime"]["session_cancel_enabled"] = json!(true);
             }
             if matches!(name, "clear" | "agy-clear" | "active-clear") {
-                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["runtime"]["session_terminate_enabled"] = json!(true);
             }
             if name == "default-node" {
                 config["cluster"] = json!({"enabled":true,"role":"hub","instance_id":"single-node",
@@ -1576,7 +1576,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .all(|input| !input["prompt"].as_str().unwrap().contains("refused8118"))
             );
             assert_eq!(t.count(notice), 1);
-            assert_eq!(t.count("herdr turn refused"), 0);
+            assert_eq!(t.count("session turn refused"), 0);
         }
 
         pub(crate) async fn replay_bundle(

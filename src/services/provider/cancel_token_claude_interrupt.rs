@@ -368,14 +368,14 @@ pub fn herdr_stop_settlement_available() -> bool {
     cfg!(unix)
 }
 
-pub fn herdr_cancel_enabled() -> bool {
+pub fn session_cancel_enabled() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(enabled) = HERDR_CANCEL_OVERRIDE.with(|value| value.get()) {
         return enabled && herdr_stop_settlement_available();
     }
     let enabled = cfg!(unix)
         && crate::config_live_reload::current()
-            .and_then(|config| config.runtime.herdr_cancel_enabled)
+            .and_then(|config| config.runtime.session_cancel_enabled)
             .unwrap_or(false);
     if enabled && !herdr_stop_settlement_available() {
         static LOGGED: AtomicBool = AtomicBool::new(false);

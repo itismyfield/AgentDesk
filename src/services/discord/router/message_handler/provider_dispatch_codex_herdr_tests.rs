@@ -324,7 +324,7 @@ impl Fixture {
         let mut live = crate::config_live_reload::current()
             .map(|config| (*config).clone())
             .unwrap_or_default();
-        live.runtime.herdr_cancel_enabled = Some(true);
+        live.runtime.session_cancel_enabled = Some(true);
         crate::config_live_reload::install(live);
         restore
     }
@@ -338,7 +338,7 @@ impl Fixture {
             .map(|config| (*config).clone())
             .unwrap_or_default();
         config.runtime.herdr_codex_turn_enabled = Some(true);
-        config.runtime.herdr_terminate_enabled = terminate;
+        config.runtime.session_terminate_enabled = terminate;
         crate::config_live_reload::install(config);
         (
             Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG"),

@@ -5350,7 +5350,7 @@ IFS= read -r stop
         assert_eq!(runtime_root.path(), root.as_path());
         let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let mut config = crate::config::Config::default();
-        config.runtime.herdr_terminate_enabled = terminate_enabled;
+        config.runtime.session_terminate_enabled = terminate_enabled;
         crate::config_live_reload::install(config);
         let first = Uuid::new_v4();
         let logical = "AgentDesk-antigravity-hosted";

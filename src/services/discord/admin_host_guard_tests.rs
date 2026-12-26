@@ -447,7 +447,9 @@ fn assert_refusal_notice(calls: &[String], channel: u64) {
         "{calls:?}"
     );
     assert!(
-        !calls.iter().any(|call| call.contains("herdr turn refused")),
+        !calls
+            .iter()
+            .any(|call| call.contains("session turn refused")),
         "{calls:?}"
     );
 }
@@ -701,7 +703,8 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         } else {
             "host_unconfigured"
         };
-        let refused = HeadlessTurnStartError::InvalidTarget(format!("herdr turn refused: {code}"));
+        let refused =
+            HeadlessTurnStartError::InvalidTarget(format!("session turn refused: {code}"));
         assert_eq!(started, Err(refused.clone()));
         let reservation = reserve_headless_turn().http_start();
         let http = start(reservation).await;
@@ -837,7 +840,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     assert_eq!(row.2, refs, "the row keeps its attachments");
     let error = row.1.unwrap_or_default();
     assert!(error.contains("요청을 시작하지 못했어요"), "{error}");
-    assert!(!error.contains("herdr turn refused"), "{error}");
+    assert!(!error.contains("session turn refused"), "{error}");
     let core = owner.core.lock().await;
     assert!(
         !core.sessions.contains_key(&ChannelId::new(channel)),

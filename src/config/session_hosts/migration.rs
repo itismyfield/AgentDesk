@@ -140,25 +140,11 @@ impl RowSource for PgRows<'_> {
 }
 
 fn affected(old: &BootSessionHosts, new: &BootSessionHosts) -> BTreeSet<u64> {
-    old.channels
+    old.cores
         .keys()
-        .chain(new.channels.keys())
-        .chain(old.cores.keys())
         .chain(new.cores.keys())
         .copied()
-        .filter(|id| {
-            old.channels.get(id) != new.channels.get(id)
-                || old.cores.get(id) != new.cores.get(id)
-                || old
-                    .channels
-                    .get(id)
-                    .and_then(|ep| old.config.herdr.endpoints.get(&ep.key))
-                    != new
-                        .channels
-                        .get(id)
-                        .and_then(|ep| new.config.herdr.endpoints.get(&ep.key))
-                || old.local_node != new.local_node
-        })
+        .filter(|id| old.cores.get(id) != new.cores.get(id) || old.local_node != new.local_node)
         .collect()
 }
 
@@ -187,60 +173,11 @@ fn runs_on(row: &MigrationRow, moved: &[ChannelEndpoint]) -> bool {
     })
 }
 
-fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) -> bool {
+fn blocks(row: &MigrationRow) -> bool {
     match &row.record {
         HostedRecord::Legacy => false,
         HostedRecord::Unknown(_) => true,
-        HostedRecord::Known(record) if record.state == HostedState::Retired => false,
-        HostedRecord::Known(_) if old.cores.get(&row.channel) != new.cores.get(&row.channel) => {
-            true
-        }
-        HostedRecord::Known(record) => {
-            let Some(location) = &record.location else {
-                return true;
-            };
-            let locator_matches = |boot: &BootSessionHosts, ep: &ChannelEndpoint| {
-                let logical = ep.socket_path.as_os_str().is_empty()
-                    && boot
-                        .local_node()
-                        .is_some_and(|node| node != ep.execution_node)
-                    && boot.config.herdr.endpoints.contains_key(&ep.key);
-                location.execution_node == ep.execution_node
-                    && location.endpoint_config_key == ep.key
-                    && (logical || location.socket_addr == ep.socket_path.to_string_lossy())
-                    && location.named_session == ep.herdr_session
-            };
-            let Some(endpoint) = new.channels.get(&row.channel) else {
-                let kept = old.channels.get(&row.channel).is_some_and(|approved| {
-                    let was = old.config.herdr.endpoints.get(&approved.key);
-                    let now = new.config.herdr.endpoints.get(&approved.key);
-                    locator_matches(old, approved) && was.is_some() && was == now
-                });
-                let local = new.local_node.as_deref() == Some(location.execution_node.as_str());
-                let claude = record.owner.provider == "claude";
-                let bound = record.state == HostedState::Bound;
-                return !(kept && local && claude && bound && old.local_node == new.local_node);
-            };
-            if old.local_node != new.local_node || !locator_matches(new, endpoint) {
-                return true;
-            }
-            let remote = new
-                .local_node()
-                .is_some_and(|node| node != location.execution_node);
-            if remote
-                && record.state == HostedState::Bound
-                && !old.channels.contains_key(&row.channel)
-            {
-                return false;
-            }
-            let source = |boot: &BootSessionHosts| {
-                boot.channels
-                    .get(&row.channel)
-                    .and_then(|ep| boot.config.herdr.endpoints.get(&ep.key))
-                    .map(|ep| ep.herdr_home.clone())
-            };
-            source(old) != source(new)
-        }
+        HostedRecord::Known(record) => record.state != HostedState::Retired,
     }
 }
 
@@ -350,7 +287,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
         };
         let blocking: Vec<_> = (live.iter())
             .filter(|row| changes.contains(&row.channel) || runs_on(row, &moved))
-            .filter(|row| blocks(row, &approved, &candidate))
+            .filter(|row| blocks(row))
             .collect();
         if !blocking.is_empty() {
             let blockers = (blocking.iter())

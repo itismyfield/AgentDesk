@@ -17,8 +17,8 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::services::agents::turn::AgentHerdrStop;
 use crate::services::discord::native_owners::control::{self, Authority, ControlTurn};
 use crate::services::provider::cancel_token_claude_interrupt::{
-    ClaudeInterruptDeliveryGuard, HerdrSubmission, LateStop, herdr_cancel_enabled,
-    herdr_stop_settlement_available,
+    ClaudeInterruptDeliveryGuard, HerdrSubmission, LateStop, herdr_stop_settlement_available,
+    session_cancel_enabled,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::hosted_run::{self, HostedRun};
@@ -269,7 +269,7 @@ pub(super) async fn stop_restarted(
             Ok(snapshot) => snapshot,
             Err(verdict) => return verdict,
         };
-        if !herdr_cancel_enabled() || !herdr_stop_settlement_available() {
+        if !session_cancel_enabled() || !herdr_stop_settlement_available() {
             return Refused("disabled");
         }
         if !target.pin_cancel(target.cancel_wait()) {
@@ -285,7 +285,7 @@ pub(super) async fn stop_restarted(
             if first.zip(now).is_some_and(|(a, b)| !a.same_turn(&b)) || !current() {
                 return Err(Refused("recheck"));
             }
-            herdr_cancel_enabled()
+            session_cancel_enabled()
                 .then_some(())
                 .ok_or(Refused("disabled"))
         });
@@ -330,7 +330,7 @@ fn herdr_command_eligible(
     if !herdr_stop_settlement_available() {
         return Err(HerdrNotSent::SettlementUnavailable);
     }
-    if !herdr_cancel_enabled() {
+    if !session_cancel_enabled() {
         return Err(HerdrNotSent::SwitchOff);
     }
     if !holder(channel) {
@@ -631,7 +631,7 @@ async fn interrupt_herdr_on_row(
     if !herdr_stop_settlement_available() {
         return HerdrDelivery::NotSent(SettlementUnavailable);
     }
-    if !herdr_cancel_enabled() {
+    if !session_cancel_enabled() {
         return HerdrDelivery::NotSent(SwitchOff);
     }
     let Some(state) = token.herdr_interrupt_state() else {
@@ -679,7 +679,7 @@ async fn interrupt_herdr_on_row(
     let (token, provider) = (token.clone(), provider.clone());
     #[cfg(any(test, feature = "test-support"))]
     let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
-    let enabled = herdr_cancel_enabled();
+    let enabled = session_cancel_enabled();
     if !enabled {
         return HerdrDelivery::NotSent(SwitchOff);
     }
@@ -880,7 +880,7 @@ fn deliver(
                 target.drop_pin();
                 return Err(Holder);
             }
-            if !herdr_cancel_enabled() {
+            if !session_cancel_enabled() {
                 target.drop_pin();
                 return Err(SwitchOff);
             }

@@ -8,7 +8,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_claude_interrupt::{
-    HERDR_CANCEL_OVERRIDE, herdr_cancel_enabled,
+    HERDR_CANCEL_OVERRIDE, session_cancel_enabled,
 };
 
 const FIRST: &str = "first input the cancel ends [herdr-http-cancel]";
@@ -182,11 +182,11 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         .await;
     crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
-    config.runtime.herdr_cancel_enabled = Some(true);
+    config.runtime.session_cancel_enabled = Some(true);
     config.runtime.queue_owner_pre_key_hold_enabled = Some(true);
     crate::config_live_reload::install(config);
     assert_eq!(HERDR_CANCEL_OVERRIDE.with(std::cell::Cell::get), None);
-    assert!(herdr_cancel_enabled(), "the configured switch alone");
+    assert!(session_cancel_enabled(), "the configured switch alone");
 
     let session = uuid();
     let home = harness.root.path().join("claude-home");

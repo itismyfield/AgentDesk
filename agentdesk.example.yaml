@@ -208,19 +208,6 @@ session_idle:
   close_minutes: 90      # Minutes idle before closing on the next sweep (default 90). Keeps the conversation.
   new_session_hours: 48 # After more than this many idle hours, start fresh with recent context (default 48).
 
-# For new managed TUI channels on Unix, configure a Herdr endpoint on the execution node.
-# An explicit Herdr channel mapping overrides default_endpoint. Host selection takes effect on restart.
-# Enable runtime.herdr_turn_enabled for Claude or runtime.herdr_codex_turn_enabled for Codex.
-# session_hosts:
-#   herdr:
-#     default_endpoint: example-local
-#     endpoints:
-#       example-local:
-#         mode: user_default
-#         execution_node: example-main-node
-#         socket_path: /example/herdr/herdr.sock
-#         herdr_home: /example/herdr
-#         herdr_session: agentdesk
 # A session core, Herdr Core (`herdr_core`) or Rex (`rex`), runs one session per channel. Each node takes at
 # most one endpoint of each core; socket_path is the socket its server listens on. `/terminal hc|rex` moves a
 # channel to the other core, and the channel keeps that choice.
@@ -237,10 +224,6 @@ session_idle:
 #         execution_node: example-main-node
 #         socket_path: /example/rex/rex.sock
 session_hosts:
-  herdr:
-    endpoints: {}
-    default_endpoint: null
-    channels: {}
   herdr_core:
     endpoints: {}
     default_endpoint: null
@@ -300,10 +283,8 @@ runtime:
   queue_owner_pre_key_hold_enabled: null
   dispatch_rate_limit_gate_enabled: null
   dispatch_rate_limit_gate_danger_pct: null
-  herdr_turn_enabled: null
-  herdr_codex_turn_enabled: null
-  herdr_cancel_enabled: null
-  herdr_terminate_enabled: null
+  session_cancel_enabled: null
+  session_terminate_enabled: null
   reset_overrides_on_restart: false
 
 tui_o:

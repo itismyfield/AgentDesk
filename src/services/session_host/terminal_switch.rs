@@ -32,7 +32,8 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         return Ok(());
     };
     let saved = terminals(pool).await?.into_iter();
-    let known = |(channel, host): (u64, String)| Some((channel, HostKind::from_persisted(&host)?));
+    let registered = |name: &str| hosted_kinds().find(|kind| kind.as_str() == name);
+    let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
     install_choices(saved.filter_map(known).collect());
     let live = live_sessions(pool, &node).await?;
     for (channel, moved) in terminal_moves(pool).await? {
@@ -40,18 +41,20 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         if original.is_some_and(|at| at.node != node) {
             continue;
         }
-        let host = HostKind::from_persisted(&moved.host);
-        let stayed = |(at, now, _): &(u64, HostKind, _)| *at == channel && Some(*now) != host;
+        let Some(host) = registered(&moved.host) else {
+            continue;
+        };
+        let stayed = |(at, now, _): &(u64, HostKind, _)| *at == channel && *now != host;
         if live.iter().any(stayed) && original.is_none() {
             end_terminal_move(pool, channel, None).await?;
-        } else if let Some(host) = host {
+        } else {
             begin_switch(channel, host, moved.resume);
         }
     }
     for row in list_local_unplaced_pg(pool, &node, "retired").await? {
         if let HostedRecord::Known(record) = row.record
             && let Ok(channel) = record.owner.channel_id.parse()
-            && matches!(parent_policy(channel), PolicyHost::Hosted { endpoint, .. } if endpoint.host != HostKind::Herdr)
+            && matches!(parent_policy(channel), PolicyHost::Hosted { .. })
         {
             clear_moved(&record).await;
         }

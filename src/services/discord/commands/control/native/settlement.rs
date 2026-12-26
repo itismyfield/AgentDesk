@@ -485,7 +485,7 @@ pub(in super::super) async fn settle(
                 != crate::db::dispatched_sessions::hosted_execution::HostedState::Retired
         }) && !crate::services::session_host::operation_policy::terminate_enabled()
         {
-            return Err("native clear requires Herdr termination permission".into());
+            return Err("native clear requires session termination permission".into());
         }
         drop(state);
         #[cfg(test)]

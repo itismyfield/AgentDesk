@@ -1,3 +1,4 @@
+use super::session_hosts::ignore_retired;
 use super::*;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -29,14 +30,18 @@ pub struct RuntimeSettingsConfig {
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
     pub herdr_turn_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
     pub herdr_codex_turn_enabled: Option<bool>,
+    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
+    pub herdr_cancel_enabled: (),
+    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
+    pub herdr_terminate_enabled: (),
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub herdr_cancel_enabled: Option<bool>,
+    pub session_cancel_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub herdr_terminate_enabled: Option<bool>,
+    pub session_terminate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub reset_overrides_on_restart: bool,
 }
@@ -180,29 +185,4 @@ pub(crate) fn tui_binding_ids(config: &Config) -> impl Iterator<Item = Option<u6
             let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;
             Some(id.get())
         })
-}
-
-#[cfg(test)]
-mod herdr_terminate_tests {
-    use super::*;
-
-    #[test]
-    fn m0_terminate_switch_defaults_off_and_round_trips() {
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(absent.herdr_terminate_enabled, None);
-        assert!(is_default(&absent));
-        for value in [false, true] {
-            let config: RuntimeSettingsConfig =
-                serde_yaml::from_str(&format!("herdr_terminate_enabled: {value}")).unwrap();
-            assert_eq!(config.herdr_terminate_enabled, Some(value));
-            assert!(!is_default(&config));
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&config).unwrap()
-                )
-                .unwrap(),
-                config
-            );
-        }
-    }
 }

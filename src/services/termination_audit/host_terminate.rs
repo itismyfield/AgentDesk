@@ -50,7 +50,7 @@ impl CloseAuthority {
     #[cfg(unix)]
     fn expiry_enabled() -> bool {
         let config = crate::config_live_reload::current();
-        expiry_switch_permits(config.and_then(|config| config.runtime.herdr_terminate_enabled))
+        expiry_switch_permits(config.and_then(|config| config.runtime.session_terminate_enabled))
             && crate::services::herdr_admission::check().is_ok()
     }
 

@@ -1,6 +1,5 @@
 use super::host_decision::HoldReason;
 use super::thread_host::{PolicyHost, note_live, parent_policy};
-use super::{HostPresence, herdr_endpoints};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
@@ -105,7 +104,7 @@ impl<'a> ThreadLaunchFacts<'a> {
                     } else {
                         HerdrLaunchKind::Fresh
                     };
-                Ok(herdr(endpoint, kind))
+                Ok(hosted(endpoint, kind))
             }
             PolicyHost::Hosted { endpoint, .. } => Err(endpoint),
         }
@@ -131,7 +130,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(HostedRecord::Known(record)) => {
                 if record.state == HostedState::Bound {
                     return if self.matches_bound(provider, endpoint) {
-                        observe_bound(endpoint, record)
+                        hosted(endpoint, HerdrLaunchKind::Bound)
                     } else {
                         hold("hosted row is not this thread's pane")
                     };
@@ -147,13 +146,13 @@ impl<'a> ThreadLaunchFacts<'a> {
                     return hold("hosted row is not this thread's execution");
                 }
                 if record.state == HostedState::Pending {
-                    return herdr(endpoint, HerdrLaunchKind::Fresh);
+                    return hosted(endpoint, HerdrLaunchKind::Fresh);
                 }
             }
         }
         match provider {
             ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity => {
-                herdr(endpoint, HerdrLaunchKind::ChildFresh)
+                hosted(endpoint, HerdrLaunchKind::ChildFresh)
             }
             ProviderKind::Unsupported(_) => hold("unsupported thread provider"),
         }
@@ -172,19 +171,7 @@ pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
     host.map_or(Some(HostKind::Herdr), |host| HostKind::from_persisted(host))
 }
 
-fn observe_bound(endpoint: &ChannelEndpoint, record: &HostedExecution) -> ThreadLaunch {
-    if endpoint.host != HostKind::Herdr {
-        return herdr(endpoint, HerdrLaunchKind::Bound);
-    }
-    match herdr_endpoints().execution_presence(record) {
-        Some(HostPresence::Present) => herdr(endpoint, HerdrLaunchKind::Bound),
-        Some(HostPresence::Missing) => hold("Bound Herdr pane is missing"),
-        Some(HostPresence::ProbeFailed) => hold("Herdr pane probe failed"),
-        None => hold("Bound Herdr endpoint is unavailable"),
-    }
-}
-
-fn herdr(endpoint: &ChannelEndpoint, kind: HerdrLaunchKind) -> ThreadLaunch {
+fn hosted(endpoint: &ChannelEndpoint, kind: HerdrLaunchKind) -> ThreadLaunch {
     ThreadLaunch::Hosted {
         endpoint: endpoint.clone(),
         kind,
