@@ -131,7 +131,7 @@ fn same_name_launches_recover_independently_after_a_rename_and_lost_reply() {
                 })
             })
         };
-        let recover = |key| host.find_by_idempotency_key("design", key);
+        let recover = |key| host.find_by_idempotency_key(key);
         let first = start("first").unwrap();
         let second = start("second").unwrap();
         assert_ne!(first, second);
@@ -177,7 +177,7 @@ fn korean_thread_and_agy_title_reach_the_host() {
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();
-        let recover = |key| host.find_by_idempotency_key(&build_hosted_session_name(CHANNEL), key);
+        let recover = |key| host.find_by_idempotency_key(key);
         core.world().lose_reply = true;
         let created = with_spec("op-1", |spec| host.create(spec));
         assert!(

@@ -212,7 +212,7 @@ impl World {
                 let named = (0..self.sessions.len())
                     .filter(|index| self.sessions[*index].live)
                     .map(|index| self.record(index))
-                    .filter(|record| &record["labels"]["adk_op"] == wanted);
+                    .filter(|record| wanted.is_null() || &record["labels"]["adk_op"] == wanted);
                 Ok(json!({"terminals": named.collect::<Vec<_>>(), "machines": []}))
             }
             "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
@@ -708,7 +708,6 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
             Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
             Err(kind) => {
                 let (message, hint) = match kind {
-                    "invalid_params" => ("bad name", ""),
                     "unavailable" => (
                         "t0 is still starting: its output has not settled",
                         "nothing was typed; check hc read t0, then retry",
