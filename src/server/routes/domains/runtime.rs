@@ -26,6 +26,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
     let dashboard = DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
     protected_api_domain(
         Router::new()
+            .route(
+                "/internal/approved-input",
+                post(agents_turn_deliver::card::receive),
+            )
             .route("/health/detail", get(health_api::health_detail_handler))
             .route(
                 "/doctor/startup/latest",

@@ -537,7 +537,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/card -H 'Content-Type: application/json' -d '{\"channel_id\":\"42\",\"card\":{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"report\",\"catalogId\":\"https://openui.com/catalogs/channels\",\"components\":[{\"component\":\"Header\",\"id\":\"root\",\"text\":\"Summary\"}]}}}'",
-    "description": "Publish a Discord card in an enabled channel or thread",
+    "description": "Publish a Discord card in an agent-bound channel or its thread",
     "error_example": {
       "request": {
         "body": {
@@ -1938,6 +1938,13 @@
     "description": "Get active turn status",
     "method": "GET",
     "path": "/api/agents/{id}/turn"
+  },
+  {
+    "category": "ops",
+    "description": "Notify the channel owner of a card press or completed handoff. Send kind (a2ui_card or handoff) and id (origin ID). The owner reads the approved input from the shared database. HTTP 204 does not confirm delivery.",
+    "method": "POST",
+    "path": "/api/internal/approved-input",
+    "subcategory": "cluster"
   },
   {
     "category": "ops",

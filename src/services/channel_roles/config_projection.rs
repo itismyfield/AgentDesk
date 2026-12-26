@@ -120,12 +120,11 @@ pub fn find_channel_binding<'a>(
     best.map(|(agent, provider_key, channel, _)| (agent, provider_key, channel))
 }
 
-pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
+pub fn channel_has_agent_binding(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
     let Some(config) = crate::config::runtime_config_optional() else {
         return false;
     };
-    find_channel_binding(&config, channel_id, channel_name)
-        .is_some_and(|(_, _, channel)| channel.a2ui_enabled)
+    find_channel_binding(&config, channel_id, channel_name).is_some()
 }
 
 static CHANNEL_NAMES: LazyLock<DashMap<u64, String>> = LazyLock::new(Default::default);
