@@ -1641,7 +1641,7 @@ mod bind_resume {
     impl Drop for Writer {
         fn drop(&mut self) {
             drop(self.stop.take());
-            let _ = self.thread.take().unwrap().join();
+            self.thread.take().unwrap().join().unwrap();
         }
     }
 
