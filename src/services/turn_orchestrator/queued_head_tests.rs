@@ -198,6 +198,31 @@ fn agy_queue_never_confirms_a_memory_only_or_different_persisted_head() {
 }
 
 #[test]
+fn an_agy_turn_ends_on_a_queue_nobody_wrote_while_the_next_turn_runs() {
+    use crate::services::tui_o::store::agy_delivery::QueueEvidence::CheckedEmpty;
+    let _root = root();
+    block_on(async {
+        let channel = ChannelId::new(8_339_306);
+        let context = QueuePersistenceContext::new(&ProviderKind::Antigravity, TOKEN, None);
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let next = handle.try_start_turn_kinded_with_persistence(
+            Arc::new(CancelToken::new()),
+            UserId::new(9),
+            MessageId::new(306),
+            ActiveTurnKind::UserOrAgent,
+            TurnAdmissionOrder::BehindQueue,
+            context.clone(),
+        );
+        assert!(next.await.started);
+        let unowned = handle.agy_queue_evidence(context.clone()).await;
+        handle.v2_ensure_channel(&context, channel).await.unwrap();
+        let unwritten = handle.agy_queue_evidence(context).await;
+        let empty = [unowned, unwritten].map(|seen| matches!(seen, Ok(CheckedEmpty)));
+        assert_eq!(empty, [true, true]);
+    });
+}
+
+#[test]
 fn explicit_v2_queue_cancel_matches_only_primary_and_keeps_blocked_head_in_order() {
     let _root = root();
     block_on(async {
