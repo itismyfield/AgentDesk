@@ -36,10 +36,12 @@ struct Mock {
     multipart: Vec<u8>,
     callbacks: Vec<Value>,
     inputs: Vec<Value>,
+    delivered: Vec<Value>,
     edits: Vec<Value>,
     delivery: Option<(Code, Value)>,
     patch: Option<Code>,
     hold: Option<(Arc<Notify>, Arc<Notify>)>,
+    hold_reserved: bool,
 }
 
 struct Fixture {
@@ -47,6 +49,8 @@ struct Fixture {
     pool: PgPool,
     http: Http,
     token: String,
+    provider: &'static str,
+    parent: u64,
     port: u16,
     server: tokio::task::JoinHandle<()>,
     mock: Arc<Mutex<Mock>>,
@@ -63,6 +67,10 @@ async fn fixture() -> Fixture {
 }
 
 async fn fixture_for(card: Value) -> Fixture {
+    published(card, "claude", 41).await
+}
+
+async fn published(card: Value, provider: &'static str, parent: u64) -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -73,12 +81,14 @@ async fn fixture_for(card: Value) -> Fixture {
         .build();
     let mock = Arc::new(Mutex::new(Mock::default()));
     let events = mock.clone();
+    let admissions = pool.clone();
     let app = axum::Router::new().fallback(
         move |method: Method,
               uri: Uri,
               headers: axum::http::HeaderMap,
               bytes: axum::body::Bytes| {
             let events = events.clone();
+            let pool = admissions.clone();
             async move {
                 if headers
                     .get("content-type")
@@ -96,10 +106,47 @@ async fn fixture_for(card: Value) -> Fixture {
                     .hold
                     .take_if(|_| uri.path() == "/api/agents/relay/turn/deliver");
                 if let Some((entered, release)) = hold {
-                    entered.notify_one();
-                    release.notified().await;
-                    events.lock().unwrap().inputs.push(body);
-                    return (Code::OK, Json(json!({"delivery":"started"})));
+                    use crate::domain::human_input::HumanInputDelivery;
+                    use crate::services::imsg_reply::{AdmissionInput, admission};
+                    let input = AdmissionInput {
+                        origin_id: body["origin_id"].as_str().unwrap(),
+                        agent_id: "relay",
+                        channel_id: 42,
+                        author_id: 9,
+                        provider,
+                        source: "a2ui_card",
+                        text: body["text"].as_str().unwrap(),
+                    };
+                    let reserved = events.lock().unwrap().hold_reserved;
+                    let pause = async || {
+                        entered.notify_one();
+                        release.notified().await;
+                    };
+                    if !reserved {
+                        pause().await;
+                    }
+                    return admission::deliver_once(
+                        &pool,
+                        &input,
+                        "external",
+                        || async { Ok(()) },
+                        || async {
+                            if reserved {
+                                pause().await;
+                            }
+                            let mut m = events.lock().unwrap();
+                            m.inputs.push(body.clone());
+                            m.delivered.push(body["origin_id"].clone());
+                            (
+                                Ok(HumanInputDelivery::Started {
+                                    turn_id: "turn".into(),
+                                }),
+                                None,
+                            )
+                        },
+                        |_| (Code::OK, Json(json!({"delivery":"started"}))),
+                    )
+                    .await;
                 }
                 let mut m = events.lock().unwrap();
                 let mut status = Code::OK;
@@ -110,11 +157,14 @@ async fn fixture_for(card: Value) -> Fixture {
                     }
                     (Method::PATCH, "/api/v10/webhooks/99/t/messages/@original") => {}
                     (Method::POST, "/api/agents/relay/turn/deliver") => {
-                        m.inputs.push(body);
                         let (code, result) = m
                             .delivery
                             .clone()
                             .unwrap_or((Code::OK, json!({"delivery":"started"})));
+                        if result["delivery"] == "started" {
+                            m.delivered.push(body["origin_id"].clone());
+                        }
+                        m.inputs.push(body);
                         return (code, Json(result));
                     }
                     (Method::POST, "/api/v10/channels/42/messages") => m.sent.push(body),
@@ -132,8 +182,8 @@ async fn fixture_for(card: Value) -> Fixture {
         },
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let channels = (ChannelId::new(42), ChannelId::new(41));
-    let binding = ("relay", "claude");
+    let channels = (ChannelId::new(42), ChannelId::new(parent));
+    let binding = ("relay", provider);
     let receipt = publish(&pool, &http, channels, binding, &card)
         .await
         .unwrap();
@@ -147,6 +197,8 @@ async fn fixture_for(card: Value) -> Fixture {
         pool,
         http,
         token,
+        provider,
+        parent,
         port: addr.port(),
         server,
         mock,
@@ -168,8 +220,8 @@ impl Fixture {
         accept(
             &self.pool,
             &self.click(rev, index),
-            "claude",
-            |id, agent| id == 41 && agent == "relay",
+            self.provider,
+            |id, agent| id == self.parent && agent == "relay",
         )
         .await
         .unwrap()
@@ -197,12 +249,16 @@ impl Fixture {
         select.data.kind = Kind::StringSelect {
             values: values.iter().map(|v| v.to_string()).collect(),
         };
-        let accepted = accept(&self.pool, &select, "claude", |_, _| true).await;
+        let accepted = accept(&self.pool, &select, self.provider, |id, _| {
+            id == self.parent
+        })
+        .await;
         assert!(accepted.unwrap().is_some());
         self.recover().await.unwrap();
     }
-    fn parts(&self, edit: usize) -> Vec<Value> {
-        let card = &self.mock.lock().unwrap().edits[edit]["components"][0];
+    fn parts(&self) -> Vec<Value> {
+        let mock = self.mock.lock().unwrap();
+        let card = &mock.edits.last().expect("Discord card edit")["components"][0];
         card["components"].as_array().unwrap().clone()
     }
     async fn check(&self, state: &str, displayed: i64, status: &str) {
@@ -296,7 +352,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
 
 #[tokio::test]
 async fn reusable_card_second_action_uses_new_revision() {
-    let f = fixture().await;
+    let f = published(sample().snapshot(), "codex", 42).await;
     for idx in [1, 2] {
         let rev = idx as i64 - 1;
         assert!(f.press(rev, idx).await);
@@ -307,11 +363,11 @@ async fn reusable_card_second_action_uses_new_revision() {
             m.inputs[idx - 1]["origin_id"],
             format!("a2ui:{}:r{}:{idx}", f.token, rev + 1)
         );
-        assert!(
-            m.edits[idx - 1]
-                .to_string()
-                .contains(&format!("a2c:{}:{}:2", f.token, rev + 1))
-        );
+        assert!(m.edits.last().unwrap().to_string().contains(&format!(
+            "a2c:{}:{}:2",
+            f.token,
+            rev + 1
+        )));
     }
     f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"queued"})));
     let mut select = f.click(2, 3);
@@ -319,7 +375,7 @@ async fn reusable_card_second_action_uses_new_revision() {
         values: vec!["Y".into()],
     };
     assert!(
-        accept(&f.pool, &select, "claude", |_, _| true)
+        accept(&f.pool, &select, f.provider, |_, _| true)
             .await
             .unwrap()
             .is_some()
@@ -329,11 +385,19 @@ async fn reusable_card_second_action_uses_new_revision() {
         let m = f.mock.lock().unwrap();
         assert!(m.inputs[2]["text"].as_str().unwrap().contains("select"));
         assert!(
-            m.edits[2]
+            m.edits
+                .last()
+                .unwrap()
                 .to_string()
                 .contains(&format!("a2c:{}:3:3", f.token))
         );
-        assert!(m.edits[2].to_string().contains("\"default\":true"));
+        assert!(
+            m.edits
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("\"default\":true")
+        );
     }
     f.finish().await;
 }
@@ -350,7 +414,10 @@ async fn card_restart_after_cas_before_http_pg() {
     ] {
         f.mock.lock().unwrap().delivery = Some((code, json!({"ok":false,"error":error})));
         assert!(f.recover().await.is_err());
-        f.check("pending", 0, "active").await;
+        let parts = f.parts();
+        assert_eq!(parts[7]["accessory"]["label"], "보내는 중");
+        assert_eq!(parts[9]["components"][0]["disabled"], true);
+        assert!(!f.press(1, 1).await);
     }
     f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"injected"})));
     f.recover().await.unwrap();
@@ -359,7 +426,8 @@ async fn card_restart_after_cas_before_http_pg() {
         let m = f.mock.lock().unwrap();
         assert!(m.inputs.iter().all(|input| input == &m.inputs[0]));
         assert_eq!(m.inputs[0]["channel_id"], "42");
-        let parts = &m.edits[0]["components"][0]["components"];
+        let parts = &m.edits.last().unwrap()["components"][0]["components"];
+        assert_eq!(parts[7]["accessory"]["label"], "보냄");
         assert_eq!(parts[7]["accessory"]["disabled"], true);
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         assert_eq!(parts[11]["components"][0]["disabled"], true);
@@ -382,7 +450,7 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
         f.recover().await.unwrap();
         assert!(!f.press(1, 2).await);
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-        let parts = f.parts(0);
+        let parts = f.parts();
         assert_eq!(parts.last().unwrap()["content"], "전달을 확인하지 못함 · A");
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         f.finish().await;
@@ -412,7 +480,7 @@ async fn default_card_closes_after_one_delivery_and_names_the_choice_pg() {
         while f.mock.lock().unwrap().edits.len() < 2 {
             tokio::task::yield_now().await;
         }
-        let parts = f.parts(1);
+        let parts = f.parts();
         assert_eq!(parts[1]["components"][0]["label"], "보내는 중");
         assert_eq!(parts[1]["components"][0]["disabled"], true);
         assert!(!f.press(1, 1).await && !f.press(2, 1).await);
@@ -423,7 +491,7 @@ async fn default_card_closes_after_one_delivery_and_names_the_choice_pg() {
     f.check("confirmed", 2, "closed").await;
     assert!(!f.press(2, 1).await);
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-    let parts = f.parts(2);
+    let parts = f.parts();
     assert_eq!(parts[0]["components"][0]["disabled"], true);
     assert_eq!(parts[1]["components"][0]["label"], "보냄");
     assert_eq!(parts[1]["components"][0]["disabled"], true);
@@ -437,65 +505,136 @@ async fn default_card_closes_after_one_delivery_and_names_the_choice_pg() {
 
 #[tokio::test]
 async fn card_posted_before_the_default_stays_reusable_pg() {
-    let f = fixture_for(question()).await;
-    sqlx::query("UPDATE discord_chat_cards SET snapshot=$1")
-        .bind(Surface::publication(&question()).unwrap().snapshot())
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    for revision in 0..2 {
-        assert!(f.press(revision, 1).await);
-        assert!(f.deliver().await.unwrap());
-        f.check("confirmed", revision + 1, "active").await;
+    for parent in [41, 42] {
+        let f = published(question(), "codex", parent).await;
+        sqlx::query("UPDATE discord_chat_cards SET snapshot=$1")
+            .bind(Surface::publication(&question()).unwrap().snapshot())
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        for revision in 0..2 {
+            assert!(f.press(revision, 1).await);
+            assert!(f.deliver().await.unwrap());
+            let parts = f.parts();
+            assert_ne!(parts[1]["components"][0]["disabled"], true);
+        }
+        {
+            let m = f.mock.lock().unwrap();
+            assert_eq!(m.delivered.len(), 2);
+            assert_ne!(m.delivered[0], m.delivered[1]);
+            assert!(
+                m.inputs
+                    .iter()
+                    .all(|body| body["provider"] == "codex" && body["channel_id"] == "42")
+            );
+        }
+        f.finish().await;
     }
-    assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
-    f.finish().await;
 }
 
 #[tokio::test]
 async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
-    use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission_for_source};
-    for admitted in [false, true] {
-        let f = fixture_for(question()).await;
+    for reserved in [false, true] {
+        let f = published(question(), "antigravity", 41).await;
         assert!(f.press(0, 1).await);
-        let origin = format!("a2ui:{}:r1:1", f.token);
-        if admitted {
-            let identity = AdmissionIdentity {
-                origin_id: &origin,
-                agent_id: "relay",
-                channel_id: "42",
-                person_id: 9,
-                request_hash: "v2:card",
-            };
-            let reserved = reserve_admission_for_source(&f.pool, &identity, "external").await;
-            assert!(reserved.unwrap());
+        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        {
+            let mut m = f.mock.lock().unwrap();
+            m.hold = Some((entered.clone(), release.clone()));
+            m.hold_reserved = reserved;
+            m.delivery = Some((
+                Code::FORBIDDEN,
+                json!({"ok":false,"error":"author_not_allowed"}),
+            ));
         }
-        f.mock.lock().unwrap().delivery = Some((
-            Code::FORBIDDEN,
-            json!({"ok":false,"error":"author_not_allowed"}),
-        ));
-        let outcome = f.deliver().await;
-        let button = f.parts(1)[1]["components"][0].clone();
-        let line = f.parts(1)[2]["content"].clone();
+        let overlap = async {
+            entered.notified().await;
+            let _ = f.recover().await;
+            let parts = f.parts();
+            let button = &parts[1]["components"][0];
+            if reserved {
+                assert_eq!(button["disabled"], true);
+                assert!(!f.press(1, 1).await);
+            } else {
+                assert_ne!(button["disabled"], true);
+                assert_eq!(button["label"], "보내기");
+                assert_eq!(parts[2]["content"], "보내지 못함: 입력 권한이 없습니다");
+            }
+            release.notify_one();
+        };
+        let (click, ()) =
+            await_within(async { tokio::join!(f.deliver(), overlap) }, WAIT_CAP).await;
         f.mock.lock().unwrap().delivery = None;
-        if admitted {
-            assert!(outcome.is_err());
-            f.check("unknown", 1, "active").await;
-            assert_eq!(button["disabled"], true);
-            assert_eq!(line, "전달을 확인하지 못함 · 보내기");
-            assert!(!f.press(1, 1).await);
-        } else {
-            assert!(!outcome.unwrap());
-            f.check("idle", 1, "active").await;
-            assert!(button.get("disabled").is_none());
-            assert_eq!(button["label"], "보내기");
-            assert_eq!(line, "보내지 못함: 입력 권한이 없습니다");
+        if !reserved {
             assert!(f.press(1, 1).await);
             assert!(f.deliver().await.unwrap());
-            f.check("confirmed", 2, "closed").await;
         }
+        let delivered = f.mock.lock().unwrap().delivered.clone();
+        let rev = if reserved { 1 } else { 2 };
+        assert_eq!(delivered, [json!(format!("a2ui:{}:r{rev}:1", f.token))]);
+        assert_eq!(click.unwrap(), reserved);
+        assert_eq!(f.parts()[1]["components"][0]["label"], "보냄");
+        assert!(!f.press(rev, 1).await);
         f.finish().await;
     }
+}
+
+#[tokio::test]
+async fn full_card_still_explains_refusal_pg() {
+    for (size, count) in [(4000, 1), (2, 35)] {
+        let mut card = question();
+        card["createSurface"]["dataModel"]["chosen"] = json!(["v-choice"]);
+        let nodes = card["createSurface"]["components"].as_array_mut().unwrap();
+        for n in 0..count {
+            let id = format!("body{n}");
+            nodes[0]["children"].as_array_mut().unwrap().push(json!(id));
+            nodes.push(json!({"id":id,"component":"Text","text":"😀".repeat(size/2)}));
+        }
+        let f = published(card, "antigravity", 42).await;
+        for (rev, expected) in [(0, "입력 권한"), (1, "보냄 · 고를 것이 있을 때")] {
+            f.mock.lock().unwrap().delivery =
+                (rev == 0).then(|| (Code::FORBIDDEN, json!({"error":"author_not_allowed"})));
+            assert!(f.press(rev, 1).await);
+            assert_eq!(f.deliver().await.unwrap(), rev == 1);
+            let parts = f.parts();
+            let text = parts
+                .iter()
+                .filter_map(|p| p["content"].as_str())
+                .collect::<String>();
+            assert!(text.contains(expected), "missing {expected}");
+            assert!(text.encode_utf16().count() <= 4000 && parts.len() + 3 <= 40);
+            assert_eq!(parts[1]["components"][0]["disabled"] == true, rev == 1);
+        }
+        assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn receipt_names_only_sent_choices_pg() {
+    let mut card = question();
+    let surface = &mut card["createSurface"];
+    surface["dataModel"]["other"] = json!([]);
+    let nodes = surface["components"].as_array_mut().unwrap();
+    nodes[0]["children"] = json!(["pick", "other", "send"]);
+    nodes[2]["action"]["event"]["context"] = json!({"sent":{"@path":"/chosen"}});
+    nodes.push(
+        json!({"id":"other","component":"Select","submitOnSelect":false,
+        "value":{"@path":"/other"},"options":[{"label":"미전송","value":"v-choice"}]}),
+    );
+    let f = fixture_for(card).await;
+    f.pick(0, 0, &["v-choice"]).await;
+    f.pick(1, 1, &["v-choice"]).await;
+    assert!(f.press(2, 2).await);
+    assert!(f.deliver().await.unwrap());
+    let body = f.mock.lock().unwrap().inputs[0].clone();
+    let input: Value = serde_json::from_str(body["text"].as_str().unwrap()).unwrap();
+    assert_eq!(input["action"]["context"], json!({"sent":["v-choice"]}));
+    assert_eq!(
+        f.parts().last().unwrap()["content"],
+        "보냄 · 고를 것이 있을 때"
+    );
+    f.finish().await;
 }
 
 #[tokio::test]
@@ -545,7 +684,7 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
             f.check("confirmed", 0, "closed").await;
         }
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-        assert_eq!(f.mock.lock().unwrap().edits.len(), 2);
+        assert_eq!(f.press(1, 2).await, code == Code::OK);
         f.finish().await;
     }
 }
@@ -695,7 +834,15 @@ async fn modal_roundtrip(select: bool) {
         "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
             "fields":[{"id":"comment","label":"내용","value":"초안"},{"id":"amount","label":"수량","type":"number","value":7}]}]}});
     if select {
-        card["createSurface"]["components"][0]["fields"]
+        card["createSurface"]["dataModel"] = json!({"other":["late"]});
+        let nodes = card["createSurface"]["components"].as_array_mut().unwrap();
+        nodes[0]["id"] = json!("survey");
+        nodes.push(json!({"id":"root","component":"Card","children":["survey","other"]}));
+        nodes.push(
+            json!({"id":"other","component":"Select","value":{"@path":"/other"},
+            "options":[{"label":"별도 선택","value":"late"}]}),
+        );
+        nodes[0]["fields"]
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"reason","label":"사유","type":"select",
@@ -810,6 +957,11 @@ async fn modal_roundtrip(select: bool) {
         let mut expected = json!({"comment":"확인","amount":-1245.25});
         if select {
             expected["reason"] = json!("late");
+            let parts = &m.edits.last().unwrap()["components"][0]["components"];
+            assert_eq!(
+                parts.as_array().unwrap().last().unwrap()["content"],
+                "보냄 · 늦음"
+            );
         }
         assert_eq!(m.inputs[0]["text"], expected.to_string());
     }
