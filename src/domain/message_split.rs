@@ -24,6 +24,16 @@ pub fn byte_index_at_discord_message_units(s: &str, max_units: usize) -> usize {
     s.len()
 }
 
+pub fn mailbox_parts(mut text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while !text.is_empty() {
+        let (part, rest) = text.split_at(byte_index_at_discord_message_units(text, 1500));
+        parts.push(part);
+        text = rest;
+    }
+    parts
+}
+
 pub fn split_message(text: &str) -> Vec<String> {
     split(text, false, PLAIN_MESSAGE_SPLIT_LIMIT, None)
         .into_iter()
@@ -252,6 +262,29 @@ pub(crate) fn split_for_shadow_with_prefix_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_mailbox_round_trips_utf16_boundaries_and_blank_parts() {
+        use crate::domain::outbound::alert_origin::{
+            encode_origin_marker, mailbox_content, strip_operational_alert_origin,
+        };
+        let text = format!(
+            "{}{}{}\n```한글  \n",
+            " ".repeat(1500),
+            "한".repeat(1499),
+            "🧪".repeat(2499)
+        );
+        let mut joined = String::new();
+        for (i, part) in mailbox_parts(&text).into_iter().enumerate() {
+            let nonce = format!("{i:025}");
+            let wire = mailbox_content(part, &nonce);
+            assert!(discord_message_units(&wire) <= DISCORD_MSG_LIMIT);
+            let (body, marked) = strip_operational_alert_origin(&wire);
+            assert!(marked);
+            joined.push_str(body.strip_suffix(&encode_origin_marker(&nonce)).unwrap());
+        }
+        assert_eq!(joined, text);
+    }
 
     #[test]
     fn split_message_with_limit_caps_every_chunk_and_preserves_code_fences() {

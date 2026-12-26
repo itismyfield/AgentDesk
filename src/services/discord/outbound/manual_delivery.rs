@@ -334,7 +334,7 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     channel: ChannelId,
     content: &str,
     nonce: &str,
-) -> Result<String, String> {
+) -> Result<String, (&'static str, String)> {
     let id = format!("stored-nonce:{nonce}");
     let message = DiscordOutboundMessage::new(
         id.clone(),
@@ -345,9 +345,14 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     )
     .with_create_nonce(nonce);
     let dedup = crate::services::discord::outbound::shared_outbound_deduper();
-    delivery_raw_message_id(deliver_v3_outbound(client, dedup, message).await)?
+    let result = deliver_v3_outbound(client, dedup, message).await;
+    if let DeliveryResult::PermanentFailure { reason } = result {
+        return Err(("422 Unprocessable Entity", reason));
+    }
+    delivery_raw_message_id(result)
+        .map_err(|reason| ("503 Service Unavailable", reason))?
         .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| "Discord accepted the notice without a message receipt".to_string())
+        .ok_or_else(|| ("503 Service Unavailable", "missing Discord receipt".into()))
 }
 
 async fn deliver_manual_v3_text<C: DiscordOutboundClient>(

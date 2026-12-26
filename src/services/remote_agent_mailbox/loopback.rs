@@ -2,8 +2,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use futures::{Stream, StreamExt};
 use tokio::net::TcpListener;
@@ -19,23 +20,59 @@ async fn receive(
     State((pool, mailbox)): State<(PgPool, Mailbox)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(reply): Json<Reply>,
-) -> StatusCode {
+    path: MatchedPath,
+    Json(body): Json<Callback>,
+) -> Response {
     if !peer.ip().is_loopback()
         || headers.contains_key(header::ORIGIN)
         || headers.get(header::HOST).and_then(|h| h.to_str().ok())
             != Some(mailbox.replies.to_string().as_str())
     {
-        return StatusCode::FORBIDDEN;
+        return StatusCode::FORBIDDEN.into_response();
     }
-    match store::receive(&pool, &mailbox, reply).await {
+    let publication = || {
+        let target = remote_agents::publication()?;
+        let path = crate::runtime_layout::credential_dir(&crate::config::runtime_root()?)
+            .join("mailbox_publish_token");
+        let token = crate::credential::read_trimmed_token(&path)?;
+        let supplied = headers
+            .get(header::AUTHORIZATION)?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?;
+        (token.len() >= 32 && crate::utils::auth::constant_time_token_eq(&token, supplied))
+            .then_some(target)
+    };
+    let result = match (path.as_str(), body) {
+        ("/replies", Callback::Reply(reply)) => store::receive(&pool, &mailbox, reply).await,
+        ("/capabilities", Callback::Capabilities {}) => {
+            return Json(serde_json::json!({"max_utf16":8000,"publish":publication().is_some()}))
+                .into_response();
+        }
+        (
+            "/publish",
+            Callback::Publish {
+                publication_id,
+                text,
+            },
+        ) => {
+            let Some(target) = publication() else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            store::publish(&pool, target, publication_id, &text).await
+        }
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    match result {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(Error::Denied) => StatusCode::NOT_FOUND,
         Err(Error::InvalidInput | Error::Secret) => StatusCode::BAD_REQUEST,
         Err(Error::Expired) => StatusCode::GONE,
-        Err(Error::Conflict | Error::Busy) => StatusCode::CONFLICT,
+        Err(Error::Busy) => StatusCode::TOO_MANY_REQUESTS,
+        Err(Error::Conflict) => StatusCode::CONFLICT,
         Err(Error::Storage) => StatusCode::SERVICE_UNAVAILABLE,
     }
+    .into_response()
 }
 
 pub(super) async fn serve(
@@ -48,7 +85,9 @@ pub(super) async fn serve(
     }
     let app = Router::new()
         .route("/replies", post(receive))
-        .layer(DefaultBodyLimit::max(16_384))
+        .route("/capabilities", post(receive))
+        .route("/publish", post(receive))
+        .layer(DefaultBodyLimit::max(65_536))
         .with_state((pool, mailbox));
     axum::serve(
         listener,
