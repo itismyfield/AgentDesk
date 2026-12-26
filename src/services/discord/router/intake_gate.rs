@@ -20,13 +20,13 @@ mod remote_agent;
 mod reply_context;
 
 pub(in crate::services::discord) use gate::{
-    TurnBotIds, TurnMessageRejection, turn_message_rejection,
+    TurnBotIds, TurnMessageRejection, forwarded_message, is_forwarded,
+    should_skip_for_missing_required_mention, turn_message_rejection,
 };
 
 use super::super::session_runtime::scope_intake_reads;
 use gate::{
-    should_admit_turn_message, should_skip_for_missing_required_mention,
-    should_start_attachment_only_turn, strip_leading_bot_mention,
+    should_admit_turn_message, should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 use queue_effects::IntakeGateQueueEffects;
 pub(in crate::services::discord::router) use queue_effects::original_still_queued;
@@ -361,6 +361,8 @@ pub(in crate::services::discord) async fn handle_event(
             if taken {
                 return Ok(());
             }
+            let forwarded = forwarded_message(new_message);
+            let new_message = forwarded.as_deref().unwrap_or(new_message);
             let mut deferred_attachment_unbound_check = false;
             let binding = Span::start(message, "policy_binding");
             let status = session_runtime::resolve_intake_channel_binding_status(

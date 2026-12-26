@@ -909,7 +909,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         }
 
         async fn tick(&self) -> crate::services::routines::runtime::RoutineRunOutcome {
-            let (count, mut results) = crate::services::routines::run_due_tick(
+            let (count, mut results) = crate::services::routines::test_support::run_due_tick(
                 &self.store,
                 &self.loader,
                 None,
