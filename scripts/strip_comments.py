@@ -24,23 +24,25 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MARKER_FILE = Path(__file__).with_name("comment_markers.txt")
 LICENSE = re.compile(
     r"^[ \t]*(?://[!/]?|/\*[!*]?|\*)?[ \t]*"
-    r"(?:SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
+    r"(?:@license[ \t]+\S|SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
     r"Licensed under\b|License[ \t]*:|MIT License,|All rights reserved\b|Ported from [^\r\n]+ \(MIT\):)",
     re.IGNORECASE | re.MULTILINE,
 )
-TS_EXPRESSION_WORDS = set("await case default delete do else in instanceof new of return throw typeof void yield".split())
+TS_EXPRESSION_WORDS = set("await case default delete do else in instanceof new return throw typeof void yield".split())
+TS_BLOCK_STARTS = {";", "=>", ">", "do", "else", "void"}
 TS_REGEX = re.compile(r"(?P<value>/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/\w*)")
-TSX_OPEN = r"<[\w$.:-]*(?:<(?:=>|[^<>]|<[^<>]*>)*>)?"
+TSX_OPEN = r"<[\w$.:-]*"
 TSX_TAG = re.compile(r"(?P<push>(?!<(?:const\s|([\w$]+)\s*(?:[,=]|extends\b|>\s*\((?![\s\S]*</\2\s*>))))"
                      r"(?=<[\w$>])" + TSX_OPEN + ")")
 TS_COMMENT = r"(?P<comment>//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z))|"
 TS_CODE = re.compile(
     TS_COMMENT + r"""(?P<value>"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\]|(?:\.\s*)?[\w$]+)|"""
-    r"(?P<skip>\s+|\+\+|--|!(?!=))|(?P<push>[{(`])|(?P<pop>[})])|(?P<operator>[\s\S])")
+    r"(?P<skip>\s+|\+\+|--|!(?!=))|(?P<push>[{(`])|(?P<pop>[})])|(?P<operator>=>|[\s\S])")
 TS_NESTED = {
     "`": re.compile(r"(?P<push>\$\{)|(?P<pop>`)|(?P<skip>(?:\\[\s\S]|\$(?!\{)|[^\\`$])+)"),
-    "<": re.compile(TS_COMMENT + r"""(?P<push>\{)|(?P<pop>/\s*>)|(?P<body>>)|(?P<skip>"[^"]*"|'[^']*'|[\s\S])"""),
-    ">": re.compile(r"(?P<pop></[^>]*>)|(?P<push>\{|" + TSX_OPEN + r")|(?P<skip>[^<{]+)"),
+    "<": re.compile(TS_COMMENT + r"""(?P<push>[{<])|(?P<pop>/\s*>)|(?P<body>>)|(?P<skip>"[^"]*"|'[^']*'|[\s\S])"""),
+    ">": re.compile(r"(?P<body></)|(?P<push>\{|" + TSX_OPEN + r")|(?P<skip>[^<{]+)"),
+    "T": re.compile(TS_COMMENT + r"""(?P<push>[<`])|(?P<pop>>)|(?P<skip>=>|"[^"]*"|'[^']*'|[\s\S])"""),
 }
 
 
@@ -81,7 +83,7 @@ def comments(text: str) -> Iterator[Comment]:
 
 
 def ts_comments(text: str, jsx: bool) -> Iterator[Comment]:
-    modes, expression, word, offset = ["{"], True, "", 0
+    modes, expression, word, offset = [";"], True, ";", 0
     while modes and offset < len(text):
         token = expression and (TS_REGEX.match(text, offset) or jsx and TSX_TAG.match(text, offset))
         token = token or TS_NESTED.get(modes[-1], TS_CODE).match(text, offset)
@@ -89,14 +91,25 @@ def ts_comments(text: str, jsx: bool) -> Iterator[Comment]:
         if kind == "comment":
             yield Comment(*token.span(), *(text.count("\n", 0, edge) + 1 for edge in token.span()))
         elif kind == "push":
-            modes.append("if" if word + value in {"for(", "if(", "while(", "with("} else "<" if value[0] == "<" else value[-1])
-            expression, word = modes[-1] not in TS_NESTED, ""
+            if value[0] == "<":
+                mode = "T" if modes[-1] in {"<", "T"} else "<"
+            elif word + value in {"for(", "if(", "while(", "with("}:
+                mode = ")"
+            elif value == "{" and modes[-1] not in TS_NESTED and (
+                not expression or word in TS_BLOCK_STARTS or word + modes[-1] == ":;"
+            ):
+                mode = ";"
+            else:
+                mode = value[-1]
+            modes.append(mode)
+            expression, word = mode not in TS_NESTED, mode
         elif kind == "pop":
-            expression, word = modes.pop() == "if", ""
+            expression, word = modes.pop() in {";", ")"}, ";"
         elif kind == "body":
-            modes[-1] = ">"
+            modes[-1] = "T" if modes[-1] == ">" else ">"
         elif kind != "skip":
-            expression, word = kind == "operator" or value in TS_EXPRESSION_WORDS, value
+            loop_of = value == "of" and modes[-1] == ")" and not expression
+            expression, word = kind == "operator" or value in TS_EXPRESSION_WORDS or loop_of, value
         offset = token.end()
     if len(modes) != 1:
         raise ValueError("unbalanced TypeScript nesting")
