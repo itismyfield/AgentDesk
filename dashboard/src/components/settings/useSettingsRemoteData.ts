@@ -12,7 +12,6 @@ type Notify = (ko: string, en: string, type?: SettingsNotificationType) => void;
 
 const STATUS_STALE_MS = 30_000;
 
-/** Onboarding status and server health for the connection rows; health polls while the connections category is open. */
 export function useConnectionStatus({ live }: { live: boolean }) {
   const onboarding = useQuery({
     queryKey: ["settings", "onboarding-status"],
@@ -48,7 +47,6 @@ export function useOperatorConnectors() {
   });
 }
 
-/** Provider accounts load only once the usage category is opened; the endpoint can be slow. */
 export function useProviderAccounts({ enabled, notify, tr }: { enabled: boolean; notify: Notify; tr: Tr }) {
   const query = useQuery({
     queryKey: ["settings", "provider-auth-profiles"],

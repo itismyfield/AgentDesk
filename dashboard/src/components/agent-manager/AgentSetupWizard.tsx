@@ -44,7 +44,6 @@ function WizardNotice({ tone, role, className, children }: { tone: "warn" | "err
   );
 }
 
-/** One wizard step: a title, a quiet line, then its fields. */
 function WizardSection({ title, description, children }: { title: ReactNode; description?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex min-w-0 flex-col gap-4">

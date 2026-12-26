@@ -12,7 +12,6 @@ import SettingsView from "./SettingsView";
 import { useRuntimeConfigDraft } from "./settings/useSettingsDrafts";
 import { StatsAccountLimits } from "./stats/StatsAccountLimits";
 
-// A server with auth_token set: every /api call except the public probe needs this Bearer.
 const TOKEN = "tab-only-token";
 type Reply = { status?: number; body: unknown };
 type Handler = (init: RequestInit) => Reply | Promise<Reply>;

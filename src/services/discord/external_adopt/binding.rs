@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::channel_roles;
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
+use crate::services::discord::shared_state::ChannelOwners;
 use crate::services::session_host::{
     herdr::external_probe,
     thread_host::{self, PolicyHost},
@@ -147,12 +148,8 @@ pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bo
     }
 }
 
-pub(super) async fn settle<F: Future<Output = Option<tokio::sync::OwnedMutexGuard<()>>> + Send>(
-    pool: &PgPool,
-    provider: &ProviderKind,
-    token_hash: &str,
-    lock_idle: impl Fn(ChannelId) -> F + Send,
-) {
+pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
+    use crate::services::discord::mailbox_probe;
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT e.thread_id,e.release_requested
         FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
@@ -161,7 +158,7 @@ pub(super) async fn settle<F: Future<Output = Option<tokio::sync::OwnedMutexGuar
     )
     .bind(crate::config::session_hosts::local_node())
     .bind(provider.as_str())
-    .bind(token_hash)
+    .bind(&shared.token_hash)
     .fetch_all(pool)
     .await;
     let Ok(rows) = rows else { return };
@@ -173,9 +170,16 @@ pub(super) async fn settle<F: Future<Output = Option<tokio::sync::OwnedMutexGuar
         if !requested && !(moved && matches!(request(pool, &thread).await, Some(Ok(_)))) {
             continue;
         }
-        let Some(_transition) = lock_idle(ChannelId::new(id)).await else {
+        let channel = ChannelId::new(id);
+        let transition = shared.session_transition_locks.lock(channel).lock_owned();
+        let Ok(_transition) = tokio::time::timeout(LOCK_WAIT, transition).await else {
             continue;
         };
+        if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
+            || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
+        {
+            continue;
+        }
         let raw = sqlx::query_scalar::<_, Option<Value>>(
             "SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND provider=$2",
         )
@@ -186,7 +190,8 @@ pub(super) async fn settle<F: Future<Output = Option<tokio::sync::OwnedMutexGuar
         let Ok(raw) = raw else { continue };
         let notice = if moved { MOVED } else { UNBOUND };
         let output = HostedRecord::decode(raw.as_ref());
-        if let Err(error) = finish(pool, provider, id, notice, &output).await {
+        let owners = shared.restart.native_channel_owners.get();
+        if let Err(error) = finish(owners, pool, provider, id, notice, &output).await {
             tracing::warn!(id, error, "binding release held");
         }
     }
@@ -203,6 +208,7 @@ async fn answering(provider: &ProviderKind, id: u64, session: &str) -> Result<bo
 }
 
 async fn finish(
+    owners: Option<&ChannelOwners>,
     pool: &PgPool,
     provider: &ProviderKind,
     id: u64,
@@ -221,25 +227,31 @@ async fn finish(
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
         _ => ClosingInput(None),
     };
-    if process_readiness().undelivered(id).is_some() {
-        let missing = drained(id, DRAIN_WAIT).await?;
-        let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
+    let release = async |missing: usize| {
+        if let HostedRecord::Known(r) = record {
+            owners
+                .ok_or("native channel owner inactive")?
+                .seal_execution(id, &r.owner.logical_key, &r.execution_nonce)
+                .await?;
+        }
         let text = match missing {
             0 => notice.to_owned(),
             _ => format!("{notice} 이 스레드에서 게시하지 못한 조각 {missing}개."),
         };
-        let release = async {
-            plan::release_thread(pool, owner, &text)
-                .await
-                .map(|done| !done)
-        };
-        if let Err(error) = ChildStores.retire(pinned, Box::pin(release)).await
+        plan::release_thread(pool, owner, &text)
+            .await
+            .map(|done| !done)
+    };
+    if process_readiness().undelivered(id).is_some() {
+        let missing = drained(id, DRAIN_WAIT).await?;
+        let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
+        if let Err(error) = ChildStores.retire(pinned, Box::pin(release(missing))).await
             && !matches!(state(pool, id).await, Ok(Some(now)) if now == "released")
         {
             return Err(error);
         }
     } else if !(matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
-        || !plan::release_thread(pool, owner, notice).await?
+        || release(0).await?
     {
         return Err("awaiting writer".into());
     }

@@ -8,10 +8,6 @@ import { useReturnFocus } from "./useReturnFocus";
 export interface ModalProps {
   open: boolean;
   onClose: () => void;
-  /**
-   * Visible heading. Prefer plain text; pass ariaLabel for complex titles
-   * that cannot be reduced to readable text.
-   */
   title?: ReactNode;
   description?: string;
   children: ReactNode;
