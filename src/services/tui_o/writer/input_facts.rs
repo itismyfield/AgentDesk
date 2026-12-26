@@ -116,7 +116,7 @@ pub struct InputFacts {
     last_close_aborted: Option<bool>,
     last_closed_range: Option<((u64, u64), u64)>,
     open_range: Option<(u64, u64)>,
-    opened: bool,
+    pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
     local: bool,
     compact_pending: bool,
     /// Queued inputs received and not yet run to a close.
@@ -195,7 +195,7 @@ impl InputFacts {
             last_close_aborted: None,
             last_closed_range: None,
             open_range: None,
-            opened: false,
+            last_closed_at: None,
             local: false,
             compact_pending: false,
             queued: new_queue_tracker(),
@@ -407,7 +407,7 @@ impl InputFacts {
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
             self.open_after = None;
-            self.opened = false;
+            self.last_closed_at = None;
             self.local = false;
             self.last_close_aborted = None;
             self.last_closed_range = None;
@@ -561,7 +561,7 @@ impl InputFacts {
         }) else {
             return;
         };
-        self.mark(TurnState::Idle, range, native_turn_id, false);
+        self.mark(TurnState::Idle, range, native_turn_id, &Value::Null);
         self.tracker = TurnTracker::starting_at(0);
         self.prompts = OpenPrompts::default();
         self.local = false;
@@ -768,8 +768,7 @@ impl InputFacts {
                 let opens = matches!(next, Some(TurnState::Open { .. }));
                 let first = opens && self.open_turn().is_none();
                 if let Some(next) = next {
-                    let aborted = aborted(self.binding.provider, &value);
-                    self.mark(next, range, closed, aborted);
+                    self.mark(next, range, closed, &value);
                 }
                 let open = matches!(self.state, TurnState::Open { .. });
                 self.compact_pending = open
@@ -846,12 +845,11 @@ impl InputFacts {
         )
     }
 
-    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, aborted: bool) {
+    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, value: &Value) {
         self.physical_end_id = None;
         self.physical_snapshot = None;
         match &next {
             TurnState::Open { native_turn_id } => {
-                self.opened = true;
                 self.open_range = Some(range);
                 self.open_after = Some(range.1);
                 self.events.push(Ordered::Opened {
@@ -861,8 +859,9 @@ impl InputFacts {
             }
             _ if self.state != TurnState::Idle => {
                 self.open_after = None;
-                let opened = self.opened;
-                self.last_close_aborted = opened.then_some(aborted);
+                let aborted = aborted(self.binding.provider, value);
+                self.last_close_aborted = self.open_range.map(|_| aborted);
+                self.last_closed_at = value["timestamp"].as_str().and_then(|s| s.parse().ok());
                 self.last_closed_range = self.open_range.take().map(|open| (open, range.1));
                 self.queued.closed();
                 self.events.push(Ordered::Closed {
