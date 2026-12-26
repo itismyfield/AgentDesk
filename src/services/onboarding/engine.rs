@@ -211,39 +211,49 @@ mod tests {
             "AGENTDESK_GH_PATH",
             &cli,
         );
-        for (reply, expected) in [
+        for (scenario, reply, expected) in [
             (
-                r#"{"hosts":{"github.com":[{"state":"success","active":true}]}}"#,
+                "logged in before gh 2.103",
+                r#"case " $* " in *" --no-refresh "*) echo 'unknown flag: --no-refresh' >&2; exit 1 ;; esac
+exit 0"#,
                 ProgramState::Ready,
             ),
-            (r#"{"hosts":{}}"#, ProgramState::LoginRequired),
             (
-                r#"{"hosts":{"github.com":[{"state":"error","error":"HTTP 401: Bad credentials"}]}}"#,
+                "active account can refresh, inactive account is invalid",
+                r#"case " $* " in *" --no-refresh "*) echo 'HTTP 401' >&2; exit 1 ;; esac
+case "$1" in api) exit 0 ;; *) exit 1 ;; esac"#,
+                ProgramState::Ready,
+            ),
+            ("not logged in", "exit 4", ProgramState::LoginRequired),
+            (
+                "only an enterprise host is logged in",
+                r#"case " $* " in *" rate_limit "*) exit 0 ;; esac
+echo 'gh: Requires authentication (HTTP 401)' >&2; exit 1"#,
                 ProgramState::LoginRequired,
             ),
             (
-                r#"{"hosts":{"github.com":[{"state":"error","error":"network unreachable"}]}}"#,
+                "invalid credentials",
+                "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
+                ProgramState::LoginRequired,
+            ),
+            (
+                "network failure",
+                "echo 'network unreachable' >&2; exit 1",
                 ProgramState::Unavailable,
             ),
-            ("exit 1", ProgramState::Unavailable),
-            ("exit 2", ProgramState::Unavailable),
+            ("unknown error", "exit 1", ProgramState::Unavailable),
+            ("cancelled", "exit 2", ProgramState::Unavailable),
         ] {
-            let reply = if reply.starts_with('{') {
-                format!("echo '{reply}'")
-            } else {
-                reply.into()
-            };
             let script = format!(
                 r#"#!/bin/sh
-case " $* " in *" --no-refresh "*) ;; *) exit 3 ;; esac
-case " $* " in *" --active "*) ;; *) exit 1 ;; esac
-case " $* " in *" --hostname github.com "*) ;; *) exit 3 ;; esac
+case "$1" in --version) exit 0 ;; esac
+case " $* " in *" --hostname github.com "*) ;; *) exit 1 ;; esac
 {reply}
 "#
             );
             std::fs::write(&cli, script).unwrap();
             std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert_eq!(optional_state("gh").await, expected);
+            assert_eq!(optional_state("gh").await, expected, "{scenario}");
         }
     }
 }

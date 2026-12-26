@@ -1006,14 +1006,18 @@ mod tests {
 
     #[test]
     fn cli_init_postgres_failure_explains_the_cause_without_credentials() {
-        let password = "private fixture";
-        let error = crate::db::postgres::PgConnectFailure::other(format!(
-            "authentication failed for {password} via postgres://user:other@localhost/db"
-        ));
-        let shown = postgres_setup_error(&error, Some(password));
-        assert!(shown.contains("authentication failed"));
-        assert!(!shown.contains(password));
+        use crate::db::postgres::PgConnectFailure;
+        let error = PgConnectFailure::other(
+            r#"password authentication failed for user "agentdesk" via postgres://user:other@localhost/db password="private fixture""#,
+        );
+        let shown = postgres_setup_error(&error, Some("agentdesk"));
+        assert!(shown.contains(r#"authentication failed for user "agentdesk""#));
+        assert!(!shown.contains("private fixture"));
         assert!(!shown.contains("other"));
+
+        let missing = PgConnectFailure::other(r#"database "agentdesk" does not exist"#);
+        let shown = postgres_setup_error(&missing, Some("agentdesk"));
+        assert!(shown.contains(r#"database "agentdesk" does not exist"#));
     }
 
     #[test]
