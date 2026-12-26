@@ -34,7 +34,7 @@ stateDiagram-v2
 | 진입 → 수집 / 실패 | `scripts/lib/deploy_peer_verdict.sh:179`, `:190`, `:196`, `:214` |
 | 수집 → 일반 readiness | `scripts/lib/deploy_peer_verdict.sh:35` 로그, `:72` manifest, `:95` HTTP, `:216` 수집 결과, `:235` 정책 적용 |
 | 일반 readiness → 확인 / keep-new | `scripts/lib/deploy_peer_verdict.sh:238`, `:242` |
-| keep-new → 확인 | `scripts/lib/deploy_preexisting_degraded.sh:52` 기준선, `:15` serving, `:24` 정확 일치, `scripts/lib/deploy_peer_verdict.sh:243` 결과 반영 |
+| keep-new → 확인 | `scripts/lib/deploy_preexisting_degraded.sh` 기준선, `:15` serving, `:24` 정확 일치, `scripts/lib/deploy_peer_verdict.sh:243` 결과 반영 |
 | 확인 → 완료 | `scripts/lib/deploy_peer_verdict.sh:246` |
 | 확인 → 실패 | `scripts/lib/deploy_peer_verdict.sh:256` failure marker, `:263` SHA 불일치, `:272` timeout, `:279` 차단 사유 |
 | 확인 → 재조회 대기 → 수집 | `scripts/lib/deploy_peer_verdict.sh:289`, `:294`, `:214` |

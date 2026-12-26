@@ -708,6 +708,7 @@ if [ -n "${PARALLEL_PEER:-}" ]; then IFS= read -r <&7 || true; fi
 # before launchd is allowed to stop it. The runtime consumes restart_pending only
 # after that state is durable; the next process resumes from the stored records.
 _capture_deploy_preexisting_reader_alarms
+echo "▸ [deploy-baseline] blocking=<${DEPLOY_DEGRADED_BEFORE:-none}>"
 # A peer runtime restarted while this leg built (another node's restart can hand
 # it the gateway) acknowledges restart_pending only after it boots.
 if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
