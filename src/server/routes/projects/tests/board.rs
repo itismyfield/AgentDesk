@@ -1459,8 +1459,12 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
     for mode in ["finish", "immediate"] {
         let mut world = World::open().await;
         world.project("code", thread()).await;
-        world.add("code", "a", "초안").await;
+        world.add("code", "past", "초안").await;
         let server = world.serve(SOON);
+        let past = world.turn().await;
+        world.write(&past).await;
+        world.status("code", "past", "done").await;
+        world.add("code", "a", "초안").await;
         let turn = world.turn().await;
         world
             .until(&turn.run(), "run", |r| r["state"] == "started")
@@ -1480,21 +1484,37 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
         assert_eq!(facts["sessions"], 1);
         assert_eq!(facts["graph_denied"], "project_session_live");
         assert!(facts["edit_denied"].is_null());
-        site.add("c").await;
+        let items = "/projects/code/items";
+        let draft = site
+            .done("POST", items, json!({"id":"c","title":"새 일감"}))
+            .await;
+        assert_eq!(draft["item"]["status"], "draft");
         let patch =
             json!({"expected_revision":site.item("a").await["revision"],"title":"바꾼 제목"});
         site.done("PATCH", "/projects/code/items/a", patch).await;
-        let edge = json!({"expected_revision":site.item("c").await["revision"],"depends_on":["a"]});
-        site.send("PATCH", "/projects/code/items/c", edge.clone())
-            .await
-            .refused(409, "project_session_live");
+        let edge = async |id: &str, before: &str| {
+            let body =
+                json!({"expected_revision":site.item(id).await["revision"],"depends_on":[before]});
+            site.send("PATCH", &format!("{items}/{id}"), body).await
+        };
+        edge("past", "a").await.refused(409, "project_session_live");
+        edge("a", "past").await.refused(409, "project_session_live");
+        let saved = edge("c", "a").await;
+        assert_eq!(saved.status.as_u16(), 200, "{}", saved.json());
+        assert_eq!(saved.json()["item"]["depends_on"], json!(["a"]));
+        site.done(
+            "POST",
+            items,
+            json!({"id":"d","title":"후속","depends_on":["c"]}),
+        )
+        .await;
+        edge("c", "d").await.refused(422, "dependency_cycle");
+        assert_eq!(site.item("c").await["depends_on"], json!(["a"]));
         let stop = json!({"mode":mode,"reason":"중단","expected_control_epoch":read["project"]["control_epoch"]});
         let reply = site.done("POST", "/projects/code/stop", stop.clone()).await;
         assert_eq!(reply["project"]["control"], "stopping");
         assert_eq!(reply["project"]["controls"]["can_resume"], false);
-        site.send("PATCH", "/projects/code/items/c", edge.clone())
-            .await
-            .refused(409, "project_stopping");
+        edge("c", "past").await.refused(409, "project_stopping");
         site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
             .await
             .refused(409, "not_stopped");
@@ -1507,7 +1527,7 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
             .await;
         assert_eq!(settled["controls"]["sessions"], 0);
         assert_eq!(settled["controls"]["can_resume"], true);
-        site.done("PATCH", "/projects/code/items/c", edge).await;
+        assert!(edge("c", "past").await.status.is_success());
         site.done("POST", "/projects/code/resume", json!({"reason":"계속"}))
             .await;
         site.send("POST", "/projects/code/stop", stop)

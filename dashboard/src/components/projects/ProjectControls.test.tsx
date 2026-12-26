@@ -195,6 +195,26 @@ it("keeps both stops locked through live, unknown and external work, then separa
   expect(calls).toEqual(["reopen", base + "/resume"]);
 });
 
+it("edits dependencies of an incomplete draft during a live session and protects prior work", async () => {
+  project.status = "active";
+  const past = Object.assign(task("past"), { pinned_pipeline_revision: 1, status: "done", pinned_spec: { acceptance: [] } });
+  const draft = Object.assign(task("draft"), { status: "draft", priority: null, acceptance: [] });
+  Object.assign(project.controls, { sessions: 1, graph_denied: "project_session_live", tasks: [past, draft] });
+  let saved;
+  write = (path, body) => {
+    saved = { path, body };
+    return reply({ item: draft });
+  };
+  await show();
+  await fill("task", "past");
+  expect(field("depends_on").disabled).toBe(true);
+  await fill("task", "draft");
+  expect(field("depends_on").disabled).toBe(false);
+  await fill("depends_on", "past");
+  await click("작업 저장");
+  expect(saved).toEqual({ path: base + "/items/draft", body: { expected_revision: 1, depends_on: ["past"] } });
+});
+
 it("shows validation and server cycle paths while protecting pinned criteria and execution data", async () => {
   const a = task("a");
   Object.assign(a, { pinned_spec: { acceptance: [{ id: "original", text: "고정 기준" }] } });
