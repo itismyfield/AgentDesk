@@ -90,6 +90,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available
             VALUES ($1,$2,$3,1,'active') ON CONFLICT (provider,raw_channel_id,generation) DO UPDATE SET owner_instance_id=EXCLUDED.owner_instance_id")
             .bind(provider).bind(raw.to_string()).bind(instance).execute(&pool).await.unwrap();
     }
+    leftover_session(&pool, provider, channel, "a").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let _permit = allow_loopback_for_test(address);
@@ -210,6 +211,30 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available
     let _ = server.await;
     drop(_busy);
     drop(shared);
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn leftover_session(pool: &PgPool, provider: &str, channel: u64, instance: &str) {
+    sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id) VALUES($1,$2,'idle',$3,$4)")
+        .bind(format!("{instance}:{channel}")).bind(provider).bind(channel.to_string()).bind(instance)
+        .execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn handoff_stays_on_its_owner_despite_a_dead_nodes_session_pg() {
+    let (db, pool, _, context) = fixture().await;
+    sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+        VALUES('claude','1016006','gone',0,'superseded'),('claude','1016006','b',1,'active')")
+        .execute(&pool).await.unwrap();
+    leftover_session(&pool, "claude", 1016006, "gone").await;
+    leftover_session(&pool, "claude", 1016007, "gone").await;
+    leftover_session(&pool, "claude", 1016007, "b").await;
+    for channel in [1016006_u64, 1016007] {
+        let body = json!({"source":"handoff","provider":"claude","channel_id":channel.to_string(),"handoff_parent":channel});
+        let routed = route(&context, &pool, &HeaderMap::new(), "agent", &body).await;
+        assert_eq!(routed.unwrap(), channel);
+    }
     pool.close().await;
     db.drop().await;
 }
