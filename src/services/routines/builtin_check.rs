@@ -247,60 +247,62 @@ async fn read_web(mut url: Url, body: bool) -> Result<(u16, Vec<u8>)> {
 }
 
 pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<RoutineAction> {
+    evaluate_with_fetch(script, name, state, read_web).await
+}
+
+async fn evaluate_with_fetch(
+    script: &str,
+    name: &str,
+    state: Value,
+    fetch: impl AsyncFnOnce(Url, bool) -> Result<(u16, Vec<u8>)>,
+) -> Result<RoutineAction> {
     let input = &state["check_input"];
     if script == PROMPT {
         return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
     }
-    let mut prompt = name.to_owned();
-    let met = match script {
+    let matched = match script {
         WEB => {
             let web: Web = serde_json::from_value(input.clone())?;
-            let (status, bytes) = read_web(
-                parse_url(&web.url)?,
-                !matches!(web.expect, Expect::Status(_)),
-            )
-            .await?;
-            match web.expect {
-                Expect::Status(code) => status == code,
-                Expect::Contains(text) => String::from_utf8_lossy(&bytes).contains(&text),
+            let url = parse_url(&web.url)?;
+            let origin = url.origin().ascii_serialization();
+            let body = !matches!(web.expect, Expect::Status(_));
+            let (status, bytes) = fetch(url, body).await?;
+            let condition = match web.expect {
+                Expect::Status(code) => (status == code).then_some("status matched"),
+                Expect::Contains(text) => String::from_utf8_lossy(&bytes)
+                    .contains(&text)
+                    .then_some("text found"),
                 Expect::Changed(true) => state["baseline"]
                     .as_str()
-                    .is_some_and(|s| s != hash(&bytes)),
+                    .is_some_and(|s| s != hash(&bytes))
+                    .then_some("content changed"),
                 _ => bail!("invalid web condition"),
-            }
+            };
+            condition.map(|reason| format!("Web origin {origin} (HTTP {status}): {reason}"))
         }
         BUILD => {
-            let build: Build = serde_json::from_value(input.clone())?;
-            let result = tokio::task::spawn_blocking(move || {
-                let mut cmd = Command::new("gh");
-                cmd.args([
-                    "run",
-                    "view",
-                    &build.run_id.to_string(),
-                    "--repo",
-                    &build.repo,
-                    "--json",
-                    "status,conclusion",
-                ]);
-                capture(cmd, None)
-            })
-            .await?
-            .map_err(anyhow::Error::msg)?;
+            let Build { repo, run_id } = serde_json::from_value(input.clone())?;
+            let mut cmd = Command::new("gh");
+            cmd.args(["run", "view", &run_id.to_string(), "--repo", &repo]);
+            cmd.args(["--json", "status,conclusion"]);
+            let result = tokio::task::spawn_blocking(move || capture(cmd, None))
+                .await?
+                .map_err(anyhow::Error::msg)?;
             ensure!(
                 result.status.success() && result.stdout.bytes.len() <= CHECK_OUTPUT_LIMIT,
                 "gh run view failed"
             );
             let run: Value = serde_json::from_slice(&result.stdout.bytes)?;
-            let status = run["status"]
-                .as_str()
-                .ok_or_else(|| anyhow!("missing status"))?;
-            if status == "completed" {
-                let conclusion = run["conclusion"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("missing conclusion"))?;
-                prompt.push_str(&format!("\nBuild result: {conclusion}"));
+            match run["status"].as_str() {
+                Some("completed") => {
+                    let conclusion = run["conclusion"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("missing conclusion"))?;
+                    Some(format!("Build {repo} run {run_id} completed: {conclusion}"))
+                }
+                Some(_) => None,
+                None => bail!("missing status"),
             }
-            status == "completed"
         }
         MAIL => {
             let cmd = Command::new(mail_command()?);
@@ -309,16 +311,41 @@ pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<R
                     .await?
                     .map_err(anyhow::Error::msg)?;
             match result.status.code() {
-                Some(0) => true,
-                Some(1) => false,
+                Some(0) => Some("Mail matched the sender, subject and time filters".into()),
+                Some(1) => None,
                 _ => bail!("mail check failed"),
             }
         }
         _ => bail!("unknown builtin watch"),
     };
-    RoutineAction::validate(if met {
-        json!({"action":"agent","prompt":prompt})
+    RoutineAction::validate(if let Some(detail) = matched {
+        json!({"action":"agent","prompt":format!("{name}\n{detail}")})
     } else {
         json!({"action":"skip","reason":"check_not_met"})
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn web_watch_wakes_with_public_match_details_only() {
+        let state = json!({"check_input": {
+            "url": "https://example.org/private-path?key=private-query#private-fragment",
+            "expect": {"contains": "private-text"}
+        }});
+        let fetch = async |_: Url, _: bool| Ok((200_u16, b"private-text".to_vec()));
+        let action = evaluate_with_fetch(WEB, "요약해 알리기", state, fetch)
+            .await
+            .unwrap();
+        let RoutineAction::Agent { prompt, .. } = action else {
+            panic!("expected a matching watch to wake the agent");
+        };
+        let (task, detail) = prompt.split_once('\n').unwrap();
+        assert_eq!(task, "요약해 알리기");
+        assert!(detail.contains("https://example.org") && detail.contains("HTTP 200"));
+        assert!(detail.contains("text found"));
+        assert!(!detail.contains("private"));
+    }
 }
