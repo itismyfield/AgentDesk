@@ -532,7 +532,6 @@ pub fn codex_summary_deriver(
 pub fn piece(native_key: &str, payload: &str) -> Derived {
     Derived::Piece(PieceWork {
         tool_card_members: Vec::new(),
-        output_origin: None,
         unit_key: unit(native_key),
         index: 0,
         payload: payload.into(),

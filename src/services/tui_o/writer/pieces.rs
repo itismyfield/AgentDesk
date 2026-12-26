@@ -36,8 +36,6 @@ pub struct PieceWork {
     pub unit_key: UnitKey,
     pub index: u32,
     pub payload: String,
-    pub output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub notice_origin: Option<Box<super::input_notices::NoticeOrigin>>,
     pub reply: Option<super::reply_anchor::ReplyRef>,
 }
@@ -83,8 +81,6 @@ pub struct UnitDeriver {
     pub(super) cards: Option<ToolCardRun>,
     pub(super) summary: Option<TurnSummaryRun>,
     committed_tool_results: Option<HashSet<String>>,
-    output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
@@ -121,7 +117,6 @@ impl UnitDeriver {
             cards: None,
             summary: None,
             committed_tool_results: None,
-            output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
             boot_backlog: None,
@@ -231,7 +226,7 @@ impl UnitDeriver {
             range: record.start..record.end,
         };
         for item in &mut derived {
-            if let Derived::Piece(piece) = item {
+            if let Derived::Piece(piece) | Derived::Image(piece, _) = item {
                 if let Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) = &mut piece.reply {
                     *at = Some(coord.clone());
                 } else {
@@ -240,13 +235,10 @@ impl UnitDeriver {
             }
         }
         if self.notices.enabled()
-            && let Ok(Some(mut piece)) =
+            && let Ok(Some(piece)) =
                 self.notices
                     .project_record(self.channel, self.provider, source, record, origin)
         {
-            if let Some(origin) = &self.output_origin {
-                piece.output_origin = Some(origin.seal(&piece.payload));
-            }
             derived.insert(0, Derived::Piece(piece))
         }
         derived
@@ -409,13 +401,6 @@ impl UnitDeriver {
                 }
             }
             out.extend(parts);
-        }
-        if let Some(origin) = &self.output_origin {
-            for item in &mut out {
-                if let Derived::Piece(piece) = item {
-                    piece.output_origin = Some(origin.seal(&piece.payload));
-                }
-            }
         }
         out
     }
@@ -629,13 +614,6 @@ impl UnitDeriver {
                 {
                     run.pending
                         .push((p.unit_key.clone(), p.index, p.payload.clone()));
-                }
-            }
-        }
-        if let Some(origin) = &self.output_origin {
-            for item in &mut out {
-                if let Derived::Piece(piece) | Derived::Image(piece, _) = item {
-                    piece.output_origin = Some(origin.seal(&piece.payload));
                 }
             }
         }
@@ -890,7 +868,6 @@ impl UnitDeriver {
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
-                output_origin: None,
                 unit_key: unit_key.clone(),
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
@@ -944,7 +921,6 @@ fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
         },
         index: 0,
         payload,
-        output_origin: None,
         notice_origin: None,
         reply: None,
     };

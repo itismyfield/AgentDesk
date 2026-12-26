@@ -9,9 +9,6 @@ async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> Pie
         && let Some((first_line, _)) = piece.payload.split_once("\n-# ")
         && !usage_footer::enabled(pool, piece.unit_key.channel_id).await
     {
-        if let Some(origin) = &mut piece.output_origin {
-            origin.retain_payload_prefix(&piece.payload, first_line);
-        }
         piece.payload.truncate(first_line.len());
     }
     piece
@@ -83,7 +80,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 (
                     PieceWork {
                         tool_card_members: original.tool_card_members.clone(),
-                        output_origin: ledger.output_origin(rejected_serial).cloned(),
                         unit_key: original.unit_key.clone(),
                         index: original.piece_index,
                         payload: original.payload.clone(),

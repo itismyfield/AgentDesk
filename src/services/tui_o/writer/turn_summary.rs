@@ -399,7 +399,6 @@ impl TurnSummaryRun {
                 },
                 index: 0,
                 payload,
-                output_origin: None,
                 notice_origin: None,
                 reply: None,
             }));
@@ -545,7 +544,6 @@ impl TurnSummaryRun {
         }
         work.push(Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: None,
             unit_key: key,
             index: 0,
             payload,

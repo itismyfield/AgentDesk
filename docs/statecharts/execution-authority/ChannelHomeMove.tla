@@ -11,6 +11,8 @@ CaseOf(provider, raw, start, channel, agent, source, expected) ==
      agent |-> agent, source |-> source, expected |-> expected]
 
 Cases == {
+    CaseOf("codex", "room", "gateway", "worker", "-", "channel", "worker"),
+    CaseOf("codex", "thread", "worker", "gateway", "-", "parent", "gateway"),
     CaseOf("claude", "room", "gateway", "worker", "gateway", "channel", "worker"),
     CaseOf("codex", "room", "gateway", "-", "-", "default", "gateway"),
     CaseOf("codex", "room", "gateway", "-", "worker", "agent", "worker"),
@@ -57,11 +59,11 @@ Resolve ==
 
 NextMessage ==
     /\ pc \in Selections
-    /\ pc' = IF Moving THEN "held" ELSE "admitted"
+    /\ pc' \in IF Moving THEN {"held", "spawned"} ELSE {"admitted"}
     /\ UNCHANGED <<target, owner, oldGate, session, replies, refusals>>
 
 Retire ==
-    /\ pc = "held"
+    /\ pc \in {"held", "spawned"}
     /\ oldGate' = IF FenceOld THEN "closed" ELSE oldGate
     /\ pc' = "retired"
     /\ UNCHANGED <<target, owner, session, replies, refusals>>
@@ -83,28 +85,33 @@ Writers ==
     (IF oldGate = "owned" THEN {Old} ELSE {}) \cup
     (IF session.permit = owner /\ owner.executor = target THEN {session} ELSE {})
 
+Start ==
+    /\ pc = "admitted" /\ session.permit = owner /\ owner.executor = target
+    /\ pc' = "started"
+    /\ UNCHANGED <<target, owner, oldGate, session, replies, refusals>>
+
 FirstPost ==
-    /\ pc \in {"admitted", "answered"}
+    /\ pc \in {"started", "answered"}
     /\ \E writer \in Writers \ replies : replies' = replies \cup {writer}
     /\ pc' = "answered"
     /\ UNCHANGED <<target, owner, oldGate, session, refusals>>
 
 Refuse ==
-    /\ pc = "admitted" /\ Writers = {}
+    /\ pc = "started" /\ Writers = {}
     /\ refusals' = refusals + 1 /\ pc' = "refused"
     /\ UNCHANGED <<target, owner, oldGate, session, replies>>
 
 Advance ==
     /\ UNCHANGED <<input, host>>
-    /\ (Resolve \/ NextMessage \/ Retire \/ Transfer \/ Install \/ FirstPost \/ Refuse)
+    /\ (Resolve \/ NextMessage \/ Retire \/ Transfer \/ Install \/ Start \/ FirstPost \/ Refuse)
 
 Next == Advance \/ (pc \in {"invalid", "answered", "refused"} /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Advance)
 
 TypeOK ==
     /\ input \in Cases /\ host \in Hosts /\ FenceOld \in BOOLEAN
-    /\ pc \in Selections \cup {"select", "invalid", "held", "retired", "install",
-                              "admitted", "answered", "refused"}
+    /\ pc \in Selections \cup {"select", "invalid", "held", "spawned", "retired", "install",
+                              "admitted", "started", "answered", "refused"}
     /\ target \in Nodes \cup {"-"} /\ oldGate \in {"owned", "closed"}
     /\ owner.executor \in Nodes /\ owner.generation \in 0..2 /\ refusals \in 0..1
     /\ owner.provider = input.provider /\ owner.raw = input.raw
@@ -118,7 +125,7 @@ HomePolicy ==
         ELSE pc # "invalid" /\ target = input.expected)
 
 NoForeignPermitHost ==
-    pc \in {"admitted", "answered"} =>
+    pc \in {"admitted", "started", "answered"} =>
         /\ owner = Permit(input.expected, IF Moving THEN PriorGeneration + 1 ELSE PriorGeneration)
         /\ session.permit = owner
         /\ IF Moving THEN session.nonce = "new" ELSE session = Old

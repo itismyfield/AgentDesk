@@ -33,7 +33,7 @@ impl AlarmRouter {
                 stalls_output: !post.is_card,
             }
         };
-        if self.health.latch(&incident) {
+        if self.health.latch(&incident, None) {
             tracing::warn!(channel, %incident, is_card = post.is_card, ?alarm, "agy output POST held");
             crate::services::observability::emit_agent_quality_event(
                 crate::services::observability::AgentQualityEvent {
@@ -95,7 +95,7 @@ impl AlarmRouter {
     pub(crate) fn provider_conflict(&self, channel: u64, runtime_root: &Path) {
         let reason = format!("tui_o:provider_conflict:{channel}");
         self.health.activate(&reason, None);
-        if self.health.latch(&reason) {
+        if self.health.latch(&reason, None) {
             tracing::warn!(
                 channel,
                 path = %runtime_root.join(STORE_DIR_NAME).join(channel.to_string()).display(),

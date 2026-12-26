@@ -44,6 +44,7 @@ mod turn_summary_tests;
 #[cfg(test)]
 mod tool_card_tests;
 
+use crate::services::cluster::intake_router_hook::owner_record::output;
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
@@ -105,9 +106,7 @@ pub trait DiscordPort: Send + Sync + 'static {
         message: u64,
         content: String,
         original: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = (channel, message, content, original, origin);
         std::future::ready(PostOutcome::Withheld(
@@ -122,8 +121,12 @@ pub trait DiscordPort: Send + Sync + 'static {
         (FIRST_LOOK, LAST_LOOK)
     }
 
-    fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
+    fn output_scope(&self) -> Option<&output::Scope> {
         None
+    }
+
+    fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
+        self.output_scope().map(|scope| &scope.pool)
     }
     fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
         |_| None
@@ -141,9 +144,7 @@ pub trait DiscordPort: Send + Sync + 'static {
         &self,
         channel: u64,
         content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let request = origin.is_none().then(|| self.post(channel, content));
         async move {
@@ -158,9 +159,7 @@ pub trait DiscordPort: Send + Sync + 'static {
         &self,
         channel: u64,
         content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
         reply_to: Option<u64>,
         _nonce: Option<String>,
         _: bool,
@@ -178,9 +177,7 @@ pub trait DiscordPort: Send + Sync + 'static {
         &self,
         channel: u64,
         caption: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
+        origin: Option<output::Artifact>,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
