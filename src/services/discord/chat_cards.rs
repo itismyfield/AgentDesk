@@ -26,7 +26,7 @@ use crate::services::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     if !channel_a2ui_enabled(id, None) {
@@ -326,13 +326,17 @@ struct Card {
 }
 
 async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> {
-    let row = sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
+    let read = || {
+        sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
         delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
         pending_payload->>'refused' AS refused
         FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
-        .bind(token).fetch_optional(pool).await?;
-    let Some(mut card) = row else { return Ok(true) };
+        .bind(token).fetch_optional(pool)
+    };
+    let Some(mut card) = read().await? else {
+        return Ok(true);
+    };
     let edit = async |card: &Card| {
         if let Err(error) = project(pool, http, token, card).await {
             tracing::warn!(%error,"card edit deferred");
@@ -344,39 +348,69 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
         let post = super::internal_api::post_card_input(&path, &body);
         let (response, ()) = tokio::join!(post, edit(&card));
         let response = response?;
-        let rejected = matches!(response.status().as_u16(), 400 | 403 | 404 | 422);
+        let status = response.status().as_u16();
         let result: Value = response.json().await?;
-        let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
-            Some("started" | "queued" | "injected") => ("confirmed", None),
-            Some("unconfirmed" | "admission_unknown") => ("unknown", None),
-            Some("author_not_allowed") => ("idle", Some("보내지 못함: 입력 권한이 없습니다")),
-            _ if rejected => ("idle", Some("보내지 못함: 입력을 받지 않는 채널입니다")),
-            _ => return Err("card delivery pending".into()),
+        if result["remote"] != true {
+            settle(pool, &body, status, &result, "pending").await?;
+        }
+        let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {
+            return Ok(true);
         };
-        card.closed = state == "confirmed" && body["oneShot"] == true;
-        let row = sqlx::query_scalar(
-            "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
-                SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
-                AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
-            pending_payload=COALESCE($5,pending_payload)
-            WHERE card_token=$1 AND revision=$2 AND delivery_state='pending' RETURNING delivery_state",
-        )
-        .bind(token)
-        .bind(card.revision)
-        .bind(state)
-        .bind(card.closed)
-        .bind(refused.map(|reason| json!({"refused":reason})))
-        .fetch_optional(pool)
-        .await?;
-        let Some(state) = row else { return Ok(true) };
-        (card.delivery_state, card.refused) = (state, refused.map(str::to_owned));
+        if current.pending.is_some() {
+            return Err("card delivery pending".into());
+        }
+        card = current;
     }
     edit(&card).await;
     if card.delivery_state == "unknown" {
         return Err("card delivery unconfirmed".into());
     }
     Ok(card.refused.is_none())
+}
+
+pub(crate) async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
+    let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
+          WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
+          AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
+          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
+        .bind(body["origin_id"].as_str()).bind(local).bind(body);
+    let updated = claim.execute(pool).await;
+    updated.is_ok_and(|r| r.rows_affected() == 1)
+}
+
+pub(crate) async fn settle(
+    pool: &PgPool,
+    body: &Value,
+    status: u16,
+    result: &Value,
+    previous: &str,
+) -> Result<(), Error> {
+    let rejected = matches!(status, 400 | 403 | 404 | 422);
+
+    let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
+        Some("started" | "queued" | "injected") => ("confirmed", None),
+        Some("unconfirmed" | "admission_unknown") => ("unknown", None),
+        Some("author_not_allowed") => ("idle", Some("보내지 못함: 입력 권한이 없습니다")),
+        _ if rejected => ("idle", Some("보내지 못함: 입력을 받지 않는 채널입니다")),
+        _ => return Err("card delivery pending".into()),
+    };
+    let closed = state == "confirmed" && body["oneShot"] == true;
+    sqlx::query(
+        "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
+                SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
+                AND admission!='refused') THEN 'unknown' ELSE $3 END,
+            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
+            displayed_revision=LEAST(displayed_revision,revision-1),pending_payload=COALESCE($5,pending_payload)
+            WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND delivery_state=$2",
+    )
+    .bind(body["origin_id"].as_str())
+    .bind(previous)
+    .bind(state)
+    .bind(closed)
+    .bind(refused.map(|reason| json!({"refused":reason})))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result<(), Error> {
