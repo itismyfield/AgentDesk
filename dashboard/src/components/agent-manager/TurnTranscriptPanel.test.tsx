@@ -8,7 +8,6 @@ import TurnTranscriptPanel from "./TurnTranscriptPanel";
 const getAgentTranscripts = vi.fn();
 vi.mock("../../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api")>()), getAgentTranscripts: (...args: unknown[]) => getAgentTranscripts(...args) }));
 
-// happy-dom has no layout, so the step list renders every row instead of a measured window.
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 44,
@@ -58,7 +57,6 @@ it("lays turns on one axis, summarises the newest turn and shows the chosen step
   expect(byTestId("turn-transcript-time-axis")?.textContent).toContain("0s");
   expect(byTestId("turn-transcript-summary")?.textContent).toBe("Duration10mEvents3Tools1Errors0");
   expect(byTestId("turn-transcript-prompt")?.querySelector("pre")?.textContent).toBe("Fix the relay");
-  // The first step is chosen; a tool call's body is its input.
   expect(byTestId("turn-transcript-step-body")?.textContent).toContain("Input");
   expect(byTestId("turn-transcript-step-body")?.querySelector("pre")?.textContent).toBe("cargo test -p relay");
 

@@ -9,18 +9,15 @@ export interface ActionMenuItem {
   onSelect: () => void | Promise<void>;
   danger?: boolean;
   disabled?: boolean;
-  /** When set, selecting the item asks for confirmation first. */
   confirm?: { title: string; description?: string; confirmLabel: string; cancelLabel: string };
 }
 
 interface ActionMenuProps {
-  /** Accessible name of the trigger, e.g. "에이전트 메뉴". */
   label: string;
   items: ActionMenuItem[];
   className?: string;
 }
 
-/** "⋯" trigger with a small menu; danger items sit here instead of beside primary buttons. */
 export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
   const [open, setOpen] = useState(false);
   const [alignLeft, setAlignLeft] = useState(false);

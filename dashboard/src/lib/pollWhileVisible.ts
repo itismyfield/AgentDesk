@@ -1,5 +1,3 @@
-/** Runs `run` every `intervalMs` while the page is visible, and as soon as a hidden page shows again if a run is due.
- * Returns the cleanup for the effect that started it. */
 export function pollWhileVisible(run: () => void, intervalMs: number): () => void {
   let last = Date.now();
   let timer = 0;

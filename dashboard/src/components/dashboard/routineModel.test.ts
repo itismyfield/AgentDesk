@@ -15,7 +15,6 @@ import {
 
 const koT: TFunction = (translations) => translations.ko;
 const HOUR = 3_600_000;
-// Local noon, so day boundaries do not depend on the test machine's time zone.
 const NOW = Date.parse("2026-11-18T12:00:00+09:00");
 const iso = (offset: number) => new Date(NOW + offset).toISOString();
 

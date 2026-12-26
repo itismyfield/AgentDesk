@@ -16,15 +16,12 @@ import { pollWhileVisible } from "../lib/pollWhileVisible";
 import { applySessionOverlay, mergeAgentStatus } from "./session-overlay";
 
 interface WorkspaceContextValue {
-  /** Agents with live session state folded into `status`. */
   agents: Agent[];
   agentsFailed: boolean;
   sessions: DispatchedSession[];
   setSessions: React.Dispatch<React.SetStateAction<DispatchedSession[]>>;
-  /** The first session list failed to load; sessions seen since then still count. */
   sessionsFailed: boolean;
   visibleDispatchedSessions: DispatchedSession[];
-  /** Live session-aware agent roster. */
   agentsWithDispatched: Agent[];
   refreshAgents: () => void;
   refreshSessions: () => void;
@@ -99,7 +96,6 @@ export function WorkspaceProvider({
   const pushNotificationRef = useRef(pushNotification);
   useEffect(() => { pushNotificationRef.current = pushNotification; }, [pushNotification]);
 
-  // A failed bootstrap leaves every agent "unknown". Keep trying until the list arrives.
   useEffect(() => {
     if (!sessionsFailed) return;
     let active = true;
@@ -198,7 +194,6 @@ export function useWorkspace(): WorkspaceContextValue {
   return ctx;
 }
 
-/** The agent roster inside WorkspaceProvider, or null for components rendered outside it. */
 export function useWorkspaceAgents(): Agent[] | null {
   return useContext(WorkspaceContext)?.agents ?? null;
 }
