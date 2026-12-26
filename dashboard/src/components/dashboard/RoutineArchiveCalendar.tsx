@@ -6,7 +6,7 @@ import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { SectionCard, StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import { RoutineSkipReason } from "./RoutineSkipReason";
-import { compactResultText, routineDisplay, runInputQueued, runSummaryLabel, runStatusTone, summarizeRoutineRunResult, type RoutineTone } from "./routineModel";
+import { compactResultText, routineDisplay, runInputQueued, runStatusTone, summarizeRoutineRunResult, type RoutineTone } from "./routineModel";
 
 type Period = "month" | "week";
 type Day = RoutineRunArchive["days"][number];
@@ -75,7 +75,6 @@ function RunRow({ run, routine, t, time, onOpen }: {
 }) {
   const [expanded, setExpanded] = useState(false);
   const status = run.status === "error" ? "failed" : run.status;
-  const label = runSummaryLabel(run, t);
   const result = summarizeRoutineRunResult(run.result_json);
   const summary = run.status === "skipped" || runInputQueued(run) ? null : result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
   const error = run.status === "skipped" ? "" : compactResultText(run.error ?? "");
@@ -84,15 +83,16 @@ function RunRow({ run, routine, t, time, onOpen }: {
 
   return (
     <li className="flex min-w-0 flex-col px-3 py-1.5 text-[13px] leading-5 [overflow-wrap:anywhere] sm:px-4">
-      <button type="button" disabled={!onOpen} onClick={(e) => onOpen?.(run.routine_id, e.currentTarget)}
-        className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left enabled:hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)] min-[900px]:min-h-8">
-        <time className="shrink-0 text-xs text-[var(--fg-muted)] tabular-nums" dateTime={run.started_at}>{time.format(Date.parse(run.started_at))}</time>
-        <span className="min-w-0 flex-1 font-medium">{title}
-          {description && <span className="block text-xs font-normal text-[var(--fg-muted)]">{description}</span>}
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs" style={{ color: toneText(tone) }}><StatusDot tone={tone} />{label}</span>
-      </button>
-      <RoutineSkipReason run={run} routine={routine} t={t} />
+      <div className="relative flex items-center gap-2">
+        <button type="button" disabled={!onOpen} onClick={(e) => onOpen?.(run.routine_id, e.currentTarget)}
+          className="flex min-h-11 min-w-0 flex-1 after:absolute after:inset-0 items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left enabled:hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)] min-[900px]:min-h-8">
+          <time className="shrink-0 text-xs text-[var(--fg-muted)] tabular-nums" dateTime={run.started_at}>{time.format(Date.parse(run.started_at))}</time>
+          <span className="min-w-0 flex-1 font-medium">{title}
+            {description && <span className="block text-xs font-normal text-[var(--fg-muted)]">{description}</span>}
+          </span>
+        </button>
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs" style={{ color: toneText(tone) }}><StatusDot tone={tone} /><RoutineSkipReason run={run} routine={routine} t={t} /></span>
+      </div>
       {error && <span className="whitespace-pre-wrap text-[var(--err)]">{error}</span>}
       {summary && summary !== error && (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}
