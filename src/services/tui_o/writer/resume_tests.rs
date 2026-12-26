@@ -440,3 +440,67 @@ async fn i9935_failed_clear_append_keeps_the_writer_blocked_until_clear_succeeds
     assert_eq!(scene.posts(), ["refused", "fresh"]);
     scene.restart_posts_nothing().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn one_channels_spent_store_retry_leaves_another_channel_its_own() {
+    let harness = Harness::before_adoption(CHANNEL);
+    let runtime = root(&harness);
+    let transcript = |channel: u64| runtime.join(format!("{channel}.jsonl"));
+    let old = row("m0", "before the switch");
+    let init = |channel| {
+        std::fs::write(transcript(channel), &old).unwrap();
+        let source = source_id_for(&format!("s{channel}"), &transcript(channel)).unwrap();
+        let bound = p5::BindingTarget::Source(source.clone());
+        p5_log(&runtime, channel, &p5_event(channel, "claude", bound));
+        Ok(crate::services::tui_o::store::Initialized {
+            initial_binding_seq: None,
+            policy_parent: None,
+            channel,
+            sources: vec![InitSource {
+                source_id: source,
+                delivery_start: old.len() as u64,
+                prefix_hash: hex::encode(Sha256::digest(&old)),
+            }],
+            initial_anchor: 100,
+            build_digest: "b".into(),
+            at: Utc::now(),
+        })
+    };
+    harness
+        .store
+        .begin_fixture_era(&[CHANNEL, OTHER], Utc::now(), init)
+        .unwrap();
+    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui), (OTHER, ClaudeTui)]);
+    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+    harness.gate.acquired();
+    let hosts = hosted(&harness, &io, true, &ready);
+    assert_eq!(hosts.len(), 2);
+    polls(3).await;
+    for (channel, text, kept) in [
+        (CHANNEL, "first", true),
+        (OTHER, "second", true),
+        (CHANNEL, "third", false),
+    ] {
+        assert!(ready.accepts(channel), "{text}");
+        let spool = runtime.join(format!("o_store/{channel}/spool"));
+        let full = fault::plant(&spool, At::Append(Keep::Nothing), StorageFull, None);
+        append(&transcript(channel), &row(text, text));
+        polls(3).await;
+        assert!(!ready.accepts(channel), "{text}: the full spool halts it");
+        drop(full);
+        tokio::time::sleep(35 * SECOND).await;
+        polls(3).await;
+        assert_eq!(ready.accepts(channel), kept, "{text}");
+        assert_eq!(
+            harness.port.posts().contains(&text.to_owned()),
+            kept,
+            "{text}"
+        );
+    }
+    append(&transcript(OTHER), &row("fourth", "fourth"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), ["first", "second", "fourth"]);
+    assert!(ready.accepts(OTHER));
+    assert_eq!(*harness.lease.unavailable.lock().unwrap(), [CHANNEL]);
+    abort(hosts);
+}
