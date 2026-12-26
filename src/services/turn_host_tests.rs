@@ -289,7 +289,11 @@ fn bound_for_owner(owner: &HostedOwner, socket: &std::path::Path) -> Option<Valu
     location.execution_node = owner.owner_node.clone();
     location.endpoint_config_key = format!("{}-endpoint", owner.owner_node);
     location.socket_addr = socket.display().to_string();
-    location.named_session = "agentdesk".into();
+    location.host = session_host::HostKind::HerdrCore.as_str().into();
+    location.pane_id = "t0".into();
+    location.named_session = crate::domain::provider::naming::build_hosted_session_name(
+        owner.channel_id.parse().unwrap(),
+    );
     Some(serde_json::to_value(record).unwrap())
 }
 
@@ -518,7 +522,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let agy = ProviderKind::Antigravity;
     let relay = RecordedStdio {
         logical_channel: CHANNEL,
-        endpoint: launch_endpoint(session_hosts::core_endpoint(CHANNEL).unwrap()),
+        endpoint: recorded_endpoint(CHANNEL, CHANNEL).unwrap(),
         owner: HostedOwner {
             provider: agy.as_str().into(),
             ..owner(&CHANNEL.to_string())
@@ -578,7 +582,6 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     ));
     let owner = expected_owner(&agy, child, Some(key)).unwrap();
     seed_owned(&pool, key, &owner, bound_for_owner(&owner, rig.socket())).await;
-    let at = session_hosts::core_endpoint(CHANNEL).unwrap();
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
     for host in [
         judge().await,

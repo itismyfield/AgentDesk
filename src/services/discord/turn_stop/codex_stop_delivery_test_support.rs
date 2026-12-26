@@ -19,7 +19,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct Switch;
 impl Switch {
@@ -316,4 +316,46 @@ impl Drop for Case {
     fn drop(&mut self) {
         dedupe::clear_tmux_runtime_binding(&self.owner.logical_key);
     }
+}
+
+pub fn capture_stop_events() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt;
+    struct Events(Arc<Mutex<Vec<String>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Fields(Vec<String>);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+            if event.metadata().target().contains("judged_stop")
+                || event.metadata().target().contains("codex_stop_delivery")
+                || event.metadata().target().ends_with("commands::stop")
+            {
+                let mut fields = Fields(Vec::new());
+                event.record(&mut fields);
+                fields.0.sort();
+                self.0.lock().unwrap().push(format!(
+                    "{} {:?}",
+                    event.metadata().target(),
+                    fields.0
+                ));
+            }
+        }
+    }
+    let events = Arc::new(Mutex::new(Vec::new()));
+    crate::logging::test_capture::pin_callsite_interest();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(Events(events.clone())),
+    );
+    (events, guard)
 }

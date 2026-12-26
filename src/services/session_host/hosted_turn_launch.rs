@@ -396,6 +396,8 @@ impl<'a> Place<'a> {
             }
             Made::Unknown(why) => return unclear(why),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        crate::services::herdr_launch::clear_epoch::test_support::before_projection(self.owner);
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };

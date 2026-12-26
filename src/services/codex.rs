@@ -9,8 +9,6 @@ pub mod source_io;
 mod startup_update_tests;
 pub mod tui_session_launch;
 use tui_session_launch::launch_policy::codex_tui_option_args;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) use tui_session_launch::launch_policy::isolated_herdr_path_for_test;
 #[cfg(unix)]
 pub use tui_session_launch::validate_herdr_fresh_argv;
 #[cfg(all(any(test, feature = "test-support"), unix))]

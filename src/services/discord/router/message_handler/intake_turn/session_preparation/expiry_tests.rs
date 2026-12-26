@@ -424,7 +424,7 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             .set_modified(now - Duration::from_secs(8 * 86_400))
             .unwrap();
         let source = source_id_for(&native, &path).unwrap();
-        let prepared = PreparedIncarnation::create(BindingContext {
+        PreparedIncarnation::create(BindingContext {
             schema: 1,
             provider: provider.as_str().into(),
             created_at: at,
@@ -482,6 +482,7 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             owner.runtime_root = runtime.display().to_string();
             let mut row = record(&owner, nonce, HostedState::Bound);
             let mut place = location(PANE);
+            place.host = rig.core.kind().as_str().into();
             place.execution_node = NODE.into();
             place.endpoint_config_key = KEY.into();
             place.socket_addr = rig.socket().display().to_string();

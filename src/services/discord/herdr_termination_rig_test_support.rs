@@ -94,7 +94,7 @@ impl P11TerminationRig {
 
     pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static {
         let install = self.core.thread_installer(
-            (NODE, &self.channel.to_string(), &ProviderKind::Claude),
+            (NODE, &self.record.owner.channel_id, &ProviderKind::Claude),
             &[],
         );
         move || {

@@ -53,26 +53,21 @@ async fn thread_launch_decision_table_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (herdr_parent, nonherdr_parent) = (8_118_470, 8_118_480);
-    #[cfg(unix)]
-    let socket_rig = crate::services::session_host::session_fixture_tests::SessionFixture::start();
-    #[cfg(unix)]
-    let _hosts = crate::config::session_hosts::force_at_for_test(
-        Some("test-node"),
-        &[(herdr_parent, "test-node")],
-        socket_rig.socket(),
-        None,
-    );
-    #[cfg(not(unix))]
     let _hosts = force_hosts(Some("test-node"), &[(herdr_parent, "test-node")]);
     let endpoint = crate::config::session_hosts::core_endpoint(herdr_parent).unwrap();
-    let classify = |decision| match decision {
+    let classify = |channel, decision| match decision {
         ThreadLaunch::Unconfigured => Unconfigured,
         ThreadLaunch::Hold(_) => Hold,
         ThreadLaunch::Hosted {
             endpoint: selected,
             kind,
         } => {
-            assert_eq!(selected, endpoint);
+            assert_eq!(selected.host, endpoint.host);
+            assert_eq!(selected.key, endpoint.key);
+            assert_eq!(
+                selected.herdr_session,
+                crate::domain::provider::naming::build_hosted_session_name(channel)
+            );
             match kind {
                 HerdrLaunchKind::Fresh => Fresh,
                 HerdrLaunchKind::ChildFresh => ChildFresh,
@@ -98,8 +93,8 @@ async fn thread_launch_decision_table_pg() {
             Hold,
         ),
         ("Pending", Some(None), Some(HostedState::Pending), Fresh),
-        #[cfg(unix)]
         ("Bound", Some(None), Some(HostedState::Bound), Bound),
+        ("BoundMismatch", Some(None), Some(HostedState::Bound), Hold),
         ("Unread", None, None, Hold),
     ];
     let provider = ProviderKind::Claude;
@@ -137,7 +132,7 @@ async fn thread_launch_decision_table_pg() {
         }
         if let Some(state) = state {
             let mut placement = endpoint.clone();
-            if entry == "RetiredMismatch" {
+            if matches!(entry, "RetiredMismatch" | "BoundMismatch") {
                 placement.key = "other-endpoint".into();
             }
             set_up_launch_execution(&pool, &key, channel, &placement, nonce, state).await;
@@ -156,17 +151,7 @@ async fn thread_launch_decision_table_pg() {
             let base = host_decision_for_key(Some(&pool), &key, Some(&provider), channel).await;
             assert_eq!(actual, base, "{entry}");
         };
-        assert_same_host().await;
-        #[cfg(unix)]
-        let rig = (want == Bound).then_some(&socket_rig);
-        #[cfg(unix)]
-        if let Some(rig) = rig {
-            rig.core.world().down = true;
-            assert_eq!(classify(facts.judge(&provider)), Hold);
-            assert_same_host().await;
-            rig.core.world().down = false;
-        }
-        assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
+        assert_eq!(classify(channel, facts.judge(&provider)), want, "{entry}");
         assert_same_host().await;
         let control = host_decision(Some(&pool), Some(TOKEN), Some(&provider), channel).await;
         assert_eq!(
@@ -188,7 +173,11 @@ async fn thread_launch_decision_table_pg() {
         );
         if entry == "Unread" {
             let facts = ThreadLaunchFacts::new(herdr_parent).with_observation(Some(&key), &row);
-            assert_eq!(classify(facts.judge(&provider)), Fresh, "own boot policy");
+            assert_eq!(
+                classify(herdr_parent, facts.judge(&provider)),
+                Fresh,
+                "own boot policy"
+            );
             assert_eq!(
                 host_decision_for_key(Some(&pool), &key, Some(&provider), herdr_parent).await,
                 HostDecision::hosted(endpoint.clone()),
@@ -197,6 +186,23 @@ async fn thread_launch_decision_table_pg() {
         }
     }
     db.drop().await;
+}
+
+fn launched_at(
+    owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    nonce: &str,
+    endpoint: &ChannelEndpoint,
+) -> crate::db::dispatched_sessions::hosted_execution::HostedExecution {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedLaunch, test_support};
+    let mut row = test_support::pending(owner, nonce);
+    row.launch = Some(HostedLaunch {
+        host: endpoint.host.as_str().into(),
+        endpoint_config_key: endpoint.key.clone(),
+        socket_addr: endpoint.socket_path.display().to_string(),
+        model: None,
+        effort: None,
+    });
+    row
 }
 
 async fn set_up_launch_execution(
@@ -210,7 +216,7 @@ async fn set_up_launch_execution(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome::Written,
         bind_pg, install_pending_pg, record_launch_evidence_pg, retire_pg,
-        test_support::{expected, location, owner, pending},
+        test_support::{expected, location, owner},
     };
 
     let observe = async || {
@@ -223,13 +229,15 @@ async fn set_up_launch_execution(
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     owner.logical_key = crate::domain::session_identity::tmux_name_from_session_key(key).unwrap();
     assert_eq!(
-        install_pending_pg(pool, &observe().await, pending(&owner, nonce)).await,
+        install_pending_pg(pool, &observe().await, launched_at(&owner, nonce, endpoint)).await,
         Ok(Written)
     );
     if state == HostedState::Pending {
         return;
     }
-    let mut location = location("pane-1");
+    let mut location = location("t0");
+    location.host = endpoint.host.as_str().into();
+    location.named_session = crate::domain::provider::naming::build_hosted_session_name(channel);
     location.endpoint_config_key.clone_from(&endpoint.key);
     location.socket_addr = endpoint.socket_path.display().to_string();
     assert_eq!(
@@ -313,7 +321,11 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
             ..
         }
     ));
-    let pending = test_support::pending(&owner, "pending-child");
+    let pending = launched_at(
+        &owner,
+        "pending-child",
+        &crate::config::session_hosts::core_endpoint(parent).unwrap(),
+    );
     sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
         .bind(key)
         .bind(test_support::wire(&pending))

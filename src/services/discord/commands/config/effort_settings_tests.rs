@@ -644,10 +644,15 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
                 (shared.token_hash.clone(), node.clone());
             owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
             let mut bound = test_support::record(&owner, "nonce-effort", HostedState::Bound);
-            bound.expected.as_mut().unwrap().binding_provider = "codex".into();
+            let mut expected = rig.expected(&bound.execution_nonce);
+            expected.binding_provider = "codex".into();
+            bound.expected = Some(expected);
             let at = bound.location.as_mut().unwrap();
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
+            at.host = rig.core.kind().as_str().into();
+            at.named_session = crate::domain::provider::naming::build_hosted_session_name(thread);
+            at.pane_id = crate::services::session_host::session_fixture_tests::PANE.into();
             at.socket_addr = rig.socket().display().to_string();
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,

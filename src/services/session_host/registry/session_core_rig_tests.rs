@@ -665,7 +665,7 @@ impl FakeCore {
         &self,
         at: (&str, &str, &ProviderKind),
         others: &[&FakeCore],
-    ) -> impl Fn() + Send + Sync + 'static {
+    ) -> impl Fn() + Send + Sync + 'static + use<> {
         let config = boot_config(at, self.kind, &[&[self][..], others].concat());
         move || std::mem::forget(force_config_for_test(&config))
     }

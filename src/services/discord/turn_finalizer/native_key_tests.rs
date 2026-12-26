@@ -2,12 +2,9 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::owner_input;
 use crate::services::session_host::session_fixture_tests::{PANE, SessionFixture};
+use crate::services::session_host::{HostKey, HostMutation, HostSessionRef};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-    sync::atomic::Ordering,
-};
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
 enum Order {
@@ -109,7 +106,7 @@ async fn key_and_bind(order: Order) {
     f.keyed().await;
     assert!(f.phase().await.may_have_sent());
     let rig = SessionFixture::start();
-    let socket = rig.socket().to_path_buf();
+    let host = rig.core.host();
     let mut target = f.ticket.key.target();
     target["_attempt"] = f.ticket.key.to_value();
     let key = tokio::task::spawn_blocking(move || {
@@ -121,21 +118,14 @@ async fn key_and_bind(order: Order) {
             Arc::new(|_, _| Ok(())),
             Arc::new(|_| Ok(())),
             || {
-                let mut pane = UnixStream::connect(socket).unwrap();
-                pane.set_read_timeout(Some(WAIT_CAP)).unwrap();
+                let session = HostSessionRef {
+                    kind: host.kind(),
+                    name: PANE,
+                };
                 owner_input::keyed();
-                writeln!(
-                    pane,
-                    "{}",
-                    json!({"id":"first-key","method":"terminal.keys",
-                        "params":{"terminal":PANE,"keys":["enter"]}})
-                )
-                .unwrap();
-                let mut reply = String::new();
-                BufReader::new(pane).read_line(&mut reply).unwrap();
                 assert_eq!(
-                    serde_json::from_str::<serde_json::Value>(&reply).unwrap()["id"],
-                    "first-key"
+                    host.send_keys(session, &[HostKey::Enter]).unwrap(),
+                    HostMutation::Confirmed
                 );
             },
         );
