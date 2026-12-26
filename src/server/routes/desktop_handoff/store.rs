@@ -7,10 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{Mutex as SessionLock, OwnedMutexGuard, oneshot};
 use tokio::time::Instant;
 
-use crate::services::discord::health::{HumanInputRequest, ThreadTurnRuntime};
-
 pub(super) enum ResumeTarget {
-    Human(HumanInputRequest, Option<ThreadTurnRuntime>),
+    Human(String, serde_json::Value),
     Routine(crate::services::routines::store::ScreenWaitRef, String),
 }
 

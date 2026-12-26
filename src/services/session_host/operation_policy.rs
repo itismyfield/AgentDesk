@@ -1,6 +1,18 @@
 //! Read-only host policy observations. These values grant no execution or teardown authority.
 
-use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
+use crate::services::session_host::{
+    HostKindMarker, herdr_host::HostedIdlePolicy, read_host_kind_marker, registry::execution_host,
+};
+
+pub const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
+    local_execution_enabled: |record| {
+        terminate_enabled()
+            && local_node().as_deref() == Some(&record.owner.owner_node)
+            && execution_host(record).is_some()
+    },
+    minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
+};
 
 /// A provider-auth login target: only the auth namespace with no other host's marker.
 pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {
