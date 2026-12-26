@@ -13,7 +13,7 @@ macro_rules! run_columns {
 }
 macro_rules! run_search_columns {
     () => {
-        "rr.id, rr.routine_id, r.agent_id, r.script_ref, r.name, rr.status, rr.action,
+        "rr.id, rr.routine_id, r.agent_id, r.script_ref, COALESCE(r.display_name, r.name) AS name, rr.status, rr.action,
          rr.result_json, rr.error, rr.started_at, rr.finished_at, rr.created_at, rr.updated_at"
     };
 }

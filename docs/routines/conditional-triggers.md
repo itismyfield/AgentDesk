@@ -1,5 +1,11 @@
 # Conditional routine triggers
 
+## Names and descriptions
+
+`agentdesk routine add --script-ref terms.js --schedule '0 9 * * *' --execution-mode script --name '용어 정리' --description '매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.'` registers a routine. An interactive terminal prompts for missing Korean text. Supply both options in scripts. Use `--test` to group a routine with tests. Test routines still run on schedule.
+
+The initial name supplies `ctx.routine.name` and the instruction for a built-in watch. A later `PATCH /api/routines/{id}` with `name`, `description` or `is_test` changes only the display. For example, send `{"description":"평일 오후 3시에 오늘 올라온 알림장을 확인해요."}` to edit just the description. Send `{"description":null}` to use the loaded script's Korean `metadata.description`. Omitted fields retain their values.
+
 ## Scheduled checks
 
 Declare `metadata: {check: {entrypoint: "checks/example.sh"}}` in the QuickJS routine. The executable must resolve to a regular executable file inside the configured root that supplied the script. The server uses that root as the working directory, supplies `HOME` and `PATH=/usr/bin:/bin:/opt/homebrew/bin`, and passes no arguments. With optional `check_input`, stdin contains compact JSON (at most 2 KiB) followed by EOF. Otherwise stdin is closed.
@@ -20,6 +26,7 @@ An explicit checkpoint PATCH, including `checkpoint: null`, replaces the script 
 agentdesk.routines.register({
   name: "New alert",
   metadata: {
+    description: "평일 오전 9시부터 오후 6시 전까지 새 알림을 확인해요.",
     check: {
       entrypoint: "checks/new-alert.sh",
       window: { days: ["Mon", "Tue", "Wed", "Thu", "Fri"], start: "09:00", end: "18:00" },

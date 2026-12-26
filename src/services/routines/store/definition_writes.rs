@@ -10,6 +10,35 @@ use super::{
     normalize_optional_text, source_message_channel, validate_routine_schedule,
 };
 
+macro_rules! editable_routine {
+    () => {
+        r#"
+            WHERE id = $1
+              AND status <> 'detached'
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
+            RETURNING "#
+    };
+}
+
+impl RoutinePatch {
+    fn display_only(&self) -> bool {
+        self.execution_strategy.is_none()
+            && self.schedule.is_none()
+            && self.next_due_at.is_none()
+            && self.checkpoint.is_none()
+            && self.discord_thread_id.is_none()
+            && self.timeout_secs.is_none()
+            && self.fallback_agent_id.is_none()
+            && self.max_retries.is_none()
+            && self.execution_definition.is_none()
+            && self.headless_failure_notice_limit.is_none()
+            && self.agent_id.is_none()
+            && self.provider_choice.is_none()
+            && self.post_prompt.is_none()
+            && self.source_message_url.is_none()
+    }
+}
+
 impl RoutineStore {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn attach_routine(&self, new_routine: NewRoutine) -> Result<RoutineRecord> {
@@ -91,9 +120,9 @@ impl RoutineStore {
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
                 headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
-                requester_user_id, requester_agent_id, requester_channel_id, source_message_url
+                requester_user_id, requester_agent_id, requester_channel_id, source_message_url, description, is_test
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
             RETURNING "#,
             routine_columns!()
         ))
@@ -123,6 +152,8 @@ impl RoutineStore {
         .bind(lifecycle.requester.agent_id)
         .bind(lifecycle.requester.channel_id)
         .bind(new_routine.source_message_url)
+        .bind(new_routine.description)
+        .bind(new_routine.is_test)
         .fetch_one(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))
@@ -133,6 +164,23 @@ impl RoutineStore {
         routine_id: &str,
         patch: RoutinePatch,
     ) -> Result<Option<RoutineRecord>> {
+        if patch.display_only() {
+            return sqlx::query_as(concat!(
+                "UPDATE routines SET display_name = COALESCE($2, display_name),
+                 description = CASE WHEN $3 THEN $4 ELSE description END,
+                 is_test = COALESCE($5, is_test)",
+                editable_routine!(),
+                routine_columns!()
+            ))
+            .bind(routine_id)
+            .bind(patch.name)
+            .bind(patch.description.is_some())
+            .bind(patch.description.flatten())
+            .bind(patch.is_test)
+            .fetch_optional(&*self.pool)
+            .await
+            .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e));
+        }
         if let Some(Some(url)) = patch.source_message_url.as_ref() {
             source_message_channel(url)?;
         }
@@ -154,7 +202,9 @@ impl RoutineStore {
         sqlx::query_as(concat!(
             r#"
             UPDATE routines
-            SET name = COALESCE($2, name),
+            SET display_name = COALESCE($2, display_name),
+                description = CASE WHEN $29 THEN $30 ELSE description END,
+                is_test = COALESCE($31, is_test),
                 execution_strategy = CASE WHEN $18::text IS NOT NULL THEN 'fresh'
                                           ELSE COALESCE($3, execution_strategy) END,
                 schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
@@ -189,10 +239,8 @@ impl RoutineStore {
                 post_prompt = COALESCE($25, post_prompt),
                 source_message_url = CASE WHEN $26 THEN $27 ELSE source_message_url END,
                 updated_at = NOW()
-            WHERE id = $1
-              AND status <> 'detached'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
-            RETURNING "#,
+            "#,
+            editable_routine!(),
             routine_columns!()
         ))
         .bind(routine_id)
@@ -227,6 +275,9 @@ impl RoutineStore {
         .bind(patch.source_message_url.is_some())
         .bind(patch.source_message_url.flatten())
         .bind(PROMPT)
+        .bind(patch.description.is_some())
+        .bind(patch.description.flatten())
+        .bind(patch.is_test)
         .fetch_optional(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))

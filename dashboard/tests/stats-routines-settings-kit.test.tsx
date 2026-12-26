@@ -198,6 +198,7 @@ describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/ru
               agent_id: "fixture-owner",
               script_ref: "morning-briefing.js",
               name: "morning-briefing",
+              script_description: "아침 소식을 알려 줘요.",
               status: "enabled",
               schedule: "0 9 * * *",
               next_due_at: new Date(Date.now() + 7200_000).toISOString(),
@@ -228,7 +229,7 @@ describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/ru
     await act(async () => rowRunBtn.click());
     await settle();
     expect(calls.filter((c) => c.key === "POST /api/routines/rt-briefing/run-now")).toHaveLength(1);
-    expect(document.body.textContent).toContain("morning-briefing 루틴을 바로 실행했어요.");
+    expect(document.body.textContent).toContain("아침 소식을 알려 줘요. · 완료");
 
     nextOutcome = "failed";
     await act(async () => view.querySelector<HTMLButtonElement>("[data-testid='routine-row-rt-briefing']")!.click());
@@ -236,7 +237,7 @@ describe("Slice 4 — Routines: timetable + one-click POST /api/routines/{id}/ru
     const detailRunBtn = document.querySelector<HTMLButtonElement>("[role='dialog'] [data-testid='routine-detail-run-now']")!;
     await act(async () => detailRunBtn.click());
     await settle();
-    expect(document.body.textContent).toContain("morning-briefing 실행이 실패로 끝났어요: script exit 1");
+    expect(document.body.textContent).toContain("아침 소식을 알려 줘요. · 실패");
   });
 });
 

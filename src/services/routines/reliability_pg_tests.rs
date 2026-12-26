@@ -31,6 +31,8 @@ fn store(pool: &PgPool) -> RoutineStore {
 
 fn new_routine(name: &str, agent_id: Option<&str>, thread: Option<&str>) -> NewRoutine {
     NewRoutine {
+        description: None,
+        is_test: false,
         agent_id: agent_id.map(str::to_string),
         fallback_agent_id: None,
         max_retries: Some(0),

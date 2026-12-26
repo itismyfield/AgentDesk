@@ -8,7 +8,7 @@ import { useNow } from "../../lib/useNow";
 import {
 Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
 } from "../common/KitPrimitives";
-import { describeRoutinePurpose, formatClock } from "../dashboard/routineModel";
+import { routineDisplay, formatClock } from "../dashboard/routineModel";
 import {
 autoPauseRule,
 buildProjectRows,
@@ -107,11 +107,11 @@ export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolea
       ) : (
         <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
           {rows.map((row) => {
-            const purpose = describeRoutinePurpose(row.routine, t);
+            const { title, description } = routineDisplay(row.routine, t);
             return (
               <Row as="li" key={row.key} density="sm" data-testid={`home-routine-${row.key}`}>
                 <Cap className="w-11 shrink-0 font-display tabular-nums">{formatClock(row.at)}</Cap>
-                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={row.routine.name}>{purpose}</span>
+                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={description || title}>{title}</span>
                 <Chip tone={row.tone}>{row.chip}</Chip>
               </Row>
             );

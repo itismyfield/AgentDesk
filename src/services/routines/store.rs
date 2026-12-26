@@ -1,6 +1,6 @@
 macro_rules! routine_columns {
     () => {
-        "id, agent_id, script_ref, name, status, execution_strategy, schedule, next_due_at,
+        "id, agent_id, script_ref, COALESCE(display_name, name) AS name, description, is_test, status, execution_strategy, schedule, next_due_at,
          last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
          max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
          expires_at, created_at, updated_at, source_message_url"
@@ -122,6 +122,8 @@ pub struct RecoveredRoutineRun {
 
 #[derive(Debug, Clone)]
 pub struct NewRoutine {
+    pub description: Option<String>,
+    pub is_test: bool,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
@@ -140,6 +142,9 @@ pub struct NewRoutine {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RoutinePatch {
+    #[serde(default, deserialize_with = "deserialize_nullable_text_patch")]
+    pub description: Option<Option<String>>,
+    pub is_test: Option<bool>,
     pub name: Option<String>,
     pub fallback_agent_id: Option<Option<String>>,
     pub max_retries: Option<i32>,
@@ -156,11 +161,11 @@ pub struct RoutinePatch {
     pub agent_id: Option<String>,
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
-    #[serde(default, deserialize_with = "deserialize_source_message_url_patch")]
+    #[serde(default, deserialize_with = "deserialize_nullable_text_patch")]
     pub source_message_url: Option<Option<String>>,
 }
 
-fn deserialize_source_message_url_patch<'de, D>(
+fn deserialize_nullable_text_patch<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Option<String>>, D::Error>
 where

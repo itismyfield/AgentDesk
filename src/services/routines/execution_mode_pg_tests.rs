@@ -32,6 +32,8 @@ fn store(pool: &PgPool) -> RoutineStore {
 
 fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine {
     NewRoutine {
+        description: None,
+        is_test: false,
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
@@ -1959,6 +1961,105 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     let row = store.get_routine(&id).await.unwrap().unwrap();
     assert_eq!(row.pause_reason.as_deref(), Some("completed"));
     assert!(row.in_flight_run_id.is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quick.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+        name: "quick", tick(ctx) {
+            if (ctx.routine.name !== "quick") throw new Error("changed input");
+            if (ctx.routine.agent_id === "boot-agent") {
+                return {action:"pause", human_gate:{type:"screen"}};
+            }
+            return {action:"complete"};
+        }
+    });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir.path(), &path).unwrap();
+    let rename = || RoutinePatch {
+        name: Some("다음 작업".into()),
+        description: Some(Some("예약 시각에 작업을 확인해요.".into())),
+        ..Default::default()
+    };
+    for schedule in [Some("20 * * * *"), Some("@every 1h"), None] {
+        let mut new = routine("quick.js", "fresh", None);
+        new.schedule = schedule.map(str::to_owned);
+        new.next_due_at = Some(Utc::now() + Duration::hours(1));
+        new.agent_id = None;
+        let row = store.attach_routine(new).await.unwrap();
+        let edited = store
+            .patch_routine(&row.id, rename())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited.next_due_at, row.next_due_at);
+        assert_eq!(edited.updated_at, row.updated_at);
+        assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+        sqlx::query("UPDATE routines SET next_due_at = NOW() - interval '1 second' WHERE id = $1")
+            .bind(&row.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (count, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(outcomes[0].status, "succeeded", "{outcomes:?}");
+        assert_eq!(outcomes[0].routine_id, row.id);
+        assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+    }
+    let row = store
+        .attach_routine_with_execution(
+            routine("quick.js", "fresh", None),
+            Some(&thread_definition("quick.js")),
+            3,
+        )
+        .await
+        .unwrap();
+    let claim = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let spec = run_spec(&pool, &claim.run_id).await;
+    store
+        .patch_routine(&row.id, rename())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec, run_spec(&pool, &claim.run_id).await);
+    let paused = crate::services::routines::execute_claimed_script_run(
+        &store, &loader, None, claim, false, None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(paused.status, "paused", "{paused:?}");
+    assert_eq!(
+        store
+            .get_routine(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pause_reason
+            .as_deref(),
+        Some("screen")
+    );
+    assert!(
+        store
+            .patch_routine(&row.id, rename())
+            .await
+            .unwrap()
+            .is_none()
+    );
     pool.close().await;
     db.drop().await;
 }
