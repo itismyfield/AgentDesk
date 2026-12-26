@@ -124,15 +124,17 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
     isolated(|| {
         let fixture = Fixture::new();
         std::fs::create_dir_all(fixture.path.parent().unwrap()).unwrap();
-        for (contents, expected) in [
+        for (contents, expected, channel_type) in [
             (
                 "agents:\n  - id: fixture\n    name: Fixture\n    channels: 3\n",
                 "agents[0].channels",
+                Some("integer 3"),
             ),
-            ("agents: [\n", "Failed to parse config"),
+            ("agents: [\n", "Failed to parse config", None),
             (
                 "agents:\n  - id: fixture\n    name: Fixture\n    channels: fixture-hidden-value\n",
                 "agents[0].channels",
+                Some("string"),
             ),
         ] {
             std::fs::write(&fixture.path, contents).unwrap();
@@ -141,10 +143,11 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
             assert!(check.detail.contains(expected), "{}", check.detail);
             assert!(check.detail.contains("line"), "{}", check.detail);
             assert!(check.detail.contains("agentdesk.yaml"), "{}", check.detail);
-            if contents.contains("channels: 3") {
-                assert!(check.detail.contains("integer 3"), "{}", check.detail);
+            if let Some(actual) = channel_type {
+                assert!(check.detail.contains(actual), "{}", check.detail);
+                assert!(check.detail.contains("expected a map"), "{}", check.detail);
+                assert!(check.detail.contains("line 4 column 15"), "{}", check.detail);
             }
-            assert!(!check.detail.contains("fixture-hidden-value"));
             assert!(doctor_profile_includes_check(DoctorProfile::Quick, &check));
             let options = DoctorOptions {
                 fix: false,
@@ -165,6 +168,8 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
             assert!(!report.ok);
             assert_eq!(report.summary.failed, 1);
             assert_eq!(report.summary.total, 2);
+            let output = serde_json::to_string(&report).unwrap();
+            assert!(!output.contains("fixture-hidden-value"));
         }
 
         std::fs::remove_file(&fixture.path).unwrap();

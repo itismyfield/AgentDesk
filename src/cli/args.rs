@@ -1054,6 +1054,7 @@ mod tests {
             "diag",
             "force-kill",
             "channel-settings",
+            "channel-home",
             "global-stop",
             "intake-outbox",
             "o",
