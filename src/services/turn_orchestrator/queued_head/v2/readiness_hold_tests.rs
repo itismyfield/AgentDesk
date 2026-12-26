@@ -301,7 +301,7 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
         let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 300_000);
-        owner.keep_episode(&claimed.0, 300_000).unwrap();
+        owner.keep_pre_reserve_episode(&claimed.0).unwrap();
         owner.tick(600_999).unwrap();
         assert_eq!(
             (left(&owner), owner.deadline_due()),
@@ -394,7 +394,7 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
         assert_eq!(owner.snapshot.items.len(), 1, "{id}");
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 1_201_000);
-        owner.keep_episode(&claimed.0, 1_201_000).unwrap();
+        owner.keep_pre_reserve_episode(&claimed.0).unwrap();
         assert_eq!(owner.deadline_due(), Some(1_801_000), "{id}: a fresh cap");
         let key = reserve(&mut owner, &claimed).unwrap();
         drop(owner.arm_bootstrap(&key, 1_201_000).unwrap());
@@ -523,7 +523,7 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
         assert!(ended < restarted);
         owner.grant_front(&front).unwrap();
         owner.open_episode(&front, restarted);
-        owner.keep_episode(&front, restarted).unwrap();
+        owner.keep_pre_reserve_episode(&front).unwrap();
         if !answered {
             let late = owner
                 .finish_hold_notice(&posted, HoldNoticeAnswer::Sent(Some(9_003)))

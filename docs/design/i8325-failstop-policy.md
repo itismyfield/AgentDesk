@@ -24,7 +24,7 @@
 
 ## 현행 대조 방법(2026-12-26, #9307)
 
-기존 34행(출력 O, 입력 I, 부팅 B)과 #8516에서 넘어온 7항목(M)을 `31658ab936`의 코드와 한 행씩 대조하고, 표에 없던 정지 원인 13개(E)를 더했다. 코드·호출자·시험 이름을 읽은 정적 대조다. 시험은 있다는 것만 확인했고 이 작업에서 실행하지 않았다. 운영 로그도 다시 재지 않았다.
+기존 34행(출력 O, 입력 I, 부팅 B)과 #8516에서 넘어온 7항목(M)을 `31658ab936`의 코드와 한 행씩 대조하고, 표에 없던 정지 원인 14개(E)를 더했다. E14는 처음 대조할 때 빠뜨렸다가 #9307 리뷰에서 찾은 것이고, 이 행만 제품 코드를 함께 고쳤다. 코드·호출자·시험 이름을 읽은 정적 대조다. 시험은 있다는 것만 확인했고 이 작업에서 실행하지 않았다. 운영 로그도 다시 재지 않았다.
 
 | 판정 | 뜻 |
 |---|---|
@@ -43,8 +43,8 @@
 | 입력 I | 11 | 2 | 0 | 3 | 5 | 0 | 1 |
 | 부팅 B | 10 | 5 | 1 | 1 | 2 | 0 | 1 |
 | #8516 M | 7 | 3 | 0 | 1 | 3 | 0 | 0 |
-| 추가 E | 13 | 0 | 0 | 6 | 2 | 0 | 5 |
-| 합계 | 54 | 10 | 1 | 17 | 15 | 3 | 8 |
+| 추가 E | 14 | 0 | 0 | 6 | 3 | 0 | 5 |
+| 합계 | 55 | 10 | 1 | 17 | 16 | 3 | 8 |
 
 ## 출력 및 알람
 
@@ -71,10 +71,10 @@
 | 번호 | 판정 | 현행 위치 | 계기 → 멈추는 범위 | 알림 | 해제 · 최대 대기 | 시험 | 관측(12-17) |
 |---|---|---|---|---|---|---|---|
 | I1 (a) | 미확인 | `src/services/turn_orchestrator/queued_head/v2/commit.rs:154` `alarm_unproved_snapshot` · `src/services/turn_orchestrator/native_settlement/store.rs:334` `resume_publication` · `src/services/turn_orchestrator/native_settlement/store.rs:714` `load_existing` | 디스크가 원본도 후보도 아님 → 그 채널 인수·종료 | 스냅샷 불일치: L. 종료 기록 게시 지연: `src/services/discord/turn_finalizer/active_supply.rs:975` `progress`에서 DEBUG만 | 디렉터리 sync 실패는 다음 작업에서 재확인. 불일치는 수동. 상한 없음 | `src/services/turn_orchestrator/queued_head/v2/owner_tests/conservation_tests.rs:133` `directory_sync_failure_issues_no_permit_and_recovery_requires_sync` · `src/services/turn_orchestrator/native_settlement/settlement_tests.rs:999` `a_corrupt_envelope_is_refused_and_left_in_place` · `src/services/turn_orchestrator/native_settlement/settlement_tests.rs:1260` `an_unconfirmed_rename_is_not_committed_by_a_reopen`. 원본·후보 불일치 경보의 시험은 찾지 못함 | 0건 |
-| I2 (a) | 허용 보류 | `src/services/discord/queue_io/input_owner/restart_gate.rs:113` `held` · `src/services/discord/queue_io/input_owner/drive.rs:227` `warn_at` · `src/services/discord/queue_io/input_owner/held_watch.rs:337` `run_watch` | 키 입력 여부 불명, 모달·작업 중 → 그 채널의 맨 앞 입력 | 120초에 L 한 번 | 화면이 준비되면 2초 간격 관측으로 자동. 모달·작업 중은 정상 보류라 상한 없음. 재시작 gate는 그 재시작이 끝날 때 | `src/services/discord/queue_io/input_owner/drive_tests.rs:597` `held_watch_warns_once_and_reports_probe_totals` · `src/services/discord/queue_io/input_owner/drive_tests.rs:494` `owner_front_not_delivered_warns_once_through_an_identity_hold` · `src/services/discord/queue_io/input_owner/effect/codex_herdr_tests.rs:393` `a_codex_modal_is_retried_by_the_drive_on_its_next_wake`. gate의 WARN 시험 없음 | 61건 · 12-17 23:27 |
+| I2 (a) | 허용 보류 | `src/services/discord/queue_io/input_owner/restart_gate.rs:113` `held` · `src/services/discord/queue_io/input_owner/drive.rs:227` `warn_at` · `src/services/discord/queue_io/input_owner/held_watch.rs:340` `run_watch` | 키 입력 여부 불명, 모달·작업 중이라는 양성 판독, 재시작 진행 중 → 그 채널의 맨 앞 입력. 판독 불명은 E14 | 120초에 L 한 번 | 화면이 준비되면 2초 간격 관측으로 자동. 모달·작업 중은 정상 보류라 상한 없음. 재시작 gate는 그 재시작이 끝날 때이고, 키 전 보류 정책이 켜져 있으면 600초 | `src/services/discord/queue_io/input_owner/drive_tests.rs:597` `held_watch_warns_once_and_reports_probe_totals` · `src/services/discord/queue_io/input_owner/effect/codex_herdr_tests.rs:393` `a_codex_modal_is_retried_by_the_drive_on_its_next_wake`. gate의 WARN 시험 없음 | 61건 · 12-17 23:27 |
 | I3 (c) | 수리 | `src/services/discord/queue_io/input_owner/drive.rs:637` `settle_due` | 만기 정산 쓰기·메일박스 오류 → 그 채널의 맨 앞 입력 | 상한에서 L | 5초 간격 12회. 새 만기·재시작에서 새 예산 | `src/services/discord/queue_io/input_owner/drive_tests.rs:22` `deadline_settlement_retry_cap_alarms_and_does_not_poison_another_deadline` | 0건 |
 | I4 (b) | 수리 | `src/services/turn_orchestrator/queued_head/v2/retained.rs:486` `retain_not_sent` | 키가 나가지 않은 영구 거부 → 그 입력만 | L·U(입력 안내) | 기다리지 않음. 다음 입력 진행 | `src/services/discord/queue_io/input_owner/notice_tests.rs:57` `owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg` | 0건 |
-| I5 (c) | 수리 | `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:64` `retry_idle_observer` · `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:139` `enter_retry_wait` · `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:415` `retain_host_retry_front` | idle 증거·호스트 준비 대기 → 그 채널의 맨 앞 입력 | 보류 안내 U, 상한에서 보관 안내 | idle 2회, 호스트 5회(같은 실행이 300초를 소진하면 한 번 더), 준비 보류 600초. 상한에서 그 입력만 보관하고 다음 입력 진행 | `src/services/turn_orchestrator/queued_head/v2/retry_wait_tests.rs:109` `a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_input` · `src/services/turn_orchestrator/queued_head/v2/retry_wait_tests.rs:207` `a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay` · `src/services/turn_orchestrator/queued_head/v2/readiness_hold_tests.rs:266` `a_staged_hold_retains_its_front_at_the_ten_minute_cap` | 0건 |
+| I5 (c) | 수리 | `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:64` `retry_idle_observer` · `src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:139` `enter_retry_wait` · `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:413` `retain_host_retry_front` | idle 증거·호스트 준비 대기 → 그 채널의 맨 앞 입력 | 보류 안내 U, 상한에서 보관 안내 | idle 2회, 호스트 5회(같은 실행이 300초를 소진하면 한 번 더), 준비 보류 600초. 상한에서 그 입력만 보관하고 다음 입력 진행 | `src/services/turn_orchestrator/queued_head/v2/retry_wait_tests.rs:109` `a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_input` · `src/services/turn_orchestrator/queued_head/v2/retry_wait_tests.rs:207` `a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay` · `src/services/turn_orchestrator/queued_head/v2/readiness_hold_tests.rs:266` `a_staged_hold_retains_its_front_at_the_ten_minute_cap` | 0건 |
 | I6 (c) | 삭제 | [이전 임대 보류 상한](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/queue_io/input_owner/hold_bound.rs#L24-L27) (#8705) | — | — | — | [삭제된 시험](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/queue_io/input_owner/admission_tests.rs#L1365-L1369) | 0건 |
 | I7 (a) | 허용 보류 | `src/services/tui_o/ownership.rs:311` `admit` · `src/services/discord/runtime_bootstrap/gateway_lease/self_fence_marker.rs:48` `missing_pool` · `src/services/discord/runtime_bootstrap/gateway_lease/self_fence_marker.rs:58` `held_by_peer` | 임대 상실·불명 → 그 공급자의 송신 전체 | L | self-fence 뒤 프로세스 재시작. 정상 양도·standby는 제외 | `src/services/discord/runtime_bootstrap/gateway_handback_integration_tests.rs:924` `idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg` · `src/services/discord/runtime_bootstrap/gateway_lease_tests.rs:850` `saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg`. PG 풀 상실 시험 없음 | 0건 |
 | I8 (c) | 수리 | `src/services/discord/runtime_bootstrap/gateway_lease.rs:657` `run_bot_spawn_gateway_lease_keepalive` · `src/services/discord/runtime_bootstrap/gateway_lease.rs:574` `self_fence_gateway` · `src/services/discord/runtime_bootstrap/gateway_lease_expiry.rs:62` | 임대 확인 실패 → 그 공급자의 송신 | 상한에서 L | 120초 안에 다시 획득하면 자동, 넘으면 self-fence. 늦은 증거는 쓰지 않는다 | `src/services/discord/runtime_bootstrap/gateway_lease_tests.rs:1327` `gateway_reacquire_deadline_rejects_stuck_and_late_authority_with_alarm` · `src/services/discord/runtime_bootstrap/gateway_lease_tests.rs:296` `gateway_self_fence_publishes_process_restart_marker` | 첫 실패 3건 · 12-17 12:20 (상한 0건) |
@@ -130,6 +130,7 @@
 | E11 | 허용 보류 | `src/services/tui_o/cutover/channel_gate.rs:63` `child_alarm_due` | 스레드의 부모·인계 상태 미확정 → 그 자식 채널만. 부모와 형제는 계속 | 5초 뒤 L·H. 통지 없음 | 부모 정책이 확인되면 자동. 상한 없음 | `src/services/tui_o/channel_policy/children/tests.rs:66` `thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_legacy` · `src/services/tui_o/channel_policy/children/tests.rs:500` `thread_child_refused_first_init_is_held_visibly_and_never_handed_to_legacy` |
 | E12 | 허용 보류 | `src/services/tui_o/alarm/sink.rs:94` `provider_conflict` | agy 선택과 옛 pane writer 저장소가 충돌 → 그 채널 | L·H. 통지 없음 | 저장소나 선택을 정리하고 재시작. 상한 없음 | `src/services/tui_o/channel_policy/children/tests.rs:414` `provider_switch_isolates_only_conflicting_writer_store` |
 | E13 | 허용 보류 | `src/services/tui_o/channel_policy.rs:431` `foreign_store_alarm` | 담당이 아닌 노드에 미전달 출력이 남음 → 이 노드의 그 채널 | L·H. 통지 없음 | 담당 노드에서 정리. 상한 없음 | E11의 첫 시험이 다른 노드 담당 채널의 health 사유를 단언 |
+| E14 | 수리 | `src/services/discord/queue_io/input_owner/held_watch.rs:163` `covers` · `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:256` `hold_refused_start` | 보류한 입력의 화면·준비 상태를 읽지 못함(`Screen::Unknown`) → 그 채널의 맨 앞 입력 | 120초에 L 한 번. 키 전 보류 정책이 켜져 있으면 30초·2분과 상한에서 U(입력 안내) | 판독 불명은 보류를 만들지도 붙잡지도 않는다. 소유자가 10초 안에 다시 넘겨 판정하고, 보류의 시작과 끝은 소유자의 거절 기록과 만기로 정한다. 정책이 켜져 있으면 600초. 재시작 때 이미 상한을 넘긴 보류는 세션을 처음 판독할 때까지 상한을 미룬다 | `src/services/discord/queue_io/input_owner/drive_tests/retry_wait_tests.rs:517` `a_front_behind_an_unreadable_screen_is_handed_on_again` · `src/services/discord/router/message_handler/provider_dispatch/owner_input_tests.rs:178` `a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap` · `src/services/discord/queue_io/input_owner/drive_tests.rs:494` `owner_front_not_delivered_warns_once_through_an_identity_hold` |
 
 Ambiguous는 기록을 남기고 게시를 계속하므로 정지 원인에서 뺐다.
 
@@ -153,9 +154,9 @@ Ambiguous는 기록을 남기고 게시를 계속하므로 정지 원인에서 �
 
 | 단위 | 이전 | 이후 | 세는 법 |
 |---|---|---|---|
-| 원인 | 20 | 0 | 대조한 54행 가운데 옛 문서에 없던 행(M 7, E 13). 이번에 찾은 원인 기준이며 다른 원인이 없다는 증명은 아니다. |
-| 시험 | 41 | 5 | 대응 시험이 적히지 않은 행. 이전은 옛 34행 중 21행과 새 20행, 이후는 살아 있는 행 중 O10·E4·E5·E7·E8. 일부 가지만 빠진 행은 미확인 표에 있다. |
-| 정지 채널 | 23 | 0 | 무엇이 멈추는지 적히지 않은 행. 이전은 O3·O9·I8과 새 20행. |
+| 원인 | 21 | 0 | 대조한 55행 가운데 옛 문서에 없던 행(M 7, E 14). 이번에 찾은 원인 기준이며 다른 원인이 없다는 증명은 아니다. |
+| 시험 | 42 | 5 | 대응 시험이 적히지 않은 행. 이전은 옛 34행 중 21행과 새 21행, 이후는 살아 있는 행 중 O10·E4·E5·E7·E8. 일부 가지만 빠진 행은 미확인 표에 있다. |
+| 정지 채널 | 24 | 0 | 무엇이 멈추는지 적히지 않은 행. 이전은 O3·O9·I8과 새 21행. |
 
 ## 검증 경계
 
@@ -166,4 +167,4 @@ Ambiguous는 기록을 남기고 게시를 계속하므로 정지 원인에서 �
 | agy | ACP 영수증 불명 | E9: 증거가 올 때까지 L·H 유지, 재전송 없음 | 운영 통지 설정(G3) |
 | 스레드 | 자식만 정지 | E11: 자식만 보류하고 부모·형제는 계속 | 실제 스레드 |
 
-이 작업은 문서만 고쳤다. Rust 빌드·시험·clippy와 상시 E2E는 실행하지 않았고, 시험 결과는 PR의 원격 검증에 맡긴다. 두 노드 전환, 터미널 직접 입력 비추기, Windows, `/model`은 코드가 바뀌지 않아 따로 재현하지 않았다.
+E14를 뺀 나머지 행은 문서만 고쳤다. 그 대조에서는 Rust 빌드·시험·clippy와 상시 E2E는 실행하지 않았고, 시험 결과는 PR의 원격 검증에 맡긴다. 두 노드 전환, 터미널 직접 입력 비추기, Windows, `/model`은 코드가 바뀌지 않아 따로 재현하지 않았다.

@@ -1174,8 +1174,10 @@ fn writer_probe(
 
 pub(super) async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &Front) {
     let held = front.clone();
-    let held =
-        mailbox.v2_request(move |slot| slot.as_mut().ok_or("V2 not adopted")?.hold_front(&held));
+    let held = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+        owner.hold_refused_start(&held)
+    });
     if let Err(error) = held.await {
         tracing::warn!(channel_id = channel.get(), %error, "start hold unwatched");
     }
