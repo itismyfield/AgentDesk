@@ -238,22 +238,6 @@ where
     })
 }
 
-#[cfg(unix)]
-async fn warn_active<Say, SayFut>(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    say: &Say,
-) -> Result<(), Error>
-where
-    Say: Fn(String) -> SayFut,
-    SayFut: std::future::Future<Output = Result<(), Error>>,
-{
-    match channel_runs_turn(shared, channel_id).await {
-        true => say(LOSES_TURN.into()).await,
-        false => Ok(()),
-    }
-}
-
 async fn restart_channel<Say, SayFut, Seed, SeedFut>(
     http: &Arc<serenity::Http>,
     data: &Data,
@@ -274,26 +258,26 @@ where
     log_command_received!(channel_id.get(), user_name, command_name);
     say("♻ 세션 재시작 중...".into()).await?;
 
-    let pool = data.shared.pg_pool.as_ref();
-    let token = Some(data.shared.token_hash.as_str());
-    let decided = host_decision(pool, token, Some(&data.provider), channel_id.get()).await;
-    match decided {
+    let (shared, provider) = (&data.shared, &data.provider);
+    let warn = || say(LOSES_TURN.into());
+    let pool = shared.pg_pool.as_ref();
+    let token = Some(shared.token_hash.as_str());
+    match host_decision(pool, token, Some(provider), channel_id.get()).await {
         HostDecision::Hold(reason) => {
-            say(format!(
+            return say(format!(
                 "♻ 실행 호스트를 확인하지 못해 재시작하지 않았어요({reason})"
             ))
-            .await?;
-            return Ok(());
+            .await;
         }
         #[cfg(unix)]
         HostDecision::Hosted { .. } => {
             return herdr::run(
-                data.shared.clone(),
-                data.provider.clone(),
+                shared.clone(),
+                provider.clone(),
                 channel_id,
                 (&operation_id.to_string(), command_name, user_name),
                 None,
-                || warn_active(&data.shared, channel_id, &say),
+                warn,
                 &say,
             )
             .await;
@@ -302,17 +286,11 @@ where
         HostDecision::Hosted { .. } => {}
         HostDecision::Unconfigured => {}
     }
-    let action = resolve_restart_action(&data.shared, channel_id).await;
-    let (shared, provider) = (&data.shared, &data.provider);
-    let warn = || say(LOSES_TURN.into());
+    let action = resolve_restart_action(shared, channel_id).await;
     let restarted = restart_managed_session(http, shared, provider, channel_id, command_name, warn);
-    match restarted.await? {
-        Ok(_) => {}
-        Err(reason) => {
-            say(format!("♻ 세션을 재시작하지 않았어요: {reason}")).await?;
-            return Ok(());
-        }
-    };
+    if let Err(reason) = restarted.await? {
+        return say(format!("♻ 세션을 재시작하지 않았어요: {reason}")).await;
+    }
 
     let seed_status = start_seed().await;
     say(build_restart_response(provider, &action, &seed_status)).await?;
@@ -435,7 +413,7 @@ where
         channel_id,
         (id, "/terminal", requester),
         Some(switch),
-        || warn_active(shared, channel_id, &say),
+        || say(LOSES_TURN.into()),
         &say,
     )
     .await?;

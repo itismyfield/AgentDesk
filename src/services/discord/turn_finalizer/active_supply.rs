@@ -299,6 +299,24 @@ pub async fn recover_ended(
     recover_channel(shared, channel, owner, clear, None).await
 }
 
+pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce: &str) -> bool {
+    let token = shared.mailbox(channel).cancel_token().await.ok().flatten();
+    let turn = token.as_ref().and_then(|t| t.turn_nonce());
+    if let Some(owners) = shared.restart.native_channel_owners.get()
+        && let Ok(Some(owner)) = owners.existing(channel.get()).await
+    {
+        let store = owner.lock().await;
+        let active = active_herdr(&store, shared.provider.as_str(), false, true);
+        let inputs = store.settlement().attempts();
+        let mut episodes =
+            inputs.filter_map(|(_, a)| a.attribution.as_ref()?.owning_episode.as_ref());
+        let current = |ticket: &Ticket| ticket.key.execution_nonce() == Some(nonce);
+        return active.iter().any(|(_, ticket)| current(ticket))
+            || turn.is_some_and(|t| !episodes.any(|e| e.turn_nonce == t));
+    }
+    token.is_some()
+}
+
 fn active_herdr(
     state: &ChannelStore,
     provider: &str,
