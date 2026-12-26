@@ -130,7 +130,9 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             match crate::config::session_hosts::endpoint_on_node(&endpoint, &node) {
                 Some(endpoint) => Some(endpoint),
                 None => {
-                    return PolicyHost::Unknown("execution node has no configured session endpoint");
+                    return PolicyHost::Unknown(
+                        "execution node has no configured session endpoint",
+                    );
                 }
             }
         }

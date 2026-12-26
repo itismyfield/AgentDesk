@@ -277,7 +277,8 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
         let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, n));
         if case.provider == ProviderKind::Claude {
             case.append_claude_row(json!({
-                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                "type":"assistant","uuid":"tool-a","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                "apiBlockIndex":0,"message":{"id":"reply","role":"assistant","content":[
                     {"type":"tool_use","id":"bash","name":"Bash","input":{}}
                 ]}
             }));
@@ -875,8 +876,12 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                         .unwrap();
                 }
                 let stored = StoredRuntime::at(settlement.path());
-                let before = stored.restart(case.shared.clone()).await;
-                if surface != "unrecorded" {
+                let mut before = stored.restart(case.shared.clone()).await;
+                if case.provider == ProviderKind::Claude && matches!(surface, "cancel" | "agent") {
+                    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::restarted_stop_tests::record_reply;
+                    Arc::get_mut(&mut before).unwrap().restart.current_generation = 1;
+                    record_reply(&before, case, settlement.path(), &case.record, 0).await;
+                } else if surface != "unrecorded" {
                     let recorded = if surface == "previous" { "previous-turn" } else { "turn-nonce" };
                     record_running_turn(case, &before, recorded).await;
                 }
