@@ -524,7 +524,7 @@ export function formatKstReset(resetAtMs: number | null | undefined, tr: Tr): st
     hour12: false,
   }).formatToParts(new Date(resetAtMs));
   const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const text = `${Number(pick("month"))}/${Number(pick("day"))} ${pick("hour")}:${pick("minute")} KST`;
+  const text = `${Number(pick("month"))}/${Number(pick("day"))} ${pick("hour")}:${pick("minute")}`;
   return tr(`${text} 초기화`, `Resets ${text}`);
 }
 
@@ -858,10 +858,12 @@ export interface UsageRow {
   measuredAt: number | null;
   note: string | null;
   resetAtMs?: number | null;
+  expectedPct?: number | null;
 }
 
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
-  const providers = raw.flatMap((source) => transformRLProviders([source]).map((provider) => ({ source, provider })));
+  const providers = raw.flatMap((source) => transformRLProviders([source], { nowMs: coerceTimestampMs(source.fetched_at ?? null) ?? undefined })
+    .map((provider) => ({ source, provider })));
   const firstProfile = new Map<string, string>();
   const multipleProfiles = new Set<string>();
   for (const { provider } of providers) {
@@ -891,6 +893,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
         measuredAt: pct === null ? null : fetchedAt,
         note: null,
         resetAtMs: bucket.resetAtMs,
+        expectedPct: bucket.expectedUtilization,
       };
     });
   });
@@ -914,6 +917,7 @@ export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule
   const old = row.stale && row.measuredAt !== null ? tr(`${formatClock(row.measuredAt)} 값`, `as of ${formatClock(row.measuredAt)}`) : null;
   const shown = Boolean(rule?.enabled && rule.pct !== null && rule.pct < 100);
   const paused = !row.displayOnly && !shown && rule?.enabled && rule.pct !== null && row.pct >= rule.pct ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : null;
-  const kstReset = row.pct >= 80 ? formatKstReset(row.resetAtMs, tr) : null;
-  return join(old, paused, kstReset) || undefined;
+  const notStarted = row.pct === 0 && row.resetAtMs != null && row.expectedPct == null;
+  const reset = notStarted ? tr("아직 시작 전", "Not started yet") : formatKstReset(row.resetAtMs, tr);
+  return join(old, paused, reset) || undefined;
 }

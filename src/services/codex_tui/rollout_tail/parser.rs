@@ -374,7 +374,7 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
         }
         "task_complete" => {
             let own = started_turn_named_by(state, payload);
-            if let Some((message, code)) = task_complete_error(payload) {
+            if let Some((message, code, _)) = task_complete_error(payload) {
                 if !state.mixed_turn
                     && !state.turn_aborted_seen
                     && !state.own_turn_complete_seen

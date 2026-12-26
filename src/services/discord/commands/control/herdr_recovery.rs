@@ -241,6 +241,7 @@ async fn discard_waiting(
                 shared,
                 channel,
                 &cleared.discarded_message_ids,
+                false,
             )
             .await;
             super::super::super::catch_up::retry_state::discard_cleared_backlog(

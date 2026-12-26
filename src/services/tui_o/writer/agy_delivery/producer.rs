@@ -590,11 +590,11 @@ pub struct ApprovedTurn<'a> {
     pub transcript: &'a super::TranscriptSource,
 }
 
-pub async fn produce_recorded(
-    turn: ApprovedTurn<'_>,
+pub async fn produce_recorded<'a>(
+    turn: ApprovedTurn<'a>,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
-) -> Result<Plan, ProduceFailure> {
+) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let plan = turn.placement.launch.plan();
     if turn.placement.execution.driver != Driver::Acp
         || turn.placement.execution.recorded.as_ref() != Some(plan)
@@ -616,7 +616,7 @@ pub async fn produce_recorded(
     let channel = turn.lease.key.destination.get();
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, port, delivery, &mut live).await {
-        Ok(plan) => return Ok(plan),
+        Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
     let cause = match &failure {
@@ -645,8 +645,10 @@ pub async fn produce_recorded(
         return Err(failure);
     }
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
-    live.seal_unsent(cause)
-        .map_err(|error| ProduceFailure::Unsent(problem(error)))
+    let plan = live
+        .seal_unsent(cause)
+        .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
+    Ok((plan, live))
 }
 
 pub(super) async fn launch_bound(
