@@ -5,6 +5,7 @@ use sqlx::{PgConnection, PgPool, Row as SqlxRow};
 
 use crate::db::normalized_opt;
 use crate::domain::provider::ProviderKind;
+use crate::services::provider::ProviderRuntimeExt;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelBindings {
@@ -119,11 +120,8 @@ impl AgentChannelBindings {
         if self.retired_provider().is_some() {
             return None;
         }
-        self.configured_provider_kind().or_else(|| {
-            crate::config_live_reload::current()
-                .map_or_else(Default::default, |config| config.onboarding.clone())
-                .effective_default_provider()
-        })
+        self.configured_provider_kind()
+            .or_else(ProviderKind::default_channel_provider)
     }
 
     pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {

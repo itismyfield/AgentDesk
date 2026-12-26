@@ -915,7 +915,7 @@ impl TurnLease {
         let tokens = usage
             .and_then(TurnTokenUsage::context_tokens)
             .and_then(|tokens| i64::try_from(tokens).ok());
-        crate::db::dispatched_sessions::RecordedTurn {
+        crate::db::dispatched_sessions::recorded_turn::RecordedTurn {
             channel_id: &self.key.destination.to_string(),
             discord_token_hash: token_hash,
             turn_nonce: &self.key.nonce.to_string(),

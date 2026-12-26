@@ -630,7 +630,7 @@ where
     {
         return Ok(());
     }
-    let orphan = crate::db::dispatched_sessions::RecordedTurn {
+    let orphan = crate::db::dispatched_sessions::recorded_turn::RecordedTurn {
         channel_id: &channel_key,
         discord_token_hash: scope.token_hash,
         turn_nonce: &turn_nonce,
