@@ -136,9 +136,13 @@ pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: boo
 }
 
 pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<String>) {
-    let name = super::autocomplete::routed_name(ctx).await;
-    let data = ctx.data();
-    channel_target(&data.shared, ctx.channel_id(), &data.provider, name).await
+    let mut name = super::autocomplete::routed_name(ctx).await;
+    let (data, channel) = (ctx.data(), ctx.channel_id());
+    if name.is_none() {
+        let http = data.shared.provider_http(ctx.serenity_context());
+        name = super::super::session_runtime::fallback_channel_name(&http, channel).await;
+    }
+    channel_target(&data.shared, channel, &data.provider, name).await
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(

@@ -78,8 +78,9 @@ async fn start_reserved_headless_turn_admitted(
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone())
     };
+    let http = shared.provider_http(ctx);
     let early_thread_parent =
-        session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
+        session_runtime::resolve_thread_parent_and_record(&http, channel_id).await;
     if reservation.http_input
         && is_dm_hint == Some(false)
         && early_thread_parent.as_ref().map(|parent| parent.0)
@@ -99,7 +100,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
-        let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
+        let (channel_name, _) = resolve_channel_category(&http, None, channel_id).await;
         channel_name
     } else {
         None
@@ -398,7 +399,7 @@ async fn start_reserved_headless_turn_admitted(
     let effort_continuation =
         source == Some(crate::services::turn_orchestrator::effort_intent::SOURCE);
     let mut session = Selection::settle(
-        (&ctx.http, shared, &provider),
+        (&http, shared, &provider),
         (channel_id, early_thread_parent.as_ref()),
         project,
         state,
@@ -467,8 +468,8 @@ async fn start_reserved_headless_turn_admitted(
             .with_delegation_origin(metadata.as_ref()),
     };
     let mut start = TurnStart {
-        http: &ctx.http,
-        cache: Some(&ctx.cache),
+        http: &http,
+        cache: shared.http.cached_serenity_ctx.get().map(|c| &c.cache),
         shared,
         token,
         provider: &provider,
@@ -518,7 +519,7 @@ async fn start_reserved_headless_turn_admitted(
             ..
         }) => {
             let settle = super::intake_turn::replay_start::settle_owner_setup;
-            settle(&ctx.http, shared, &turn, &cancel_token, owner, error).await;
+            settle(&http, shared, &turn, &cancel_token, owner, error).await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
         #[cfg(unix)]
@@ -526,7 +527,7 @@ async fn start_reserved_headless_turn_admitted(
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             if matches!(refused.error, SetupError::TimerWoken) {
                 crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
-                    &ctx.http,
+                    &http,
                     shared,
                     channel_id.get(),
                 );

@@ -13,7 +13,7 @@ use crate::services::cluster::intake_router_hook::{
 };
 use crate::services::cluster::node_registry::node_supports_intake_provider;
 
-use super::super::picker_components::{ephemeral_reply, selected_string_value};
+use super::super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::super::{Context, Data, Error, SharedData, check_auth};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
@@ -337,9 +337,13 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     }
 
     let message_id = component.message.id;
-    prune_node_picker_pending();
     let Some(pending) = NODE_PICKER_PENDING
         .get(&message_id)
+        .filter(|entry| {
+            entry.updated_at.elapsed() <= NODE_PICKER_TTL
+                && entry.target_channel_id == component.channel_id
+                && entry.provider == data.provider.as_str()
+        })
         .map(|entry| entry.clone())
     else {
         return ephemeral_reply(
@@ -353,47 +357,39 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
     }
 
+    component
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
     let intake_routing = effective_intake_routing_config();
     if !intake_routing.mode_is_enforce() {
         NODE_PICKER_PENDING.remove(&message_id);
         component
-            .create_response(
+            .edit_response(
                 ctx,
-                serenity::CreateInteractionResponse::UpdateMessage(
-                    text_reply::response()
-                        .content(intake_routing_unavailable_message(&intake_routing))
-                        .components(Vec::new()),
-                ),
+                text_reply::edit()
+                    .content(intake_routing_unavailable_message(&intake_routing))
+                    .components(Vec::new()),
             )
             .await?;
         return Ok(());
     }
-
     let Some(selected) = selected_string_value(&component.data.kind) else {
-        component
-            .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-            .await?;
         return Ok(());
     };
 
     let channel = pending.target_channel_id.get();
     let selected_instance = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
     let Some(target) = selected_instance.clone().or_else(|| default_home(channel)) else {
-        return ephemeral_reply(ctx, component, "이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
+        return private_followup(ctx, component, "이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
     };
     let nodes = match list_online_node_choices(&data.shared, &data.provider).await {
         Ok(nodes) => nodes,
-        Err(error) => {
-            return ephemeral_reply(
-                ctx,
-                component,
-                format!("컴퓨터 목록을 확인하지 못했어요. {error}"),
-            )
-            .await;
+        Err(_) => {
+            return private_followup(ctx, component, "컴퓨터 목록을 확인하지 못했어요.").await;
         }
     };
     let Some(node) = nodes.iter().find(|node| node.instance_id == target) else {
-        return ephemeral_reply(
+        return private_followup(
             ctx,
             component,
             "선택한 컴퓨터에서 이 채널의 엔진을 실행할 수 없어요. 다른 컴퓨터를 선택해 주세요.",
@@ -401,16 +397,16 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         .await;
     };
     if let Some(reason) = node_selection_rejection(node, &data.provider, channel) {
-        return ephemeral_reply(ctx, component, reason).await;
+        return private_followup(ctx, component, reason).await;
     }
 
-    component
-        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-        .await?;
     let mut cleared = false;
     #[cfg(unix)]
     let result = movement::apply(
-        adk_discord::services::discord::shared_state::IdleClear(&ctx.http, &data.shared),
+        adk_discord::services::discord::shared_state::IdleClear(
+            &data.shared.provider_http(ctx),
+            &data.shared,
+        ),
         &pending,
         selected_instance.as_deref(),
         &mut cleared,

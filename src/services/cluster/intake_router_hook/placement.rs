@@ -18,6 +18,7 @@ pub(super) async fn route_by_preference(
 ) -> Resolution {
     let (agent_id, _agent_provider, preferred_labels) = match ctx.agent(pool).await {
         Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
+        Ok(None) if ctx.command => Default::default(),
         Ok(None) => {
             if !requirements.is_empty() || preferred_node.is_some() {
                 return Err(required_block(
@@ -32,7 +33,7 @@ pub(super) async fn route_by_preference(
             ));
         }
         Err(error) => {
-            if !requirements.is_empty() || preferred_node.is_some() {
+            if ctx.command || !requirements.is_empty() || preferred_node.is_some() {
                 return Err(required_block(error.to_string()));
             }
             return Err(apply_observe_mode(
@@ -75,7 +76,7 @@ pub(super) async fn route_by_preference(
                 )
                 .reasons;
                 reasons.extend(required_node_reasons(node, requirements));
-                if reasons.is_empty() {
+                if reasons.is_empty() || (ctx.command && preferred_node.is_some()) {
                     return true;
                 }
                 waiting_for_first_evidence |=
@@ -85,7 +86,7 @@ pub(super) async fn route_by_preference(
             candidates_from_worker_nodes_json(&nodes)
         }
         Err(error) => {
-            if !requirements.is_empty() || preferred_node.is_some() {
+            if ctx.command || !requirements.is_empty() || preferred_node.is_some() {
                 return Err(required_block(error));
             }
             return Err(apply_observe_mode(
@@ -118,6 +119,13 @@ pub(super) async fn route_by_preference(
             if (!requirements.is_empty() || preferred_node.is_some())
                 && reason == LocalRouteReason::NoEligibleWorker
             {
+                if ctx.command {
+                    return Err(IntakeRouterDecision::Blocked {
+                        reason: IntakeBlockedReason::OverrideUnavailable {
+                            target_instance_id: preferred_node.unwrap_or_default().into(),
+                        },
+                    });
+                }
                 if waiting_for_first_evidence {
                     return Err(IntakeRouterDecision::Blocked {
                         reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),

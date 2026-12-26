@@ -19,6 +19,21 @@ pub struct QueueTransport<'a> {
 }
 
 impl<'a> QueueTransport<'a> {
+    pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
+        let http = data.shared.provider_http(ctx);
+        let ctx = data
+            .shared
+            .http
+            .cached_serenity_ctx
+            .get()
+            .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
+        Self {
+            http,
+            ctx,
+            token: &data.token,
+        }
+    }
+
     pub fn from_runtime(shared: &'a SharedData) -> Option<Self> {
         Some(Self {
             http: shared.serenity_http_or_token_fallback()?,
