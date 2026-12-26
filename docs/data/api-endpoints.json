@@ -5054,7 +5054,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
-    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. Claude is found on Herdr, hc and rex, Codex on Herdr. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "body": {
@@ -5083,6 +5083,7 @@
         "adoption": {
           "endpoint": "default",
           "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "host": "herdr",
           "node": "node-b",
           "pane_id": "w1:p2",
           "parent_channel_id": "100000000000000001",
@@ -5100,7 +5101,7 @@
     "method": "POST",
     "params": {
       "endpoint": {
-        "description": "Herdr endpoint key; needed when the node has several",
+        "description": "Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5118,7 +5119,7 @@
         "type": "string"
       },
       "pane_id": {
-        "description": "Herdr pane id; exactly one of pane_id and session_id",
+        "description": "Herdr pane id, hc terminal address or rex `session|block`; exactly one of pane_id and session_id",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5156,6 +5157,7 @@
           {
             "endpoint": "default",
             "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "host": "herdr",
             "node": "node-b",
             "pane_id": "w1:p2",
             "parent_channel_id": "100000000000000001",
@@ -5203,6 +5205,7 @@
         "adoption": {
           "endpoint": "default",
           "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "host": "herdr",
           "node": "node-b",
           "pane_id": "w1:p2",
           "parent_channel_id": "100000000000000001",
