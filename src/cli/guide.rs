@@ -92,8 +92,11 @@ fn operation(topic: &str) -> Option<String> {
             "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation."
         }
         "cards" => {
-            r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an enabled channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.
-{"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","go"]},{"component":"Header","id":"heading","text":"Continue?"},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},{"component":"Text","id":"label","text":"Continue"}]}}
+            r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an agent-bound channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.
+Show each heading only once; group items in the same category into a nested list.
+Use short noun phrases for card titles and polite conversational explanations (해요체 in Korean).
+Use emoji only for emotions or familiar markers that recur with the same meaning; do not prefix one-off titles or items with emoji.
+{"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","go"]},{"component":"Header","id":"heading","text":"Next step"},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},{"component":"Text","id":"label","text":"Continue"}]}}
 Card accepts children and an integer accentColor (u32 RGB, 0–16777215). Use "accentColor":5793266 for 0x5865F2. Quoted colors are invalid. Header accepts text, size 1–3 (default 2), and separator. Text accepts Discord Markdown, including quotes and fenced code. Context takes text. Fields takes fields with label and value. Table takes headers and rows. List takes items with text and an optional action pointing to a Button or LinkButton ID; set ordered to true for 1., 2., etc. In a Row or a List use {"component":"LinkButton","id":"docs","label":"Docs","url":"https://example.org/docs"}; only HTTPS is allowed and links do not submit an action. Use Button variant (or OpenUI style) with default, primary, success or danger. To place a thumbnail to the right of text, use {"component":"Section","id":"summary","text":"Summary","image":"https://example.org/preview.png"}.
 For multiple choices set variant to multipleSelection on ChoicePicker or Select. Example with dataModel {"selected":[]} and a root child named choices
 {"component":"ChoicePicker","id":"choices","variant":"multipleSelection","options":[{"label":"A","value":"a"},{"label":"B","value":"b"}],"value":{"@path":"/selected"}}
@@ -297,6 +300,14 @@ fn cards_guide_explains_multiple_selection_and_numeric_color() {
     let guide = operation("cards").unwrap();
     assert!(guide.contains(r#""variant":"multipleSelection""#));
     assert!(guide.contains(r#""accentColor":5793266"#));
+    assert!(guide.contains("Show each heading only once"));
+    assert!(guide.contains("same category into a nested list"));
+    assert!(guide.contains("short noun phrases"));
+    assert!(guide.contains("해요체"));
+    assert!(guide.contains("emotions or familiar markers that recur with the same meaning"));
+    assert!(guide.contains("do not prefix one-off titles or items with emoji"));
+    assert!(guide.contains(r#""text":"Next step""#));
+    assert!(operation("formatting").unwrap().contains("no wide tables"));
     for option in [
         "LinkButton",
         "Section",

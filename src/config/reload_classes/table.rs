@@ -49,7 +49,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.channels.*.model", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
     row("agents.*.channels.*.reasoning_effort", Live, "`src/services/discord/commands/config/effort.rs` channel_effort_level"),
     row("agents.*.channels.*.thread_inherit", Live, "`src/services/discord/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake)"),
-    row("agents.*.channels.*.a2ui_enabled", Live, "`src/services/channel_roles/config_projection.rs` channel_a2ui_enabled (validated snapshot per lookup)"),
     row("agents.*.channels.*.peer_agents", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
     row("agents.*.channels.*.dispatch_profile", Live, "`src/services/discord/agentdesk_config.rs` resolve_dispatch_profile"),
     row("agents.*.channels.*.isolate_override", Live, "`src/services/discord/agentdesk_config.rs` resolve_worktree_isolation_policy"),
