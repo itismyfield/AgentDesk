@@ -153,8 +153,8 @@ async fn publish(
             if !rendered.controls.is_empty() {
                 let insert = sqlx::query("INSERT INTO discord_chat_cards
                     (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
-                    VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7,'{createSurface,oneShot}',
-                        COALESCE($7#>'{createSurface,oneShot}','true')),now()+interval '24 hours')")
+                    VALUES($1,$2,$3,$4,$5,$6,jsonb_set($7::jsonb,'{createSurface,oneShot}',
+                        COALESCE($7::jsonb#>'{createSurface,oneShot}','true')),now()+interval '24 hours')")
                     .bind(&token).bind(id.get() as i64).bind((parent!=id).then_some(parent.get() as i64))
                     .bind(agent).bind(provider).bind(message.id.get() as i64).bind(surface.snapshot());
                 if insert.execute(pool).await.is_err() {
