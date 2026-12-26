@@ -107,7 +107,7 @@ reader의 migration은 사용하지 않는다. 정리도 링크를 따라가지 
 
 `child_environment()`는 고정 PATH/locale 및 검증된 시험 선언으로 새 env를 만든다.
 Discord token·agent-op 자격·Memento key 및 임의 ADK env를 상속하지 않는다.
-HOME/provider 인증, tmux/Herdr socket, launchd label, 공유 Memento 접근 차단의
+HOME/provider 인증, tmux/hc socket, launchd label, 공유 Memento 접근 차단의
 실행 증거는 I2 범위다. 같은 UID의 임의 파일읽기를 막는 OS sandbox가 아니다.
 
 ## Linux 시험 Claude 로그인 슬롯
@@ -188,63 +188,45 @@ python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --inp
 별도 마커로 보낸다. 각 관측은 기본 120초, 로그인한 공급자는 300초까지다.
 `observations.channel`과 `observations.thread`에 각각 판정과 증거를 남긴다.
 시간이 소진되면 두 번째 입력은 전송하지 않고 `UNEVALUABLE(timeout)`으로 표시한다.
-둘 다 성공해야 전체가 `OBSERVED`다. 이때 `transmissions`는 스레드 생성을 포함해 3이다.
+둘 다 성공해야 전체가 `OBSERVED`다. 스레드 생성과 후속 입력, 멈춤, 초기화, 초기화 뒤 입력을 포함해 `transmissions`는 7이다.
 시험 인스턴스는 토큰을 `credential/`에서 읽고 레거시 링크를 만들지 않는다.
-관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. keeper는 Herdr와 tmux
+관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. keeper는 hc와 tmux
 서버의 하위 프로세스에 속한 Claude 소켓을 기기·inode로 확인하고 종료 뒤 정리한다.
 소유권을 확인하지 못한 소켓은 계속 거부한다.
 
-`features.herdr_claude: true`는 `tui_writer`와 `tui_turn`이 모두 켜진
-`tui-live`의 첫 번째 시험 부모에만 Herdr를 선택한다. 직접 입력을 먼저 새 인스턴스에서
-관측한다. 이때는 입력 뒤 기록된 Herdr 발사 성공 로그가 같은 부모·세션의 새 실행과
-일치해야 한다. 기존 실행의 재관측은 발사 증거가 아니다. 스레드에서 받은 응답만으로는
-부모의 Herdr 경로를 검증한 것이 아니다.
+시험 부모 두 곳은 모두 `session_hosts.herdr_core`의 인스턴스 전용 엔진을 쓴다.
+드라이버는 hc 소켓의 상대 PID와 시작 시각을 대조한 뒤 `terminal.list`로 실행 중인
+터미널을 조회한다. 공급자, 채널, 대화 기록의 논리 세션과 일치하는 터미널이 하나여야 한다.
+스레드에서는 부모 채널도 대조한다. 기존 세션이 답해도 같은 기준을 적용한다.
 
 스레드에서는 해당 입력의 전달 성공 로그와 마커가 담긴 공급자 원본 요청 기록이
 한 세션에서만 확인되어야 한다. 두 대상 모두 인스턴스의 대화 기록에서 채널·입력 ID, 요청과 응답의 실행별
 마커를 확인하고, Discord에서도 해당 공급자 봇의 응답을 확인한다. Codex의 ✅ 조건도
 같다. 결과 JSON은 `input_target`, `message_id`, `response_ids`와 실제 대상의
-`thread_id` 또는 `channel_id`를 구분한다. Herdr 부모 직접 입력 시
-`herdr_launch_log`에는 성공 로그 한 줄에서 경로·프로세스 정보를 뺀 발췌가 남는다.
-tmux 부모에서는 이 필드가 `null`이다. 응답이 없으면 어느 쪽도 `OBSERVED`가 아니다.
+`thread_id` 또는 `channel_id`를 구분한다. `hc_session`은 터미널 대조 결과다.
+Discord 답이나 해당 입력의 대화 기록이 없으면 통과하지 않는다.
 
 ## 호스트 선언과 기동 전 경계
 
-manifest와 receipt의 `hosts`는 전용 tmux socket·tmpdir·세션 prefix 및 Herdr
-endpoint·home·session을 함께 고정한다. 실행 node ID와 cluster/preferred node는
-접두 없는 instance UUID로 같다. 자식 env의 `AGENTDESK_TEST_MANIFEST`가 선언을
-지정하면 바이너리는 일반 명령 처리 전에 정확한 root/config/receipt와 대조하고
-프로세스 동안 namespace를 고정한다. marker를 나중에 제거해도 격리가 풀리지 않는다.
+manifest와 receipt의 `hosts`는 전용 tmux 소켓과 hc 소켓의 위치를 고정한다.
+바이너리가 검사하는 v1 선언의 `hosts.herdr.socket`이 hc 소켓 경로다.
+실행 노드와 선호 노드 모두 인스턴스 UUID를 쓴다. 바이너리는
+`AGENTDESK_TEST_MANIFEST`로 지정한 선언을 루트, 설정, receipt와 대조한다.
 
-tmux는 `runtime/tmux/socket`을 명시적으로 선택하며 `AdkTest-<uuid>` namespace만
-사용한다. 기존 세션·pane ID·다른 socket·전역 server 정리는 거부한다. Herdr는
-`user_default` endpoint에 전용 socket·session·실행 node를 명시하고 사설 `herdr-home`을
-사용한다. 자동 기동과 기존 workspace 채택은 차단한다.
-
-수동 Herdr 소유 helper는 직접 spawn한 child handle과 시작 identity를
-`runtime/herdr-owner.json`에 기록한다. receipt만으로 다른 PID를 정리하지 않는다.
-기동 실패 정리가 끝나지 않으면 오류가 소유 child handle을 보존한다. supervisor가
-이를 이어받아 종료를 확인해야 한다. Python close는 create와 동일한 kernel flock을
-획득하고 immutable daemon 항목과 현재 시작 identity를 대조한다.
-
-제품 Herdr transport는 owner receipt의 전용 socket·daemon PID/시작 identity와
-실제 peer가 일치할 때 ping, 읽기 전용 `session.snapshot`, 자기 create를 허용한다. create는
-`runtime/herdr-owner.lock`을 유지하고 반환된 workspace/pane 쌍을 atomic 게시한
-뒤에만 해당 pane 입력으로 진행한다. 개별 pane 조회·입력·close는 기록된 pane만
-허용하며 기존 workspace 채택·residue 정리는 거부한다.
-재연결 시에는 snapshot으로 프로토콜과 pane 존재를 확인하고 같은 서버의
-`pane.process_info`로 실행을 대조한다. 응답을 확인하지 못하면 실행이 끝났거나
-pane이 사라졌다고 판단하지 않는다.
-prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을 쓴다.
-수동 spawn 전에 동일 bytes와 1초 preparation margin을 확인한다. margin 미충족은
-`UNEVALUABLE`이다. pane 생성은 기존 `user_default` permit 검증을 거친다.
+tmux는 `runtime/tmux/socket`과 `AdkTest-<uuid>` 이름 공간을 쓴다.
+keeper는 `HC_SOCKET`을 지정하고 `herdr-core serve`를 직접 실행한다.
+이미 소켓이나 소유 기록이 있으면 기동을 거부한다. 기동한 자식의 PID와 시작 시각은
+`runtime/hc-owner.json`에 보관한다. 종료할 때 원래 자식 핸들과 기록을 대조하고,
+소켓 상대 PID와 시작 시각이 일치하면 `server.stop`으로 터미널과 holder까지 함께 종료한다.
+hc 프로세스에만 종료 신호를 보내면 holder가 서버를 다시 띄울 수 있다.
 
 ## 명시적 기동과 정리
 
 깨끗한 worktree의 HEAD와 PATH 첫 디렉터리의 레인 바이너리 SHA256을 지정한다.
-resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `herdr_bin`의 안전한 절대경로와
+resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전한 절대경로와
 `startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
-`max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·Herdr·tmux), 없으면 2(PG·Herdr)다.
+`hc_bin`에는 심볼릭 링크를 모두 해석한 `herdr-core` 실행 파일의 절대경로를 적는다.
+`max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·hc·tmux), 없으면 2(PG·hc)다.
 `manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
 wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
@@ -278,7 +260,7 @@ lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA
 Linux에서는 채널 묶음이 다른 인스턴스를 함께 띄울 수 있다. 다른 자리가 떠 있으면 `MemAvailable`이
 8 GiB를 넘을 때만 띄우고, 아니면 `DEFERRED_BUSY`(exit 5)로 끝난다. macOS에서는 묶음이 달라도 하나만 뜬다.
 
-`up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·Herdr·tmux server만 실행한다.
+`up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·hc·tmux server만 실행한다.
 인스턴스 PATH에 tmux가 있으면(Gateway가 쓰는 것과 같은 tmux) keeper는 `runtime/tmux/socket`의
 foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
 닫을 때 server를 멈춘 뒤 그 아래 pane 프로세스가 모두 끝나기를 기다린다.
@@ -289,8 +271,9 @@ Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield
 User-Agent를 사용한다.
 
 `down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
-keeper는 자기 Herdr·tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
-남은 소켓만 그 기록에 올리고, 닫을 때 server 아래 프로세스가 끝난 뒤 남은 그 소켓을 지운다.
+keeper는 hc의 `server.status`에 나온 holder PID와 소켓 상대 PID를 대조하고 기기와 inode를 기록한다.
+holder 소켓은 hc가 종료하면서 지운다. keeper는 자기 hc·tmux 서버의 하위 프로세스가 만들었거나
+주인 PID가 이미 끝난 `tmp/cc-socks/<pid>.sock`을 기록하고, 하위 프로세스 종료 뒤 같은 기기와 inode의 소켓만 지운다.
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical
 `$HOME/.adk/dev/instances/<uuid>` 하나를 삭제하고 `REMOVED`를 반환한다.
@@ -316,7 +299,7 @@ Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확�
 
 기동은 clean HEAD와 현재 생성 규칙에 맞는 config·org를 요구한다. `down`은 config·org를 읽지 않으므로
 worktree의 HEAD나 설정 형식이 나중에 바뀌어도 같은 인스턴스를 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
-자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
+자원 종류(PG·hc와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
 
 ## 운영 크기 사본에서 조회 비용 측정

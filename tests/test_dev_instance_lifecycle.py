@@ -854,13 +854,11 @@ class ResourceFixture(unittest.TestCase):
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        config = self.root / "herdr-home/.config/herdr/config.toml"
-        os.utime(config, (time.time() - 3, time.time() - 3))
         fake = self.scratch / "fake-resource"
         fake.write_text("#!/bin/sh\nexit 71\n")
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
-                         herdr_bin=str(fake), startup_timeout=20, stop_grace=5,
+                         hc_bin=str(fake), startup_timeout=20, stop_grace=5,
                          max_aux=resource_plan(child_environment(self.manifest, {}))[0], pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
@@ -868,7 +866,7 @@ class ResourceFixture(unittest.TestCase):
 
     def real_spec(self):
         result = dict(self.spec)
-        for field in ["postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"]:
+        for field in ["postgres_bin", "initdb_bin", "psql_bin", "hc_bin"]:
             value = os.environ.get("ADK_TEST_" + field.upper())
             self.assertIsNotNone(value, "explicit installed binary required: " + field)
             path = Path(value)
@@ -1061,7 +1059,7 @@ class ResourceAuthorityTests(ResourceFixture):
         self.addCleanup(fixture.doCleanups)
         digest = fixture.binary_fixture()
         fake = str(fixture.binary)
-        spec = dict(postgres_bin=fake, initdb_bin=fake, psql_bin=fake, herdr_bin=fake,
+        spec = dict(postgres_bin=fake, initdb_bin=fake, psql_bin=fake, hc_bin=fake,
                     startup_timeout=.1, stop_grace=.1, max_aux=self.spec["max_aux"], pg_pool=4, pg_reserve=1)
         parent, peer = socket.socketpair()
         peer.close()

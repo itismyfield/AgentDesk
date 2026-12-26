@@ -1,4 +1,4 @@
-"""Manual dedicated Herdr ownership; no discovery or adoption of another daemon."""
+"""Manual dedicated hc ownership; no discovery or adoption of another daemon."""
 
 import ctypes
 from contextlib import contextmanager
@@ -7,18 +7,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
 
-from .config import HERDR_CONFIG, HERDR_CONFIG_FILE
-from .files import InstanceError, _open_parent, read_regular_text, safe_absolute
+from .files import InstanceError, _open_parent, safe_absolute
 from .manifest import child_environment, read_json, validate
-from .profile import Unevaluable
 
-OWNER_FILE = "runtime/herdr-owner.json"
-OWNER_LOCK = "runtime/herdr-owner.lock"
+OWNER_FILE = "runtime/hc-owner.json"
+OWNER_LOCK = "runtime/hc-owner.lock"
 
 
 @contextmanager
@@ -30,12 +30,12 @@ def _owner_lock(root):
                              0o600, dir_fd=parent)
         meta = os.fstat(descriptor)
         if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_uid != os.geteuid():
-            raise InstanceError("invalid Herdr owner lock")
+            raise InstanceError("invalid hc owner lock")
         os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise InstanceError("Herdr owner is busy") from None
+            raise InstanceError("hc owner is busy") from None
         yield
     finally:
         if descriptor is not None:
@@ -61,40 +61,7 @@ def _publish_owner(root, record):
         os.close(parent)
 
 
-def _identifier(value):
-    return (isinstance(value, str) and 0 < len(value) <= 256
-            and all(ch.isascii() and (ch.isalnum() or ch in "-_:.") for ch in value))
-
-
-def _same_owner(current, original):
-    if not isinstance(current, dict) or set(current) != set(original):
-        return False
-    if any(current[key] != value for key, value in original.items() if key != "workspaces"):
-        return False
-    workspaces = current["workspaces"]
-    if not isinstance(workspaces, list):
-        return False
-    seen_workspaces, seen_panes = set(), set()
-    for pair in workspaces:
-        if not isinstance(pair, dict) or set(pair) - {"child_panes"} != {"workspace_id", "pane_id"}:
-            return False
-        workspace, pane = pair["workspace_id"], pair["pane_id"]
-        if (not _identifier(workspace) or not _identifier(pane)
-                or workspace in seen_workspaces or pane in seen_panes):
-            return False
-        seen_workspaces.add(workspace)
-        seen_panes.add(pane)
-        children = pair.get("child_panes", [])
-        if not isinstance(children, list):
-            return False
-        for child in children:
-            if not _identifier(child) or child in seen_panes:
-                return False
-            seen_panes.add(child)
-    return True
-
-
-class HerdrCleanupPending(InstanceError):
+class HcCleanupPending(InstanceError):
     def __init__(self, child):
         super().__init__("owned daemon cleanup pending")
         self.child = child
@@ -112,7 +79,7 @@ def _stop_owned(child, deadline=None):
         try:
             child.wait(timeout=remaining())
         except subprocess.TimeoutExpired:
-            raise HerdrCleanupPending(child) from None
+            raise HcCleanupPending(child) from None
 
 
 def process_start(pid):
@@ -136,7 +103,41 @@ def process_start(pid):
     raise InstanceError("owned daemon start identity unavailable")
 
 
-class HerdrOwner:
+def _peer_pid(stream):
+    if sys.platform == "darwin":
+        return struct.unpack("i", stream.getsockopt(0, 2, 4))[0]
+    if sys.platform.startswith("linux"):
+        return struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+    raise InstanceError("owned socket peer identity unavailable")
+
+
+def hc_request(path, daemon, method, params, deadline):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(max(.001, min(2, deadline - time.monotonic())))
+        stream.connect(str(safe_absolute(path)))
+        pid = _peer_pid(stream)
+        if daemon != {"pid": pid, "start_identity": process_start(pid)}:
+            raise InstanceError("hc socket owner changed")
+        query = dict(jsonrpc="2.0", id=1, method=method, params=params)
+        stream.sendall((json.dumps(query) + "\n").encode())
+        with stream.makefile("rb") as reader:
+            line = reader.readline(2 * 1024 * 1024)
+    try:
+        reply = json.loads(line)
+    except ValueError as error:
+        raise InstanceError("invalid hc response") from error
+    if (not line.endswith(b"\n") or not isinstance(reply, dict) or reply.get("id") != 1
+            or "error" in reply or not isinstance(reply.get("result"), dict)):
+        raise InstanceError("invalid hc response")
+    return reply["result"]
+
+
+def stop_hc(path, daemon, deadline):
+    if hc_request(path, daemon, "server.stop", {}, deadline).get("stopped") is not True:
+        raise InstanceError("hc shutdown not confirmed")
+
+
+class HcOwner:
     """Keep the original child handle; a receipt alone never authorizes a signal."""
 
     def __init__(self, manifest, child, identity, record):
@@ -148,55 +149,42 @@ class HerdrOwner:
     def close(self, deadline=None):
         root = Path(self.manifest["root"])
         with _owner_lock(root):
-            if not _same_owner(read_json(root / OWNER_FILE), self.record):
+            if read_json(root / OWNER_FILE) != self.record:
                 raise InstanceError("daemon receipt changed; cleanup refused")
             if self.child.poll() is not None:
                 return
             if self.identity(self.child.pid) != self.record["daemon"]["start_identity"]:
                 raise InstanceError("daemon identity changed; cleanup refused")
-            _stop_owned(self.child, deadline)
+            if deadline is None:
+                deadline = time.monotonic() + 5
+            stop_hc(self.record["endpoint"]["socket"], self.record["daemon"], deadline)
+            self.child.wait(timeout=max(0, deadline - time.monotonic()))
 
 
-def start_herdr(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
-                identity=process_start, deadline=None, live_sockets=None, relative_socket=False):
+def start_hc(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
+             identity=process_start, deadline=None, live_sockets=None):
     manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=live_sockets)
     root = Path(manifest["root"])
     declared = manifest["hosts"]["herdr"]
     binary = safe_absolute(binary)
     if not binary.is_file() or not os.access(binary, os.X_OK):
-        raise InstanceError("explicit Herdr binary unavailable")
+        raise InstanceError("explicit hc binary unavailable")
     home = Path(declared["home"])
-    config = home / HERDR_CONFIG_FILE
-    if read_regular_text(config) != HERDR_CONFIG:
-        raise InstanceError("Herdr config is not canonical")
-    while config.stat().st_mtime_ns + 1_000_000_000 >= time.time_ns():
-        if deadline is None:
-            raise Unevaluable("Herdr config preparation margin is not met")
-        if time.monotonic() >= deadline:
-            raise InstanceError("Herdr startup deadline expired")
-        time.sleep(min(0.05, deadline - time.monotonic()))
     environment = child_environment(manifest, ambient)
     environment.update({
-        "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_STATE_HOME": str(home / "state"), "XDG_DATA_HOME": str(home / "data"),
-        "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(root / "runtime/herdr"),
-        "HERDR_CONFIG_PATH": str(config),
-        "HERDR_SOCKET_PATH": declared["socket"], "HERDR_SESSION": declared["session"],
+        "XDG_CACHE_HOME": str(home / "cache"), "XDG_RUNTIME_DIR": str(Path(declared["socket"]).parent),
+        "HC_SOCKET": declared["socket"],
         "SHELL": "/bin/sh", "TERM": "xterm-256color",
     })
-    server_cwd = home
-    if relative_socket:
-        # Resolve both Herdr socket names in the declared private directory.
-        server_cwd = Path(declared["socket"]).parent
-        environment["HERDR_SOCKET_PATH"] = Path(declared["socket"]).name
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     with _owner_lock(root):
-        for path in (root / OWNER_FILE, Path(declared["socket"]), Path(declared["socket"] + "-client.sock")):
+        for path in (root / OWNER_FILE, Path(declared["socket"])):
             if path.exists() or path.is_symlink():
-                raise InstanceError("existing Herdr resource cannot be adopted")
+                raise InstanceError("existing hc resource cannot be adopted")
         if deadline is not None and time.monotonic() >= deadline:
-            raise InstanceError("Herdr startup deadline expired")
-        child = spawn([str(binary), "server"], env=environment, cwd=str(server_cwd),
+            raise InstanceError("hc startup deadline expired")
+        child = spawn([str(binary), "serve"], env=environment, cwd=str(home),
                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         try:
@@ -204,14 +192,13 @@ def start_herdr(base, instance_id, binary, ambient, *, spawn=subprocess.Popen,
                 "schema_version": 1, "instance_id": instance_id, "endpoint": declared,
                 "binary_sha256": binary_hash,
                 "daemon": {"pid": child.pid, "start_identity": identity(child.pid)},
-                "workspaces": [],
             }
             if child.poll() is not None:
-                raise InstanceError("owned Herdr exited before receipt publication")
+                raise InstanceError("owned hc exited before receipt publication")
             _publish_owner(root, record)
         except BaseException:
             # Only this spawn handle is available; a disk PID never authorizes cleanup.
             if child.poll() is None:
                 _stop_owned(child, deadline)
             raise
-    return HerdrOwner(manifest, child, identity, record)
+    return HcOwner(manifest, child, identity, record)
