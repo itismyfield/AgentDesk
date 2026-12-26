@@ -11,6 +11,7 @@ use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest, RoutineTurnStartStatus,
@@ -20,7 +21,7 @@ use crate::services::routines::execution_mode::{
     is_definition_constraint_violation,
 };
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
-use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+use crate::services::routines::test_support::run_due_tick;
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(

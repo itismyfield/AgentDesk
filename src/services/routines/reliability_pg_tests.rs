@@ -14,8 +14,9 @@ use crate::services::routines::discord_port::{
     RoutineTurnStartRequest,
 };
 use crate::services::routines::store::{NewRoutine, RoutineStore};
+use crate::services::routines::test_support::run_due_tick;
 use crate::services::routines::{
-    RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
+    RoutineScriptLoader, after_startup_grace, runtime::RoutineRunOutcome,
 };
 use axum::http::Method;
 use futures::future::BoxFuture;

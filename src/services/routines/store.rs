@@ -246,15 +246,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("list paused routines (auto_resumable={auto_resumable}): {e}"))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
-        let Some(placement) = self.run_placement(routine_id, None).await? else {
-            return Ok(None);
-        };
-        self.claim_placed_run_now(routine_id, &placement, None)
-            .await
-    }
-
     pub async fn claim_placed_run_now(
         &self,
         routine_id: &str,
