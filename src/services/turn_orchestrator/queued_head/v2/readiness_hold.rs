@@ -246,22 +246,25 @@ impl Owner {
         Ok(())
     }
 
-    /// Keeps the front's wait clock through a start wait no live turn explains: a first wait
-    /// records the hold from its grant's start, a later one returns the stored hold.
-    #[cfg(unix)]
-    pub fn keep_episode(&mut self, front: &Front, now: u64) -> Result<(), String> {
-        let started = self.granted_start(&front.1).unwrap_or(now);
-        self.hold_readiness(front, START_UNPROVEN, started)
-            .map(drop)
-    }
-
-    /// A pre-reserve refusal keeps the clock opened by its grant, if the episode is still active.
     #[cfg(unix)]
     pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
+        self.keep_granted_episode(front, FIRST_ATTEMPT)
+    }
+
+    #[cfg(unix)]
+    pub fn hold_refused_start(&mut self, front: &Front) -> Result<(), String> {
+        if self.front_hold().is_none() {
+            self.keep_granted_episode(front, START_UNPROVEN)?;
+        }
+        self.hold_front(front)
+    }
+
+    #[cfg(unix)]
+    fn keep_granted_episode(&mut self, front: &Front, cause: &str) -> Result<(), String> {
         if let Some(started) = self.granted_start(&front.1)
             && (self.claimed(front.1.message_id, front) || self.grant_number_of(front).is_some())
         {
-            self.hold_readiness(front, FIRST_ATTEMPT, started)?;
+            self.hold_readiness(front, cause, started)?;
         }
         Ok(())
     }
@@ -296,6 +299,7 @@ impl Owner {
     /// Remembers only episodes already overdue at boot. Repeat recovery preserves judgements
     /// already made by this owner.
     pub(super) fn remember_boot_holds(&mut self, now: u64) {
+        let boot_ends = now.saturating_add(HOLD_DEADLINE_MS);
         self.unread_boot_holds.get_or_insert_with(|| {
             self.snapshot
                 .items
@@ -311,26 +315,19 @@ impl Owner {
                         identity: hold.identity.clone(),
                         fingerprint: hold.fingerprint.clone(),
                     };
-                    (member, hold.started_at_ms)
+                    (member, boot_ends)
                 })
                 .collect()
         });
     }
 
-    fn awaits_boot_read(&self, hold: &ReadinessHold) -> bool {
-        self.unread_boot_holds.as_ref().is_some_and(|holds| {
-            holds.iter().any(|(member, started)| {
-                *started == hold.started_at_ms
-                    && member.identity == hold.identity
-                    && member.fingerprint == hold.fingerprint
-            })
-        })
-    }
-
-    #[cfg(unix)]
-    pub fn front_awaits_boot_read(&self) -> bool {
-        self.front_hold()
-            .is_some_and(|hold| self.awaits_boot_read(hold))
+    fn cap_due(&self, hold: &ReadinessHold) -> u64 {
+        let unread = self.unread_boot_holds.iter().flatten().find(|(member, _)| {
+            member.identity == hold.identity && member.fingerprint == hold.fingerprint
+        });
+        unread
+            .map_or(0, |(_, boot_ends)| *boot_ends)
+            .max(hold.cap_at())
     }
 
     pub(super) fn finish_boot_read(
@@ -392,20 +389,20 @@ impl Owner {
     pub(super) fn front_due(&self) -> Option<u64> {
         let hold = self.front_hold()?;
         if self.snapshot.items.first().is_some_and(uncapped) {
-            return (!self.awaits_boot_read(hold)).then(|| hold.cap_at());
+            return Some(self.cap_due(hold));
         }
         Some(hold.due_at_ms)
     }
 
     /// Ends the current front if its hold expired: refused, or retained at an uncapped hold's cap.
     /// `tick` and the boot recovery call it first; one policy read never mixes OFF's due into ON.
-    pub(super) fn refuse_expired_front(&mut self, now: u64, boot: bool) -> Result<(), String> {
+    pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
         let Some(hold) = self.front_hold().cloned() else {
             return Ok(());
         };
         match self.snapshot.items.first().is_some_and(uncapped) {
             // A clock gone back is a wait, not a cap: only `now` past start + cap ends it.
-            true if boot || now < hold.cap_at() || self.awaits_boot_read(&hold) => Ok(()),
+            true if now < self.cap_due(&hold) => Ok(()),
             true => self.retain_capped_front(&hold, now),
             false => self.refuse_readiness_front(&hold, now).map(drop),
         }

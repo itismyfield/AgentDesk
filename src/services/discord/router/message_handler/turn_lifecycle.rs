@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::dispatched_sessions::termination::clear_delivery_marker_pg;
 
 pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
     shared: &Arc<SharedData>,
@@ -57,17 +58,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_m
 
     let started = claim().await;
     if started
-        && let Err(error) = sqlx::query(
-            "UPDATE sessions
-                SET active_turn_delivery_outbox_id = NULL
-              WHERE session_key = $1
-                AND thread_channel_id = $2
-                AND active_turn_delivery_outbox_id IS NOT NULL",
-        )
-        .bind(session_key)
-        .bind(&thread_channel_id)
-        .execute(&mut *tx)
-        .await
+        && let Err(error) = clear_delivery_marker_pg(&mut tx, session_key, &thread_channel_id).await
     {
         tracing::warn!(
             "[outbox] failed to clear terminal delivery marker after new turn start for channel {}: {}",
@@ -123,18 +114,7 @@ pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(
         return;
     }
 
-    if let Err(error) = sqlx::query(
-        "UPDATE sessions
-            SET active_turn_delivery_outbox_id = NULL
-          WHERE session_key = $1
-            AND thread_channel_id = $2
-            AND active_turn_delivery_outbox_id IS NOT NULL",
-    )
-    .bind(session_key)
-    .bind(&thread_channel_id)
-    .execute(&mut *tx)
-    .await
-    {
+    if let Err(error) = clear_delivery_marker_pg(&mut tx, session_key, &thread_channel_id).await {
         tracing::warn!(
             "[outbox] failed to clear terminal delivery marker after turn start for channel {}: {}",
             channel_id,

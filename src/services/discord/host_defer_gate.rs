@@ -1,5 +1,5 @@
 use super::SharedData;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
 pub async fn host_decision_of(

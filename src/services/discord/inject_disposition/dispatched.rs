@@ -1,6 +1,6 @@
 use super::super::runtime_store;
 use super::super::synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::PathBuf};

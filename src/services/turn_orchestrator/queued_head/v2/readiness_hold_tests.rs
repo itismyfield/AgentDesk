@@ -301,7 +301,7 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
         let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 300_000);
-        owner.keep_episode(&claimed.0, 300_000).unwrap();
+        owner.keep_pre_reserve_episode(&claimed.0).unwrap();
         owner.tick(600_999).unwrap();
         assert_eq!(
             (left(&owner), owner.deadline_due()),
@@ -327,6 +327,54 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
             "told once"
         );
     }
+}
+
+fn start_refused_after_restart(dir: &tempfile::TempDir, channel: u64, until: u64) -> Owner {
+    let mut before = owner(dir, &[]);
+    let mut original = item(91, 7);
+    original.channel_id = Some(channel);
+    before.enqueue_fixture(&original).unwrap();
+    let front = before.front().unwrap();
+    before
+        .hold_readiness(&front, "idle_evidence_pending", 1_000)
+        .unwrap();
+    drop(before);
+
+    let mut owner = owner(dir, &[]);
+    owner.boot_tick(900_000).unwrap();
+    for now in (901_000..=until).step_by(10_000) {
+        let Some(front) = owner.front() else { break };
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, now);
+        owner.hold_refused_start(&front).unwrap();
+        owner.tick(now).unwrap();
+    }
+    owner
+}
+
+#[test]
+fn an_overdue_input_outlasts_the_writer_boot_after_a_restart_and_is_delivered() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_304;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let mut owner = start_refused_after_restart(&dir, channel, 911_000);
+    deliver(&mut owner, 912_000);
+    let after = &owner.snapshot;
+    assert_eq!((after.items.len(), after.retained_inputs.len()), (0, 0));
+}
+
+#[test]
+fn an_overdue_input_whose_start_stays_refused_after_a_restart_is_retained() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_305;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let owner = start_refused_after_restart(&dir, channel, 1_502_000);
+    let after = &owner.snapshot;
+    assert_eq!((after.items.len(), after.retained_inputs.len()), (0, 1));
 }
 
 #[test]
@@ -394,7 +442,7 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
         assert_eq!(owner.snapshot.items.len(), 1, "{id}");
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 1_201_000);
-        owner.keep_episode(&claimed.0, 1_201_000).unwrap();
+        owner.keep_pre_reserve_episode(&claimed.0).unwrap();
         assert_eq!(owner.deadline_due(), Some(1_801_000), "{id}: a fresh cap");
         let key = reserve(&mut owner, &claimed).unwrap();
         drop(owner.arm_bootstrap(&key, 1_201_000).unwrap());
@@ -523,7 +571,7 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
         assert!(ended < restarted);
         owner.grant_front(&front).unwrap();
         owner.open_episode(&front, restarted);
-        owner.keep_episode(&front, restarted).unwrap();
+        owner.keep_pre_reserve_episode(&front).unwrap();
         if !answered {
             let late = owner
                 .finish_hold_notice(&posted, HoldNoticeAnswer::Sent(Some(9_003)))

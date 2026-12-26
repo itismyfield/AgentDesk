@@ -1,4 +1,5 @@
 use super::DiscordConfig;
+use crate::domain::provider::{ProviderKind, provider_catalog};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -21,7 +22,7 @@ impl OnboardingConfig {
     }
 
     pub fn provider_suffix_default_map() -> BTreeMap<String, String> {
-        crate::services::provider::provider_registry()
+        provider_catalog()
             .iter()
             .filter_map(|entry| {
                 entry
@@ -47,9 +48,7 @@ impl OnboardingConfig {
                     entries.remove(&suffix);
                 }
                 Some(raw) => {
-                    if let Some(provider) =
-                        crate::services::provider::ProviderKind::from_str_or_retired(raw)
-                    {
+                    if let Some(provider) = ProviderKind::from_str_or_retired(raw) {
                         entries.insert(suffix, provider.as_str().to_string());
                     }
                 }
@@ -66,13 +65,12 @@ impl OnboardingConfig {
             .map(|(_, provider)| provider)
     }
 
-    pub fn effective_default_provider(&self) -> Option<crate::services::provider::ProviderKind> {
-        use crate::services::provider::{ProviderKind, provider_registry};
+    pub fn effective_default_provider(&self) -> Option<ProviderKind> {
         self.default_provider
             .as_deref()
             .and_then(ProviderKind::from_str_or_retired)
             .or_else(|| {
-                provider_registry()
+                provider_catalog()
                     .iter()
                     .find(|entry| entry.default_channel_provider)
                     .and_then(|entry| ProviderKind::from_str(entry.id))

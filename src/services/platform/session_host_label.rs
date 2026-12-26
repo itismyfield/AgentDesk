@@ -21,9 +21,14 @@ fn cached_label(cell: &OnceLock<String>, path: impl FnOnce() -> Option<PathBuf>)
     }).clone()
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub fn session_host_label() -> String {
     static LABEL: OnceLock<String> = OnceLock::new();
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(Some(label)) = TEST_LABEL.try_with(|slot| {
+        (slot.borrow().as_ref()).map(|scope| cached_label(&scope.cell, || Some(scope.path.clone())))
+    }) {
+        return label;
+    }
     cached_label(&LABEL, || {
         crate::config::runtime_root().map(|root| root.join("runtime/session_host_label"))
     })
@@ -38,14 +43,6 @@ struct LabelScope {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_LABEL: std::cell::RefCell<Option<LabelScope>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn session_host_label() -> String {
-    TEST_LABEL.with(|slot| match slot.borrow().as_ref() {
-        Some(scope) => cached_label(&scope.cell, || Some(scope.path.clone())),
-        None => cached_label(&OnceLock::new(), || None),
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -122,7 +119,5 @@ fn load_label(path: &Path, current: &str) -> io::Result<String> {
     Ok(current.to_owned())
 }
 
-#[cfg(test)]
-mod production_probe_tests;
 #[cfg(test)]
 mod tests;

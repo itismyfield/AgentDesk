@@ -56,7 +56,6 @@ Add a new model only with small constants that finish within the CI limits (300 
 The per-config budget includes the fairness precheck, every safety rerun and every property; timeout always fails.
 The precheck uses a Java 11+ source-file launcher and adds one JVM per config that declares PROPERTY.
 Measure the full checker and its per-config times before and after adding liveness.
-If a config still exceeds the default 300-second budget after bounding its constants, declare an explicit per-config override in `CONFIG_TIMEOUTS` in `scripts/ci/statecharts_tlc.py` (for example, the 600-second override applied by `config_timeout`) with justification; do not omit a config from `expected/` to hide a timeout.
 
 ### T3: interactive session host retirement
 

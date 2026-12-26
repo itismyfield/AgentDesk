@@ -61,13 +61,12 @@ impl TaskCardEvent {
         )
         .await
         .map_err(|error| error.to_string())?;
-        sqlx::query(
-            "UPDATE message_outbox SET content = $2, bot = $3 WHERE id = $1 AND status = 'pending'",
+        crate::db::message_outbox::replace_pending_body(
+            &mut tx,
+            id,
+            &content,
+            &self.scope.provider,
         )
-        .bind(id)
-        .bind(&content)
-        .bind(&self.scope.provider)
-        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;

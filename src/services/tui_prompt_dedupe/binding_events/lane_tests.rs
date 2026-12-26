@@ -134,35 +134,25 @@ fn last_committed(channel: u64) -> Option<SourceId> {
 }
 
 #[test]
-fn binding_log_distinguishes_missing_and_disabled_roots_and_keeps_faults_armed() {
-    use environment::Root;
-    let lane = Lane::new();
-    let channel = 7_106;
-    let missing = Root::Required(None).log_path(channel);
-    assert_eq!(
-        missing.as_ref().map_err(io::Error::kind),
-        Err(io::ErrorKind::NotFound)
-    );
-    assert_eq!(missing.unwrap_err().to_string(), "runtime root unavailable");
-
-    let required = Root::Required(Some(lane.root.path().to_path_buf()));
-    for path in [required.log_path(channel), log_path(channel)] {
-        assert_eq!(path.unwrap(), Some(lane.log(channel)));
-    }
-    set_test_root(None);
-    assert_eq!(log_path(channel).unwrap(), None);
-
-    fault("sync").unwrap();
-    APPEND_FAULT.set(Some("sync"));
-    for (step, expected) in [
-        ("sync", Err("injected sync".to_owned())),
-        ("write", Ok(())),
-        ("sync", Err("injected sync".to_owned())),
-    ] {
-        assert_eq!(fault(step).map_err(|error| error.to_string()), expected);
-    }
-    APPEND_FAULT.set(None);
-    fault("sync").unwrap();
+fn a_binding_is_logged_under_the_runtime_root_and_reaches_its_subscriber() {
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let transcript = runtime.path().join("session.jsonl");
+    fs::write(&transcript, first_row("s-41")).unwrap();
+    let seen = subscribe_binding_events(41).unwrap();
+    let recorded = record_source(&Proposal {
+        channel_id: 41,
+        provider: "claude",
+        tmux_session: "p5-runtime-root",
+        session_id: Some("s-41"),
+        path: transcript.to_str().unwrap(),
+        replaced: None,
+        cause: CauseSource::Observed,
+        hook: None,
+    });
+    assert_eq!(recorded.unwrap(), Committed::Appended);
+    assert!(runtime.path().join("binding_events/41.log").is_file());
+    assert_eq!(events(41).len(), 1);
+    assert_eq!(*seen.borrow(), 1);
 }
 
 #[test]

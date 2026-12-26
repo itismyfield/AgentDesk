@@ -106,7 +106,7 @@ fn repeated_judgments_read_log_only_after_append() {
     let dir = tempfile::tempdir().unwrap();
     let previous_root = test_root();
     set_test_root(Some(dir.path()));
-    let path = log_path(7572).unwrap().unwrap();
+    let path = log_path(7572).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut writer = Writer::default();
     let mut append_row = |seq| {
@@ -182,15 +182,15 @@ fn failed_append_invalidates_even_when_rollback_restores_file_stamp() {
 fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
     let dir = tempfile::tempdir().unwrap();
     set_test_root(Some(dir.path()));
-    let path = log_path(7572).unwrap().unwrap();
+    let path = log_path(7572).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut writer = Writer::default();
     (1..=3).for_each(|seq| append(&mut writer, &path, seq));
-    let judged = binding_judgments(7572).unwrap().unwrap();
+    let judged = binding_judgments(7572).unwrap();
     let cached = read_log::<Logged>(&path).unwrap();
     LOGGED_CLONES.with(|count| count.set(0));
     for _ in 0..20 {
-        let repeated = binding_judgments(7572).unwrap().unwrap();
+        let repeated = binding_judgments(7572).unwrap();
         assert!(std::sync::Arc::ptr_eq(&judged, &repeated));
         assert_eq!(
             repeated.since(2).map(|(e, _)| e.seq).collect::<Vec<_>>(),
@@ -201,7 +201,7 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
     let again = read_log::<Logged>(&path).unwrap();
     assert!(std::sync::Arc::ptr_eq(&cached, &again));
     append(&mut writer, &path, 4);
-    let grown = binding_judgments(7572).unwrap().unwrap();
+    let grown = binding_judgments(7572).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&judged, &grown));
     assert_eq!(
         grown.since(0).map(|(e, _)| e.seq).collect::<Vec<_>>(),
@@ -217,7 +217,7 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
             filetime::FileTime::from_last_modification_time(&before),
         )
         .unwrap();
-        let rewritten = binding_judgments(7572).unwrap().unwrap();
+        let rewritten = binding_judgments(7572).unwrap();
         assert!(!std::sync::Arc::ptr_eq(&grown, &rewritten));
         assert!(matches!(
             &rewritten.since(1).next().unwrap().0.new,
@@ -313,7 +313,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
 fn strict_read_parses_a_log_again_only_when_its_bytes_change() {
     let dir = tempfile::tempdir().unwrap();
     set_test_root(Some(dir.path()));
-    let path = log_path(7572).unwrap().unwrap();
+    let path = log_path(7572).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut writer = Writer::default();
     append(&mut writer, &path, 1);

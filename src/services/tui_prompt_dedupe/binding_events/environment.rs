@@ -2,58 +2,25 @@ use super::BINDING_EVENTS_DIR;
 use std::io;
 use std::path::PathBuf;
 
-pub(super) enum Root {
-    Required(Option<PathBuf>),
-    Disabled,
+fn root() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(Some(root)) = TEST_ROOT.try_with(|slot| slot.borrow().clone()) {
+        return Some(root);
+    }
+    crate::config::runtime_root()
 }
 
-impl Root {
-    fn events_dir(self) -> io::Result<Option<PathBuf>> {
-        let Self::Required(root) = self else {
-            return Ok(None);
-        };
-        let root = root
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
-        Ok(Some(root.join(BINDING_EVENTS_DIR)))
-    }
-
-    pub(super) fn log_path(self, channel_id: u64) -> io::Result<Option<PathBuf>> {
-        Ok(self
-            .events_dir()?
-            .map(|dir| dir.join(format!("{channel_id}.log"))))
-    }
+pub(super) fn events_dir() -> io::Result<PathBuf> {
+    let missing = || io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable");
+    Ok(root().ok_or_else(missing)?.join(BINDING_EVENTS_DIR))
 }
 
-struct Environment {
-    root: fn() -> Root,
-    append_fault: fn() -> Option<&'static str>,
-}
-
-const ENVIRONMENT: Environment = if cfg!(any(test, feature = "test-support")) {
-    Environment {
-        root: || match test_root() {
-            Some(path) => Root::Required(Some(path)),
-            None => Root::Disabled,
-        },
-        append_fault: || APPEND_FAULT.get(),
-    }
-} else {
-    Environment {
-        root: || Root::Required(crate::config::runtime_root()),
-        append_fault: || None,
-    }
-};
-
-pub(super) fn events_dir() -> io::Result<Option<PathBuf>> {
-    (ENVIRONMENT.root)().events_dir()
-}
-
-pub fn log_path(channel_id: u64) -> io::Result<Option<PathBuf>> {
-    (ENVIRONMENT.root)().log_path(channel_id)
+pub fn log_path(channel_id: u64) -> io::Result<PathBuf> {
+    Ok(events_dir()?.join(format!("{channel_id}.log")))
 }
 
 pub(super) fn fault(step: &str) -> io::Result<()> {
-    check_fault(step, (ENVIRONMENT.append_fault)())
+    check_fault(step, APPEND_FAULT.get())
 }
 
 fn check_fault(step: &str, injected: Option<&str>) -> io::Result<()> {

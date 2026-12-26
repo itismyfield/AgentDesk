@@ -95,9 +95,6 @@ struct Validation {
 }
 
 pub struct Sources<B> {
-    #[cfg(any(test, feature = "test-support"))]
-    pub replayed: super::ReplaySummary,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) replayed: super::ReplaySummary,
     native: Option<owe::NativeSources>,
     replay_projection: u8,

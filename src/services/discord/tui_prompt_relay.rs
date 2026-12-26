@@ -8,9 +8,9 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
 use super::SharedData;
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{ObservedTuiPrompt, hosted_source};
 use tracing::Instrument;
 
