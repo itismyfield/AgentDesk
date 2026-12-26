@@ -74,6 +74,8 @@ Refs #11422
 
 추가 인자 금지. 채널, provider/model 변경, 명령 종류, 파일 경로, 메타데이터, 위임 대상, 임의 URL, 세션·비밀값, 취소·관리 기능 미제공. submit은 쓰기 도구로 표시하며 사용자의 명시적 요청에 한해 사용한다. 결과 제공 시각을 기록한다면 읽기 전용으로 오표시하지 않는다. 모든 내용은 비신뢰 텍스트다.
 
+**도구를 하나 더 열 때 고칠 곳:** 사이드카의 도구 등록(`server.ts`)과 권한 이름(`config.ts`), 본체의 비공개 처리(`remote_agent_mailbox/loopback.rs`), 주체별 허용목록(`src/config/remote_agents.rs`) 네 곳이며 하나라도 빠지면 거절한다. 새 작업을 저장하는 도구일 때만 마이그레이션이 더 필요하다.
+
 ### 기존 표와 상태 차트
 
 신규 작업 표 대신 `remote_agent_requests`를 확장한다. `0241_remote_agent_requests.sql:1–37`, `20261224160916_remote_agent_callers.sql:21–29`의 CHECK를 새 출처에 맞게 확장한다. 외부 principal, 고정 target의 에이전트·채널·provider 증거, 최초 결과 조회 시각, 작업 표시 outbox 참조를 추가한다. 이전 두 요청 종류와 혼합 금지. 기존 행 백필·열 삭제 없음.
