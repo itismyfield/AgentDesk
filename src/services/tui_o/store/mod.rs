@@ -183,6 +183,7 @@ pub struct OStore {
 }
 
 impl OStore {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_if_enabled(config: &StoreConfig, runtime_root: &Path) -> io::Result<Option<Self>> {
         Self::open_for_writer(config, runtime_root, |_| true)
     }
@@ -337,6 +338,7 @@ impl OStore {
         Ok(init.map(|init| init.origin).unwrap_or_default())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn init_channel(
         &self,
         init: &Initialized,
@@ -345,6 +347,7 @@ impl OStore {
         self.init_channel_as(init, InitOrigin::Fresh, scope)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn init_channel_as(
         &self,
         init: &Initialized,
@@ -407,6 +410,7 @@ impl OStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn begin_era(
         &self,
         channels: &[u64],

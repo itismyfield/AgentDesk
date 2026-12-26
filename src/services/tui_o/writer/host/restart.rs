@@ -4,6 +4,22 @@ use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::resume;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HaltReason {
+    TransientIo(std::io::ErrorKind),
+    MissingSource,
+}
+
+impl HaltReason {
+    fn of(cause: &StopCause) -> Option<Self> {
+        match (&cause.alarm, cause.io) {
+            (WriterAlarm::HaltedMissingSource { .. }, _) => Some(Self::MissingSource),
+            (_, Some(kind)) if resume::resumable(cause) => Some(Self::TransientIo(kind)),
+            _ => None,
+        }
+    }
+}
+
 impl Readiness {
     pub async fn clear_blocked(&self, channel: u64) -> Result<(), String> {
         let sender = locked(&self.live)
@@ -20,10 +36,14 @@ impl Readiness {
     }
 }
 
+fn attempts(retried: &[HaltReason]) -> u32 {
+    u32::try_from(retried.len()).unwrap_or(u32::MAX)
+}
+
 impl<I: HostIo> Hosted<'_, I> {
     pub(super) async fn serve(self, mut store: ChannelStore) {
         let channel = self.channel;
-        let mut retried = false;
+        let mut retried: Vec<HaltReason> = Vec::new();
         let mut cleared = None;
         let mut observed = missing::Observation::default();
         loop {
@@ -65,13 +85,13 @@ impl<I: HostIo> Hosted<'_, I> {
                         break;
                     }
                 };
-            let run = self.run(store, u32::from(retried), absent, cleared.take());
+            let run = self.run(store, attempts(&retried), absent, cleared.take());
             let Some((cause, ready)) = Box::pin(run).await else {
                 break;
             };
             let alarm = &cause.alarm;
             tracing::error!(channel, ?alarm, "[tui_o] writer actor stopped");
-            if retried {
+            if !retried.is_empty() {
                 self.alarms.resume_pending(channel, false);
             }
 
@@ -81,7 +101,7 @@ impl<I: HostIo> Hosted<'_, I> {
                 };
                 store = recovered;
                 cleared = Some(reply);
-                retried = false;
+                retried.clear();
                 observed = missing::Observation::default();
                 continue;
             }
@@ -92,18 +112,20 @@ impl<I: HostIo> Hosted<'_, I> {
                 }
                 _ => None,
             };
+            let reason = HaltReason::of(&cause);
+            let repeated = reason.is_some_and(|reason| retried.contains(&reason));
             let transient = resume::resumable(&cause);
-            let recovered = if transient && !retried {
+            let recovered = if transient && !repeated {
                 self.alarms.resume_pending(channel, true);
                 observed = missing::Observation::default();
-                self.retry_io(&cause).await
+                self.retry_io(&cause, attempts(&retried) + 1).await
             } else if let Some(source) = missing {
                 let replayed = self.replay(&cause);
                 let claude = replayed
                     .as_ref()
                     .and_then(|store| missing::ClaudeMissing::identify(&self, store, source))
                     .map(Arc::new);
-                if !retried
+                if !repeated
                     && replayed.is_some()
                     && claude.is_none()
                     && observed.sessionless_runtime_loss(source, &known, ready)
@@ -111,7 +133,7 @@ impl<I: HostIo> Hosted<'_, I> {
                     self.io.writer_unavailable(channel);
                     break;
                 }
-                if replayed.is_some() && !retried {
+                if replayed.is_some() && !repeated {
                     if claude.is_none() {
                         self.allow_fresh(replayed.as_ref(), None);
                     }
@@ -128,14 +150,11 @@ impl<I: HostIo> Hosted<'_, I> {
             };
 
             let Some(recovered) = recovered else {
-                if transient && !retried {
+                if transient && !repeated {
                     self.alarms.resume_pending(channel, false);
                 }
-                if !*self.stopping.borrow()
-                    && matches!(alarm, WriterAlarm::HaltedMissingSource { .. })
-                    && (cause.io.is_some() || retried)
-                {
-                    hold(&self.alarms, self.channel, "writer recovery exhausted");
+                if reason.is_some() && !*self.stopping.borrow() {
+                    hold(&self.alarms, channel, "writer recovery exhausted");
                 }
                 self.quarantine().await;
                 break;
@@ -150,11 +169,11 @@ impl<I: HostIo> Hosted<'_, I> {
                 }
                 break;
             }
-            retried = true;
+            retried.extend(reason);
             store = recovered;
             super::super::deliver::seed_last_posted(channel, store.ledger());
         }
-        if retried {
+        if !retried.is_empty() {
             self.alarms.resume_pending(channel, false);
         }
     }
@@ -290,7 +309,7 @@ impl<I: HostIo> Hosted<'_, I> {
         Some(store)
     }
 
-    async fn retry_io(&self, cause: &StopCause) -> Option<ChannelStore> {
+    async fn retry_io(&self, cause: &StopCause, attempt: u32) -> Option<ChannelStore> {
         let mut backoff = resume::Backoff::default();
         loop {
             let wait = backoff.next_wait(|alarm| {
@@ -306,7 +325,7 @@ impl<I: HostIo> Hosted<'_, I> {
                 io = ?cause.io, "[tui_o] waiting to replay after a transient store halt"
             );
             unless_stopped(&self.stopping, tokio::time::sleep(wait)).await?;
-            let phase = self.boot.attempt(1).phase("recover");
+            let phase = self.boot.attempt(attempt).phase("recover");
             let recovered = recover(self.runtime_root, self.channel, cause.unsent.as_ref());
             phase.finish(if recovered.is_ok() { "ok" } else { "held" });
             match recovered {

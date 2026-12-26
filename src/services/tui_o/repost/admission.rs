@@ -207,6 +207,7 @@ impl AdmittedKeys {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn posted_receipts<'r>(
     records: impl IntoIterator<Item = &'r PieceRecord>,
     admitted: &BTreeSet<PieceKey>,

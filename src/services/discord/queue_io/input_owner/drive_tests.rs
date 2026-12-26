@@ -672,7 +672,7 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     let (release, resume) = std::sync::mpsc::channel();
     *pause.lock().unwrap() = Some(resume);
     await_within(reservations.recv(), WAIT_CAP).await.unwrap();
-    super::super::held_watch::advance_to_next_look(channel).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
     release.send(()).unwrap();
     {
         let logs = logs.lock().unwrap();
@@ -704,6 +704,92 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     let recorded_probes = summary["probe_count"].parse::<usize>().unwrap();
     assert!((recorded_probes..=recorded_probes + 1).contains(&actual_probes));
     assert!(summary["probe_elapsed_us"].parse::<u64>().is_ok());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn overlapping_wakes_and_look_make_one_pass_then_recover_a_missed_signal() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::discord::queue_io::input_owner::held_watch;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::sync::atomic::AtomicBool;
+
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_273_968;
+    let mailbox = owner(&registry, channel, 1).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let ready = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(Notify::new());
+    let (entered, mut inside) = tokio::sync::mpsc::unbounded_channel();
+    let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let before = {
+        let (attempts, release) = (attempts.clone(), release.clone());
+        move |_: &Front| {
+            let wait = attempts.fetch_add(1, Ordering::SeqCst) == 1;
+            let (entered, release) = (entered.clone(), release.clone());
+            Box::pin(async move {
+                if wait {
+                    entered.send(()).unwrap();
+                    release.notified().await;
+                }
+            }) as Pin<Box<dyn Future<Output = ()> + Send>>
+        }
+    };
+    let answer = {
+        let ready = ready.clone();
+        move |_: &str| {
+            if ready.load(Ordering::SeqCst) {
+                return Completion::Submitted;
+            }
+            let (ready, read) = (ready.clone(), read.clone());
+            held_watch::arm(
+                channel,
+                Box::new(move || {
+                    read.send(()).unwrap();
+                    if ready.load(Ordering::SeqCst) {
+                        Screen::Ready
+                    } else {
+                        Screen::Blocked
+                    }
+                }),
+            );
+            Completion::Held(NoKey::new(Cause::Modal, MODAL))
+        }
+    };
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: Some(Arc::new(move || {
+            let _ = pass.send(());
+            Box::pin(async {})
+        })),
+        notice: None,
+    });
+    wake(drive.clone());
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    assert!(held_watch::has_watch(channel));
+    wake(drive.clone());
+    wake(drive);
+    await_within(inside.recv(), WAIT_CAP).await.unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    let extra = tokio::time::timeout(Duration::from_millis(100), reads.recv()).await;
+    tokio::time::pause();
+    assert!(
+        extra.is_err(),
+        "a due look must not observe the same front during its requested handoff"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    release.notify_one();
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    ready.store(true, Ordering::SeqCst);
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(snapshot(&mailbox).await["items"], json!([]));
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
 }
 
 #[tokio::test(start_paused = true)]
