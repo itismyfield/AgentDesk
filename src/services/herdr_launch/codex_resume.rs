@@ -30,7 +30,15 @@ pub(super) fn prepare(
         .filter(|_| resume)
         .ok_or("Codex resume requires explicit restart intent")?;
     let native = native.ok_or("Codex restart has no native session")?;
-    if !matches!(&observed.record, HostedRecord::Known(record) if record.state == HostedState::Retired && record.owner == *owner)
+    let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
+    let registered =
+        crate::services::session_host::thread_host::registration(channel).is_some_and(|intent| {
+            intent.native_session == native
+                && intent.operation == start.operation
+                && observed.record == HostedRecord::Legacy
+        });
+    if !registered
+        && !matches!(&observed.record, HostedRecord::Known(record) if record.state == HostedState::Retired && record.owner == *owner)
     {
         return Err("Codex restart requires its confirmed retired predecessor".into());
     }
@@ -67,7 +75,6 @@ pub(super) fn prepare(
         ino,
     };
     start.validate(&source)?;
-    let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
     let runtime = crate::config::runtime_root().ok_or("Codex restart has no runtime root")?;
     let store = crate::services::tui_o::store::OStore::existing(&runtime)
         .ok_or("Codex restart has no O store")?;

@@ -63,12 +63,7 @@ impl HostedLaunch {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProcessStamp {
-    pub pid: u32,
-    pub start: String,
-}
+pub use crate::domain::host_observation::ProcessStamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

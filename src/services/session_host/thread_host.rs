@@ -65,6 +65,10 @@ pub fn switch_resume(channel: u64) -> Option<EffortResume> {
     choices().switching.get(&channel)?.1.clone()
 }
 
+pub fn registration(channel: u64) -> Option<EffortResume> {
+    switch_resume(channel).filter(|intent| intent.original.is_some())
+}
+
 pub fn switching(channel: u64) -> Option<HostKind> {
     Some(choices().switching.get(&channel)?.0)
 }

@@ -379,22 +379,8 @@ fn identify(
         .environ(pid)
         .map_err(|_| ProbeRefusal::ProviderUnverified("environment unreadable".into()))?;
     let provider = provider_of(&argv, os.exec_path(pid).as_deref())?;
-    let unproven = |conversation| ProbeRefusal::TranscriptUnproven {
-        provider: provider.clone(),
-        conversation,
-    };
-    let cwd = process_cwd(pid).ok_or_else(|| unproven(None))?;
-    let home = Home::of(&provider, &environ).ok_or_else(|| unproven(None))?;
-    let (provider_session_id, transcript) = match provider {
-        ProviderKind::Claude => {
-            let session = current_conversation(os, "claude", pid, &home.0);
-            let session = session.ok_or_else(|| unproven(None))?;
-            let transcript = claude_transcript(&session, &argv, &cwd, &home.0);
-            let transcript = transcript.ok_or_else(|| unproven(Some(session.clone())))?;
-            (session, transcript)
-        }
-        _ => codex_transcript(pid, &home.0).ok_or_else(|| unproven(None))?,
-    };
+    let (provider_session_id, transcript, cwd, _) =
+        conversation(os, pid, &provider, &argv, &environ)?;
     let expected = expected(provider.as_str())?;
     if expected.provider_process != seen {
         return Err(ProbeRefusal::ProviderUnverified("provider replaced".into()));
@@ -408,6 +394,85 @@ fn identify(
         transcript,
         cwd,
     })
+}
+
+fn conversation(
+    os: &dyn ProcessOs,
+    pid: u32,
+    provider: &ProviderKind,
+    argv: &[String],
+    environ: &[String],
+) -> Result<(String, PathBuf, PathBuf, PathBuf), ProbeRefusal> {
+    let unproven = |conversation| ProbeRefusal::TranscriptUnproven {
+        provider: provider.clone(),
+        conversation,
+    };
+    let cwd = process_cwd(pid).ok_or_else(|| unproven(None))?;
+    let home = Home::of(provider, environ).ok_or_else(|| unproven(None))?;
+    let (provider_session_id, transcript) = match provider {
+        ProviderKind::Claude => {
+            let session = current_conversation(os, "claude", pid, &home.0);
+            let session = session.ok_or_else(|| unproven(None))?;
+            let transcript = claude_transcript(&session, argv, &cwd, &home.0);
+            let transcript = transcript.ok_or_else(|| unproven(Some(session.clone())))?;
+            (session, transcript)
+        }
+        _ => codex_transcript(pid, &home.0).ok_or_else(|| unproven(None))?,
+    };
+    Ok((provider_session_id, transcript, cwd, home.0))
+}
+
+pub fn caller(
+    mut pid: u32,
+    binding: bool,
+) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), ProbeRefusal> {
+    use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
+    let absent = |_| ProbeRefusal::ProviderAbsent;
+    while pid > 1 {
+        pid = HostOs.parent(pid).map_err(absent)?;
+        let exec = HostOs.exec_path(pid);
+        let argv = HostOs.argv(pid).unwrap_or_default();
+        let Ok(provider) = provider_of(&argv[..argv.len().min(1)], exec.as_deref()) else {
+            continue;
+        };
+        let start = HostOs.start(pid).map_err(absent)?.identity;
+        let env = HostOs.environ(pid).map_err(absent)?;
+        if binding
+            && env
+                .iter()
+                .any(|s| s.starts_with("AGENTDESK_BINDING_CONTEXT="))
+        {
+            return Err(ProbeRefusal::ManagedPane);
+        }
+        let (native_session, path, cwd, home) = conversation(&HostOs, pid, &provider, &[], &env)?;
+        let process = ProcessStamp {
+            pid,
+            start: pane_probe::start_text(start),
+        };
+        if pane_probe::process_ended(&HostOs, &process) != Ok(false) {
+            return Err(ProbeRefusal::ProviderAbsent);
+        }
+        let node =
+            crate::config::session_hosts::local_node().ok_or(ProbeRefusal::EndpointUnknown)?;
+        let original = Some(Box::new(OriginalSession {
+            process,
+            path,
+            cwd,
+            home,
+            node,
+        }));
+        return Ok((
+            provider,
+            EffortResume {
+                original,
+                native_session,
+                retired_nonce: String::new(),
+                required: true,
+                operation: uuid::Uuid::new_v4().to_string(),
+            },
+        ));
+    }
+    Err(ProbeRefusal::ProviderUnsupported)
 }
 
 fn launched_here(snapshot: &HerdrSnapshot, workspace_id: &str, tab_id: &str) -> bool {
@@ -480,4 +545,51 @@ fn claude_transcript(session: &str, argv: &[String], cwd: &Path, home: &Path) ->
     )
     .ok()?;
     transcript.is_file().then_some(transcript)
+}
+
+pub fn changed(channel: u64, provider: &str) -> bool {
+    let Some(intent) = crate::services::session_host::thread_host::registration(channel) else {
+        return false;
+    };
+    let Some(at) = intent.original else {
+        return false;
+    };
+    pane_probe::process_ended(&HostOs, &at.process) == Ok(false)
+        && current_conversation(&HostOs, provider, at.process.pid, &at.home)
+            .is_some_and(|now| now != intent.native_session)
+}
+
+pub async fn available(channel: u64, provider: &str) -> bool {
+    let Some(intent) = crate::services::session_host::thread_host::registration(channel) else {
+        return true;
+    };
+    let Some(at) = intent.original else {
+        return false;
+    };
+    if !at.path.is_file() || pane_probe::process_ended(&HostOs, &at.process) != Ok(true) {
+        return false;
+    }
+    if provider == "claude" {
+        return crate::services::session_resume::background::listed(
+            &intent.native_session,
+            Some(channel),
+            "",
+            Some(at.home),
+        )
+        .await
+            == Some(false);
+    }
+    let mut list = tokio::process::Command::new("lsof");
+    list.args(["-nP", "-t", "--"])
+        .arg(at.path)
+        .kill_on_drop(true);
+    let Ok(Ok(read)) = tokio::time::timeout(PROBE_WINDOW, list.output()).await else {
+        return false;
+    };
+    read.stderr.is_empty()
+        && (read.status.code() == Some(1) && read.stdout.is_empty()
+            || read.status.success()
+                && String::from_utf8_lossy(&read.stdout)
+                    .lines()
+                    .all(|p| p.parse() == Ok(std::process::id())))
 }

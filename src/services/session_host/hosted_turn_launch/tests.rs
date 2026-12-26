@@ -687,6 +687,7 @@ impl CodexHerdrPorts for Rig {
     ) -> Result<String, String> {
         let operation = "settings".to_owned();
         *self.resumes.lock().unwrap() = Some(EffortResume {
+            original: None,
             operation: operation.clone(),
             native_session,
             retired_nonce: record.execution_nonce.clone(),
@@ -1466,3 +1467,6 @@ async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_create
         );
     }
 }
+
+#[cfg(test)]
+mod bind_resume_tests;

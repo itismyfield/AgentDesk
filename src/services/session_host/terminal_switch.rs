@@ -34,9 +34,18 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     install_choices(saved.filter_map(known).collect());
     let live = live_sessions(pool).await?;
     for (channel, moved) in terminal_moves(pool).await? {
+        if let Some(original) = moved
+            .resume
+            .as_ref()
+            .and_then(|intent| intent.original.as_ref())
+        {
+            if Some(&original.node) != local_node().as_ref() {
+                continue;
+            }
+        }
         let host = HostKind::from_persisted(&moved.host);
         let stayed = |(at, now, _): &(u64, HostKind, _)| *at == channel && Some(*now) != host;
-        if live.iter().any(stayed) {
+        if live.iter().any(stayed) && moved.resume.as_ref().is_none_or(|m| m.original.is_none()) {
             end_terminal_move(pool, channel, None).await?;
         } else if let Some(host) = host {
             begin_switch(channel, host, moved.resume);

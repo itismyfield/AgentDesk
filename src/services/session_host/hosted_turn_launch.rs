@@ -315,9 +315,14 @@ impl<'a> Place<'a> {
             idempotency_key: &nonce,
             labels: &labels,
         };
-        let made = match reserved.checked.begin_effect() {
-            Ok(_permit) => make(host, &spec),
-            Err(why) => Made::Nothing(why),
+        let available = super::herdr::external_probe::available(self.channel, &self.owner.provider);
+        let made = if !self.runtime.block_on(available) {
+            Made::Nothing("the registered conversation is unavailable".into())
+        } else {
+            match reserved.checked.begin_effect() {
+                Ok(_permit) => make(host, &spec),
+                Err(why) => Made::Nothing(why),
+            }
         };
         let unclear = |detail: String| {
             Ok(HerdrLaunchOutcome::Indeterminate {
@@ -441,6 +446,9 @@ impl<'a> Place<'a> {
             return;
         }
         let committed = match state {
+            HostedState::Retired if super::thread_host::registration(self.channel).is_some() => {
+                return;
+            }
             HostedState::Retired => false,
             HostedState::Bound if self.holds(record) && self.carried(record) => true,
             HostedState::Bound | HostedState::Pending => return,

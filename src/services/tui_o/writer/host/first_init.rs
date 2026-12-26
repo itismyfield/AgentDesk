@@ -81,6 +81,7 @@ pub(super) async fn start<I: HostIo>(
 ) -> Option<Started<I::Bindings>> {
     let alarms = io.alarms();
     let log = io.bindings(channel, provider);
+    let registered = crate::services::session_host::thread_host::registration(channel).is_some();
     let owner_fresh = io.execution_permit(channel).is_some_and(|permit| {
         permit.is_ok_and(|permit| {
             matches!(
@@ -103,6 +104,14 @@ pub(super) async fn start<I: HostIo>(
                 channel,
                 &format!("external adoption: {detail}"),
             );
+            return None;
+        }
+    } else if registered {
+        if candidate.peek() == Adoption::Pending && !candidate.defer(channel) {
+            return None;
+        }
+        let init = prelaunch(&**io, (channel, provider), &fresh, &*log, candidate, gate);
+        if !unless_stopped(stopping, init).await? {
             return None;
         }
     } else if owner_fresh {
@@ -418,6 +427,42 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    #[cfg(unix)]
+    if let Some(intent) = crate::services::session_host::thread_host::registration(channel) {
+        use crate::services::session_host::{adopted, herdr::external_probe};
+        let name = if provider == ShadowProvider::Claude {
+            "claude"
+        } else {
+            "codex"
+        };
+        if !external_probe::available(channel, name).await {
+            return Err("waiting for external session".into());
+        }
+        let path = intent.original.ok_or("missing registration")?.path;
+        let bound = || {
+            let pin = adopted::pin_transcript(&intent.native_session, &path)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![InitSource {
+                source_id: source_id(&pin),
+                delivery_start: pin.delivery_start,
+                prefix_hash: pin.prefix_hash,
+            }])
+        };
+        let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+        return admitted(channel, gate, None, || {
+            activation::activate_takeover(
+                store,
+                channel,
+                (Default::default(), 0),
+                local,
+                candidate,
+                bound,
+                InitOrigin::ExternalAdopted,
+            )
+        })
+        .ok_or("execution gate closed")?
+        .map(|()| true);
+    }
     let fresh_thread = !prelaunch
         && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
         && candidate.child_surface().is_some();
