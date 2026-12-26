@@ -19,7 +19,7 @@ fn commit(run: &Run) -> Option<&str> {
         .map(|by| &*by.hash)
 }
 
-fn base<'a>(case: &'a Case, run: &'a Run) -> Option<&'a str> {
+pub(super) fn base<'a>(case: &'a Case, run: &'a Run) -> Option<&'a str> {
     let given = |id| case.runs.iter().find(|by| by.id == id).and_then(commit);
     let own = work::past(case, run).rev().find_map(commit);
     own.or_else(|| run.input.refs.iter().find_map(|by| given(by.run_id)))

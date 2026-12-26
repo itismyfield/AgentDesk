@@ -834,6 +834,30 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
+#[derive(sqlx::FromRow)]
+pub struct ThreadSession {
+    pub cwd: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    scoped: bool,
+}
+
+pub async fn thread_session(
+    pool: &PgPool,
+    (thread, parent): (u64, u64),
+    (agent, provider): (&str, &str),
+) -> anyhow::Result<Option<ThreadSession>> {
+    let mut rows = sqlx::query_as::<_, ThreadSession>(
+        "SELECT evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
+            evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4 AS scoped
+         FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1 AND evidence ? 'cwd' LIMIT 2",
+    ).bind(thread.to_string()).bind(parent.to_string()).bind(provider).bind(agent).fetch_all(pool).await?;
+    let valid = |r: &ThreadSession| r.scoped && std::path::Path::new(&r.cwd).is_dir();
+    let scoped = rows.len() <= 1 && rows.iter().all(valid);
+    anyhow::ensure!(scoped, "invalid stage thread");
+    Ok(rows.pop())
+}
+
 pub async fn name_models(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs r SET evidence = jsonb_set(r.evidence, '{model}', said.model)
@@ -887,6 +911,7 @@ pub async fn submit(
     token: Option<&str>,
     report: &Value,
     actor: &str,
+    clean_review: fn(&str, &str) -> bool,
 ) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
     let mut tx = pool.begin().await?;
@@ -897,6 +922,16 @@ pub async fn submit(
     if held != token || held.is_none() && run.owner == Owner::Server {
         let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
         return Err(conflict("token_mismatch", rule));
+    }
+    let def = &open.case.definition;
+    let target = def.stage(&run.stage_id).and_then(Stage::judges);
+    if let (true, Some(path), Some(stage)) = (run.open(), run.evidence["cwd"].as_str(), target) {
+        let path = path.to_owned();
+        let commit = run.review_commit(stage).unwrap_or_default().to_owned();
+        let check = move || clean_review(&path, &commit);
+        if !tokio::task::spawn_blocking(check).await.unwrap_or(false) {
+            return Err(conflict("target_changed", "심사 대상이 바뀌었습니다."));
+        }
     }
     let checked = ci_evidence(&mut tx, &open, run, report).await?;
     let report = checked.as_ref().unwrap_or(report);
