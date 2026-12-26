@@ -1,5 +1,6 @@
 use super::{OwnerIdentity, custody};
 use crate::db::replay_disposition::write;
+use crate::domain::intake_identity::InputWriter;
 use sqlx::PgPool;
 
 #[derive(sqlx::FromRow)]
@@ -12,11 +13,6 @@ pub struct StoredDelivery {
     pub writer_waiting: bool,
     pub local: bool,
     pub done: bool,
-}
-
-pub enum InputWriter {
-    Unmanaged,
-    Managed(Option<i64>),
 }
 
 pub async fn admit_source(

@@ -1,3 +1,4 @@
+use crate::domain::intake_identity::InputWriter;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
 use crate::services::session_host::thread_host::reattach_route;
@@ -92,12 +93,7 @@ pub(crate) async fn routed_home_ready(
     generation.is_some() && execution_generation(provider, channel, raw, target) == generation
 }
 
-pub fn input_writer(
-    provider: &str,
-    raw: &str,
-    target: &str,
-) -> crate::services::cluster::intake_router_hook::owner_record::input_start::InputWriter {
-    use crate::services::cluster::intake_router_hook::owner_record::input_start::InputWriter;
+pub fn input_writer(provider: &str, raw: &str, target: &str) -> InputWriter {
     let Some(channel) = raw.parse().ok().filter(|&ch| super::owns_output(ch)) else {
         return InputWriter::Unmanaged;
     };

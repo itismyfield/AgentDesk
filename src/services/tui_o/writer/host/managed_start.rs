@@ -153,7 +153,13 @@ pub fn start_managed<I: HostIo>(
         let authorized = match &execution {
             Some(Ok(_)) => true,
             Some(Err(_)) => false,
-            None => pg_gateway,
+            None => {
+                pg_gateway
+                    && cutover::with_boot_channels(|boot| {
+                        boot.and_then(|snapshot| snapshot.execution(channel))
+                            .is_none()
+                    })
+            }
         };
         let root = match (authorized, &runtime_root) {
             (false, _) => Err("no PG gateway lease"),

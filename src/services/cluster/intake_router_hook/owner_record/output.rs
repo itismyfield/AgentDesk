@@ -78,6 +78,23 @@ impl Scope {
         Some(origin.seal(""))
     }
 
+    pub(crate) async fn reply_origin(
+        &self,
+        channel: u64,
+        message: u64,
+        payload: &str,
+    ) -> Result<Option<Artifact>, String> {
+        let origin = source_origin(
+            Some(&self.pool),
+            &self.provider,
+            &channel.to_string(),
+            &message.to_string(),
+            None,
+        )
+        .await?;
+        Ok(origin.map(|origin| origin.seal(payload)))
+    }
+
     pub(crate) fn executed(&self, output: Option<&Artifact>) -> bool {
         let ours = output.filter(|output| output.provider() == self.provider);
         let made_by = ours.map(|o| (o.origin.executor.clone(), o.origin.generation));
