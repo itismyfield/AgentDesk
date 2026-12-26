@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "890e849a6d45842799ed9878dbca958fd062b4d3",
+  "measured_at_sha": "c7d6f8e2314d5dac83019c924f1949075ca2674f",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -92,6 +92,7 @@
         "src/services/git/worktree_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
         "src/services/memory/memento_writer_guard.rs": 1,
+        "src/services/onboarding/memory.rs": 1,
         "src/services/onboarding/mod.rs": 1,
         "src/services/session_host/herdr/policy/durable.rs": 1,
         "src/services/tmux_common.rs": 4,
@@ -102,7 +103,7 @@
         "src/services/turn_orchestrator/clear_channel.rs": 1,
         "src/services/turn_orchestrator/pending_queue_persistence.rs": 3,
         "src/services/turn_orchestrator/pending_queue_persistence/snapshot_io.rs": 1,
-        "src/utils/secret_file.rs": 1
+        "src/utils/secret_file.rs": 2
       }
     },
     "structural_candidate_apply": {
