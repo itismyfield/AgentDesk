@@ -1464,7 +1464,7 @@ mod tests {
                 Some(steering_tests::seat(completion.as_mut().unwrap(), &relay_dir, &header, turn, gateway).await)
             };
             if stop_probe {
-                let (inputs, server) = Box::pin(ingress::ADOPTS.scope(true, stopped_join_inputs(&shared, channel, user, steering_person))).await;
+                let (inputs, server) = Box::pin(stopped_join_inputs(&shared, channel, user, steering_person)).await;
                 stopped_inputs = inputs;
                 stopped_server = Some(server);
             } else {
