@@ -10,16 +10,8 @@ pub(super) fn build_optional_connector_checks() -> Vec<Check> {
         .into_iter()
         .map(optional_connector_check)
         .collect();
-    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        checks.extend(
-            runtime
-                .block_on(optional_statuses())
-                .into_iter()
-                .map(program_check),
-        );
+    if let Some(programs) = super::run_probe(optional_statuses()) {
+        checks.extend(programs.into_iter().map(program_check));
     }
     checks
 }

@@ -1196,18 +1196,16 @@ mod tests {
 }
 
 pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool> {
-    if !crate::config::test_instance::environment::provider_resolution_allowed(
-        &resolution.requested_binary,
-    )
-    .ok()?
-    {
+    use crate::config::test_instance::environment;
+    use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder};
+    let name = resolution.requested_binary.as_str();
+    if !environment::provider_resolution_allowed(name).ok()? {
         return None;
     }
-    let args = crate::domain::provider::provider_auth_check_argv(&resolution.requested_binary)?
-        .get(1..)?;
-    let mut command = if resolution.requested_binary == "claude" {
-        let binary = crate::services::claude_command::ClaudeBinary::from_resolution(resolution)?;
-        crate::services::claude_command::ClaudeCommandBuilder::for_simple(&binary, resolution)
+    let args = crate::domain::provider::provider_auth_check_argv(name)?.get(1..)?;
+    let mut command = if name == "claude" {
+        let binary = ClaudeBinary::from_resolution(resolution)?;
+        ClaudeCommandBuilder::for_simple(&binary, resolution)
             .into_command()
             .ok()?
     } else {
@@ -1215,11 +1213,7 @@ pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool>
         apply_binary_resolution(&mut command, resolution);
         command
     };
-    crate::config::test_instance::environment::configure_version_probe(
-        &mut command,
-        &resolution.requested_binary,
-    )
-    .ok()?;
+    environment::configure_version_probe(&mut command, name).ok()?;
     match crate::services::process::reaping::quiet_status(command, args, Duration::from_secs(10))
         .await
     {

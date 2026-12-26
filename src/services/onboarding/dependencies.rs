@@ -153,12 +153,8 @@ pub fn program(id: &str) -> Option<OnboardingProgram> {
 
 pub fn postgres_guidance() -> String {
     let row = postgres_program(false);
-    format!(
-        "{}: {} ({})",
-        row.name,
-        row.manual,
-        install_hint(row.install)
-    )
+    let url = install_hint(row.install);
+    format!("{}: {} ({url})", row.name, row.manual)
 }
 
 fn supported(id: &str) -> bool {
@@ -254,10 +250,9 @@ pub(super) async fn optional_state(id: &str) -> ProgramState {
     let Some(command) = command else {
         return Missing;
     };
-    let arg = if id == "ego-browser" {
-        "skill"
-    } else {
-        "--version"
+    let arg = match id {
+        "ego-browser" => "skill",
+        _ => "--version",
     };
     if status_command(command, &[arg]).await.is_some() {
         Ready

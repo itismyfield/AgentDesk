@@ -35,12 +35,8 @@ pub struct OnboardingEngineInstallResponse {
 
 pub fn status() -> OnboardingEnginesResponse {
     let saved = super::saved_config().unwrap_or_default();
-    status_for_config(&saved)
-}
-
-pub fn status_for_config(saved: &crate::config::Config) -> OnboardingEnginesResponse {
-    let current = crate::config::session_hosts::onboarding_default(saved);
-    let cores = crate::config::session_hosts::BootSessionHosts::from_config(saved)
+    let current = crate::config::session_hosts::onboarding_default(&saved);
+    let cores = crate::config::session_hosts::BootSessionHosts::from_config(&saved)
         .map(|hosts| hosts.local_cores())
         .unwrap_or_default();
     select(registry::onboarding_engines(&cores), current)
@@ -58,14 +54,12 @@ fn select(
     let selected = current
         .filter(|engine| usable.contains(engine))
         .or_else(|| usable.first().copied());
+    let installed = engines
+        .iter()
+        .any(|e| e.usability != CoreEngineUsability::Absent);
     let step = match usable.len() {
         0 if engines.is_empty() => EngineStep::NotRequired,
-        0 if engines
-            .iter()
-            .any(|engine| engine.usability != CoreEngineUsability::Absent) =>
-        {
-            EngineStep::Recheck
-        }
+        0 if installed => EngineStep::Recheck,
         0 => EngineStep::Install,
         1 => EngineStep::Chosen,
         _ => EngineStep::Ask,
@@ -85,12 +79,12 @@ pub fn require_ready(
     if found.step == EngineStep::NotRequired {
         return Ok(None);
     }
-    if let Some(engine) = selected.or(found.selected).and_then(|chosen| {
-        found
-            .engines
-            .iter()
-            .find(|e| e.engine == chosen && e.usability == CoreEngineUsability::Usable)
-    }) {
+    let chosen = selected.or(found.selected);
+    if let Some(engine) = found
+        .engines
+        .iter()
+        .find(|e| Some(e.engine) == chosen && e.usability == CoreEngineUsability::Usable)
+    {
         return Ok(Some(engine.engine));
     }
     let instructions = found
