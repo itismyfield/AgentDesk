@@ -255,13 +255,14 @@ it.each<[string, Partial<ProjectItem>, object[], string, string, string | null, 
 
 it("keeps the details folded and opens each with one press as headings and lists", async () => {
   const body = "> **내 부탁** 2026-12-26 — 한눈에 보이게\n\n<!-- adk-stage:start -->\n기계용 표시\n<!-- adk-stage:end -->\n<details><summary>자세히</summary>\n\n- 첫째\n</details>";
-  await openItem({}, { body, acceptance: [{ id: "c1", text: "한 줄 기준" }], stages: [step("implement", "started")] });
+  const unasked = { reason: "review", stage: null, text: "담당 에이전트의 판단을 기다려요" };
+  await openItem({ status: "needs_decision", pending: unasked }, { body, acceptance: [{ id: "c1", text: "한 줄 기준" }], stages: [step("implement", "needs_decision")] });
   const panel = document.querySelector('[data-testid="project-item"]')!;
   expect(folds().map((fold) => [fold.textContent, fold.getAttribute("aria-expanded")])).toEqual([["단계0/1", "false"], ["완료 기준1", "false"], ["이슈 본문", "false"]]);
   expect(panel.querySelector("header p")?.textContent).toBe("한눈에 보이게");
   expect(panel.querySelector("li")).toBeNull();
   await act(async () => folds().forEach((fold) => fold.click()));
   await settle();
-  expect([...panel.querySelectorAll("h2, li")].map((part) => part.textContent)).toEqual(expect.arrayContaining(["한 줄 기준", "자세히", "첫째"]));
+  expect([...panel.querySelectorAll("h2, li")].map((part) => part.textContent)).toEqual(expect.arrayContaining(["구현 · one기다림", "한 줄 기준", "자세히", "첫째"]));
   expect(panel.textContent).not.toMatch(/기계용 표시|<!--|adk-/);
 });

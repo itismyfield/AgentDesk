@@ -138,6 +138,7 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
         world.site.done("POST", "/projects/code/items", item).await;
         let turn = world.turn().await;
         let item = world.status("code", id, "needs_decision").await;
+        assert_eq!(item["pending"]["text"], "담당 에이전트의 판단을 기다려요");
         let runs = world.runs(&item).await;
         let limit = runs.iter().find(|run| run["kind"] == "limit").unwrap();
         let run_id = limit["id"].as_str().unwrap();

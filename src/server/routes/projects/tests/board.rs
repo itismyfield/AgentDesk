@@ -11,12 +11,13 @@ use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
-const CARD: [&str; 14] = [
+const CARD: [&str; 15] = [
     "agent",
     "board_stage",
     "id",
     "issue",
     "labels",
+    "pending",
     "pinned_pipeline_revision",
     "project_id",
     "pull_request",

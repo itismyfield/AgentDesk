@@ -265,6 +265,7 @@ macro_rules! listed {
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
                              WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
                              WHEN 'coord' THEN '담당 에이전트가 시작하기를 기다려요'
+                             WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'file_conflict' THEN '같은 파일을 고치는 일감이 끝나기를 기다려요'
                              WHEN 'judging' THEN '다른 판정이 끝나기를 기다려요'
                              WHEN 'retry_after' THEN '오류가 나서 잠시 뒤 다시 해요'
@@ -332,6 +333,11 @@ macro_rules! listed {
                      WHEN p.control <> 'running' THEN 'stopped'
                      ELSE COALESCE(run.why, i.status_reason->'waiting'->0->>'reason', CASE
                          WHEN i.status_reason ? 'shadow' THEN 'coord' WHEN i.status = 'ready' THEN 'seat'
+                         WHEN EXISTS (SELECT 1 FROM stage_runs r
+                                      WHERE r.item_uid = i.uid AND r.state <> 'settled'
+                                        AND r.evidence->'limit_review' ? 'origin'
+                                        AND r.evidence->'limit_review'->>'escalation' IS NULL)
+                             THEN 'review'
                          WHEN i.status = 'needs_decision' THEN 'asking' END) END AS reason,
                      COALESCE(run.stage_id, i.status_reason->'waiting'->0->>'stage',
                          i.status_reason->'shadow'->0->>0) AS stage) c) ",

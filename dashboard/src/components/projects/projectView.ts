@@ -145,11 +145,12 @@ const STAGE_LABELS: Record<string, [DotTone, string, string]> = {
   stopped: ["neutral", "멈춤", "Stopped"],
 };
 
-export function stageState(stage: ProjectItemDetail["stages"][number], { status, pending }: ProjectItem, tr: Tr): StateLabel {
+export function stageState(stage: ProjectItemDetail["stages"][number], { status, waiting, pending }: ProjectItem, tr: Tr): StateLabel {
   const over = status === "done" || status === "cancelled";
   const state = String(stage.state);
   if (over && UNSETTLED.includes(state)) return { tone: "neutral", text: tr("멈추는 중", "Stopping") };
-  const resting = pending?.stage === stage.id && (state === "consumed" || state === "started");
+  const resting = state === "needs_decision" ? !waiting?.decision_request_id
+    : pending?.stage === stage.id && (state === "consumed" || state === "started");
   const label = STAGE_LABELS[resting ? "reserved" : state] ?? (over ? STAGE_LABELS.stopped : ["neutral", "시작 전", "To start"]);
   return { tone: label[0], text: tr(label[1], label[2]) };
 }
