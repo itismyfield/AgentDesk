@@ -20,7 +20,7 @@ pub mod event_stream;
 #[cfg(unix)]
 mod herdr_core;
 pub mod host_decision;
-pub mod hosted_gate;
+pub mod herdr_gate;
 pub mod hosted_run;
 #[cfg(unix)]
 pub mod hosted_turn_launch;
@@ -63,11 +63,11 @@ pub use hosted::policy;
 #[cfg(unix)]
 pub use hosted::provenance::{StartIdentity, boot_time};
 #[cfg(any(test, feature = "test-support"))]
-pub use hosted_gate::shut_execution_for_test;
-pub use hosted_gate::{
+pub use herdr_gate::shut_execution_for_test;
+pub use herdr_gate::{
     HostedGateRefusal, Mutation as HostedMutation, PaneProvider, PaneReading, TerminationFence,
 };
-pub use hosted_gate::{
+pub use herdr_gate::{
     close_execution_fence, execution_closing, execution_detached, restore_execution_fence,
     try_notice_fence,
 };

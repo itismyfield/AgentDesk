@@ -10,7 +10,7 @@ use crate::services::session_host::call_failure::CallFailure;
 use crate::services::session_host::model::{HostRefusal, Osc7501Record};
 
 pub(super) const READ_WAIT: Duration = Duration::from_secs(5);
-pub(super) use crate::services::session_host::hosted_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
+pub(super) use crate::services::session_host::herdr_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
 
 #[derive(Clone)]
 pub(super) struct RexCli {
