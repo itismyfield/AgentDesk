@@ -610,6 +610,15 @@ fn hc_idle_ordinary_thread_pg() {
     );
 }
 
+#[test]
+fn rex_idle_ended_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_ended_pg"),
+        IdleScanCase::Ended,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IdleScanCase {
     Codex,
@@ -722,9 +731,10 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             };
             let mut execution = idle_bound_execution(&rig, &owner, NONCE);
             let core = kind.map(FakeCore::start);
+            let beside = matches!(case, IdleScanCase::OrdinaryThread | IdleScanCase::Ended);
             let _hosts = core.as_ref().map(|host| {
                 let hosts = host.take_over(&mut execution, &[]);
-                host.world().beside = true;
+                host.world().beside = beside;
                 hosts
             });
             let key = format!("{provider}/{}/{NODE}:{logical}", owner.discord_token_hash);
@@ -1048,6 +1058,10 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert_eq!(closes(), 0);
                     scan.set_hosted_port(Some(registry));
                 }
+                IdleScanCase::Ended if core.is_some() => {
+                    core.as_ref().unwrap().world().sessions[0].end(None);
+                    scan.set_hosted_port(Some(registry));
+                }
                 IdleScanCase::Ended => {
                     rig.show_panes(&[]);
                     rig.provider_seen(&context, true);
@@ -1096,7 +1110,9 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             if let Some(core) = &core {
                 {
                     let world = core.world();
-                    assert!(!world.sessions[0].live && world.beside);
+                    assert!(!world.sessions[0].live);
+                    let kept = world.sessions.iter().filter(|it| !it.destroyed).count();
+                    assert_eq!((kept, world.beside), (usize::from(beside), beside));
                 }
                 assert_eq!(closes(), 0);
                 assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
