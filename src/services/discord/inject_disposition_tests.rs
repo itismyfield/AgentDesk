@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::tui_prompt_dedupe::terminal_sources::MEMORY_CAP;
+use std::time::Duration;
 
 fn isolated(name: &str) -> ProviderKind {
     ProviderKind::Unsupported(format!("inject-{name}"))

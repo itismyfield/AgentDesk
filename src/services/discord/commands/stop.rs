@@ -241,7 +241,7 @@ pub(super) async fn complete_text_stop(
 mod tests {
     use super::*;
     use crate::services::process::reaping::CommandReapExt;
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use poise::serenity_prelude::{MessageId, UserId};
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -282,12 +282,13 @@ mod tests {
             let persistence = crate::services::discord::queue_dispatch::persistence_context(
                 &shared, &provider, channel,
             );
-            mailbox
-                .replace_queue(
-                    vec![ChannelMailboxRegistry::queued_for_test(9_001)],
-                    persistence,
-                )
-                .await;
+            let waiting = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                serde_json::from_value(serde_json::json!({"author_id": 7, "message_id": 9001, "source_message_ids": [9001], "channel_id": channel.get(), "queued_generation": 1, "text": "waiting"})).unwrap(),
+                std::time::SystemTime::now(), std::time::Instant::now(),
+            );
+            admit_v2_fixture(&mailbox, channel, waiting, &persistence)
+                .await
+                .unwrap();
             let mut child = Command::new("/bin/cat")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -340,7 +341,7 @@ mod tests {
                 .await
                 .expect("the stopped turn lets go once its child is gone");
             assert!(mailbox.snapshot().await.cancel_token.is_none());
-            assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+            assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
         }
     }
 }

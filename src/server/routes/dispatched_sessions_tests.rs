@@ -948,12 +948,12 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             match case {
                 IdleScanCase::PendingInput => {
                     use crate::services::turn_orchestrator::queued_head::root_test_support::{human, queue};
+                    use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
                     let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
                     let mailbox = shared.mailbox(channel);
                     let writer = mailbox.clone();
                     crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
-                        let queued = writer.enqueue(human(31, 1, "waiting"), persistence).await;
-                        assert!(queued.enqueued);
+                        admit_v2_fixture(&writer, channel, human(31, 1, "waiting"), &persistence).await.unwrap();
                     })));
                     scan.set_hosted_port(Some(registry));
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;

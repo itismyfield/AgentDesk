@@ -1,12 +1,11 @@
 use super::*;
 use crate::services::discord::{queue_io::input_owner, queue_persistence_context};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
-    pending_queue_item_to_intervention,
+    ChannelMailboxHandle, PendingQueueItem, pending_queue_item_to_intervention,
 };
 use poise::serenity_prelude::ChannelId;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 const A: u64 = 1_490_000_000_000_000_100;
 const B: u64 = 1_490_000_000_000_000_200;
@@ -387,46 +386,6 @@ fn cancel_queued_t2_v2_candidates_are_read_only_and_bounded() {
         assert_eq!(result["choices"], json!([]));
     });
 }
-async fn seed_v1(data: &Data, ids: &[u64]) -> ChannelMailboxHandle {
-    let handle = data.shared.mailbox(channel());
-    for &id in ids {
-        let mut i = pending_queue_item_to_intervention(item(id), SystemTime::now(), Instant::now());
-        i.merge_consecutive = false;
-        i.has_reply_boundary = true;
-        assert!(
-            handle
-                .enqueue(
-                    i,
-                    queue_persistence_context(&data.shared, &data.provider, channel())
-                )
-                .await
-                .enqueued
-        );
-    }
-    handle
-}
-#[test]
-fn cancel_queued_t3_v1_soft_candidates() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = authorized().await;
-        seed_v1(&data, &(B..B + 30).collect::<Vec<_>>()).await;
-        let all = queued_choices(&rig, &data, "").await;
-        assert_eq!(all["choices"].as_array().unwrap().len(), 25);
-        assert!(
-            all["choices"].as_array().unwrap().iter().all(|c| c["name"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count()
-                <= 100)
-        );
-        assert_eq!(
-            queued_choices(&rig, &data, &B.to_string()).await["choices"][0]["value"],
-            B.to_string()
-        );
-    });
-}
 #[test]
 fn cancel_queued_t4_scope_and_authorization() {
     isolated(async {
@@ -613,21 +572,16 @@ fn cancel_queued_t7_clear_retained_is_durable_quiet_and_preserves_evidence() {
 #[test]
 fn cancel_queued_t9_clear_errors_never_become_zero_success() {
     isolated(async {
-        for fault in [Some(true), Some(false), None] {
+        for fault in [true, false] {
             let rig = Rig::new().await;
             let data = authorized().await;
-            if let Some(fault) = fault {
-                let (h, _) = seeded(&data).await;
-                h.v2_request(move |s| {
-                    s.as_mut().unwrap().cancel_fault_for_tests(fault);
-                    Ok(())
-                })
-                .await
-                .unwrap();
-            } else {
-                seed_v1(&data, &[B, C]).await;
-                ChannelMailboxRegistry::fail_clear_removals(channel(), false, 2, false);
-            }
+            let (h, _) = seeded(&data).await;
+            h.v2_request(move |s| {
+                s.as_mut().unwrap().cancel_fault_for_tests(fault);
+                Ok(())
+            })
+            .await
+            .unwrap();
             let reply = content(&rig.invoke_cancel(&data, None).await);
             assert!(reply.contains("확인하지 못"), "{reply}");
             assert!(
@@ -635,6 +589,23 @@ fn cancel_queued_t9_clear_errors_never_become_zero_success() {
                 "{reply}"
             );
         }
+    });
+}
+#[test]
+fn cancel_queued_on_a_never_queued_channel_answers_empty() {
+    isolated(async {
+        let data = authorized().await;
+        let waiting = crate::services::discord::queue_io::waiting_inputs::loaded_waiting_inputs(
+            &data.shared,
+            &data.provider,
+            channel(),
+        );
+        assert!(waiting.await.unwrap().is_empty());
+        let one = Some(B.to_string());
+        let reply = content(&Rig::new().await.invoke_cancel(&data, one.as_deref()).await);
+        assert!(reply.contains("대기열에 없어요"), "{reply}");
+        let reply = content(&Rig::new().await.invoke_cancel(&data, None).await);
+        assert!(reply.contains("총 0개를 비웠어요"), "{reply}");
     });
 }
 #[test]
@@ -717,30 +688,6 @@ fn cancel_queued_t11_follower_cancel_revokes_claim_so_drive_progresses() {
 #[test]
 fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
     isolated(async {
-        let rig = Rig::new().await;
-        let data = authorized().await;
-        let handle = seed_v1(&data, &[B]).await;
-        let token = Arc::new(crate::services::provider::CancelToken::new());
-        assert!(
-            handle
-                .try_start_turn(
-                    token.clone(),
-                    serenity::UserId::new(7),
-                    serenity::MessageId::new(42)
-                )
-                .await
-        );
-        let reply = content(&rig.invoke_cancel(&data, None).await);
-        assert!(reply.contains("비웠어요"), "{reply}");
-        assert!(
-            handle
-                .snapshot()
-                .await
-                .cancel_token
-                .as_ref()
-                .is_some_and(|t| Arc::ptr_eq(t, &token))
-        );
-        assert!(!token.cancelled.load(std::sync::atomic::Ordering::SeqCst));
         let data = authorized().await;
         let (handle, _) = empty_owner(&data).await;
         enqueue(&handle, &[S]).await;

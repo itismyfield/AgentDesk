@@ -27,12 +27,9 @@ impl FrontierEvidence {
 
     pub(super) fn of_commit(commit: Phase2EnqueueCommit) -> Self {
         match commit {
-            Phase2EnqueueCommit::Accepted | Phase2EnqueueCommit::DuplicateActiveTurn => {
-                Self::Dispatched
-            }
+            Phase2EnqueueCommit::Accepted => Self::Dispatched,
             Phase2EnqueueCommit::DuplicateQueued
             | Phase2EnqueueCommit::NotYetEvidenced
-            | Phase2EnqueueCommit::LastItemDedup
             | Phase2EnqueueCommit::Capacity
             | Phase2EnqueueCommit::Deferred => Self::Open,
         }
@@ -46,8 +43,8 @@ fn of_arm(arm: RecoveryKnownIdArm) -> FrontierEvidence {
         | RecoveryKnownIdArm::V2Delivered
         | RecoveryKnownIdArm::InjectedObserved
         | RecoveryKnownIdArm::InjectedUnconfirmed => FrontierEvidence::Dispatched,
-        RecoveryKnownIdArm::Queued
-        | RecoveryKnownIdArm::PendingDispatch
-        | RecoveryKnownIdArm::AbsorbedActiveTurn => FrontierEvidence::Open,
+        RecoveryKnownIdArm::Queued | RecoveryKnownIdArm::AbsorbedActiveTurn => {
+            FrontierEvidence::Open
+        }
     }
 }

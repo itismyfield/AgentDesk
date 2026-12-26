@@ -293,10 +293,7 @@ pub(super) async fn admit_after_remote_check(
     {
         let mailbox =
             crate::services::discord::mailbox_snapshot(deps.shared, request.channel_id).await;
-        if mailbox.pending_user_dispatch.is_some()
-            || mailbox.queue_depth() > 0
-            || mailbox.v2_queue.is_some_and(|(_, held)| held)
-        {
+        if mailbox.queue_depth() > 0 || mailbox.v2_queue.is_some_and(|(_, held)| held) {
             return IntakeAdmission::DeferredOpenRoute {
                 target_instance_id: remote.owner,
                 prepared_uploads,

@@ -416,15 +416,14 @@ mod tests {
                     .await,
                 "fixture must own the mailbox foreground slot"
             );
-            shared
-                .mailbox(channel_id)
-                .replace_queue(
-                    vec![queued_user_message(9_001)],
-                    crate::services::discord::queue_persistence_context(
-                        shared, provider, channel_id,
-                    ),
-                )
-                .await;
+            crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+                &shared.mailbox(channel_id),
+                channel_id,
+                queued_user_message(9_001),
+                &shared.queue_persistence_context(provider),
+            )
+            .await
+            .unwrap();
             token
         }
 
@@ -451,7 +450,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|active| Arc::ptr_eq(active, &token))
             );
-            assert_eq!(snapshot.intervention_queue.len(), 1);
+            assert_eq!(snapshot.queue_depth(), 1);
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -502,7 +501,7 @@ mod tests {
             );
             assert!(snapshot.active_user_message_id.is_none());
             assert_eq!(
-                snapshot.intervention_queue.len(),
+                snapshot.queue_depth(),
                 1,
                 "the queued user message must NOT be discarded by the release"
             );

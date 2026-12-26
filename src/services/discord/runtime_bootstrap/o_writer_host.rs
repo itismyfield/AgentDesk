@@ -354,9 +354,7 @@ impl HostIo for GatewayHost {
         let shared = Arc::clone(&self.shared);
         async move {
             let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
-            mailbox.cancel_token.is_some()
-                || mailbox.holds_input()
-                || mailbox.pending_user_dispatch.is_some()
+            mailbox.cancel_token.is_some() || mailbox.holds_input()
         }
     }
 

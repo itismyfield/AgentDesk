@@ -46,9 +46,9 @@ fn boot(config: &crate::config::Config, channel: u64) -> cutover::test_override:
 
 #[tokio::test(flavor = "current_thread")]
 async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once_pg() {
-    scenario(
+    scenario_with(
         "boot_input_gateway_tests::unbound_gateway_tests::unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once_pg",
-        73_369_543, "mac-a", |f| Box::pin(async move {
+        73_369_543, "mac-a", None, false, |f| Box::pin(async move {
             let subscriber = tracing_subscriber::fmt().with_test_writer()
                 .with_max_level(tracing::Level::INFO).with_ansi(false).finish();
             let _trace = tracing::subscriber::set_default(subscriber);
@@ -70,9 +70,8 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             assert_eq!(provider_hosting::resolve_provider_session_selection_with_channel(
                 &ProviderKind::Claude, true, Some(f.channel)).driver, ProviderSessionDriver::LegacyPrompt);
             let channel = serenity::ChannelId::new(f.channel);
-            assert!(!router::live_checkpoint_waits(&ProviderKind::Claude, channel));
             let event = gateway_message(f);
-            crate::services::discord::queue_io::input_owner::ingress::ADOPTS.scope(true, async {
+            async {
                 assert_eq!(crate::services::discord::queue_io::input_owner::ingress::adopt(
                     &f.shared, &ProviderKind::Claude, channel).await, Ok(false));
                 assert!(matches!(for_input_placement("claude", f.channel).await, IntakeRoute::Hold(_)));
@@ -91,7 +90,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 }
                 assert!(f.shared.dispatch.intake_dedup.contains_key(&format!("mid:{}", f.message)),
                     "the live adapter observed the original before suppressing redelivery");
-            }).await;
+            }.await;
             drop(missing);
 
             let rebound = boot(&config(f.channel, true), f.channel);
@@ -100,6 +99,8 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 .await.unwrap().unwrap();
             cutover::boot_snapshot().unwrap().install_execution(f.channel, Some(Ok(permit)));
             let (registry, shared) = runtime(&pool, ProviderKind::Claude, f.channel, "gateway").await;
+            #[cfg(unix)]
+            native_boot(&shared);
             f.shared = shared;
             let server = gateway_context(&f.shared, f.channel).await;
             prepare_gateway(f).await;

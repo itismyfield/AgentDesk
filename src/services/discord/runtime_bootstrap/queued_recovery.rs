@@ -1,7 +1,7 @@
 use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 use crate::services::discord::shared_state::RestartWork;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 #[path = "native_input.rs"]
 mod native_input;
 pub(super) use native_input::prepare_native_boot;
@@ -34,11 +34,6 @@ fn disk_candidates(
         .collect();
     let owners = expand(owners);
     candidates.extend(owners.into_iter().map(|id| (id, RestartWork::Owner)));
-    candidates.extend(
-        load_pending_dispatch_markers(provider, &shared.token_hash)
-            .into_iter()
-            .map(|marker| (marker.channel_id, RestartWork::Dispatch)),
-    );
     candidates
 }
 
@@ -81,17 +76,8 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
 }
 
-#[derive(Default)]
-struct RestoreBatch {
-    queues: HashMap<ChannelId, Vec<Intervention>>,
-    markers: Vec<crate::services::turn_orchestrator::PendingDispatchMarker>,
-}
-
 pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    use crate::services::turn_orchestrator::{
-        PendingDispatchMarker, load_channel_pending_dispatch_marker_checked,
-        load_channel_pending_queue_checked,
-    };
+    use crate::services::turn_orchestrator::read_channel_queue;
     let candidates = disk_candidates(shared, provider, std::convert::identity);
     let channels: HashSet<_> = candidates.iter().map(|(id, _)| *id).collect();
     shared.register_restart_recovery(
@@ -115,35 +101,14 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
         return;
     };
     let token = &shared.token_hash;
-    let mut batch = RestoreBatch::default();
-    let mut scope = HashSet::new();
     for channel in channels {
-        let owner = shared.restart_work_in_scope(channel, RestartWork::Owner);
-        let queue = if owner {
-            Ok(Default::default())
-        } else {
-            load_channel_pending_queue_checked(provider, token, channel)
-        };
-        let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel);
-        let (Ok((items, _)), Ok(marker)) = (queue, marker) else {
+        if !shared.restart_work_in_scope(channel, RestartWork::Owner) {
+            continue;
+        }
+        let Ok(Some(snapshot)) = read_channel_queue(provider, token, channel) else {
             continue;
         };
-        let mut sources: Vec<_> = items
-            .iter()
-            .chain(marker.iter().map(|(item, _)| item))
-            .flat_map(held::intervention_sources)
-            .collect();
-        if owner {
-            use crate::services::turn_orchestrator::{
-                queued_head::compat::SnapshotRead, read_channel_queue,
-            };
-            let Ok(Some(SnapshotRead::ReadOnlyV2(v2))) =
-                read_channel_queue(provider, token, channel)
-            else {
-                continue;
-            };
-            sources.extend(v2.held_sources().owed);
-        }
+        let sources = snapshot.held_sources().owed;
         if !matches!(
             resolve_queued_channel_binding_status(&http, provider, channel).await,
             RuntimeChannelBindingStatus::Owned
@@ -153,48 +118,20 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             continue;
         }
         #[cfg(unix)]
-        if owner {
-            if !super::super::router::message_handler::owner_recover(shared, channel).await {
-                continue;
-            }
+        if super::super::router::message_handler::owner_recover(shared, channel).await {
             shared.finish_restart_work(channel, RestartWork::Owner);
+            shared.finish_restart_work(channel, RestartWork::History);
         }
-        batch.queues.insert(channel, items);
-        if let Some((intervention, _)) = marker {
-            batch.markers.push(PendingDispatchMarker {
-                channel_id: channel,
-                intervention,
-            });
-        } else {
-            shared.finish_restart_work(channel, RestartWork::Dispatch);
-        }
-        scope.insert(channel);
-    }
-    if scope.is_empty() {
-        return;
-    }
-    let held = restore_and_hold(&http, shared, provider, Some((batch, &scope))).await;
-    held::spawn_retries(shared, provider, held, Some(local));
-    for channel in scope {
-        shared.finish_restart_work(channel, RestartWork::History);
     }
 }
 
 pub(super) async fn restore_queued_work(
-    http: &Arc<serenity::Http>,
+    _http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
     register_candidates(shared, provider, Default::default());
-    let held = restore_and_hold(http, shared, provider, None).await;
-    for work in [RestartWork::Queue, RestartWork::Dispatch] {
-        for channel in shared.remaining_restart_work(work) {
-            if !held.iter().any(|restore| restore.channel == channel) {
-                shared.finish_restart_work(channel, work);
-            }
-        }
-    }
-    held::spawn_retries(shared, provider, held, None);
+    crate::services::turn_orchestrator::report_queue_recovery(provider, &shared.token_hash);
     #[cfg(unix)]
     {
         let files = crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash);
@@ -229,155 +166,6 @@ pub(super) async fn restore_queued_work(
         )
         .await;
     }
-}
-
-async fn restore_and_hold(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    scoped: Option<(RestoreBatch, &HashSet<ChannelId>)>,
-) -> Vec<held::HeldRestore> {
-    let (batch, scope) = match scoped {
-        Some((batch, scope)) => (batch, Some(scope)),
-        None => {
-            let queues = load_pending_queues(provider, &shared.token_hash);
-            let markers = load_pending_dispatch_markers(provider, &shared.token_hash);
-            (RestoreBatch { queues, markers }, None)
-        }
-    };
-    let RestoreBatch {
-        queues: mut restored_queues,
-        markers: mut restored_dispatch_markers,
-    } = batch;
-    restored_queues.retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
-    restored_dispatch_markers
-        .retain(|marker| shared.restart_work_in_scope(marker.channel_id, RestartWork::Dispatch));
-    let allowed_bot_ids_for_restore: Vec<u64> = {
-        let settings = shared.settings.read().await;
-        settings.allowed_bot_ids.clone()
-    };
-    let command_bot_id_for_restore = super::resolve_command_bot_user_id(shared).await;
-    let mut held = std::collections::HashMap::new();
-    if !restored_queues.is_empty() {
-        let mut added = 0usize;
-        let mut skipped_unowned = 0usize;
-        let mut skipped_sender = 0usize;
-        let mut skipped_duplicate = 0usize;
-        let mut skipped_persist_error = 0usize;
-        for (channel_id, items) in restored_queues {
-            if !matches!(
-                resolve_queued_channel_binding_status(http, provider, channel_id).await,
-                RuntimeChannelBindingStatus::Owned
-            ) {
-                shared.finish_restart_work(channel_id, RestartWork::Queue);
-                skipped_unowned += items.len();
-                continue;
-            }
-            let mut allowed_items: Vec<Intervention> = Vec::with_capacity(items.len());
-            for item in items {
-                if super::is_allowed_turn_sender(
-                    &allowed_bot_ids_for_restore,
-                    command_bot_id_for_restore,
-                    item.author_id.get(),
-                    item.author_is_bot,
-                    &item.text,
-                ) {
-                    allowed_items.push(item);
-                } else {
-                    skipped_sender += 1;
-                }
-            }
-            let allowed_count = allowed_items.len();
-            if allowed_count == 0 {
-                shared.finish_restart_work(channel_id, RestartWork::Queue);
-                continue;
-            }
-            let candidates = allowed_items.clone();
-            let merge =
-                mailbox_merge_restored_queue_items(shared, provider, channel_id, allowed_items);
-            let result = merge.await;
-            if let Some(error) = result.persistence_error {
-                let entry = held::hold(&mut held, channel_id, &error);
-                entry.queue = Some(candidates);
-                skipped_persist_error += allowed_count;
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] 📋 FLUSH: persist failed merging {allowed_count} restored queue item(s) for channel {channel_id}: {error}"
-                );
-            } else {
-                added += result.absorbed;
-                shared.finish_restart_work(channel_id, RestartWork::Queue);
-                skipped_duplicate += allowed_count - result.absorbed;
-            }
-        }
-        let skipped = skipped_unowned + skipped_sender + skipped_duplicate + skipped_persist_error;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 📋 FLUSH: restored {added} pending queue item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_discarded={skipped_duplicate}, persist_error={skipped_persist_error})"
-        );
-    }
-    if !restored_dispatch_markers.is_empty() {
-        let mut added = 0usize;
-        let mut skipped_unowned = 0usize;
-        let mut skipped_sender = 0usize;
-        let mut skipped_duplicate = 0usize;
-        let mut skipped_persist_error = 0usize;
-        for marker in restored_dispatch_markers {
-            if !matches!(
-                resolve_queued_channel_binding_status(http, provider, marker.channel_id).await,
-                RuntimeChannelBindingStatus::Owned
-            ) {
-                shared.finish_restart_work(marker.channel_id, RestartWork::Dispatch);
-                skipped_unowned += 1;
-                continue;
-            }
-            if !super::is_allowed_turn_sender(
-                &allowed_bot_ids_for_restore,
-                command_bot_id_for_restore,
-                marker.intervention.author_id.get(),
-                marker.intervention.author_is_bot,
-                &marker.intervention.text,
-            ) {
-                shared.finish_restart_work(marker.channel_id, RestartWork::Dispatch);
-                skipped_sender += 1;
-                continue;
-            }
-            let channel_id = marker.channel_id;
-            let candidate = marker.intervention.clone();
-            let merge = mailbox_merge_restored_dispatch_marker(
-                shared,
-                provider,
-                channel_id,
-                marker.intervention,
-            );
-            let result = merge.await;
-            if let Some(error) = result.persistence_error {
-                skipped_persist_error += 1;
-                let entry = held::hold(&mut held, channel_id, &error);
-                entry.marker = Some(candidate);
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] 📋 FLUSH: persist failed merging restored dispatch marker for channel {}: {error}",
-                    channel_id
-                );
-            } else {
-                shared.finish_restart_work(channel_id, RestartWork::Dispatch);
-                skipped_duplicate += usize::from(result.absorbed == 0);
-                added += result.absorbed;
-            }
-        }
-        let skipped = skipped_unowned + skipped_sender + skipped_duplicate + skipped_persist_error;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 📋 FLUSH: restored {added} pending dispatch marker item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_active={skipped_duplicate}, persist_error={skipped_persist_error})"
-        );
-    }
-
-    if scope.is_none() {
-        warn_legacy_pending_queue_files(provider);
-    }
-
-    held.into_values().collect()
 }
 
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {

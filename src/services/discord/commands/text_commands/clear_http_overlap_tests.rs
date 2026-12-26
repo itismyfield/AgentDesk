@@ -16,7 +16,9 @@ use crate::services::discord::krx_session_host_test_host::herdr_termination_rig 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Intervention, load_channel_pending_queue_for_tests};
+use crate::services::turn_orchestrator::{
+    Intervention, read_channel_queue, test_support::admit_v2_fixture,
+};
 
 const CHANNEL: u64 = 6_772_301;
 const AUTH: &str = "c2-clear-overlap";
@@ -98,8 +100,9 @@ impl Overlap {
     async fn enqueue(shared: &Arc<SharedData>, id: u64, text: &str) {
         let context = queue_persistence_context(shared, &ProviderKind::Claude, channel());
         let mailbox = shared.mailbox(channel());
-        let queued = mailbox.enqueue(input(id, text), context).await;
-        assert!(queued.enqueued, "{text} queued");
+        admit_v2_fixture(&mailbox, channel(), input(id, text), &context)
+            .await
+            .unwrap();
     }
 
     fn app(&self) -> axum::Router {
@@ -168,10 +171,6 @@ impl Text {
         });
         (handled.expect("the clear ran"), replies.collect())
     }
-}
-
-fn ids(queue: &[Intervention]) -> Vec<u64> {
-    queue.iter().map(|item| item.message_id.get()).collect()
 }
 
 fn discarded_count(replies: &[String]) -> Option<usize> {
@@ -274,19 +273,31 @@ fn overlap(path: &str, orders: &[&str]) {
             let waiting: BTreeSet<u64> = [61].into_iter().chain(late.then_some(62)).collect();
             let receipt = http_receipt(status, &reply);
             let recorded = node.dead_lettered().await;
-            let queue = ids(&node
+            let queue: Vec<u64> = node
                 .shared
                 .mailbox(channel())
-                .snapshot()
+                .v2_request(|slot| {
+                    Ok(slot
+                        .as_ref()
+                        .unwrap()
+                        .snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.message_id)
+                        .collect())
+                })
                 .await
-                .intervention_queue);
-            let (filed, _) = load_channel_pending_queue_for_tests(
-                &ProviderKind::Claude,
-                &node.shared.token_hash,
-                channel(),
-            );
+                .unwrap();
+            let filed =
+                read_channel_queue(&ProviderKind::Claude, &node.shared.token_hash, channel())
+                    .unwrap()
+                    .unwrap();
             assert_eq!(
-                ids(&filed),
+                filed
+                    .items
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>(),
                 queue,
                 "{order}: the file holds the actor's queue"
             );
@@ -397,8 +408,9 @@ mod channel_clear_api {
         let context =
             crate::services::discord::queue_persistence_context(&shared, &provider, channel);
         let waiting = super::input(61, "waiting behind the turn");
-        let queued = shared.mailbox(channel).enqueue(waiting, context).await;
-        assert!(queued.enqueued, "waiting input queued");
+        super::admit_v2_fixture(&shared.mailbox(channel), channel, waiting, &context)
+            .await
+            .unwrap();
         let (rest_log, _rest) = test_rest::recording_mock(7_000, CHANNEL).await;
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH.into());

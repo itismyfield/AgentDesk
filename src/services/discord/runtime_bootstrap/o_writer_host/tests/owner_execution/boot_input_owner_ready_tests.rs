@@ -24,9 +24,7 @@ async fn writer_boot_ready_wakes_busy_v2_owner_with_legacy_queue_gate_closed_pg(
             let generation = crate::services::discord::runtime_store::generation_path().unwrap();
             std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
             std::fs::write(generation, "7").unwrap();
-            assert_eq!(queue_io::input_owner::ingress::ADOPTS.scope(true,
-                queue_io::input_owner::ingress::adopt(&f.shared, &ProviderKind::Claude, channel),
-            ).await, Ok(true));
+            assert_eq!(queue_io::input_owner::ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await, Ok(true));
             assert_eq!(queue_io::input_owner::ingress::installed(&mailbox).await, Ok(true));
             let old_message = serenity::MessageId::new(f.message - 1);
             mailbox.restore_active_turn(
@@ -46,7 +44,7 @@ async fn writer_boot_ready_wakes_busy_v2_owner_with_legacy_queue_gate_closed_pg(
             }))).is_none());
             let capture = OwnerWakeCapture(channel);
 
-            queue_io::input_owner::ingress::ADOPTS.scope(true, f.live(ProviderKind::Claude))
+            f.live(ProviderKind::Claude)
                 .await.unwrap();
             assert_eq!(tokio::time::timeout(cap, events.recv()).await.unwrap(), Some(false),
                 "the eager ingress wake is observed but cannot count as the ready wake");

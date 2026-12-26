@@ -1,208 +1,27 @@
 use super::*;
 
-pub(in crate::services::discord::router::message_handler) mod mailbox_reaction;
-mod queued_intake_cause;
-
-pub(in crate::services::discord::router::message_handler) use queued_intake_cause::QueuedIntakeCause;
-
-fn race_loss_persistence_failure(
-    channel_id: ChannelId,
-    persistence_error: Option<&str>,
-) -> Result<(), Error> {
-    let Some(persistence_error) = persistence_error else {
-        return Ok(());
-    };
-    Err(std::io::Error::other(format!(
-        "failed to persist queued intake for channel {}: {persistence_error}",
-        channel_id.get()
-    ))
-    .into())
-}
-
-fn input_refusal(reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>) -> bool {
-    use crate::services::turn_orchestrator::EnqueueRefusalReason as R;
-    matches!(reason, Some(R::ActorUnreachable))
-}
-
-fn race_loss_input_failure(
+pub(super) async fn restore_uploads(
+    shared: &SharedData,
     channel: ChannelId,
-    reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
+    uploads: &mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    taken: Option<(usize, bool)>,
+    owned: bool,
 ) -> Result<(), Error> {
-    if !input_refusal(reason) {
+    let restore = match (taken, owned) {
+        (Some((count, cleared)), true) => (uploads.drain(..count).collect(), Some(cleared)),
+        (_, false) => (std::mem::take(uploads), taken.map(|(_, cleared)| cleared)),
+        (None, true) => return Ok(()),
+    };
+    if restore.0.is_empty() && restore.1.is_none() {
         return Ok(());
     }
-    Err(std::io::Error::other(format!(
-        "queued intake refused for channel {}: {}",
-        channel.get(),
-        reason.unwrap().as_str()
-    ))
-    .into())
-}
-
-async fn enqueue_race_loss_requeued_intervention(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    intervention: Intervention,
-    cause: QueuedIntakeCause,
-) -> crate::services::discord::MailboxEnqueueOutcome {
-    let outcome = crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-        crate::services::discord::mailbox_enqueue_intervention(
-            shared,
-            provider,
-            channel_id,
-            intervention,
-        ),
-    )
-    .await;
-    if outcome.enqueued && outcome.persistence_error.is_none() {
-        use crate::services::discord::queue_io;
-        match cause {
-            QueuedIntakeCause::RaceLoss => {
-                queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
-                    shared.clone(),
-                    provider.clone(),
-                    channel_id,
-                )
-            }
-            QueuedIntakeCause::SessionTransitionBusy => queue_io::kick_after_transition(
-                shared,
-                provider,
-                channel_id,
-                channel_id,
-                "intake_session_transition_busy",
-            ),
-            QueuedIntakeCause::ExpiryDeferred => {}
-        }
-    }
-    outcome
-}
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn handle_race_loss_enqueue(
-    http: &Arc<serenity::http::Http>,
-    shared: &Arc<SharedData>,
-    token: &str,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    request_owner: UserId,
-    user_msg_id: MessageId,
-    user_text: &str,
-    reply_context: &Option<String>,
-    has_reply_boundary: bool,
-    merge_consecutive: bool,
-    pending_uploads: &[crate::services::cluster::attachment_transfer::uploads::Upload],
-    preserve_on_cancel: bool,
-    verified_human_origin: bool,
-    cause: QueuedIntakeCause,
-    route: crate::services::turn_orchestrator::QueuedRoute,
-) -> Result<(), Error> {
-    let bot_owner_provider = crate::services::discord::resolve_discord_bot_provider(token);
-
-    let enqueue_outcome = enqueue_race_loss_requeued_intervention(
-        shared,
-        &bot_owner_provider,
-        channel_id,
-        build_race_requeued_intervention(
-            request_owner,
-            user_msg_id,
-            user_text,
-            preserve_on_cancel,
-            reply_context.clone(),
-            has_reply_boundary,
-            merge_consecutive,
-            pending_uploads.to_vec(),
-        )
-        .with_verified_human_origin(verified_human_origin)
-        .with_route(route),
-        cause,
-    )
-    .await;
-
-    let ids = (channel_id, user_msg_id);
-    crate::services::discord::router::enqueue_loss::notify_if_lost(
-        http,
-        shared,
-        ids,
-        &enqueue_outcome,
-        "race_loss",
-    )
-    .await;
-
-    if let Some(persistence_error) = enqueue_outcome.persistence_error.as_ref() {
-        tracing::error!(
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            user_message_id = user_msg_id.get(),
-            error = %persistence_error,
-            "race-lost intake could not be persisted; returning failure to the caller"
-        );
-        return race_loss_persistence_failure(channel_id, Some(persistence_error));
-    }
-
-    if input_refusal(enqueue_outcome.refusal_reason) {
-        return race_loss_input_failure(channel_id, enqueue_outcome.refusal_reason);
-    }
-
-    if !enqueue_outcome.enqueued {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔁 RACE: race-lost intervention refused by mailbox (channel {}, refusal_reason={}); no duplicate queue entry retained",
-            channel_id,
-            enqueue_outcome
-                .refusal_reason
-                .map(|r| r.as_str())
-                .unwrap_or("unknown"),
-        );
-        return Ok(());
-    }
-
-    let emoji = crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
-    mailbox_reaction::note_queue_pending(
-        shared,
-        http,
-        channel_id,
-        user_msg_id,
-        "race_loss_message_queued",
-    )
-    .await;
-    if !crate::services::discord::router::intake_gate::original_still_queued(
-        shared,
-        channel_id,
-        user_msg_id,
-    )
-    .await
+    if crate::services::discord::admin_host_guard::return_intake_input(shared, channel, restore)
+        .await
     {
-        crate::services::discord::queue_marker::note_removed_current(
-            shared,
-            http,
-            channel_id,
-            user_msg_id,
-            emoji,
-            "race_loss_queue_self_heal",
-        )
-        .await;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔁 RACE: queue-pending {emoji} reacted after dequeue promotion (channel {}, msg {}); removed stale reaction",
-            channel_id,
-            user_msg_id
-        );
+        Ok(())
+    } else {
+        Err("could not restore session uploads after deferred intake".into())
     }
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    match cause {
-        QueuedIntakeCause::RaceLoss => tracing::info!(
-            "  [{ts}] 🔀 RACE: message queued (another turn won), channel {}",
-            channel_id
-        ),
-        QueuedIntakeCause::ExpiryDeferred => {
-            tracing::info!(%channel_id, "queued until session expiry resolves")
-        }
-        QueuedIntakeCause::SessionTransitionBusy => tracing::info!(
-            "  [{ts}] 🔀 QUEUE: message queued (session transition held at intake), channel {}",
-            channel_id
-        ),
-    }
-    return Ok(());
 }
 
 #[cfg(test)]

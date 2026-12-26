@@ -149,7 +149,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::turn_host;
 
     pub mod discord {
-        pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
         pub(crate) use adk_engine::services::discord::health;
         pub(crate) use adk_engine::services::discord::inject_disposition;
         pub(crate) use adk_engine::services::discord::internal_api;
@@ -205,7 +204,7 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/idle_cleanup_selector_tests.rs"]
         pub mod idle_cleanup_selector_tests;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         #[path = "mod_tests/idle_queue_background_supersede_tests.rs"]
         pub mod idle_queue_background_supersede_tests;
         #[cfg(test)]
@@ -285,19 +284,14 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::turn_orchestrator::ChannelMailboxRegistry;
         use crate::services::turn_orchestrator::HasPendingSoftQueueResult;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use crate::services::turn_orchestrator::load_pending_queues;
+        pub(super) use crate::services::turn_orchestrator::Intervention;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
-            ChannelMailboxSnapshot, HydratePendingQueueResult, QueueExitEvent, QueueExitKind,
-            load_channel_pending_dispatch_marker,
+            ChannelMailboxSnapshot, QueueExitEvent, QueueExitKind,
         };
-        pub(super) use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::ui::ai_screen::{HistoryItem, HistoryType};
         pub(super) use bot_runtime::Data;
-        pub(super) use bot_runtime::Error;
-        pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
@@ -323,28 +317,16 @@ pub mod services {
             mailbox_clear_channel, mailbox_finish_judged_turn, mailbox_finish_turn,
             mailbox_finish_turn_if_matches,
         };
-        use mailbox_ops::idle_queue_channel_has_kickable_backlog;
-        use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
-        use mailbox_ops::idle_queue_take_next_soft_if_ready;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_ops::mailbox_enqueue_intervention;
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]
         use mailbox_ops::mailbox_try_start_turn;
 
-        use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
-        pub(in crate::services::discord) use mailbox_probe::mailbox_has_blocking_active_turn;
-
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-        use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
         use queue_dispatch::persistence_context as queue_persistence_context;
-        use queue_dispatch::{
-            AutomaticQueueProgression, MailboxTakeNextSoftOutcome,
-            automatic_progression as automatic_queue_progression,
-            mailbox_abandon_unclaimed_dispatch_after_success, mailbox_restore_dequeued_head,
-        };
         use queue_exit::apply_queue_exit_feedback;
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_exit::queue_exit_feedback_emoji;

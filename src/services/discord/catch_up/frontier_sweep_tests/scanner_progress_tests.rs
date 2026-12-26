@@ -396,7 +396,6 @@ fn live_request(input: &serenity::Message) -> discord::router::IntakeRequest {
         channel_id: input.channel_id,
         user_msg_id: input.id,
         source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: input.id,
         request_owner: input.author.id,
         request_owner_name: "requester".into(),
         user_text: input.content.clone(),
@@ -451,44 +450,46 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let api = StrictApi::new(&fx.shared)
         .with_history(channel, vec![own_reply(channel, old), input.clone()]);
     fx.sweep(&api).await;
-    let queued = discord::mailbox_snapshot(&fx.shared, channel).await;
-    assert_eq!(queued.intervention_queue.len(), 1);
+    let queued =
+        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel).await;
+    assert_eq!(queued.len(), 1);
 
     let _open = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "disabled");
     let runs = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(tokio::sync::Notify::new());
-    let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done);
-    let take = || discord::mailbox_take_next_soft_intervention(&fx.shared, &fx.provider, channel);
-    let taken = take().await;
-    let head = taken.intervention.expect("the blocked input was kept");
-    let lease = taken.dispatch_lease.unwrap();
-    assert_eq!(head.message_id, input.id);
-    let disposition = router::admit_queued_intake(
-        &deps,
-        fx.provider.clone(),
-        channel,
-        &head,
-        head.author_id,
-        "requester".into(),
-        false,
-        false,
-        Some(lease.clone()),
-    )
-    .await;
-    let router::QueuedAdmissionDisposition::Admitted(admitted) = disposition else {
-        panic!("the unblocked input must be admitted");
-    };
-    router::finish_admitted_queued_intake(&deps, admitted)
+    let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done.clone());
+    let _ready = crate::services::discord::health::HerdrReadyChannel::claude(channel.get());
+    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+    let token = &fx.shared.http.cached_bot_token;
+    token.set("fixture".into()).unwrap();
+    crate::services::discord::router::wake_installed_owner(&fx.shared, channel).await;
+    tokio::time::timeout(Duration::from_secs(5), done.notified())
         .await
         .unwrap();
-    let settle = discord::mailbox_abandon_unclaimed_dispatch_after_success;
-    assert!(settle(&fx.shared, &fx.provider, channel, input.id, lease).await);
-    server.abort();
+    crate::test_support::wait::poll_within(
+        async || {
+            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel)
+                .await
+                .is_empty()
+                .then_some(())
+                .ok_or_else(|| "owner has not settled input".into())
+        },
+        Duration::from_secs(5),
+        "actual owner settled",
+    )
+    .await
+    .unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let sweep = StrictApi::new(&fx.shared)
+        .with_history(channel, vec![own_reply(channel, old), input.clone()]);
+    fx.sweep(&sweep).await;
     assert!(
-        take().await.intervention.is_none(),
-        "it is queued only once"
+        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel)
+            .await
+            .is_empty()
     );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    server.abort();
 }
 
 #[cfg(unix)]

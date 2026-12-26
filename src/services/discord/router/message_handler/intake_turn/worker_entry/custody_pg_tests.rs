@@ -103,7 +103,6 @@ fn request(row: &outbox::IntakeOutboxRow) -> IntakeRequest {
         channel_id: ChannelId::new(row.channel_id.parse().unwrap()),
         user_msg_id: MessageId::new(row.user_msg_id.parse().unwrap()),
         source_message_ids: vec![MessageId::new(row.user_msg_id.parse().unwrap())],
-        busy_followup_retry_user_msg_id: MessageId::new(row.user_msg_id.parse().unwrap()),
         request_owner: UserId::new(100),
         request_owner_name: "operator".into(),
         user_text: row.user_text.clone(),
@@ -412,13 +411,10 @@ async fn adopted_thread_input_runs_once_on_its_own_node_pg() {
                     assert!(advanced.unwrap());
                 }
                 wakes::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
-                let ran = ingress::ADOPTS
-                    .scope(
-                        true,
-                        execute_intake_turn_core(&http, &shared, "fixture", request(&row), vec![]),
-                    )
-                    .await
-                    .unwrap();
+                let ran =
+                    execute_intake_turn_core(&http, &shared, "fixture", request(&row), vec![])
+                        .await
+                        .unwrap();
                 wakes::set_owner_wake_for_tests(channel, None);
                 if ran != IntakeExecution::Executed {
                     stopped.push((node, ran));
@@ -560,7 +556,7 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
             &Arc::new(serenity::Http::new("fixture")),
             &shared,
             (&Claude, None),
-            (channel, channel, true),
+            (channel, channel),
             None,
             (Vec::new(), None),
         )

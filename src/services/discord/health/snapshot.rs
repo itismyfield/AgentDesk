@@ -249,14 +249,6 @@ async fn watcher_state_snapshot_for_shared(
         channel,
         &mailbox_snapshot,
         &session,
-        provider_kind.as_ref().is_some_and(|provider| {
-            discord::queue_dispatch::only_parked_inputs(
-                &shared,
-                provider,
-                channel,
-                &mailbox_snapshot,
-            )
-        }),
         (authoritative_tmux_session.clone(), tmux_session_alive),
     );
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
@@ -594,7 +586,8 @@ mod tests {
         let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
         assert!(snapshot.cancel_token.is_none());
         assert!(snapshot.active_user_message_id.is_none());
-        assert!(snapshot.intervention_queue.is_empty());
+        assert_eq!(snapshot.queue_depth(), 0);
+        assert!(snapshot.v2_queue.is_none());
         assert!(
             crate::services::discord::ChannelMailboxRegistry::global_handle(channel).is_none(),
             "snapshotting an absent mailbox must not create or globalize one"

@@ -438,12 +438,15 @@ mod direct_channel_candidate_tests {
 pub(crate) mod owner_runtime_for_tests {
     use super::super::HealthRegistry;
     use crate::services::discord::{SharedData, make_shared_data_for_tests};
+    use crate::services::provider::ProviderKind;
     use std::sync::Arc;
 
     pub(crate) async fn registered(provider: &str) -> (Arc<HealthRegistry>, Arc<SharedData>) {
         let registry = Arc::new(HealthRegistry::new());
         let mut shared = make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = ProviderKind::from_str_or_unsupported(provider);
+        data.health_registry = (&registry).into();
         shared
             .http
             .cached_bot_token

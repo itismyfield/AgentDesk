@@ -22,49 +22,56 @@ pub(crate) struct HerdrReadyChannel {
 
 impl HerdrReadyChannel {
     pub(crate) fn claude(channel: u64) -> Self {
-        Self::new(channel, RuntimeHandoffKind::ClaudeTui)
+        Self::new(&[channel], RuntimeHandoffKind::ClaudeTui)
     }
 
     pub(crate) fn codex(channel: u64) -> Self {
-        Self::new(channel, RuntimeHandoffKind::CodexTui)
+        Self::new(&[channel], RuntimeHandoffKind::CodexTui)
     }
 
-    fn new(channel: u64, kind: RuntimeHandoffKind) -> Self {
+    pub(crate) fn claude_many(channels: &[u64]) -> Self {
+        Self::new(channels, RuntimeHandoffKind::ClaudeTui)
+    }
+
+    fn new(channels: &[u64], kind: RuntimeHandoffKind) -> Self {
         use crate::services::herdr_admission::{Admission, force_for_test};
         use crate::services::session_host::herdr_socket_rig_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
-        let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[channel]);
-        let mut seeded = match store.open_channel(&era, channel).unwrap() {
-            Some(seeded) => seeded,
-            None => {
-                store
-                    .init_fixture_channel(&crate::services::tui_o::store::Initialized {
-                        initial_binding_seq: None,
-                        policy_parent: None,
-                        channel,
-                        sources: Vec::new(),
-                        initial_anchor: 1,
-                        build_digest: "test".into(),
-                        at: chrono::Utc::now(),
-                    })
-                    .unwrap();
-                store.open_channel(&era, channel).unwrap().unwrap()
-            }
-        };
-        seeded.set_binding_checkpoint(1).unwrap();
+        let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, channels);
+        for &channel in channels {
+            let mut seeded = match store.open_channel(&era, channel).unwrap() {
+                Some(seeded) => seeded,
+                None => {
+                    store
+                        .init_fixture_channel(&crate::services::tui_o::store::Initialized {
+                            initial_binding_seq: None,
+                            policy_parent: None,
+                            channel,
+                            sources: Vec::new(),
+                            initial_anchor: 1,
+                            build_digest: "test".into(),
+                            at: chrono::Utc::now(),
+                        })
+                        .unwrap();
+                    store.open_channel(&era, channel).unwrap().unwrap()
+                }
+            };
+            seeded.set_binding_checkpoint(1).unwrap();
+        }
+        let hosts: Vec<_> = channels.iter().map(|&channel| (channel, NODE)).collect();
+        let owned: Vec<_> = channels.iter().map(|&channel| (channel, kind)).collect();
+        let channels = channels.to_vec();
         let stop = root.join("fixture-admission-off");
         Self {
-            _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]),
+            _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &hosts),
             _switch: crate::services::turn_host::force_switch_for_test(Some(true)),
             _codex: (kind == RuntimeHandoffKind::CodexTui)
                 .then(|| crate::services::turn_host::force_codex_switch_for_test(Some(true))),
             _admission: force_for_test(Admission::new(true, Some(stop))),
-            _owned: crate::services::tui_o::cutover::test_override::force_channels(&[(
-                channel, kind,
-            )]),
+            _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
             _writer: crate::services::herdr_launch::force_writer_accepts(Some(true)),
             _intake: crate::services::tui_o::cutover::intake_route::test_probe::answer_with(
-                move |id| id == channel,
+                move |id| channels.contains(&id),
             ),
         }
     }
@@ -108,10 +115,38 @@ pub(crate) async fn end_turn(shared: &SharedData, channel: u64) {
 }
 
 pub(crate) async fn queue_texts(shared: &SharedData, channel: u64) -> Vec<String> {
-    let snapshot =
-        crate::services::discord::mailbox_snapshot(shared, ChannelId::new(channel)).await;
-    let queue = snapshot.intervention_queue.iter();
-    queue.map(|item| item.text.clone()).collect()
+    let channel = ChannelId::new(channel);
+    if let Some(handle) = shared.mailbox_peek(channel) {
+        let queue = handle
+            .v2_request(|slot| {
+                Ok(slot.as_ref().map(|owner| {
+                    owner
+                        .snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.text.clone())
+                        .collect()
+                }))
+            })
+            .await
+            .expect("the actual queue owner answered");
+        if let Some(queue) = queue {
+            return queue;
+        }
+    }
+    crate::services::turn_orchestrator::read_channel_queue(
+        &shared.provider,
+        &shared.token_hash,
+        channel,
+    )
+    .expect("the durable V2 queue is readable")
+    .map_or_else(Vec::new, |snapshot| {
+        snapshot
+            .into_items()
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
+    })
 }
 
 pub(crate) async fn claim_kinded(
@@ -128,15 +163,25 @@ pub(crate) async fn claim_kinded(
 }
 
 pub(crate) struct BusyChannel {
+    _herdr: Option<HerdrReadyChannel>,
     _gateway: crate::services::discord::health::test_support::ReadyGatewayForTests,
     _active: Arc<CancelToken>,
 }
 
 pub(crate) async fn hold_busy_channel(shared: &SharedData, channel: u64) -> BusyChannel {
     use crate::services::discord::health::test_support::gateway_ready_for_tests;
+    use crate::services::discord::host_defer_gate::tests::map_channel;
     let gateway = gateway_ready_for_tests(shared, &[channel]).await;
-    start_without_gateway(channel);
+    map_channel(shared, ChannelId::new(channel), "busy").await;
     BusyChannel {
+        _herdr: match &shared.provider {
+            ProviderKind::Claude => Some(HerdrReadyChannel::claude(channel)),
+            ProviderKind::Codex => Some(HerdrReadyChannel::codex(channel)),
+            _ => {
+                start_without_gateway(channel);
+                None
+            }
+        },
         _gateway: gateway,
         _active: claim_kinded(shared, channel, ActiveTurnKind::UserOrAgent).await,
     }

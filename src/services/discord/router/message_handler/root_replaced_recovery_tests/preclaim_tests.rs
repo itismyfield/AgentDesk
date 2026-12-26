@@ -314,7 +314,7 @@ fn owner_input<T: 'static>(
             })
         }),
     );
-    runtime.block_on(ingress::ADOPTS.scope(true, async {
+    runtime.block_on(async {
         let (_, _http) =
             crate::services::discord::shared_state::test_rest::recording_mock(900, CHANNEL).await;
         shared
@@ -355,7 +355,6 @@ fn owner_input<T: 'static>(
                         logical: Some(&logical),
                         transition: &transition,
                         current: None,
-                        queued: None,
                     },
                     (&mut session, &mut memento, &mut reason),
                 )
@@ -405,7 +404,7 @@ fn owner_input<T: 'static>(
             held[0]["input"]["identity"]["primary"], expected.message_id,
             "the channel owner alone keeps the submitted input"
         );
-    }));
+    });
     drop(_launch);
     Rc::try_unwrap(fixture).ok().unwrap().into_inner().unwrap()
 }

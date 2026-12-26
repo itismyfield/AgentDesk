@@ -13,8 +13,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
-    admit_and_finish_queued: |_, _, _| unexpected_port("admit_and_finish_queued"),
-    watch_queued_parent: |_, _, _, _| unexpected_port("watch_queued_parent"),
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
     #[cfg(unix)]
     attach_restarted_herdr_source: |_, _, _, _| unexpected_port("attach_restarted_herdr_source"),

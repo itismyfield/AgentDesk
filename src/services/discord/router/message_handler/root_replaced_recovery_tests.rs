@@ -310,23 +310,29 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
 
 #[test]
 fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_pg() {
-    let case = Case::launched("rr01");
+    let mut case = Case::launched("rr01");
+    Arc::get_mut(&mut case.shared)
+        .unwrap()
+        .router_ports
+        .owner_wake = |_, _| {};
     let intake_guard = IntakeGate::configure(&case);
     let queued = queued_input();
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Claude;
     case.fx.rt.block_on(async {
-        case.shared
-            .mailbox(channel)
-            .replace_queue(
-                vec![queued.clone()],
-                crate::services::discord::queue_persistence_context(
-                    &case.shared,
-                    &provider,
-                    channel,
-                ),
-            )
-            .await;
+        let mailbox = case.shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&case.shared.queue_persistence_context(&provider), channel)
+            .await
+            .unwrap();
+        let original = crate::services::discord::queue_io::input_owner::ingress::original(
+            &provider, channel, None, &queued,
+        )
+        .unwrap();
+        assert!(matches!(
+            original.admit(&mailbox).await,
+            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+        ));
     });
     let before = case.effects();
     let old = case.fx.record();
@@ -363,10 +369,14 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
                 .unwrap();
                 assert_eq!(before.activity, Activity::Unknown, "Bound RootReplaced starts held");
                 assert_eq!(before.reason, "session_identity_unresolved");
-                let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel).await;
-                assert!(snapshot.pending_user_dispatch.is_none());
-                assert_eq!(snapshot.intervention_queue.len(), 1);
-                held_input.send(snapshot.intervention_queue[0].message_id).unwrap();
+                let (id, number) = shared.mailbox(channel).v2_request(|slot| {
+                    let owner = slot.as_ref().unwrap();
+                    assert!(!owner.front_outstanding());
+                    assert_eq!(owner.snapshot.items.len(), 1);
+                    Ok((owner.snapshot.items[0].message_id, owner.claim_number()))
+                }).await.unwrap();
+                assert_eq!(number, 0);
+                held_input.send(MessageId::new(id)).unwrap();
             })
         }))
     });
@@ -391,7 +401,7 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
     );
     assert!(!case.hold_path().exists());
     assert_eq!(case.effects(), before, "recovery has no pane effects");
-    let taken = case.fx.rt.block_on(async {
+    let (owner, settled) = case.fx.rt.block_on(async {
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
         let observed = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -411,43 +421,34 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
             observed.reason
         );
         assert_eq!(observed.reason, "no_session");
-        let taken = tokio::time::timeout(
-            Duration::from_secs(15),
-            crate::services::discord::mailbox_take_next_automatic_intervention(
+        assert!(
+            !crate::services::discord::recovery_engine::herdr_reader::first_input_waits(
                 &case.shared,
                 &provider,
-                channel,
-            ),
-        )
-        .await
-        .unwrap();
-        assert!(taken.persistence_error.is_none());
-        assert!(!taken.has_more);
-        assert_eq!(
-            taken.intervention.as_ref().map(|item| item.message_id),
-            Some(queued.message_id)
+                channel
+            )
+            .await
         );
-        assert!(
-            taken.dispatch_lease.is_some(),
-            "actual actor take reserves the dequeued input"
-        );
-        let snapshot = crate::services::discord::mailbox_snapshot(&case.shared, channel).await;
-        assert_eq!(snapshot.pending_user_dispatch, Some(queued.message_id));
-        assert!(snapshot.intervention_queue.is_empty());
-        taken
+        super::OwnerTurn::claimed_for_test(&case.shared, channel).await
     });
-    let (on_disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &provider,
-        &case.shared.token_hash,
+    assert_eq!(owner.front().1.message_id, queued.message_id.get());
+    assert_eq!(owner.front().1.text, queued.text);
+    let dequeued = owner.front().1.clone();
+    let (path, _) = crate::services::turn_orchestrator::v2_queue(
+        &case.shared.queue_persistence_context(&provider),
         channel,
-    );
-    assert!(
-        on_disk.is_empty(),
-        "the dequeued input is absent from the durable queue"
-    );
-    let dequeued = taken.intervention.as_ref().unwrap();
-    assert_eq!(dequeued.text, queued.text);
+    )
+    .unwrap();
+    let on_disk: crate::services::turn_orchestrator::queued_head::v2_types::SnapshotV2 =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(on_disk.items.len(), 1);
+    assert_eq!(on_disk.items[0].message_id, queued.message_id.get());
     let (launcher, started) = fresh_turn(&case, &dequeued.text);
+    case.fx.rt.block_on(owner.complete_locally());
+    assert_eq!(case.fx.rt.block_on(settled).unwrap(), Ok(()));
+    let on_disk: crate::services::turn_orchestrator::queued_head::v2_types::SnapshotV2 =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(on_disk.items.is_empty());
     let HostedRecord::Known(next) = case.fx.record() else {
         panic!("Bound N2")
     };
