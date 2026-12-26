@@ -732,17 +732,16 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
     let width = widths.iter().sum::<usize>() + 3 * (headers.len() - 1);
     let mut lines = Vec::new();
     if !fixed || width > 32 {
+        for cell in grid.iter_mut().flatten() {
+            let value = cell.trim();
+            *cell = if value.is_empty() { "-" } else { value }.replace(['\n', '\r'], " ");
+        }
+        lines.push(format!("-# {}", grid[0].join(" · ")));
         for row in &grid[1..] {
-            if headers.len() == 2 {
-                lines.push(format!(
-                    "- **{}**: {} · **{}**: {}",
-                    grid[0][0], row[0], grid[0][1], row[1]
-                ));
-                continue;
-            }
-            lines.push(format!("**{}**", row[0]));
-            for (key, value) in grid[0].iter().zip(row) {
-                lines.push(format!("- {key}: {value}"));
+            let first = row[0].replace('\\', r"\\").replace('*', r"\*");
+            lines.push(format!("**{first}**"));
+            if row.len() > 1 {
+                lines.push(row[1..].join(" · "));
             }
         }
         return Ok(lines.join("\n"));
