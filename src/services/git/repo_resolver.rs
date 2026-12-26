@@ -140,7 +140,7 @@ pub(crate) fn verified_repo_dir(id: &str) -> bool {
         && resolve_repo_mapping(Some(id), true).is_ok_and(|path| path.is_some())
 }
 
-fn resolve_repo_mapping(
+pub(super) fn resolve_repo_mapping(
     repo_id: Option<&str>,
     require_origin: bool,
 ) -> Result<Option<String>, String> {
@@ -152,7 +152,7 @@ fn resolve_repo_mapping(
     if let Some(mapped_dir) = configured_repo_dir(requested) {
         ensure_git_worktree(&mapped_dir)?;
         if let Some(actual_repo_id) = repo_id_for_dir(&mapped_dir) {
-            if actual_repo_id != requested {
+            if !actual_repo_id.eq_ignore_ascii_case(requested) {
                 return Err(format!(
                     "Configured repo dir '{}' resolves to '{}' instead of requested '{}'",
                     mapped_dir, actual_repo_id, requested
@@ -165,7 +165,7 @@ fn resolve_repo_mapping(
     }
 
     if let Some(default_dir) = resolve_repo_dir() {
-        if repo_id_for_dir(&default_dir).as_deref() == Some(requested) {
+        if repo_id_for_dir(&default_dir).is_some_and(|id| id.eq_ignore_ascii_case(requested)) {
             return Ok(Some(default_dir));
         }
     }

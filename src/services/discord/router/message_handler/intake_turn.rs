@@ -1,6 +1,7 @@
 use super::super::super::turn_view_reconciler::note_intake_turn_started_current_with_attempt as tv_start_current_with_attempt;
 use super::provider_dispatch::producer_panic;
 use super::*;
+use crate::db::projects::runs::{ThreadSession, thread_session};
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
 use crate::services::discord::commands::{
     ResetStart, channel_fast_mode_setting, reset_provider_session_if_pending, turn_launch_settings,
@@ -143,6 +144,8 @@ pub(super) async fn handle_text_message(
         ) {
             return Err("input owner unavailable".into());
         }
+        let context = (shared.pg_pool.as_ref(), &settings_provider);
+        let project = Selection::project(context, channel_id, early_thread_parent.as_ref()).await?;
         let session_info = {
             let mut data = shared.core.lock().await;
             load_session_runtime_state(&mut data.sessions, channel_id)
@@ -170,7 +173,8 @@ pub(super) async fn handle_text_message(
                             .get(&channel_id)
                             .and_then(|s| s.channel_name.clone())
                     };
-                    let mut workspace = settings::resolve_workspace(channel_id, ch_name.as_deref());
+                    let mut workspace = project.as_ref().map(|p| p.cwd.clone())
+                        .or_else(|| settings::resolve_workspace(channel_id, ch_name.as_deref()));
                     if workspace.is_none()
                         && let Some((parent_id, parent_name)) = early_thread_parent.as_ref()
                     {
@@ -241,7 +245,7 @@ pub(super) async fn handle_text_message(
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
-                                let wt_info = if needs_worktree {
+                                let wt_info = if needs_worktree && project.is_none() {
                                     let reason = if is_thread {
                                         "thread session"
                                     } else if provider_isolation_required {
@@ -420,6 +424,7 @@ pub(super) async fn handle_text_message(
         let mut session = Selection::settle(
             (http, shared, &provider),
             (channel_id, final_thread_parent.as_ref()),
+            project,
             intake_runtime_transition.state.clone(),
             reason,
             Some((intake_runtime_transition.guard(), None)),
@@ -658,6 +663,7 @@ pub(super) async fn handle_text_message(
 }
 
 pub(super) struct Selection {
+    project: Option<ThreadSession>,
     pub path: String,
     pub session_id: Option<String>,
     pub memento_context_loaded: bool,
@@ -674,22 +680,40 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub(super) async fn project(
+        (pool, provider): (Option<&sqlx::PgPool>, &ProviderKind),
+        channel: ChannelId,
+        parent: Option<&(ChannelId, Option<String>)>,
+    ) -> anyhow::Result<Option<ThreadSession>> {
+        let (Some(pool), Some((id, _))) = (pool, parent) else {
+            return Ok(None);
+        };
+        let binding = resolve_thread_role_binding(channel, None, parent).role_binding;
+        let agent = binding.as_ref().map_or("", |b| b.role_id.as_str());
+        let who = (agent, provider.as_str());
+        thread_session(pool, (channel.get(), id.get()), who).await
+    }
+
     pub(super) async fn settle(
         (http, shared, provider): (&Arc<serenity::Http>, &Arc<SharedData>, &ProviderKind),
         (channel, parent): (ChannelId, Option<&(ChannelId, Option<String>)>),
+        project: Option<ThreadSession>,
         (mut session_id, mut memento_context_loaded, mut path): (Option<String>, bool, String),
         mut reason: &'static str,
         pending_reset: Option<ResetStart<'_>>,
     ) -> Self {
         let channel_name = session_channel_name(shared, channel).await;
-        let isolation = ensure_provider_worktree_isolation(
-            shared,
-            channel,
-            &mut path,
-            provider,
-            channel_name.as_deref(),
-        )
-        .await;
+        let isolation = if let Some(stage) = &project {
+            let mut core = shared.core.lock().await;
+            let session = core.session_entry(channel);
+            path.clone_from(&stage.cwd);
+            session.current_path = Some(path.clone());
+            session.worktree = None;
+            Default::default()
+        } else {
+            let name = channel_name.as_deref();
+            ensure_provider_worktree_isolation(shared, channel, &mut path, provider, name).await
+        };
         reset_provider_session_after_worktree_isolation(
             shared,
             channel,
@@ -720,6 +744,7 @@ impl Selection {
             .await;
         }
         let mut selection = Self {
+            project,
             path,
             session_id,
             memento_context_loaded,
@@ -1103,7 +1128,11 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
         );
         let launch = turn_launch_settings(shared, channel, role).await;
-        let (model, effort) = launch.model_and_effort(provider).await;
+        let (mut model, mut effort) = launch.model_and_effort(provider).await;
+        if let Some(stage) = &session.project {
+            model = stage.model.clone().or(model);
+            effort = stage.effort.clone().or(effort);
+        }
         let name = session.channel_name.as_deref();
         #[cfg(unix)]
         let recorded = self.recorded.is_some();

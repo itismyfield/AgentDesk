@@ -1084,6 +1084,36 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
 }
 
 #[test]
+fn rejected_compact_allows_effort_and_another_compact_pg() {
+    use std::io::Write;
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let channel = ChannelId::new(CHANNEL);
+            let path = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let mut file = std::fs::File::create(path).unwrap();
+            let prompt = json!({"type":"user","sessionId":native(),"message":{"content":"Hi"}});
+            let end = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            writeln!(file, "{prompt}\n{end}").unwrap();
+            let compact =
+                || compact::notice(&fx.shared, &ProviderKind::Claude, channel, &fx.logical);
+            assert_eq!(compact().await, "압축을 시작했어요.");
+            let rejected =
+                include_str!("../../../../../tests/fixtures/claude_compact/rejected-2.1.358.jsonl");
+            file.write_all(rejected.as_bytes()).unwrap();
+            let status =
+                json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}});
+            fx.record_on_confirm(rig, status);
+            let notice = short_wait(fx.command()).await;
+            assert!(notice.contains("effort 설정을 적용했습니다"), "{notice}");
+            assert_eq!(compact().await, "압축을 시작했어요.");
+            assert_eq!(commands(rig), ["/compact", "/effort high", "/compact"]);
+            fx.finish().await;
+        });
+    });
+}
+
+#[test]
 fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,

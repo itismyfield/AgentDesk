@@ -260,6 +260,12 @@ impl Case {
                         }
                         runs.push(run);
                     }
+                    Err("provider_limited") => {
+                        let held = |r: &&Run| r.at(place.0, place.1) && r.limited();
+                        let times = self.runs.iter().filter(held).filter_map(|r| r.check_after);
+                        let until = times.filter(|at| *at > self.now).min();
+                        plan.wait(place, "provider_limited", until);
+                    }
                     Err(reason) => plan.wait(place, reason, None),
                 }
             }
@@ -501,7 +507,7 @@ impl Case {
             let before = self.runs.iter().filter(move |old| handed_over(made, old));
             before.chain([made])
         });
-        let makers: Vec<_> = makers.filter_map(Run::agent).collect();
+        let makers: Vec<_> = makers.filter_map(|r| Some((r, r.agent()?))).collect();
         let past = || self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
         let mut rounds = past().filter(|run| works && run.worked());
         let previous = rounds.find(|run| !run.ended(Outcome::Errored));
@@ -513,7 +519,12 @@ impl Case {
             let full =
                 |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
             let full = mine().find(full);
-            let own = makers.iter().any(|maker| maker.subject() == by.subject());
+            let own = makers.iter().any(|(made, maker)| {
+                maker.subject() == by.subject()
+                    || maker.provider == by.provider
+                        && made.builds(&self.definition)
+                        && stage.judges() == Some(&made.stage_id)
+            });
             if own && reason == NO_CANDIDATE {
                 reason = ONLY_MAKERS_LEFT;
             }
@@ -522,7 +533,7 @@ impl Case {
             }
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
             let other = previous.is_some_and(|previous| previous != by);
-            let near = makers.iter().any(|maker| maker.provider == by.provider);
+            let near = makers.iter().any(|(_, m)| m.provider == by.provider);
             match (desk.load)(stage, role, by) {
                 _ if full.is_some_and(Run::limited) => reason = "provider_limited",
                 _ if full.is_some() => reason = "lane_full",

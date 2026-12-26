@@ -153,6 +153,10 @@ async fn start_reserved_headless_turn_admitted(
             remote.owner
         )));
     }
+    let context = (shared.pg_pool.as_ref(), &provider);
+    let project = Selection::project(context, channel_id, early_thread_parent.as_ref())
+        .await
+        .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?;
     let replay_request = replay_start::Request {
         shared,
         provider: &provider,
@@ -337,6 +341,7 @@ async fn start_reserved_headless_turn_admitted(
                     channel_id.get()
                 ))
             });
+            let workspace = project.as_ref().map_or(workspace, |p| Ok(p.cwd.clone()));
             let workspace = match workspace {
                 Ok(workspace) => workspace,
                 Err(error) => {
@@ -395,6 +400,7 @@ async fn start_reserved_headless_turn_admitted(
     let mut session = Selection::settle(
         (&ctx.http, shared, &provider),
         (channel_id, early_thread_parent.as_ref()),
+        project,
         state,
         reason,
         (!effort_continuation).then_some((&session_transition_guard, Some(&cancel_token))),

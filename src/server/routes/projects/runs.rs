@@ -110,7 +110,8 @@ pub async fn submit(
         let saved = project::submit(pool, config, id, &actor, token, report, owner);
         return Ok(json_result(saved.await)?.into_response());
     }
-    let sent = runs::submit(&scope.pool, workspaces, id, token, &body.report, &actor).await;
+    use crate::services::git::worktree_resolver::clean_review;
+    let sent = runs::submit(pool, workspaces, id, token, report, &actor, clean_review).await;
     let (accepted, _) = sent.map_err(error)?;
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
     Ok(Json(ProjectRunSubmitResponse { accepted, run }).into_response())
