@@ -33,7 +33,6 @@ use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::host_observation::HostKind;
 use crate::error::{AppError, AppResult};
 use crate::services::channel_roles::config_projection::role_projection_from_channel;
 use crate::services::provider::ProviderKind;
@@ -1537,11 +1536,10 @@ fn write_agentdesk_config(
     }
 
     apply_discord_config(&mut config, body, provider)?;
-    let engine = body.engine.as_deref().and_then(HostKind::from_label);
     let _ = crate::config::session_hosts::configure_onboarding_core(
         &mut config,
         provider,
-        (engine, &existing),
+        (body.engine.as_deref(), &existing),
         crate::services::session_host::registry::onboarding_core,
     );
     crate::config::save_to_path(&config_path, &config)
@@ -2235,6 +2233,7 @@ mod role_map_retirement_tests {
     #[test]
     fn a_new_default_engine_survives_reload_and_leaves_existing_channels_alone() {
         use crate::config::session_hosts;
+        use crate::domain::host_observation::HostKind;
         use crate::services::session_host::{registry, thread_host};
         use std::os::unix::fs::PermissionsExt;
 
@@ -2281,10 +2280,7 @@ mod role_map_retirement_tests {
         let switched = web(second, Some("hc"));
         assert_eq!(host(&switched, first), HostKind::Rex);
         assert_eq!(host(&switched, second), HostKind::HerdrCore);
-        assert_eq!(
-            session_hosts::onboarding_default(&switched),
-            Some(HostKind::HerdrCore)
-        );
+        assert_eq!(session_hosts::onboarding_default(&switched), Some("hc"));
         let kept = web(third, None);
         assert_eq!(host(&kept, first), HostKind::Rex);
         assert_eq!(host(&kept, third), HostKind::HerdrCore);

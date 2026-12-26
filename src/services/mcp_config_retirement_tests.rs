@@ -73,8 +73,8 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
             unsafe { std::env::set_var(variable, &cli) };
         }
         let key = ["fixture", "access", "value"].join("-");
-        let root = crate::config::runtime_root().unwrap();
-        let token = crate::runtime_layout::credential_token_path(&root, "FIXTURE_ACCESS");
+        let token =
+            crate::runtime_layout::credential_token_path(&home.join("runtime"), "FIXTURE_ACCESS");
         write(&token, &key);
         let claude = home.join(".claude.json");
         let codex = home.join(".codex/config.toml");

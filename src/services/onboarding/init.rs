@@ -5,7 +5,6 @@ use std::{
 };
 
 use crate::config::{BotConfig, Config, DatabaseConfig, session_hosts::configure_onboarding_core};
-use crate::domain::host_observation::HostKind;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::registry::onboarding_core;
 use crate::utils::discord::parse_owner_id;
@@ -51,7 +50,7 @@ pub struct PrimaryBot<'a> {
     pub token: &'a str,
     pub provider: &'a str,
     pub owner_id: Option<&'a str>,
-    pub engine: Option<HostKind>,
+    pub engine: Option<&'a str>,
 }
 
 impl PrimaryBot<'_> {

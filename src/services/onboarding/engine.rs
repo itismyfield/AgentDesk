@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::host_observation::HostKind;
 use crate::services::session_host::registry::{self, CoreEngineUsability, OnboardingEngine};
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -42,17 +41,17 @@ pub fn status() -> OnboardingEnginesResponse {
     select(registry::onboarding_engines(), current)
 }
 
-fn select(engines: Vec<OnboardingEngine>, current: Option<HostKind>) -> OnboardingEnginesResponse {
+fn select(
+    engines: Vec<OnboardingEngine>,
+    current: Option<&'static str>,
+) -> OnboardingEnginesResponse {
     let usable: Vec<_> = engines
         .iter()
         .filter(|engine| engine.usability == CoreEngineUsability::Usable)
         .map(|engine| engine.engine)
         .collect();
-    let selected = [current, Some(HostKind::HerdrCore)]
-        .into_iter()
-        .flatten()
-        .map(HostKind::label)
-        .find(|engine| usable.contains(engine))
+    let selected = current
+        .filter(|engine| usable.contains(engine))
         .or_else(|| usable.first().copied());
     let step = match usable.len() {
         0 if (engines.iter()).any(|engine| engine.usability != CoreEngineUsability::Absent) => {
@@ -85,7 +84,7 @@ mod tests {
     fn found_engines_decide_the_next_step_and_the_preselected_default() {
         const OK: Option<&str> = Some("exit 0");
         const BAD: Option<&str> = Some("printf 'socket refused\\n' >&2; exit 3");
-        let rex = Some(HostKind::Rex);
+        let rex = Some("rex");
         for (hc, other, current, step, selected) in [
             (OK, None, None, EngineStep::Chosen, Some("hc")),
             (None, OK, None, EngineStep::Chosen, Some("rex")),

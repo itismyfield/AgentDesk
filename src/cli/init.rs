@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use super::args::EmitLaunchdPlistArgs;
 #[cfg(target_os = "macos")]
 use super::{args::LaunchdPlistFlavorArg, dcserver};
-use crate::domain::host_observation::HostKind;
 use crate::services::provider::ProviderKind;
 
 #[derive(serde::Deserialize)]
@@ -132,7 +131,7 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
     }
 }
 
-fn choose_engine() -> Option<HostKind> {
+fn choose_engine() -> Option<&'static str> {
     use crate::services::session_host::registry::{CoreEngineUsability::*, EngineInstall::*};
     use onboarding::engine::{EngineStep, install, status};
     println!("\n터미널 엔진");
@@ -149,14 +148,15 @@ fn choose_engine() -> Option<HostKind> {
         match (found.step, found.selected) {
             (EngineStep::Ask, Some(selected)) => {
                 let picked = prompt_line_default("  기본 엔진", selected);
-                if (found.engines.iter()).any(|e| e.engine == picked && e.usability == Usable) {
-                    return HostKind::from_label(&picked);
+                let mut usable = found.engines.iter().filter(|e| e.usability == Usable);
+                if let Some(engine) = usable.find(|e| e.engine == picked) {
+                    return Some(engine.engine);
                 }
                 continue;
             }
             (_, Some(selected)) => {
                 println!("  {selected} 하나만 쓸 수 있어 기본 엔진으로 정했어요.");
-                return HostKind::from_label(selected);
+                return Some(selected);
             }
             (EngineStep::Recheck, None) if prompt_yes_no("  다시 확인할까요?", true) => {
                 continue;

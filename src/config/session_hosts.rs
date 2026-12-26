@@ -63,13 +63,14 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 pub fn configure_onboarding_core(
     config: &mut Config,
     provider: &str,
-    (choice, existing): (Option<HostKind>, &BTreeSet<u64>),
+    (choice, existing): (Option<&str>, &BTreeSet<u64>),
     installed_core: impl FnOnce(Option<HostKind>) -> Option<(HostKind, PathBuf)>,
 ) -> Option<()> {
     if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
     {
         return Some(());
     }
+    let choice = choice.and_then(HostKind::from_label);
     let effective = normalized(config).ok()?;
     let assigned = configured_assignments(&effective.session_hosts).ok()?;
     let current = assigned.default.as_ref().map(|default| default.host);
@@ -119,9 +120,9 @@ pub fn tui_channels(config: &Config) -> BTreeSet<u64> {
     tui_binding_ids(config).flatten().collect()
 }
 
-pub fn onboarding_default(config: &Config) -> Option<HostKind> {
+pub fn onboarding_default(config: &Config) -> Option<&'static str> {
     let assigned = configured_assignments(&config.session_hosts).ok()?;
-    Some(assigned.default?.host)
+    Some(assigned.default?.host.label())
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {

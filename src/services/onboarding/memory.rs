@@ -9,7 +9,7 @@ use super::init::{load_onboarding_config, onboarding_config_path};
 
 const ACCESS_KEY_NAME: &str = "ANCHORMIND_ACCESS_KEY";
 const SERVER_NAMES: [&str; 2] = ["anchormind", "memento"];
-const AGENT_INSTALL_PROMPT: &str = include_str!("anchormind_install.md");
+const AGENT_INSTALL_PROMPT: &str = include_str!("../../../docs/data/anchormind-install.txt");
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

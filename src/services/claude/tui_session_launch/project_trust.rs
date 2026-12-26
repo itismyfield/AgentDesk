@@ -4,9 +4,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-#[cfg(test)]
-pub(super) use crate::utils::secret_file::ConfigLock as ClaudeConfigLock;
-
 const CONFIG: &str = ".claude.json";
 const ACCEPTED: &str = "hasTrustDialogAccepted";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
