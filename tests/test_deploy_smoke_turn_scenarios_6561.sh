@@ -123,13 +123,15 @@ run_case() {
     local root="$TMP_ROOT/$name"
     mkdir -p "$root/release/config" "$root/release/logs" "$root/tmp"
     printf '%s\n' "$config" > "$root/release/config/fixture.yaml"
-    local approval="$root/release/runtime/session_hosts_approval"
-    mkdir -p "$approval"
-    command python3 - "$root/release/config/fixture.yaml" "$approval/current.json" <<'PY'
+    command python3 - "$root/release/config/fixture.yaml" "$root/detail" <<'PY'
 import json, sys, yaml
 from pathlib import Path
-hosts = yaml.safe_load(Path(sys.argv[1]).read_text())["session_hosts"]
-Path(sys.argv[2]).write_text(json.dumps({"schema": 1, "projection": {"local_node": "here", "hosts": hosts}}))
+config = yaml.safe_load(Path(sys.argv[1]).read_text())
+channels = config["session_hosts"]["herdr_core"]["channels"]
+host = {"engine": "hc", "endpoint": "local", "node": "here", "local": True}
+rows = [{"provider": provider, "channel_id": ch["id"], "session_host": host}
+        for agent in config["agents"] for provider, ch in agent["channels"].items() if int(ch["id"]) in channels]
+Path(sys.argv[2]).write_text(json.dumps({"mailboxes": [], "tui_o_writer_readiness": rows, "session_cores": {"hc/local": "reachable"}}))
 PY
     [ "$name" = log_absent ] || printf 'boot line\n' > "$root/release/logs/dcserver.stdout.log"
     if [[ "$name" = parallel_* ]]; then
@@ -141,6 +143,7 @@ PY
         ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT="${FAKE_REL_PORT:-1}"
         POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_EVIDENCE="$root/evidence"
         POST_DEPLOY_SMOKE_TMP_DIR="$root/tmp"; POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
+        POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$root/detail"
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
         POST_DEPLOY_SMOKE_RELAY_CELL=claude-hc; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
         POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="codex-hc"; POST_DEPLOY_SMOKE_AGY_TURNS_CELL="antigravity-acp"
@@ -197,9 +200,7 @@ PY
         if [[ "$name" == e1_* || "$name" == full_* ]]; then
             POST_DEPLOY_SMOKE_READY=true
             POST_DEPLOY_SMOKE_HEALTH_BODY="$root/health"
-            POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$root/detail"
             POST_DEPLOY_SMOKE_SESSIONS_BODY="$root/sessions"
-            printf '{"mailboxes": []}' > "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY"
             printf '%s' "${FAKE_SESSIONS:-[]}" > "$POST_DEPLOY_SMOKE_SESSIONS_BODY"
             printf '{}' > "$POST_DEPLOY_SMOKE_HEALTH_BODY"
             _post_deploy_smoke_resolve_cluster_standby() { echo false; }

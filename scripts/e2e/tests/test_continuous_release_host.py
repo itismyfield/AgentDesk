@@ -23,9 +23,11 @@ from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 from scripts.e2e.tui_relay import discord  # noqa: E402
 
 HEAD = "c" * 40
+WRITER = {"provider": "claude", "channel_id": "20", "accepts": True,
+          "session_host": {"engine": "hc", "endpoint": "ep", "node": "here", "local": True}}
 DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": True, "degraded_reasons": [], "mailboxes": [],
           "persisted_queues": {"claude": {"20": False}, "codex": {}},
-          "tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": True}], "session_cores": {"hc/ep": "reachable"},
+          "tui_o_writer_readiness": [WRITER], "session_cores": {"hc/ep": "reachable"},
           "release_source": {"node_hostname": "host", "deployed_repo_head": HEAD}}
 RESOURCE = {"guild": "1", "parents": ["20", "30"], "bot_set": ["4"]}
 CONTRACT = {"busy_basis": None, "placement": None, "operation": "clear_and_turns", "occurrence": 1}
@@ -94,9 +96,6 @@ class Fixture(unittest.TestCase):
         for name in ("deploy.lock", "transcript.jsonl"):
             (self.root / name).write_text("")
         (self.root / "binary").touch()
-        write_json(self.root / "session_hosts_approval/current.json", {"schema": 1, "projection": {
-            "local_node": "here", "hosts": {"herdr_core": {"channels": {"20": "ep"},
-                                                          "endpoints": {"ep": {"execution_node": "here"}}}}}})
         self.path = self.root / "config.json"
         self.config = {
             "enabled": True, "state_dir": str(self.root / "state"), "resource": RESOURCE, "core_interval_s": 100,
@@ -218,7 +217,7 @@ class Driver(Fixture):
         if scenario == "E-51":
             cell = "codex-hc"
             self.config["release_host"]["cells"][cell] = self.config["release_host"]["cells"]["claude-hc"]
-            detail["tui_o_writer_readiness"] = [{"provider": "codex", "channel_id": "20", "accepts": True}]
+            detail["tui_o_writer_readiness"] = [dict(WRITER, provider="codex")]
         self.detail.return_value = detail
 
         def spawn(argv, **_kwargs):
@@ -282,6 +281,7 @@ class Driver(Fixture):
         return report, [text for text in posted.sent if not text.startswith("!")], calls
 
     def test_preflight_refusal_furnishes_bounded_attributed_evidence(self):
+        self.detail.side_effect = lambda _base: DETAIL
         report, prompts, _ = self.drive(detail_fields={**degraded_detail(
             TARGET_RETENTION, "o_stall:o_unwitnessed:antigravity:30", "opaque:_private_fixture"),
             "tui_o_writer_readiness": []})
@@ -370,7 +370,7 @@ class Driver(Fixture):
             ({"mailboxes": [{"provider": "claude", "channel_id": 20, "queue_depth": 1,
                              "agent_turn_status": "idle", "queue_holds_input": True}]}, "busy"),
             ({"persisted_queues": {"claude": {"20": True}, "codex": {}}}, "busy"),
-            ({"tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": False}]},
+            ({"tui_o_writer_readiness": [dict(WRITER, accepts=False)]},
              "writer_not_ready"),
         ):
             with self.subTest(stage=stage):

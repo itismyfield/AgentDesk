@@ -382,11 +382,7 @@ SAVED_PASS = "e50-herdr-pass-20261101T175451Z.json"
 CLEAR_REFUSAL = "세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)"
 
 
-def approval(root, channels):
-    path = root / "session_hosts_approval" / "current.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    core = {"channels": channels, "endpoints": {"local": {"execution_node": "here"}, "remote": {"execution_node": "away"}}}
-    path.write_text(json.dumps({"schema": 1, "projection": {"local_node": "here", "hosts": {"herdr_core": core}}}))
+HC = {"engine": "hc", "endpoint": "local", "node": "here", "local": True}
 
 
 class UserVisibleTurnVerdict(unittest.TestCase):
@@ -398,7 +394,9 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.config.write_text(
             "agents:\n  - id: adk-claude-tui-e2e\n"
             f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n", encoding="utf-8")
-        approval(self.root, {SAVED_CHANNEL: "local"})
+        self.detail = self.root / "detail.json"
+        self.detail.write_text(json.dumps({"session_cores": {"hc/local": "reachable"}, "tui_o_writer_readiness": [
+            {"provider": "claude", "channel_id": SAVED_CHANNEL, "session_host": HC}]}))
 
     def saved(self, name):
         return json.loads((SAVED / name).read_text(encoding="utf-8"))
@@ -414,7 +412,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             rc = turn_smoke.main([
-                "judge", "--config", str(self.config), "--queue-runtime-root", str(self.root), "--run-id", report["run_id"], "--report", str(path),
+                "judge", "--config", str(self.config), "--health-detail", str(self.detail), "--run-id", report["run_id"], "--report", str(path),
                 "--scenarios", str(SCENARIOS), "--scenario", "E-50", "--cell", "claude-hc",
                 "--channel-id", SAVED_CHANNEL,
                 "--driver-rc", str(driver_rc)])
@@ -426,7 +424,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         rc, line = self.judge_cli(report, driver_rc=0)
         self.assertTrue(rc == 0 and line.startswith(
             "relay E-50 cell=claude-hc result=pass path=hc deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
-        approval(self.root, {})
+        self.detail.write_text("{}")
         rc, line = self.judge_cli(report, driver_rc=0)
         self.assertTrue(rc == 1 and " path=unreadable " in line, line)
 
@@ -504,13 +502,15 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         def path_cli():
             output = io.StringIO()
             with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
-                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--queue-runtime-root", str(self.root), "--cell", "claude-hc",
+                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--health-detail", str(self.detail), "--cell", "claude-hc",
                                       "--channel-id", SAVED_CHANNEL])
             return rc, output.getvalue().strip()
 
         self.assertEqual(path_cli(), (0, "hc"))
-        approval(self.root, {})
+        detail = self.detail.read_text()
+        self.detail.write_text("{}")
         self.assertEqual(path_cli(), (2, ""))
+        self.detail.write_text(detail)
         self.config.write_text("agents: []\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("[", encoding="utf-8")
@@ -564,7 +564,6 @@ class CellResetTest(unittest.TestCase):
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
         self.boot_channel_endpoints = dict.fromkeys(("222", "333"), "local")
-        approval(self.root, self.boot_channel_endpoints)
         self.persisted_queues = {"claude": {}, "codex": {}}
         self.codex_exhausted = False
         self.presence = {f"/api/agents/{driver.cell_default_agent(cell)}/turn": None
@@ -574,8 +573,8 @@ class CellResetTest(unittest.TestCase):
         self.calls = []
         self.lock_observations = []
         self.clear_content = "세션을 초기화했어요."
-        self.claude_writer = {"provider": "claude", "channel_id": "222", "accepts": True}
-        self.codex_writer = {"provider": "codex", "channel_id": "333", "accepts": True}
+        self.claude_writer = {"provider": "claude", "channel_id": "222", "accepts": True, "session_host": HC}
+        self.codex_writer = {"provider": "codex", "channel_id": "333", "accepts": True, "session_host": HC}
         self.writers = [self.claude_writer, self.codex_writer]
         self.writers_after_e1 = None
         fixture = self
@@ -663,7 +662,8 @@ class CellResetTest(unittest.TestCase):
     def mutations(self):
         return [call for call in self.calls if call[0] == "POST"]
 
-    def test_cell_reset_runs_e50_and_e51_on_approved_channels(self):
+    def test_deploy_runs_hc_after_terminal_switch_from_herdr(self):
+        self.boot_channel_endpoints.pop("222")
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.cleared, {"222", "333"})
@@ -700,7 +700,7 @@ class CellResetTest(unittest.TestCase):
 
     def test_non_hc_codex_channel_fails_before_clear_even_at_quota(self):
         self.codex_exhausted = True
-        self.boot_channel_endpoints.pop("333")
+        self.codex_writer["session_host"] = dict(HC, engine="rex")
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("채널의 엔진이 hc 가 아님", result.stdout)
@@ -716,6 +716,13 @@ class CellResetTest(unittest.TestCase):
         self.assertIn("session owned by another node", result.stdout)
         self.assertEqual(self.cleared, {"222"})
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
+
+        second = self.deploy_round_trip(run_all=True)
+        self.assertEqual(second.returncode, 0, second.stdout)
+        self.assertRegex(second.stdout, "NOTIFY: .*E-51: .*2회 연속.*session owned by another node")
+        third = self.deploy_round_trip(run_all=True)
+        self.assertEqual(third.returncode, 1, third.stdout)
+        self.assertRegex(third.stdout, "FAIL: relay E-51 .*session owned by another node.*consecutive=3")
 
     def test_busy_residue_reset_then_real_preflight_idle_for_both_providers(self):
         for cell, channel in (("claude-hc", "222"), ("codex-hc", "333")):
@@ -885,8 +892,8 @@ class CellResetTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ack unavailable"):
                 self.reset()
 
-    def test_missing_approved_endpoint_never_sends_clear(self):
-        approval(self.root, {"222": "unknown"})
+    def test_missing_effective_endpoint_never_sends_clear(self):
+        self.claude_writer["session_host"] = dict(HC, endpoint=None)
         with self.assertRaisesRegex(ValueError, "endpoint binding unavailable"):
             self.reset()
         self.assertEqual(self.mutations(), [])
@@ -917,10 +924,15 @@ class CellResetTest(unittest.TestCase):
     def deploy_round_trip(self, *, run_all=False):
         smoke = Path(os.environ.get("SMOKE_SH_OVERRIDE", ROOT / "scripts/e2e/post_deploy_smoke.sh"))
         release = self.root / "release"
-        approval(release / "runtime", self.boot_channel_endpoints)
+        approval = release / "runtime/session_hosts_approval/current.json"
+        approval.parent.mkdir(parents=True, exist_ok=True)
+        approval.write_text(json.dumps({"schema": 1, "projection": {"local_node": "here", "hosts": {
+            "herdr": {"channels": {} if "222" in self.boot_channel_endpoints else {"222": "old"}},
+            "herdr_core": {"channels": self.boot_channel_endpoints, "endpoints": {"local": {"execution_node": "here"}}}}}}))
         (release / "config").mkdir(parents=True, exist_ok=True)
         (release / "config/fixture.yaml").write_bytes(self.config.read_bytes())
-        (self.root / "detail.json").write_text(json.dumps({"mailboxes": [
+        (self.root / "detail.json").write_text(json.dumps({"tui_o_writer_readiness": self.writers,
+            "session_cores": {"hc/local": self.core_status}, "mailboxes": [
             {"provider": "claude", "channel_id": "222", "has_cancel_token": True,
              "active_user_message_id": 444, "agent_turn_status": "active"}]}))
         (self.root / "sessions.json").write_text(json.dumps({"sessions": [
@@ -1037,7 +1049,7 @@ exit "$rc"
 
     def test_quota_skips_report_the_limit_without_changing_the_idle_streak(self):
         self.writers.remove(self.codex_writer)
-        self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
+        self.writers.append(dict(self.codex_writer, accepts=False, hold_reason="held"))
         self.assertIn("consecutive=1", self.deploy_round_trip(run_all=True).stdout)
         held = self.writers.pop()
         self.writers.append(self.codex_writer)
@@ -1071,12 +1083,13 @@ exit "$rc"
         self.assertEqual(self.mutations(), [])
         self.assertFalse((self.root / "injected").exists())
 
-    def test_repeated_foreign_lease_stays_skipped(self):
+    def test_third_consecutive_foreign_lease_fails_e1(self):
         with driver.lease.acquire("foreign-driver", cell="claude-hc"):
-            for expected in (0, 0, 0):
+            for expected in (0, 0, 1):
                 result = self.deploy_round_trip()
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-        self.assertIn("relay E-1=skipped: foreign active turn", result.stdout)
+        self.assertIn("FAIL: relay E-1", result.stdout)
+        self.assertIn("foreign active turn on cell consecutive=3", result.stdout)
         self.assertFalse((self.root / "injected").exists())
 
     def test_deploy_resets_both_cells_before_first_idle_guard(self):
@@ -1139,7 +1152,7 @@ exit "$rc"
     def test_unready_codex_writer_skips_e51_with_its_hold_reason(self):
         hold = "O channel 333 runs only on the gateway with its writer ready"
         self.writers.remove(self.codex_writer)
-        self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": hold})
+        self.writers.append(dict(self.codex_writer, accepts=False, hold_reason=hold))
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
         self.assertIn("COVERAGE=E-50=pass E-51=skipped E-65=skipped", result.stdout)
@@ -1154,7 +1167,7 @@ exit "$rc"
                 (False, [], 1), (False, [alert], 2), (False, [], 3), (True, [], None), (False, [], 1)):
             self.writers = [self.claude_writer, self.codex_writer] if ready else [self.claude_writer]
             if not ready:
-                self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
+                self.writers.append(dict(self.codex_writer, accepts=False, hold_reason="held"))
             result = self.deploy_round_trip(run_all=True)
             out = result.stdout
             self.assertEqual(result.returncode, int(streak == 3), out + result.stderr)
