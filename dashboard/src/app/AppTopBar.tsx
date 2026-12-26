@@ -210,14 +210,14 @@ export function AppTopBar({
     () => ({
       title: tr("실시간 실행 중", "Running now"),
       running: isMobileViewport ? "" : tr("작업 중", "Running"),
-      waitingOne: isMobileViewport ? "" : tr("대기", "Waiting"),
-      waitingMany: isMobileViewport ? "" : tr("대기", "Waiting"),
-      paused: tr("일시정지", "Paused"),
-      done: tr("완료", "Done"),
+      waitingOne: isMobileViewport ? "" : tr("기다림", "Waiting"),
+      waitingMany: isMobileViewport ? "" : tr("기다림", "Waiting"),
+      paused: tr("멈춤", "Paused"),
+      done: tr("끝남", "Done"),
       open: tr("열기", "Open"),
-      pause: tr("턴 중단", "Stop turn"),
+      pause: tr("응답 중단", "Stop turn"),
       resume: tr("재개", "Resume"),
-      empty: tr("지금 작업 중인 에이전트나 레인이 없어요.", "No agents or lanes are running right now."),
+      empty: tr("지금 일하는 에이전트가 없어요.", "No agents or lanes are running right now."),
       idle: isMobileViewport ? "0" : tr("실행 없음", "0 running"),
       viewAll:
         currentRoute?.id === "home"

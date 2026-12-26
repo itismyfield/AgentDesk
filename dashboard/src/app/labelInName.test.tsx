@@ -160,7 +160,6 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
     const entry: HomeAgent = {
       agent,
       state: "working",
-      info: "Working on task",
       seenAt: null,
     };
 

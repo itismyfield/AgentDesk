@@ -5,7 +5,6 @@ import type { Agent, DispatchedSession } from "../../types";
 import { localeName } from "../../i18n";
 import { isTestAgent } from "../../lib/agentHelpers";
 import { Button } from "../../kit/free/button-clean";
-import { Checkbox } from "../../kit/free/checkbox-clean";
 import { EmptyState } from "../../kit/free/empty-state-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Select } from "../../kit/free/select-clean";
@@ -19,7 +18,7 @@ import AgentInfoCard from "./AgentInfoCard";
 import AgentRow from "./AgentRow";
 import { AgentsAttentionCard, useAgentsAttention } from "./AgentsAttentionCard";
 import { AgentsUnlinkedSessions } from "./AgentsUnlinkedSessions";
-import { filterAgents, isListedAgent, isStandIn, type AgentStatusFilter } from "./agent-list-controls";
+import { filterAgents, isStandIn, type AgentStatusFilter } from "./agent-list-controls";
 import type { Translator } from "./types";
 import type { AgentSortMode } from "./useAgentManagerController";
 import { useAgentDetailShared } from "./useAgentDetailData";
@@ -39,8 +38,6 @@ interface AgentsTabProps {
   setStatusFilter: (next: AgentStatusFilter) => void;
   sortMode: AgentSortMode;
   setSortMode: (next: AgentSortMode) => void;
-  includeTests: boolean;
-  setIncludeTests: (next: boolean) => void;
   selectedAgentId: string | null;
   onSelectAgent: (agentId: string | null) => void;
   unlinkedSessions?: DispatchedSession[];
@@ -67,8 +64,6 @@ export default function AgentsTab({
   setStatusFilter,
   sortMode,
   setSortMode,
-  includeTests,
-  setIncludeTests,
   selectedAgentId,
   onSelectAgent,
   unlinkedSessions = [],
@@ -83,9 +78,8 @@ export default function AgentsTab({
   const isMobile = useIsMobile();
   const retry = useWorkspaceAgentsRetry();
   const listRef = useRef<HTMLUListElement>(null);
-  const listed = useMemo(() => entries.filter((entry) => isListedAgent(entry.agent, includeTests) && !isStandIn(entry.agent)), [entries, includeTests]);
+  const listed = useMemo(() => entries.filter((entry) => !isTestAgent(entry.agent) && !isStandIn(entry.agent)), [entries]);
   const listedAgents = useMemo(() => listed.map((entry) => entry.agent), [listed]);
-  const testAgentCount = entries.filter((entry) => isTestAgent(entry.agent)).length;
   const attention = useAgentsAttention(listedAgents, tr);
   const routesKey = useMemo(() => entries.filter((entry) => !isStandIn(entry.agent)).map(({ agent }) =>
     [agent.id, agent.discord_channel_id, agent.discord_channel_alt, agent.discord_channel_cc, agent.discord_channel_cdx].join(":")).sort().join("|"), [entries]);
@@ -94,11 +88,11 @@ export default function AgentsTab({
   const turns = useAgentTurns(isMobile ? [] : listed.filter((entry) => entry.state === "working").map((entry) => entry.agent.id));
 
   const statusCounts = useMemo(() => {
-    const base = filterAgents(entries, { statusFilter: "all", search, includeTests });
+    const base = filterAgents(entries, { statusFilter: "all", search });
     const counts: Record<string, number> = { all: base.length };
     for (const { state } of base) counts[state] = (counts[state] ?? 0) + 1;
     return counts;
-  }, [entries, includeTests, search]);
+  }, [entries, search]);
   const statusKeys: AgentStatusFilter[] = ["all", ...AGENT_STATES.filter((state) => state !== "unknown" || Boolean(statusCounts.unknown) || state === statusFilter)];
 
   const selectedEntry = entries.find((entry) => entry.agent.id === selectedAgentId);
@@ -110,7 +104,7 @@ export default function AgentsTab({
     const view = monitorView(turns.get(entry.agent.id), entry, tr);
     if (!view) return agentLine(entry, tr, isKo);
     const elapsed = view.started === null ? "" : ` ${formatElapsedCompact(Date.now() - view.started, isKo)}`;
-    return `${agentStateLabel(entry.state, tr)}${elapsed} · ${view.label}`;
+    return [`${agentStateLabel(entry.state, tr)}${elapsed}`, turns.has(entry.agent.id) && view.label].filter(Boolean).join(" · ");
   };
   const needsCheck = (agent: Agent) => bound !== null && !bound.has(agent.id);
 
@@ -157,7 +151,7 @@ export default function AgentsTab({
   const list =
     retry ? (
       <SectionErrorRetry message={tr("에이전트 목록을 불러오지 못했어요", "Could not load agents")} retryLabel={tr("다시 시도", "Try again")} onRetry={retry} />
-    ) : listed.length === 0 ? (
+    ) : listed.length === 0 && sortedEntries.length === 0 ? (
       <EmptyState
         bare
         icon={<UsersRound size={18} />}
@@ -224,7 +218,7 @@ export default function AgentsTab({
             onChange={(value) => setStatusFilter(value as AgentStatusFilter)}
             options={statusKeys.map((key) => ({
               value: key,
-              label: key === "all" ? tr("전체", "All") : isMobile && isKo && key === "background" ? "대기" : agentStateLabel(key, tr),
+              label: key === "all" ? tr("전체", "All") : agentStateLabel(key, tr),
               count: retry ? undefined : statusCounts[key] ?? 0,
               controls: LIST_PANEL_ID,
             }))}
@@ -259,14 +253,6 @@ export default function AgentsTab({
             />
           </div>
         )}
-        {testAgentCount > 0 ? (
-          <Checkbox
-            data-testid="agents-include-tests"
-            checked={includeTests}
-            onChange={(event) => setIncludeTests(event.target.checked)}
-            label={tr(`테스트 ${testAgentCount}`, `Tests ${testAgentCount}`)}
-          />
-        ) : null}
       </div>
       {filtersActive ? null : <AgentsAttentionCard attention={attention} locale={locale} tr={tr} onOpenAgent={onSelectAgent} />}
       <KitCard

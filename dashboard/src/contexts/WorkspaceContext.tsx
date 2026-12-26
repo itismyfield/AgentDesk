@@ -11,6 +11,7 @@ import {
 import type { Agent, DispatchedSession, WSEvent } from "../types";
 import * as api from "../api/client";
 import { localeName, useI18n, type UiLanguage } from "../i18n";
+import { isTestAgent } from "../lib/agentHelpers";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
 import { applySessionOverlay, mergeAgentStatus } from "./session-overlay";
 
@@ -29,12 +30,17 @@ interface WorkspaceContextValue {
   refreshSessions: () => void;
 }
 
+const AGENT_NEWS = {
+  started: { level: "info", ko: "일을 시작했어요", en: "started working", ja: "作業開始", zh: "开始工作" },
+  finished: { level: "success", ko: "일을 끝냈어요", en: "finished working", ja: "作業完了", zh: "完成工作" },
+} as const;
+
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 interface WorkspaceProviderProps {
   initialAgents: Agent[] | null;
   initialSessions?: DispatchedSession[] | null;
-  pushNotification: (msg: string, level: "info" | "success" | "warning" | "error") => void;
+  pushNotification: (msg: string, level: "info" | "success" | "warning" | "error", key?: string) => void;
   language?: string | null;
   children: ReactNode;
 }
@@ -125,29 +131,10 @@ export function WorkspaceProvider({
             (a.name || a.name_ko
               ? localeName(curLang, { ...a, name: a.name || a.name_ko || "agent" })
               : "") || "agent";
-          if (previous?.status !== a.status) {
-            if (a.status === "working") {
-              const msg =
-                curLang === "ko"
-                  ? `${label} 작업 시작`
-                  : curLang === "ja"
-                    ? `${label} 作業開始`
-                    : curLang === "zh"
-                      ? `${label} 开始工作`
-                      : `${label} started working`;
-              pushNotificationRef.current(msg, "info");
-            } else if (a.status === "idle" && previous?.status === "working") {
-              const msg =
-                curLang === "ko"
-                  ? `${label} 작업 완료`
-                  : curLang === "ja"
-                    ? `${label} 作業完了`
-                    : curLang === "zh"
-                      ? `${label} 完成工作`
-                      : `${label} finished working`;
-              pushNotificationRef.current(msg, "success");
-            }
-          }
+          const news = previous?.status === a.status || isTestAgent(a) ? null
+            : a.status === "working" ? AGENT_NEWS.started
+              : a.status === "idle" && previous?.status === "working" ? AGENT_NEWS.finished : null;
+          if (news) pushNotificationRef.current(`${label} ${news[curLang]}`, news.level, `agent:${a.id}`);
           setAgents((prev) => mergeAgentStatus(prev, a));
           break;
         }

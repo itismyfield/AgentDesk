@@ -204,12 +204,19 @@ pub enum Action {
     Reopen {
         reason: String,
     },
+    #[serde(skip_deserializing)]
+    Finish {
+        reason: String,
+    },
 }
 
 impl Action {
     fn reason(&self) -> &str {
         match self {
-            Self::Cancel { reason } | Self::Redo { reason, .. } | Self::Reopen { reason } => reason,
+            Self::Cancel { reason }
+            | Self::Redo { reason, .. }
+            | Self::Reopen { reason }
+            | Self::Finish { reason } => reason,
         }
     }
 
@@ -217,19 +224,25 @@ impl Action {
         open.project.editable()?;
         let started = open.item.pipeline_revision_id.is_some();
         match self {
-            Self::Cancel { .. } if open.item.status == ItemStatus::Done => {
+            Self::Cancel { .. } if open.item.status == ItemStatus::Done && !open.item.closed() => {
                 return Err(conflict("item_done", "끝난 일감은 취소하지 않습니다."));
             }
-            Self::Cancel { .. } => {
-                open.item.status = ItemStatus::Cancelled;
-                open.item.status_reason = Some(json!({"cancelled": self.reason()}));
+            Self::Cancel { .. } | Self::Finish { .. } => {
+                if matches!(self, Self::Finish { .. }) {
+                    open.item.status = ItemStatus::Done;
+                    open.item.status_reason = Some(json!({"closed": self.reason()}));
+                    open.item.released_at.get_or_insert(open.case.now);
+                } else {
+                    open.item.status = ItemStatus::Cancelled;
+                    open.item.status_reason = Some(json!({"cancelled": self.reason()}));
+                }
                 open.case.release(|run| run.agent().is_none());
                 return Ok(open.case.halt(true));
             }
             Self::Redo { stage, key, reason } => {
                 open.case.redo(stage, key, reason)?;
             }
-            Self::Reopen { .. } if open.item.status == ItemStatus::Cancelled => {
+            Self::Reopen { .. } if open.item.over() => {
                 let back = [ItemStatus::Draft, ItemStatus::Running];
                 open.item.status = back[usize::from(started)];
             }

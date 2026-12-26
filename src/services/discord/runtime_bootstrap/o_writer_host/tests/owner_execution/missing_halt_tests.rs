@@ -400,7 +400,7 @@ async fn scenario(role: &str, wake: Wake) {
     eprintln!("MISSING_HALT_PG_REAL database={database} role={role} wake={wake:?}");
     if role == "worker" {
         execution::tests::admission(&pool, "claude", channel, "mac-a").await;
-        let permit = execution::read(&pool, "claude", channel, "mac-a", || Ok(false))
+        let permit = execution::read(&pool, "claude", channel, "mac-a")
             .await
             .unwrap()
             .unwrap();

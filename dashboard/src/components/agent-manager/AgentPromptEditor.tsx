@@ -113,7 +113,7 @@ export default function AgentPromptEditor({
         <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-2">
           <StatusDot tone="warn" className="mt-[6px]" />
           <span className="min-w-0">
-            {tr("공용 지침과 기억 정책은 shared_prompt 정본에서만 고쳐요.", "Edit shared rules and memory policies only in the shared_prompt file.")}
+            {tr("공용 지침과 기억 정책은 shared_prompt 원본에서만 고쳐요.", "Edit shared rules and memory policies only in the shared_prompt file.")}
             {promptPath ? <span className="block font-mono text-[11px] text-(--fg-muted)">{promptPath}</span> : null}
           </span>
         </span>
@@ -142,8 +142,8 @@ export default function AgentPromptEditor({
 
       {tree.length > 0 ? (
         <div data-testid="prompt-heading-toc" className="border-y border-(--line-soft) py-2">
-          <Cap className="mb-1 block">{tr("섹션 목차", "Section outline")}</Cap>
-          <TreeView aria-label={tr("프롬프트 마크다운 섹션 목차", "Prompt Markdown sections")} items={tree} defaultExpanded={tree.map((i) => i.id)} selected={selectedHeading} onSelect={handleSelectHeading} />
+          <Cap className="mb-1 block">{tr("목차", "Section outline")}</Cap>
+          <TreeView aria-label={tr("프롬프트 목차", "Prompt Markdown sections")} items={tree} defaultExpanded={tree.map((i) => i.id)} selected={selectedHeading} onSelect={handleSelectHeading} />
         </div>
       ) : null}
 
@@ -170,7 +170,7 @@ export default function AgentPromptEditor({
                 undo: tr("실행 취소", "Undo"),
                 originalColumn: tr("원문 · 검토 결과", "Original · reviewed"),
                 suggestedColumn: tr("제안 · 검토 결과", "Suggested · reviewed"),
-                emptyBody: tr("비교할 문장이 없습니다. 원문과 수정 제안을 연결해 주세요.", "Nothing to compare. Connect original and draft text."),
+                emptyBody: tr("견줄 문장이 없어요.", "Nothing to compare. Connect original and draft text."),
                 decideGroup: tr("제안 결정", "Proposal decision"),
                 decideProposalGroup: (idx) => tr(`제안 ${idx} 결정`, `Decide proposal ${idx}`),
                 acceptCurrent: tr("현재 제안 수락", "Accept current proposal"),
@@ -198,14 +198,14 @@ export default function AgentPromptEditor({
                     `전체 ${total}개 중 제안 ${idx}. ${detail}. Y 또는 Enter 수락, N·Backspace·Delete 거절.`,
                     `Proposal ${idx} of ${total}. ${detail}. Press Y or Enter to accept, N, Backspace, or Delete to reject.`,
                   ),
-                remainingNotice: (rem) => tr(`${rem}개 제안이 남았습니다.`, `${rem} proposals remaining.`),
-                allDoneNotice: tr("모든 제안 검토를 마쳤습니다.", "All proposals reviewed."),
+                remainingNotice: (rem) => tr(`제안이 ${rem}개 남았어요.`, `${rem} proposals remaining.`),
+                allDoneNotice: tr("제안을 모두 살펴봤어요.", "All proposals reviewed."),
                 singleDecidedNotice: (detail, ok, end) =>
-                  tr(`${detail} 제안을 ${ok ? "수락" : "거절"}했습니다. ${end}`, `${ok ? "Accepted" : "Rejected"} ${detail}. ${end}`),
+                  tr(`${detail} 제안을 ${ok ? "수락" : "거절"}했어요. ${end}`, `${ok ? "Accepted" : "Rejected"} ${detail}. ${end}`),
                 multiDecidedNotice: (cnt, ok, end) =>
-                  tr(`${cnt}개 제안을 모두 ${ok ? "수락" : "거절"}했습니다. ${end}`, `${ok ? "Accepted" : "Rejected"} all ${cnt} proposals. ${end}`),
+                  tr(`${cnt}개 제안을 모두 ${ok ? "수락" : "거절"}했어요. ${end}`, `${ok ? "Accepted" : "Rejected"} all ${cnt} proposals. ${end}`),
                 undoneNotice: (undone, rem) =>
-                  tr(`마지막 결정 ${undone}개를 되돌렸습니다. ${rem}개 제안이 남았습니다.`, `Undid ${undone} decision(s). ${rem} proposals remaining.`),
+                  tr(`마지막 결정 ${undone}개를 되돌렸어요. 제안이 ${rem}개 남았어요.`, `Undid ${undone} decision(s). ${rem} proposals remaining.`),
               }}
               onDone={onChange}
             />

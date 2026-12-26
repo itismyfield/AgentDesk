@@ -29,7 +29,7 @@ const WITH_REOPENING: TimeDelta = TimeDelta::seconds(60);
 const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) { issue(number: $number) { title state
   subIssues(first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes {
-    number title body state repository { nameWithOwner } labels(first: 50) { nodes { name } }
+    number title body state stateReason repository { nameWithOwner } labels(first: 50) { nodes { name } }
     assignees(first: 10) { nodes { login } }
     closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { url state } }
     mentions: timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 20) { nodes {
@@ -124,6 +124,7 @@ struct Child {
     #[serde(skip)]
     acceptance: Option<Vec<Criterion>>,
     state: String,
+    state_reason: Option<String>,
     repository: Value,
     labels: Nodes<Value>,
     assignees: Nodes<Value>,
@@ -184,6 +185,12 @@ impl Child {
     fn repo(&self) -> String {
         let repo = self.repository["nameWithOwner"].as_str();
         repo.unwrap_or_default().to_lowercase()
+    }
+
+    fn completed(&self) -> bool {
+        self.state_reason
+            .as_deref()
+            .is_none_or(|by| by == "COMPLETED")
     }
 
     fn observed(&self) -> Value {
@@ -492,7 +499,24 @@ async fn follow(
         }
         let at = (&*item.project_id, &*item.id);
         let stopped = item.status_reason.as_ref().map(|by| &by["cancelled"]);
+        let closed = item.closed()
+            || item.status == ItemStatus::Cancelled && stopped == Some(&json!(CLOSED));
+        let ending = || {
+            let reason = CLOSED.to_owned();
+            match child.completed() {
+                true => Action::Finish { reason },
+                false => Action::Cancel { reason },
+            }
+        };
         let action = match item.status {
+            _ if closed && open => {
+                if own {
+                    adopt(conn, workspaces, &item, child).await?;
+                }
+                let reason = REOPENED.to_owned();
+                Action::Reopen { reason }
+            }
+            _ if closed && item.closed() != child.completed() => ending(),
             ItemStatus::Done if open && item.closes_issue => {
                 restart(conn, workspaces, project, &item, child, own).await?;
                 continue;
@@ -509,18 +533,8 @@ async fn follow(
                 }
                 continue;
             }
-            ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
-                if own {
-                    adopt(conn, workspaces, &item, child).await?;
-                }
-                let reason = REOPENED.to_owned();
-                Action::Reopen { reason }
-            }
             ItemStatus::Done | ItemStatus::Cancelled => continue,
-            _ if !open && by_person(conn, &item, child).await? => {
-                let reason = CLOSED.to_owned();
-                Action::Cancel { reason }
-            }
+            _ if !open && by_person(conn, &item, child).await? => ending(),
             _ if own => {
                 adopt(conn, workspaces, &item, child).await?;
                 continue;
@@ -570,7 +584,7 @@ async fn adopt(
 async fn by_person(conn: &mut PgConnection, item: &Item, child: &Child) -> Result<bool> {
     let closed = child
         .changed("ClosedEvent")
-        .filter(|by| by.closer.is_none());
+        .filter(|by| by.closer.is_none() || item.pipeline_revision_id.is_none());
     let Some(closed) = closed else {
         return Ok(false);
     };

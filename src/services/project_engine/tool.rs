@@ -57,11 +57,11 @@ fn unknown_effect(run: &Run) -> bool {
 fn lost() -> Value {
     json!({
         "status": "needs_decision", "started": false,
-        "question": "외부 도구에 실행을 요청한 뒤 결과를 받지 못했습니다. \
-            실제로 실행됐는지 확인한 뒤 고르세요.",
+        "question": "도구에 실행을 맡긴 뒤 결과를 받지 못했어요. \
+            정말로 실행됐는지 확인하고 고르세요.",
         "options": [
-            {"key": "retry", "label": "다시 실행", "detail": "외부에 남은 효과가 없음을 확인했습니다."},
-            {"key": "stop", "label": "중단", "detail": "이 일감을 여기서 멈춥니다."},
+            {"key": "retry", "label": "다시 실행", "detail": "실행된 흔적이 없는 것을 확인했어요. 다시 실행해요."},
+            {"key": "stop", "label": "중단", "detail": "이 일감을 여기서 멈춰요."},
         ],
     })
 }
@@ -291,7 +291,9 @@ impl Runner {
             .await?;
         let rows: Vec<(Uuid, String, bool, bool, Value)> = sqlx::query_as(
             "SELECT r.id, p.id, p.control = 'running' AND p.control_epoch = r.control_epoch
-                AND i.status <> 'cancelled', COALESCE(p.stop_mode = 'immediate', false), r.evidence
+                AND i.status <> 'cancelled'
+                AND NOT (i.status = 'done' AND COALESCE(i.status_reason ? 'closed', false)),
+                COALESCE(p.stop_mode = 'immediate', false), r.evidence
              FROM stage_runs r JOIN project_items i ON r.item_uid = i.uid
              JOIN projects p ON i.project_id = p.id
              WHERE r.id = ANY($1) AND r.node_id = $2 AND r.state <> 'settled'

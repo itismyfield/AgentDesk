@@ -65,7 +65,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
   const node = nodes.find((entry) => entry.instance_id === selected);
   const readiness = node?.execution_readiness?.providers[provider];
   const unavailable = selected !== "" && (!node || node.status !== "online" || !readiness?.eligible);
-  const labelText = tr("우선 실행 장비", "Preferred execution device");
+  const labelText = tr("먼저 실행할 컴퓨터", "Preferred execution device");
   const options = [
     { value: "", label: tr("기본 정책 사용", "Use default policy") },
     ...(selected && !node ? [{ value: selected, label: `${selected} — ${tr("등록 정보 없음", "Not registered")}` }] : []),
@@ -110,7 +110,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
             </Button>
           </div>
           <p className="m-0 mt-2 text-xs leading-5 text-[var(--fg-muted)]">
-            {tr("새 Discord 세션부터 이 장비에서 먼저 시작해요. 준비되지 않았거나 여유가 없으면 조건에 맞는 다른 장비로 가고, 채널의 /node 지정이 우선해요.",
+            {tr("새 Discord 세션부터 이 컴퓨터에서 먼저 시작해요. 준비되지 않았거나 자리가 없으면 조건에 맞는 다른 컴퓨터로 가요. 채널에서 /node로 정한 컴퓨터가 있으면 그쪽이 먼저예요.",
               "Existing sessions keep their current device. New sessions use another compatible device if the preferred one is not ready or has no capacity. If no device qualifies, a reason is shown. Channel /node selections and required execution conditions still apply.")}
           </p>
         </div>
@@ -118,7 +118,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
           <div role="status" className="flex min-w-0 items-start gap-2.5 text-xs leading-5 text-[var(--fg-dim)]">
             <StatusDot tone="warn" className="mt-1.5" />
             <span className="min-w-0 flex-1">
-              {tr("현재 서버는 노드 배정을 적용하지 않습니다. 운영 설정에서 배정을 활성화한 뒤 장비를 선택할 수 있습니다.", "Node placement is not enforced on this server. Enable placement before selecting a device.")}
+              {tr("지금 서버는 컴퓨터를 골라 보내지 않아요. 운영 설정에서 켜면 고를 수 있어요.", "Node placement is not enforced on this server. Enable placement before selecting a device.")}
             </span>
           </div>
         )}
@@ -126,7 +126,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
           <div role="status" className="flex min-w-0 items-start gap-2.5 text-xs leading-5 text-[var(--fg-dim)]">
             <StatusDot tone="warn" className="mt-1.5" />
             <span className="min-w-0 flex-1">
-              {tr("선택한 장비의 실행 준비를 확인할 수 없습니다. 해당 장비의 연결, provider 로그인 및 작업 경로를 확인하세요.", "The selected device is not ready. Check its connection, provider sign-in, and workspace.")}
+              {tr("고른 컴퓨터가 준비됐는지 확인할 수 없어요. 연결, AI 서비스 로그인, 작업 경로를 확인해 주세요.", "The selected device is not ready. Check its connection, provider sign-in, and workspace.")}
             </span>
           </div>
         )}
@@ -136,7 +136,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
           </div>
         )}
-        {success && <p role="status" className="m-0 text-xs text-[var(--ok)]">{tr("저장했습니다. 새 세션부터 적용됩니다.", "Saved. Applies to new sessions.")}</p>}
+        {success && <p role="status" className="m-0 text-xs text-[var(--ok)]">{tr("저장했어요. 새 세션부터 적용돼요.", "Saved. Applies to new sessions.")}</p>}
     </div>
   );
 }

@@ -13,6 +13,7 @@ export default function MembersPage({ isKo }: { isKo: boolean }) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const query = useUsers();
   const [editing, setEditing] = useState<string | null>(null);
+  const roleName = (role: string) => (role === "owner" ? tr("소유자", "Owner") : tr("멤버", "Member"));
   return (
     <PageFrame
       testId="members-page"
@@ -38,7 +39,7 @@ export default function MembersPage({ isKo }: { isKo: boolean }) {
                   <span className="truncate text-[13.5px] leading-5 text-[var(--fg)]">{user.name}</span>
                   <Cap className="truncate">{user.discord_user_id ? tr("Discord와 연결됨", "Linked to Discord") : tr("Discord와 연결되지 않음", "Not linked to Discord")}</Cap>
                 </span>
-                <Chip tone={user.role === "owner" ? "accent" : "neutral"}>{user.role === "owner" ? tr("소유자", "Owner") : tr("멤버", "Member")}</Chip>
+                {user.name === roleName(user.role) ? null : <Chip tone={user.role === "owner" ? "accent" : "neutral"}>{roleName(user.role)}</Chip>}
                 <IconButton variant="ghost" size="sm" icon={<Pencil aria-hidden />} label={tr(`${user.name} 수정`, `Edit ${user.name}`)} onClick={() => setEditing(user.id)} />
               </Row>
             ))}

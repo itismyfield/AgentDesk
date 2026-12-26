@@ -150,7 +150,7 @@ export function AppTweaksPanel({
                 className="mt-1 text-xs"
                 style={{ color: "var(--th-text-muted)" }}
               >
-                {tr("셸 테마와 강조색을 조정합니다.", "Tune shell theme and accent.")}
+                {tr("화면 밝기와 강조색을 바꿔요.", "Tune shell theme and accent.")}
               </div>
             </div>
             <button

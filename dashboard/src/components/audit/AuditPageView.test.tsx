@@ -62,7 +62,7 @@ describe("AuditPageView", () => {
     document.body.innerHTML = "";
   });
 
-  it("hides E2E test agents by default with an include-tests checkbox and avoids duplicate source share rows", async () => {
+  it("shows test agents only when searched by name and avoids duplicate source share rows", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -82,9 +82,11 @@ describe("AuditPageView", () => {
     expect(container.querySelector('[data-testid="audit-agent-adk-main"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="audit-agent-relay-e2e"]')).toBeNull();
 
-    const includeTestsInput = container.querySelector<HTMLInputElement>('input[data-testid="audit-include-tests"]');
-    expect(includeTestsInput).toBeTruthy();
-    await act(async () => { includeTestsInput!.click(); });
+    const search = container.querySelector<HTMLInputElement>('input[type="search"], input[type="text"], input:not([type])')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "relay");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     expect(container.querySelector('[data-testid="audit-agent-relay-e2e"]')).toBeTruthy();
 
     expect(container.querySelector('[data-testid="audit-share-bar"]')).toBeTruthy();

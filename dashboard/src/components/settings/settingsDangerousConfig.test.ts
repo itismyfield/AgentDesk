@@ -22,7 +22,7 @@ describe("settingsDangerousConfig", () => {
   });
 
   it("returns localized labels and falls back to the raw key", () => {
-    expect(getDangerousConfigLabel("context_clear_percent", true)).toBe("컨텍스트 초기화 기준");
+    expect(getDangerousConfigLabel("context_clear_percent", true)).toBe("맥락 초기화 기준");
     expect(getDangerousConfigLabel("context_clear_percent", false)).toBe("Context clear threshold");
     expect(getDangerousConfigLabel("unknown_key", true)).toBe("unknown_key");
   });

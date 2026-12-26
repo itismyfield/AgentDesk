@@ -10,16 +10,21 @@ import { Cap, Chip, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn,
 import ProjectDependencies from "./ProjectDependencies";
 import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { TODO_STAGE, type Board } from "./projectQueries";
-import { isFinished, itemNumber, itemState, needsAttention, type Tr } from "./projectView";
+import { plainLine } from "../../lib/plainLine";
+import { isFinished, itemNumber, itemState, needsAttention, waitingLine, type Tr } from "./projectView";
 
 const PAGE = 30;
 
-const SECTIONS: Array<{ id: string; label: [string, string]; tone: DotTone; has: (item: ProjectItem) => boolean }> = [
-  { id: "attention", label: ["확인 필요", "Needs attention"], tone: "warn", has: (item) => !isFinished(item) && needsAttention(item) },
-  { id: "active", label: ["진행 중", "Active"], tone: "info", has: (item) => !isFinished(item) && !needsAttention(item) && item.board_stage !== TODO_STAGE },
-  { id: "todo", label: ["시작 전", "To start"], tone: "neutral", has: (item) => !needsAttention(item) && item.board_stage === TODO_STAGE },
-  { id: "done", label: ["끝남", "Done"], tone: "ok", has: isFinished },
+const SECTIONS: Array<{ id: "waiting" | "active" | "pending" | "todo" | "done"; label: [string, string]; tone: DotTone }> = [
+  { id: "waiting", label: ["확인 필요", "Needs attention"], tone: "warn" },
+  { id: "active", label: ["진행 중", "Running"], tone: "info" },
+  { id: "pending", label: ["기다림", "Waiting"], tone: "neutral" },
+  { id: "todo", label: ["시작 전", "To start"], tone: "neutral" },
+  { id: "done", label: ["끝남", "Done"], tone: "ok" },
 ];
+
+const sectionOf = (item: ProjectItem) => (isFinished(item) ? "done" : needsAttention(item) ? "waiting" : item.pending ? "pending"
+  : item.board_stage === TODO_STAGE ? "todo" : "active");
 
 export default function ProjectTaskList({ project, board, selectedId, controls, onOpen, onMoreFinished, language, tr }: {
   project: Project; board: Board; selectedId: string | null; controls?: string; onOpen: (id: string) => void; onMoreFinished: () => void; language: string; tr: Tr;
@@ -31,7 +36,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
   const [shown, setShown] = useState<Record<string, number>>({});
   const stageName = new Map(project.board?.map((stage) => [stage.id, stage.name]));
   const sections = SECTIONS.flatMap((section) => {
-    const items = filter.matching.filter(section.has).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const items = filter.matching.filter((item) => sectionOf(item) === section.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     const more = section.id === "done" && !filter.filtered && Boolean(board.finishedCursor);
     const isOpen = open[section.id] ?? (section.id !== "done" || filter.filtered);
     const limit = shown[section.id] ?? PAGE;
@@ -44,7 +49,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
       <TaskFilterBar filter={filter} tr={tr} />
       <ProjectDependencies project={project} board={board} selectedId={selectedId} tr={tr} onMoreFinished={onMoreFinished}
         visible={new Map(sections.flatMap(({ visible }) => visible).map(({ id }, i) => [id, i]))} />
-      {sections.length === 0 ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 작업이 없어요.", "No task matches.") : tr("아직 작업이 없어요.", "No tasks yet.")}</Cap> : null}
+      {sections.length === 0 ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.") : tr("아직 일감이 없어요.", "No items yet.")}</Cap> : null}
       {sections.map((section) => {
         const { isOpen, limit, visible } = section;
         const rest = section.total - visible.length;
@@ -68,6 +73,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
                 {visible.map((item) => {
                   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
                   const state = itemState(item, tr);
+                  const why = waitingLine(item);
                   return (
                     <button
                       key={item.id}
@@ -81,11 +87,11 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
                     >
                       <span className="w-14 shrink-0 truncate font-mono text-[11px] text-[var(--fg-muted)] max-[899px]:w-auto max-[899px]:max-w-32">{itemNumber(item)}</span>
                       <span className="grid min-w-0 flex-1 max-[899px]:order-first max-[899px]:basis-full">
-                        <span className={cn("truncate text-[13.5px] leading-5 max-[899px]:line-clamp-2 max-[899px]:whitespace-normal", isFinished(item) ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{item.title}</span>
-                        {item.waiting ? <Cap className="truncate" title={item.waiting.text}>{item.waiting.text}</Cap> : null}
+                        <span className={cn("truncate text-[13.5px] leading-5 max-[899px]:line-clamp-2 max-[899px]:whitespace-normal", isFinished(item) ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
+                        {why ? <Cap className="truncate" title={why}>{why}</Cap> : null}
                       </span>
-                      {state ? <Chip tone={state.tone}>{state.text}</Chip> : null}
-                      {section.id === "active" || section.id === "attention" ? <Cap className="shrink-0">{stageName.get(item.board_stage) ?? item.board_stage}</Cap> : null}
+                      <Chip tone={state.tone}>{state.text}</Chip>
+                      {section.id !== "todo" && section.id !== "done" ? <Cap className="shrink-0">{stageName.get(item.board_stage) ?? item.board_stage}</Cap> : null}
                       <span className="flex w-24 shrink-0 items-center justify-end gap-2 text-[11px] text-[var(--fg-muted)] max-[899px]:ml-auto max-[899px]:w-auto">
                         {item.pull_request ? <GitPullRequest size={13} role="img" aria-label={tr("PR 있음", "Has a pull request")} /> : null}
                         <span className="truncate tabular-nums">{formatRelativeTime(Date.parse(item.updated_at), language === "ko")}</span>

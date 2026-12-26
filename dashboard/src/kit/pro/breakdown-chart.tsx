@@ -71,8 +71,7 @@ export interface BreakdownChartProps {
 }
 const palette = ['#4fb0fe', '#a651f0', '#ee3e9e', '#7bc4fe', '#d7bcf6', '#a3a3a3', '#f6abd4'];
 const oneDecimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
-/** Table, total and tooltip numbers: grouping, at most one decimal, and <0.1 for tiny positives. */
-const format = (value: number) => value > 0 && value < 0.05 ? '<0.1' : oneDecimal.format(value);
+const format = (value: number) => value > 0 && value < 0.05 ? '<0.1' : value > 100_000 ? shortScale.format(value) : oneDecimal.format(value);
 const shortScale = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 /** Right-hand ticks only: K/M/B with at most one decimal. */
 const formatTick = (value: number) => shortScale.format(value);

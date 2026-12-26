@@ -51,6 +51,7 @@ pub struct StageView {
     pub id: String,
     pub key: String,
     pub state: Value,
+    pub started: bool,
     pub attempt: usize,
     pub run_id: Option<Uuid>,
     pub thread: Option<Value>,
@@ -629,7 +630,8 @@ impl Case {
 
     fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
         let name = &stage.name;
-        let question = format!("{name} 단계가 같은 종류의 문제로 {count}회 떨어졌습니다.");
+        let question =
+            format!("{name} 단계가 같은 종류의 문제로 {count}번 떨어졌어요. 어떻게 할까요?");
         let mut ask = Ask::new(question, Vec::new());
         let maker = stage.maker();
         for choice in maker.map_or(&RETRY_OR_STOP[..], |maker| maker.on_limit.choices()) {
@@ -637,7 +639,7 @@ impl Case {
                 LimitChoice::Retry => {
                     let limit = stage.limit(class);
                     let detail = format!(
-                        "이 단계를 다시 실행합니다. 같은 종류의 문제로 {limit}회 더 떨어지면 다시 묻습니다."
+                        "이 단계를 다시 실행해요. 같은 종류의 문제로 {limit}번 더 떨어지면 다시 물어요."
                     );
                     ask.options.push(option("retry", "다시 시도", detail));
                 }
@@ -651,7 +653,7 @@ impl Case {
                         };
                         let key = format!("accept-{}-{name}", run.attempt);
                         let label = format!("{}회차 {name}", self.round(run));
-                        let detail = "이 결과를 그대로 받아들이고 다음 단계로 넘어갑니다.";
+                        let detail = "이 결과를 그대로 받아들이고 다음 단계로 넘어가요.";
                         ask.options.push(option(&key, label, detail));
                         ask.accepts.insert(key, (run.id, name.to_owned()));
                     }
@@ -677,13 +679,13 @@ impl Case {
 
     fn appeal(&self, board: &Board, stage: &Stage, key: &str, targets: &BTreeSet<Uuid>) -> Ask {
         let name = &stage.name;
-        let question = format!("{name} 단계의 판정이 다시 만들 수 없는 결과를 지목했습니다.");
-        let detail = "지목된 결과는 그대로 두고 이 단계만 다시 실행합니다.";
+        let question = format!("{name} 단계가 다시 만들 수 없는 결과를 지적했어요. 어떻게 할까요?");
+        let detail = "지적받은 결과는 그대로 두고 이 단계만 다시 실행해요.";
         let retry = option("retry", "이 단계만 다시", detail);
         let mut ask = Ask::new(question, vec![retry]);
         ask.targets = Some(targets.clone());
         if !targets.is_empty() {
-            let detail = "받아들였던 결과를 취소하고 그 결과를 만든 단계부터 다시 실행합니다.";
+            let detail = "받아들였던 결과를 취소하고 그 결과를 만든 단계부터 다시 실행해요.";
             let remake = option("remake", "받아들인 것을 거두고 다시", detail);
             ask.options.push(remake);
         }
@@ -694,7 +696,7 @@ impl Case {
         let accept = limits.find(|by| **by == LimitChoice::Accept);
         if let Some((made, draft)) = accept.and_then(|_| self.chosen(board, stage, key)) {
             let accepted = (made.id, draft.name.clone());
-            let detail = "지적을 받아들이지 않고 이 단계의 지금 결과로 다음 단계로 넘어갑니다.";
+            let detail = "지적을 받아들이지 않고 이 단계의 지금 결과로 다음 단계로 넘어가요.";
             ask.options.push(option("accept", "그대로 쓰기", detail));
             ask.accepts.insert("accept".to_owned(), accepted);
         }
@@ -719,6 +721,14 @@ impl Case {
                 let latest = self.runs.iter().rev().find(|run| run.at(&stage.id, key));
                 let state = match latest {
                     _ if self.passed(board, stage, key) => json!("passed"),
+                    Some(run) if run.open() && run.executor == Executor::Decision => {
+                        json!("needs_decision")
+                    }
+                    Some(run)
+                        if run.ended(Outcome::Passed) && board.made(&stage.id, key).is_none() =>
+                    {
+                        json!("waiting")
+                    }
                     Some(run) => run
                         .outcome
                         .map_or(json!(run.state), |outcome| json!(outcome)),
@@ -728,6 +738,10 @@ impl Case {
                     id: stage.id.clone(),
                     key: key.clone(),
                     state,
+                    started: self
+                        .runs
+                        .iter()
+                        .any(|run| run.at(&stage.id, key) && run.begun()),
                     attempt: latest.map_or(0, |run| self.round(run)),
                     run_id: latest.map(|run| run.id),
                     thread: latest.and_then(|run| run.evidence.get("thread_id").cloned()),
@@ -739,7 +753,7 @@ impl Case {
 }
 
 fn triage_ask(stage: &Stage) -> Ask {
-    let question = format!("{} 실행이 멈췄습니다. 어떻게 할까요?", stage.name);
-    let detail = "멈춘 실행을 거두고 이 단계를 다시 실행합니다.";
+    let question = format!("{} 실행이 멈췄어요. 어떻게 할까요?", stage.name);
+    let detail = "멈춘 실행을 거두고 이 단계를 다시 실행해요.";
     Ask::new(question, vec![option("retry", "다시 시도", detail), stop()])
 }

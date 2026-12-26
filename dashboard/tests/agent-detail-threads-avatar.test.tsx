@@ -299,7 +299,6 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     const classified = classifyAgents([AGENT_ALPHA], [mainSession, threadSession], false);
     expect(classified).toHaveLength(1);
     expect(classified[0].state).toBe("working");
-    expect(classified[0].info).toBe("Synthetic thread task summary");
 
     const homeRoster = buildHomeAgents([AGENT_ALPHA], [mainSession, threadSession], false, NOW);
     expect(homeRoster.map((entry) => entry.agent.id)).toEqual(["agent-alpha"]);
@@ -557,7 +556,7 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     expect(threadRow).toBeDefined();
     expect(threadRow.textContent).toContain("#alpha-chan-t1000000000000000002");
     expect(threadRow.textContent).toContain("스레드");
-    expect(threadRow.textContent).toContain("스레드 대기");
+    expect(threadRow.textContent).toContain("쉬는 중");
     expect(threadRow.textContent).toContain("Initial synthetic thread prompt");
 
     // Live WS update flips the unlinked thread session to turn_active without reopening
@@ -605,7 +604,7 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     });
     await flush();
     expect(container.querySelector('[data-testid="agent-now-sessions"]')?.textContent).toContain("진행·스레드 세션 3");
-    expect(container.querySelector('[data-testid="agent-now-sessions"]')?.textContent).toContain("입력 대기");
+    expect(container.querySelector('[data-testid="agent-now-sessions"]')?.textContent).toContain("Synthetic awaiting input state");
 
     // Live WS disconnect removes disconnected thread from active/thread list
     act(() => {

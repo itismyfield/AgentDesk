@@ -187,7 +187,7 @@ export function AgentInfoCardContent({
       || workingSessions.some((s) => !s.inferred_linked_agent),
   );
   const summary = getAgentWorkSummary(agent, { linkedSessions: workingSessions });
-  const rawMonitor = isMobile ? null : monitorView(liveTurn, { agent, state: working ? "working" : "resting", info: summary, seenAt: null }, tr);
+  const rawMonitor = isMobile ? null : monitorView(liveTurn, { agent, state: working ? "working" : "resting", seenAt: null }, tr);
   const activeProvider = resolveActiveAgentProvider(agent, workingSessions, rawMonitor?.role ?? liveTurn?.provider);
   const monitor = rawMonitor ? { ...rawMonitor, role: activeProvider } : null;
   const candidateNowSessions = useMemo(() => {
@@ -263,11 +263,11 @@ export function AgentInfoCardContent({
     const res = await stopAgentTurn(agent.id);
     setStoppingTurn(false);
     if (res.ok) {
-      setStopFeedback({ ok: true, text: tr("턴 중단 요청을 보냈어요.", "Turn stop requested.") });
+      setStopFeedback({ ok: true, text: tr("응답 중단을 요청했어요.", "Turn stop requested.") });
       retrySessions();
       onAgentUpdated?.();
     } else {
-      setStopFeedback({ ok: false, text: tr(`턴을 중단하지 못했어요 (${res.message})`, `Could not stop turn (${res.message})`) });
+      setStopFeedback({ ok: false, text: tr(`응답을 중단하지 못했어요 (${res.message})`, `Could not stop turn (${res.message})`) });
     }
   };
   const openTurns = () => {
@@ -319,9 +319,9 @@ export function AgentInfoCardContent({
         open={confirmStopOpen}
         onOpenChange={setConfirmStopOpen}
         danger
-        title={tr("지금 진행 중인 턴을 중단할까요?", "Stop the running turn now?")}
+        title={tr("지금 하는 응답을 중단할까요?", "Stop the running turn now?")}
         description={tr("현재 실행을 멈추고 대기 중인 메시지는 유지해요.", "Stops the active turn while keeping queued messages.")}
-        confirmLabel={tr("턴 중단", "Stop turn")}
+        confirmLabel={tr("응답 중단", "Stop turn")}
         cancelLabel={tr("취소", "Cancel")}
         onConfirm={confirmStopTurn}
       />
@@ -336,9 +336,9 @@ export function AgentInfoCardContent({
         providerSelectDisabled={providerCatalog.loading}
         providerNotice={
           providerCatalog.loading
-            ? tr("프로바이더 목록을 불러오는 중...", "Loading providers...")
+            ? tr("AI 서비스 목록을 불러오는 중...", "Loading providers...")
             : providerCatalog.error
-              ? tr("카탈로그를 못 불러 로컬 목록을 씁니다.", "Catalog unavailable; using local list.")
+              ? tr("목록을 새로 받지 못해 저장된 목록을 보여 줘요.", "Catalog unavailable; using local list.")
               : null
         }
         savingProvider={savingProvider}

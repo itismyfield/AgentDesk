@@ -123,7 +123,6 @@ export interface FilterChipOption<T extends string> {
   value: T;
   label: string;
   count?: number;
-  disabled?: boolean;
 }
 
 export function FilterChipGroup<T extends string>({
@@ -138,18 +137,17 @@ export function FilterChipGroup<T extends string>({
   ariaLabel: string;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
-  const enabled = options.map((opt, index) => ({ opt, index })).filter(({ opt }) => !opt.disabled);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key) || !enabled.length) return;
+    if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const pos = Math.max(0, enabled.findIndex(({ opt }) => opt.value === value));
+    const pos = Math.max(0, options.findIndex((option) => option.value === value));
     const next = event.key === "Home"
-      ? enabled[0]
+      ? 0
       : event.key === "End"
-        ? enabled[enabled.length - 1]
-        : enabled[(pos + (event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : enabled.length - 1)) % enabled.length];
-    refs.current[next.index]?.focus();
-    onChange(next.opt.value);
+        ? options.length - 1
+        : (pos + (event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
+    refs.current[next]?.focus();
+    onChange(options[next].value);
   };
   return (
     <div role="radiogroup" aria-label={ariaLabel} onKeyDown={onKeyDown} className="flex flex-wrap gap-1.5">
@@ -162,10 +160,9 @@ export function FilterChipGroup<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
-            disabled={option.disabled}
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(option.value)}
-            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--r-sm)] border px-2.5 text-xs leading-none font-medium whitespace-nowrap transition-colors min-[900px]:pointer-fine:min-h-[30px] pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--r-sm)] border px-2.5 text-xs leading-none font-medium whitespace-nowrap transition-colors min-[900px]:pointer-fine:min-h-[30px] pointer-coarse:min-h-11"
             style={
               active
                 ? { background: "var(--accent-soft)", borderColor: "transparent", color: "var(--accent-fg)" }

@@ -43,7 +43,7 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
     const data = onboarding.data;
     if (key === "server") {
       if (data?.guild_id) return { key, label, value: tr("연결됨", "Connected"), detail: tr(`서버 ID ${data.guild_id}`, `Server ID ${data.guild_id}`), tone: "ok" };
-      if (connectedBots.length && !offlineBots.length) return { key, label, value: tr(`연결됨 · 봇 ${connectedBots.length}개 가동`, `Connected · ${connectedBots.length} bots active`), detail: tr("서버 설정·런타임 기준으로 동작 중", "Active via runtime configuration"), tone: "ok" };
+      if (connectedBots.length && !offlineBots.length) return { key, label, value: tr(`연결됨 · 봇 ${connectedBots.length}개 가동`, `Connected · ${connectedBots.length} bots active`), detail: tr("서버 설정으로 동작 중", "Active via runtime configuration"), tone: "ok" };
       const pending = unknownRow(key, label, onboarding, tr);
       if (pending) return pending;
       if (connectedBots.length) return { key, label, value: tr(`일부 연결됨 · 봇 ${connectedBots.length}/${runtimeBots.length}개`, `Partially connected · ${connectedBots.length}/${runtimeBots.length} bots`), tone: "warn" };
@@ -59,7 +59,7 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
     if (connectedBots.length) {
       const activeNames = connectedBots.map((b) => providerDisplayName(b.name)).join(", ");
       if (offlineBots.length) return { key, label, value: tr(`${activeNames} 가동 · 끊김: ${offlineBots.map((b) => providerDisplayName(b.name)).join(", ")}`, `${activeNames} active · Disconnected: ${offlineBots.map((b) => providerDisplayName(b.name)).join(", ")}`), tone: "warn" };
-      return { key, label, value: tr(`${activeNames} 사용 중`, `Using ${activeNames}`), detail: tr("실시간 런타임 연결 기준", "Live runtime health"), tone: "ok" };
+      return { key, label, value: tr(`${activeNames} 사용 중`, `Using ${activeNames}`), detail: tr("지금 연결된 봇 기준", "Live runtime health"), tone: "ok" };
     }
     return unknownRow(key, label, onboarding, tr) ?? { key, label, value: tr("아직 고르지 않았어요", "Not chosen yet"), tone: "warn" };
   };

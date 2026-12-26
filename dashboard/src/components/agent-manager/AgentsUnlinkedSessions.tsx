@@ -79,7 +79,7 @@ function AgentsUnlinkedSessionList({
     setReconcilingKey(session.session_key);
     try {
       const res = await reconcileStaleSessionTurn(session.session_key);
-      const verdict = res.reconciled ? "ok" : (res.reason || tr("살아 있는 턴이라 그대로 두었어요.", "Turn is still live; kept as-is."));
+      const verdict = res.reconciled ? "ok" : (res.reason || tr("아직 응답하는 중이라 그대로 뒀어요.", "Turn is still live; kept as-is."));
       setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: verdict, row: session } }));
       if (res.reconciled) onSessionsChange?.();
     } catch {
@@ -139,7 +139,7 @@ function AgentsUnlinkedSessionList({
               </RowButton>
               {reconcilable ? (
                 <Button variant="secondary" size="sm" icon={<RotateCcw size={13} aria-hidden />} loading={reconcilingKey === session.session_key} onClick={() => void handleReconcile(session)} data-testid={`reconcile-session-${session.id}`}>
-                  {tr("멈춘 턴 정리", "Reconcile stale turn")}
+                  {tr("멈춘 응답 정리", "Reconcile stale turn")}
                 </Button>
               ) : cleanableIdle ? (
                 <Button variant="secondary" size="sm" loading={reconcilingKey === session.session_key} onClick={() => void handleCleanupIdle(session)} data-testid={`cleanup-session-${session.id}`}>
@@ -159,7 +159,7 @@ function AgentsUnlinkedSessionList({
     <div data-testid="agents-sessions" className="flex min-w-0 flex-col gap-3">
       <Cap className="block">
         {tr(
-          "에이전트에 붙지 않은 채 열려 있는 세션이에요. 행을 열면 실시간 출력을 보고, 멈춘 턴은 바로 정리할 수 있어요.",
+          "에이전트에 붙지 않은 채 열려 있는 세션이에요. 줄을 누르면 실시간 출력이 보이고, 멈춘 응답은 바로 정리할 수 있어요.",
           "Open sessions no agent owns. Open a row to preview live output; stale turns can be reconciled here.",
         )}
       </Cap>

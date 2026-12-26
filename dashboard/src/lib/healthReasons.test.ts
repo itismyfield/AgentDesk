@@ -11,13 +11,13 @@ describe("describeDegradedReason", () => {
     );
     expect(
       describeDegradedReason("turn_presence_unknown:claude:1491250000180000000:binding_unreadable:none:1:61", true),
-    ).toBe("claude 턴 상태 미확인 세션");
+    ).toBe("claude 응답 상태 미확인 세션");
     expect(
       describeDegradedReason(
         "turn_presence_unknown:codex:adk-dashboard:session_identity_unresolved:exact_canonical_mismatch:1:11328",
         true,
       ),
-    ).toBe("adk-dashboard 턴 상태 확인 불가 (codex)");
+    ).toBe("adk-dashboard 응답 상태 확인 불가 (codex)");
   });
 
   it("humanizes o_stall and startup_doctor underscore, colon, and space variants", () => {
@@ -48,8 +48,8 @@ describe("aggregateDegradedReasons", () => {
     );
     const aggregated = aggregateDegradedReasons([...claudeReasons, ...codexReasons], true);
     expect(aggregated.map((item) => [item.summary, item.count])).toEqual([
-      ["claude 턴 상태 미확인 세션 20개", 20],
-      ["codex 턴 상태 미확인 세션 5개", 5],
+      ["claude 응답 상태 미확인 세션 20개", 20],
+      ["codex 응답 상태 미확인 세션 5개", 5],
     ]);
     expect(aggregated.some((item) => /\d{15,}/.test(item.summary))).toBe(false);
   });

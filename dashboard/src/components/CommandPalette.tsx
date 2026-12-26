@@ -7,6 +7,7 @@ import { getSettingsConfig } from "../api/settingsRuntime";
 import type { Agent, DispatchedSession } from "../types";
 import { localeName } from "../i18n";
 import { isTestAgent } from "../lib/agentHelpers";
+import { plainLine } from "../lib/plainLine";
 import { CommandMenu, type CommandMenuCommand, type CommandMenuGroup, type CommandMenuLabels } from "../kit/pro/command-menu";
 import AgentPersona from "./AgentPersona";
 import { filterCommandGroups } from "./commandPaletteSearch";
@@ -143,7 +144,7 @@ export default function CommandPalette({
 
   const groups = useMemo<CommandMenuGroup[]>(() => {
     const realAgents = agents.filter(
-      (agent) => !agent.id.startsWith("dispatched:") && (hasQuery || !isTestAgent(agent) || agent.status === "working"),
+      (agent) => !agent.id.startsWith("dispatched:") && (hasQuery || !isTestAgent(agent)),
     );
 
     const projectCommands = projects.map((project): CommandMenuCommand => ({
@@ -157,7 +158,7 @@ export default function CommandPalette({
 
     const taskCommands = tasks.map(({ item, project }): CommandMenuCommand => ({
       id: `item:${item.project_id}:${item.id}`,
-      label: item.issue ? `${itemNumber(item)} ${item.title}` : item.title,
+      label: [itemNumber(item), plainLine(item.title)].filter(Boolean).join(" "),
       hint: project,
       icon: <Hash />,
       keywords: searchTerms(item.id, itemNumber(item), item.issue?.number, item.title, project, ...item.labels),
@@ -262,7 +263,7 @@ export default function CommandPalette({
       },
       {
         id: "tasks",
-        label: tr("작업 · 이슈", "Tasks & issues"),
+        label: tr("일감", "Items"),
         recommended: false,
         commands: limitIdle(taskCommands),
       },

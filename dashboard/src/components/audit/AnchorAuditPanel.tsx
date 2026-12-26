@@ -11,7 +11,7 @@ import {
   Cap, CardNote, Chip, Desc, Eyebrow, InspSection, KeyValue, KitCard, MeterBar, Num, Row, RowButton, RuleItem, StatusDot,
 } from "../common/KitPrimitives";
 import {
-  ANCHOR_FILTERS, anchorFilterCounts, anchorFilterLabel, anchorGroups, anchorLimitState, anchorMatches, anchorsToCheck, anchorTitle,
+  ANCHOR_FILTERS, anchorFilterCounts, anchorFilterLabel, anchorGroups, anchorKind, anchorLimitState, anchorMatches, anchorsToCheck, anchorTitle,
   overlapsAnchor, overlapsCanon, type AnchorFilter,
 } from "./anchorModel";
 import { auditState } from "./auditModel";
@@ -79,7 +79,7 @@ function anchorFlags(anchor: AgentAnchor, tr: Tr) {
   return [
     limit === "over" ? <Chip key="limit" tone="err">{tr("한도 초과", "Over limit")}</Chip> : null,
     limit === "near" ? <Chip key="limit" tone="warn">{tr("한도 근접", "Near limit")}</Chip> : null,
-    overlapsCanon(anchor) ? <Chip key="canon" tone="info">{tr("정본과 겹침", "Overlaps canon")}</Chip> : null,
+    overlapsCanon(anchor) ? <Chip key="canon" tone="info">{tr("원본과 겹침", "Overlaps canon")}</Chip> : null,
     overlapsAnchor(anchor) ? <Chip key="mutual" tone="warn">{tr("서로 겹침", "Overlaps another")}</Chip> : null,
     anchor.masked_count ? <Chip key="masked" tone="neutral">{tr(`가림 ${anchor.masked_count}`, `${anchor.masked_count} masked`)}</Chip> : null,
   ].filter(Boolean);
@@ -122,7 +122,7 @@ function AnchorDetailSections({
       <div className={`flex min-w-0 flex-col gap-2.5 px-3 py-3.5 sm:px-4 ${phone ? "border-t border-[var(--line-soft)]" : ""}`}>
         {(anchor.type || anchor.scope || marks.length > 0) ? (
           <div className="flex flex-wrap gap-1.5">
-            {anchor.type ? <Chip tone="neutral">{anchor.type}</Chip> : null}
+            {anchor.type ? <Chip tone="neutral">{anchorKind(anchor.type, tr)}</Chip> : null}
             {anchor.scope ? <Chip>{formatAnchorScope(anchor.scope, tr)}</Chip> : null}
             {!phone ? marks : null}
           </div>
@@ -165,7 +165,7 @@ function AnchorDetailSections({
             ) : null
           ) : (
             <RuleItem key={n} tone="info">
-              <span className="text-[var(--fg-muted)]">{tr("정본", "Canon")} </span>
+              <span className="text-[var(--fg-muted)]">{tr("원본", "Canon")} </span>
               <span className="font-mono text-xs text-[var(--fg)] [overflow-wrap:anywhere]">{item.path}</span>
             </RuleItem>
           )))}
@@ -197,7 +197,6 @@ function AnchorDetailSections({
 
       <InspSection>
         <KeyValue label={tr("범위", "Scope")}>{formatAnchorScope(anchor.scope, tr) ?? tr("범위 없음", "No scope")}</KeyValue>
-        {anchor.id ? <KeyValue label="ID" valueClassName="font-mono">{anchor.id}</KeyValue> : null}
         {startedAt ? <KeyValue label={tr("세션 시작", "Session start")}>{formatTranscriptTimestamp(startedAt, isKo)}</KeyValue> : null}
         <div className="mt-1 flex flex-wrap gap-2">
           <Button
@@ -304,11 +303,10 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
               value={filter}
               onChange={(next) => { setFilter(next); setShowAll(false); }}
               ariaLabel={tr("앵커 거르기", "Filter anchors")}
-              options={ANCHOR_FILTERS.map((value) => ({
+              options={ANCHOR_FILTERS.filter((value) => value === "all" || value === filter || counts[value]).map((value) => ({
                 value,
                 label: anchorFilterLabel(value, tr),
                 count: counts[value],
-                disabled: value !== filter && value !== "all" && !counts[value],
               }))}
             />
             {matching.length === 0 ? (
@@ -355,7 +353,7 @@ export function AnchorAuditDetail({ agents, onOpenPrompts, ...detail }: AuditDet
                               onClick={() => (phone ? togglePhone(index) : setSelected(index))}
                               className={phone ? "min-h-14 py-3" : "py-2.5"}
                             >
-                              {anchor.type ? <Cap className="w-[4.5rem] shrink-0 truncate" title={anchor.type}>{anchor.type}</Cap> : null}
+                              {anchor.type ? <Cap className="w-8 shrink-0 truncate">{anchorKind(anchor.type, tr)}</Cap> : null}
                               {phone ? (
                                 <span className="min-w-0 flex-1">
                                   <span className="block truncate leading-5 text-[var(--fg)]">{anchorTitle(anchor.text)}</span>

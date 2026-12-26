@@ -1,5 +1,7 @@
 use super::OwnershipGate;
-use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedRecord};
+use crate::db::dispatched_sessions::hosted_execution::record::{
+    HostedExecution, HostedRecord, HostedState,
+};
 use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::{cluster::intake_router_hook::owner_record::OwnerIdentity, session_host};
 use serde_json::Value;
@@ -9,8 +11,40 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionRef {
     Fresh,
-    Bound(Value),
+    Bound(Box<HostedExecution>),
     ExternalAdopted(Box<HostedExecution>),
+}
+
+impl SessionRef {
+    pub fn from_hosted(
+        raw: Option<&Value>,
+        provider: &str,
+        channel: &str,
+        executor: &str,
+    ) -> Result<Self, ReadError> {
+        match HostedRecord::decode(raw) {
+            HostedRecord::Legacy => Ok(Self::Fresh),
+            HostedRecord::Unknown(_) => Err(ReadError::identity("hosted execution is not settled")),
+            HostedRecord::Known(r) if r.external().is_some() => Ok(Self::ExternalAdopted(r)),
+            HostedRecord::Known(r)
+                if r.state != HostedState::Retired
+                    && (r.owner.provider != provider
+                        || r.owner.channel_id != channel
+                        || r.owner.owner_node != executor
+                        || r.location
+                            .as_ref()
+                            .is_some_and(|at| at.execution_node != executor)) =>
+            {
+                Err(ReadError::identity(
+                    "hosted execution does not match its owner",
+                ))
+            }
+            HostedRecord::Known(r) => Ok(match r.state {
+                HostedState::Pending | HostedState::Retired => Self::Fresh,
+                HostedState::Bound => Self::Bound(r),
+            }),
+        }
+    }
 }
 
 pub struct OwnerPermit {
@@ -169,9 +203,8 @@ pub async fn read(
     provider: &str,
     channel: u64,
     local: &str,
-    legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, String> {
-    read_observation(pool, provider, channel, local, legacy_present)
+    read_observation(pool, provider, channel, local)
         .await
         .map_err(|e| e.reason)
 }
@@ -210,22 +243,13 @@ pub async fn read_refresh(
     provider: &str,
     channel: u64,
     local: &str,
-    legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> (Observation, u64, Option<u64>) {
     let started = std::time::Instant::now();
     let mut acquired_at = None;
     let result = tokio::time::timeout(OWNER_READ_TIMEOUT, async {
         let mut conn = read_pool.acquire().await?;
         acquired_at = Some(std::time::Instant::now());
-        Ok(read_observation_on(
-            &mut conn,
-            runtime_pool,
-            provider,
-            channel,
-            local,
-            legacy_present,
-        )
-        .await)
+        Ok(read_observation_on(&mut conn, runtime_pool, provider, channel, local).await)
     })
     .await;
     let finished = std::time::Instant::now();
@@ -271,10 +295,9 @@ pub async fn read_observation(
     provider: &str,
     channel: u64,
     local: &str,
-    legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let mut conn = pool.acquire().await.map_err(ReadError::temporary)?;
-    read_observation_on(&mut conn, pool, provider, channel, local, legacy_present).await
+    read_observation_on(&mut conn, pool, provider, channel, local).await
 }
 
 pub async fn read_observation_on(
@@ -283,7 +306,6 @@ pub async fn read_observation_on(
     provider: &str,
     channel: u64,
     local: &str,
-    legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
     let mut tx = conn
@@ -294,20 +316,42 @@ pub async fn read_observation_on(
         .execute(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;
-    let adopted: Option<Value> = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL")
-        .bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
+    let policy = session_host::surface_policy::policy_channel(channel);
+    let preference = crate::db::channel_home_preferences::read(
+        &mut *tx,
+        &OwnerIdentity::new(provider, &policy.to_string()),
+    )
+    .await
+    .map_err(ReadError::postgres)?;
+    let selected = preference
+        .as_ref()
+        .is_some_and(|h| h.home_instance_id.is_some());
+    if let Some(home) = preference {
+        session_host::thread_host::observe_home(policy, home.revision, home.home_instance_id);
+    }
+    let hosted: Option<Value> = sqlx::query_scalar(
+        "SELECT hosted_execution FROM sessions WHERE channel_id=$2 AND hosted_execution IS NOT NULL
+        AND (provider=$1 OR hosted_execution -> 'ownership' IS NOT NULL)
+        ORDER BY (hosted_execution -> 'ownership' IS NOT NULL) DESC, id DESC LIMIT 1",
+    )
+    .bind(provider)
+    .bind(identity.raw_channel_id())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ReadError::postgres)?;
+    let external = hosted
+        .as_ref()
+        .is_some_and(|r| r.get("ownership").is_some());
     let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL ORDER BY id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    if adopted.is_none()
-        && managed.is_none()
-        && owner.as_ref().is_none_or(|(executor, _)| executor == local)
-    {
+    let requires_owner = external || managed.is_some() || selected && owner.is_some();
+    if !requires_owner && owner.as_ref().is_none_or(|(executor, _)| executor == local) {
         return Ok(None);
     }
     let (executor, generation) = owner.ok_or_else(|| {
-        ReadError::identity(if adopted.is_some() {
+        ReadError::identity(if external {
             "external session is no longer bound"
         } else {
             "managed channel has no active execution owner"
@@ -316,54 +360,19 @@ pub async fn read_observation_on(
     if executor != local {
         return Err(ReadError::remote(executor, managed.unwrap_or(true)));
     }
-    if let Some(adopted) = adopted {
-        let HostedRecord::Known(record) = HostedRecord::decode(Some(&adopted)) else {
-            return Err(ReadError::identity(
-                "external adoption record is unreadable",
-            ));
-        };
-        if !record.adopted_by(
-            identity.provider(),
-            identity.raw_channel_id(),
-            local,
-            generation,
-        ) {
+    tx.rollback().await.map_err(ReadError::postgres)?;
+    let session_ref =
+        SessionRef::from_hosted(hosted.as_ref(), provider, identity.raw_channel_id(), local)?;
+    if let SessionRef::ExternalAdopted(record) = &session_ref {
+        if !record.adopted_by(provider, identity.raw_channel_id(), local, generation) {
             return Err(ReadError::identity(
                 "external adoption does not match its owner",
             ));
         }
-        tx.rollback().await.map_err(ReadError::postgres)?;
-        session_host::adopted::standing(&record)
+        session_host::adopted::standing(record)
             .await
             .map_err(|why| ReadError::temporary(format!("adopted session is not proven: {why}")))?;
-        return Ok(Some(Arc::new(OwnerPermit {
-            pool: runtime_pool.clone(),
-            identity,
-            executor,
-            generation,
-            session_ref: SessionRef::ExternalAdopted(record),
-            gate: Arc::new(OwnershipGate::for_execution(generation)),
-        })));
     }
-    let binding: Option<Value> = sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    let session_ref = match binding {
-        Some(binding) => {
-            validate_local(provider, channel, local, &binding).map_err(|error| ReadError {
-                temporary: matches!(error, NativeRefFailure::Unavailable),
-                reason: format!("original native incarnation ref: {error:?}"),
-                remote_owner: None,
-            })?;
-            SessionRef::Bound(binding)
-        }
-        None if legacy_present().map_err(ReadError::temporary)? => {
-            return Err(ReadError::identity(
-                "local live session requires committed adoption",
-            ));
-        }
-        None => SessionRef::Fresh,
-    };
-    tx.rollback().await.map_err(ReadError::postgres)?;
     Ok(Some(Arc::new(OwnerPermit {
         pool: runtime_pool.clone(),
         identity,

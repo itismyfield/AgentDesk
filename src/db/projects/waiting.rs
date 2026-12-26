@@ -56,7 +56,7 @@ pub(super) async fn progress(
                     SELECT uid, (hold_condition->>'uid')::uuid FROM project_items
                     WHERE project_id=$1 AND hold_condition->>'kind'='item_released'
                 ) edges ON edges.item_uid=n.uid
-            ) SELECT CASE WHEN status='cancelled' THEN '기다리던 일감이 취소됐습니다: ' || title
+            ) SELECT CASE WHEN status='cancelled' THEN '기다리던 일감이 취소됐어요: ' || title
                           WHEN released_at IS NOT NULL THEN 'ready' ELSE 'pending' END
                 FROM project_items WHERE project_id=$1 AND uid=$2 AND eval IS NULL
                   AND NOT EXISTS (SELECT 1 FROM needs WHERE uid=$3)")
@@ -64,9 +64,9 @@ pub(super) async fn progress(
         }
         Condition::Deployment { run_id } => {
             sqlx::query_scalar("SELECT CASE
-                  WHEN r.revoked_at IS NOT NULL THEN '기다리던 배포 실행이 취소됐습니다: ' || i.title
+                  WHEN r.revoked_at IS NOT NULL THEN '기다리던 배포가 취소됐어요: ' || i.title
                   WHEN r.state <> 'settled' THEN 'pending'
-                  WHEN r.outcome <> 'passed' THEN '기다리던 배포 실행이 ' || r.outcome || '로 끝났습니다: ' || i.title
+                  WHEN r.outcome <> 'passed' THEN '기다리던 배포가 끝나지 못했어요: ' || i.title
                   WHEN r.accepted_by IS NOT NULL THEN 'ready' ELSE 'pending' END
                 FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
                 WHERE i.project_id=$1 AND i.uid<>$2 AND r.id=$3
@@ -78,11 +78,11 @@ pub(super) async fn progress(
             sqlx::query_scalar("SELECT CASE
                   WHEN r.state='settled' AND r.verdict->>'choice'=o.option_key THEN 'ready'
                   WHEN r.state='settled' AND r.verdict->>'choice' IS NULL
-                      THEN '기다리던 결정 실행이 ' || r.outcome || '로 끝났습니다: ' || d.title
+                      THEN '기다리던 결정이 고르지 않은 채 끝났어요: ' || d.title
                   WHEN r.state='settled' OR NOT (o.ordinal=ANY(e.option_ordinals))
-                      THEN '기다리던 결정이 다른 선택으로 끝났습니다: ' || d.title
+                      THEN '기다리던 결정이 다른 선택으로 끝났어요: ' || d.title
                   WHEN e.event_id IS NULL AND d.closed_at IS NOT NULL
-                      THEN '기다리던 결정이 선택 없이 닫혔습니다: ' || d.title
+                      THEN '기다리던 결정이 고르지 않은 채 닫혔어요: ' || d.title
                   ELSE 'pending' END
                 FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
                 JOIN project_items i ON i.uid=r.item_uid JOIN decision_options o USING (request_id)
@@ -95,7 +95,7 @@ pub(super) async fn progress(
         Some("ready") => Progress::Satisfied,
         Some("pending") => Progress::Pending,
         _ => Progress::Impossible(
-            result.unwrap_or_else(|| "풀릴 조건이 더 이상 유효하지 않습니다.".to_owned()),
+            result.unwrap_or_else(|| "기다리던 조건을 더는 확인할 수 없어요.".to_owned()),
         ),
     })
 }
