@@ -132,17 +132,26 @@ RetiredDrained == \A t \in Threads : row[t] = "Retired" => ~registry[t] /\ input
 RetiredInputSettles == \A t \in Threads : (row[t] = "Retired" /\ input[t] = "queued") ~> input[t] = "none"
 
 BindInit ==
-    /\ row = "Registered" /\ pane = "Live" /\ server = "Online"
+    /\ row = "Absent" /\ pane = "Live" /\ server = "Online"
     /\ claim = "original" /\ fence = "Open" /\ input = 0 /\ cursor = 0
     /\ host = "Idle" /\ registry = FALSE /\ units = 0 /\ posts = 0
     /\ killed = FALSE /\ relaunched = FALSE /\ late = FALSE
 
+Register ==
+    /\ row = "Absent" /\ server = "Online" /\ row' = "Registered"
+    /\ UNCHANGED <<claim, registry, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+ClearConversation ==
+    /\ row = "Registered" /\ server = "Online" /\ pane = "Live"
+    /\ pane' = "Changed" /\ fence' = "Requested"
+    /\ UNCHANGED <<row, claim, registry, host, input, server, killed, relaunched, late, units, cursor, posts>>
+
 Observe ==
-    /\ row = "Registered" /\ pane' \in {"Live", "Gone", "OtherWriter", "Unknown", "Missing"}
+    /\ row = "Registered" /\ fence = "Open" /\ pane' \in {"Live", "Gone", "OtherWriter", "Unknown", "Missing"}
     /\ UNCHANGED <<row, claim, registry, host, fence, input, server, killed, relaunched, late, units, cursor, posts>>
 
 Enqueue ==
-    /\ server = "Online" /\ input < MaxUnits /\ fence = "Open"
+    /\ row # "Absent" /\ server = "Online" /\ input < MaxUnits /\ fence = "Open"
     /\ (RetiredCheck => row # "Released")
     /\ input' = input + 1 /\ late' = (late \/ row = "Released")
     /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, units, cursor, posts>>
@@ -164,7 +173,7 @@ SettleAnswer ==
     /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, cursor>>
 
 RequestRelease ==
-    /\ row # "Released" /\ fence = "Open" /\ server = "Online"
+    /\ row \in {"Registered", "Managed"} /\ fence = "Open" /\ server = "Online"
     /\ fence' = "Requested"
     /\ UNCHANGED <<row, claim, registry, host, input, pane, server, killed, relaunched, late, units, cursor, posts>>
 
@@ -178,7 +187,7 @@ Release ==
     /\ row' = "Released" /\ fence' = "Open"
     /\ UNCHANGED <<claim, registry, host, input, pane, server, killed, relaunched, late, units, cursor, posts>>
 
-BindNext == Observe \/ Enqueue \/ TryResume \/ Submit \/ SettleAnswer
+BindNext == Register \/ ClearConversation \/ Observe \/ Enqueue \/ TryResume \/ Submit \/ SettleAnswer
             \/ RequestRelease \/ Reboot \/ Release
 
 BindSpec == BindInit /\ [][BindNext]_vars /\ SF_vars(SettleAnswer) /\ SF_vars(Release) /\ WF_vars(Reboot)
