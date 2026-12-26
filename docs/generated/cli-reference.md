@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 30
-- Commands including nested subcommands: 58
+- Top-level commands: 29
+- Commands including nested subcommands: 57
 
 ## Global options
 
@@ -30,10 +30,9 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dev-instance`](#agentdesk-dev-instance) | Write an isolated instance credential from stdin | hidden from `--help` |
 | [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
-| [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk onboarding`](#agentdesk-onboarding) | Inspect or apply setup as JSON without a running server |  |
 | [`agentdesk cluster`](#agentdesk-cluster) | Configure a runner on an existing cluster |  |
 | [`agentdesk cluster join`](#agentdesk-cluster-join) | Prepare a new runner and start its registry heartbeat |  |
-| [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer | hidden from `--help` |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Send a file to a Discord channel |  |
@@ -125,11 +124,15 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 | `--root <ROOT>` (required) | `PathBuf` |  |  |
 | `--name <NAME>` (required) | `String` |  |  |
 
-## `agentdesk init`
+## `agentdesk onboarding`
 
-Run the initial setup wizard
+Inspect or apply setup as JSON without a running server
 
-Usage: `agentdesk init`
+Usage: `agentdesk onboarding [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--input <INPUT>` | `PathBuf` |  | Read JSON from a private file or - for stdin |
 
 ## `agentdesk cluster`
 
@@ -156,12 +159,6 @@ Usage: `agentdesk cluster join [OPTIONS]`
 | `--pg-host <PG_HOST>` (required) | `String` |  | Shared PostgreSQL host |
 | `--pg-port <PG_PORT>` (required) | `u16` |  | Shared PostgreSQL port |
 | `--pg-database <PG_DATABASE>` (required) | `String` |  | Shared PostgreSQL database name |
-
-## `agentdesk reconfigure`
-
-Re-run the configuration wizard
-
-Usage: `agentdesk reconfigure`
 
 ## `agentdesk emit-launchd-plist`
 
