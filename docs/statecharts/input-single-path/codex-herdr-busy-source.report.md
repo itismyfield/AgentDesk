@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/control/managed_reset.rs -->
 # Codex 바쁜 입력의 transcript 원천 — clear 뒤 Herdr·tmux (#8426 D1)
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs -->
 

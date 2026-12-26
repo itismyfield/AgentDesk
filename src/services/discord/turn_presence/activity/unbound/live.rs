@@ -18,7 +18,6 @@ use tokio::time::Instant;
 pub struct LocalTrace {
     pub marker: HostKindMarker,
     pub runtime: Result<Option<RuntimeHandoffKind>, String>,
-    pub process: Option<u32>,
 }
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
     let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
@@ -52,11 +51,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
         stored => stored,
     };
-    LocalTrace {
-        marker,
-        runtime,
-        process: crate::services::session_backend::process_session_pid(name),
-    }
+    LocalTrace { marker, runtime }
 }
 pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
     let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;
@@ -279,6 +274,7 @@ pub struct Snapshot {
     config: Arc<Config>,
     registration: Option<u64>,
     policy_host: PolicyHost,
+    ended_at: Option<ChannelEndpoint>,
     nameless_session_free: bool,
     pane_may_run: Option<bool>,
     pub files: Files,
@@ -314,6 +310,26 @@ async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
 #[cfg(not(unix))]
 async fn unrecorded_pane(_: &ProviderKind, _: u64) -> bool {
     false
+}
+#[cfg(unix)]
+async fn ended_elsewhere(
+    canonical: &HostedLookup,
+    endpoint: &ChannelEndpoint,
+) -> Option<ChannelEndpoint> {
+    let HostedLookup::Found(row) = canonical else {
+        return None;
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
+    let moved = record.state == HostedState::Retired && !record.location.as_ref()?.is_at(endpoint);
+    (moved && session_host::registry::retired_ended(record).await)
+        .then(|| session_host::adopted::endpoint(record))
+        .flatten()
+}
+#[cfg(not(unix))]
+async fn ended_elsewhere(_: &HostedLookup, _: &ChannelEndpoint) -> Option<ChannelEndpoint> {
+    None
 }
 impl Snapshot {
     pub async fn collect(
@@ -374,6 +390,11 @@ impl Snapshot {
             false => None,
         };
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
+        let endpoint = registered_endpoint(&policy_host, effective).ok().flatten();
+        let ended_at = match endpoint {
+            Some(endpoint) => ended_elsewhere(&canonical, endpoint).await,
+            None => None,
+        };
         let mut canonical_target = if recoverable
             && !matches!(
                 policy_host,
@@ -392,11 +413,11 @@ impl Snapshot {
             files.recover(&target.name, &config, effective)?;
         } else if recoverable
             && let HostedLookup::Found(found) = &canonical
-            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective)
+            && let Some(endpoint) = endpoint
             && let Some(record) = local_record_at(
                 found,
                 HostedState::Retired,
-                endpoint,
+                ended_at.as_ref().unwrap_or(endpoint),
                 provider,
                 channel.get(),
                 &shared.token_hash,
@@ -422,7 +443,7 @@ impl Snapshot {
         };
         if name.is_some()
             && canonical_target.is_none()
-            && matches!(registered_endpoint(&policy_host, effective), Ok(Some(_)))
+            && endpoint.is_some()
             && exact == canonical
             && matches!(&exact, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
@@ -440,6 +461,7 @@ impl Snapshot {
             config,
             registration,
             policy_host,
+            ended_at,
             nameless_session_free,
             pane_may_run,
             files,
@@ -502,6 +524,7 @@ impl Snapshot {
             && Arc::ptr_eq(&self.config, &other.config)
             && self.registration == other.registration
             && self.policy_host == other.policy_host
+            && self.ended_at == other.ended_at
             && self.nameless_session_free == other.nameless_session_free
             && self.pane_may_run == other.pane_may_run
             && (!self.nameless_session_free || self.core_basis == other.core_basis)
