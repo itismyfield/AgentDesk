@@ -48,6 +48,22 @@ type CommitClearHost<C> = for<'a> fn(
     ClearHostResult,
 ) -> PortFuture<'a, Result<(), String>>;
 
+pub fn ended_host(
+    clear: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
+) -> Result<Option<ClearHostTarget>, &'static str> {
+    let confirmed = clear.host_result().filter(|_| clear.confirmed());
+    match (confirmed, &clear.fence().host) {
+        (Some(ClearHostResult::ExactEnd(exact)), Some(host)) if exact.as_ref() == host => {
+            let mut ended = host.clone();
+            ended.execution.state =
+                crate::db::dispatched_sessions::hosted_execution::HostedState::Retired;
+            Ok(Some(ended))
+        }
+        (Some(ClearHostResult::VerifiedAbsent), None) => Ok(None),
+        _ => Err("host end not confirmed"),
+    }
+}
+
 pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
 type ClearIdle<C> = for<'a> fn(
     &'a Arc<poise::serenity_prelude::Http>,
@@ -159,6 +175,54 @@ impl<C> ChannelOwners<C> {
                 })
             })
             .map_or_else(|| self.root.has_active_turn(channel), Ok)
+    }
+
+    pub async fn restore_detached(&self, pool: &sqlx::PgPool) {
+        use crate::services::herdr_launch::runtime_marker::{Release, release};
+        let Some((provider, token_hash)) = self.root.namespace().split_once('/') else {
+            return;
+        };
+        let rows = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT id, session_key, channel_id FROM sessions
+         WHERE provider=$1 AND discord_token_hash=$2 AND identity_kind='discord_channel'
+           AND status='disconnected' AND hosted_execution IS NULL AND instance_id IS NULL
+           AND active_dispatch_id IS NULL AND session_key IS NOT NULL AND channel_id IS NOT NULL
+           AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)",
+        )
+        .bind(provider)
+        .bind(token_hash)
+        .fetch_all(pool)
+        .await;
+        let Ok(rows) = rows else {
+            tracing::warn!("could not read detached sessions at boot");
+            return;
+        };
+        for (id, key, channel) in rows {
+            let Ok(channel) = channel.parse() else {
+                continue;
+            };
+            let Ok(Some(owner)) = self.existing(channel).await else {
+                continue;
+            };
+            let host = {
+                let store = owner.lock().await;
+                let clear = store.settlement().clear_fence();
+                clear.and_then(|clear| ended_host(clear).ok().flatten())
+            };
+            let Some(host) = host else { continue };
+            let owner = &host.execution.owner;
+            if host.row == id
+                && host.locator == key
+                && owner.channel_id == channel.to_string()
+                && owner.provider == provider
+                && owner.discord_token_hash == token_hash
+                && crate::config::session_hosts::local_node().as_ref() == Some(&owner.owner_node)
+                && crate::config::runtime_root().as_deref() == Some(owner.runtime_root.as_ref())
+                && let Err(error) = release(&host.execution, Release::Detached).await
+            {
+                tracing::warn!(%error, "detached host marker retained");
+            }
+        }
     }
 
     pub fn recovery_channels(&self) -> impl Iterator<Item = u64> + '_ {

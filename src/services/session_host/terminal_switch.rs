@@ -11,7 +11,6 @@ use super::thread_host::{
     PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, registration,
     switch_resume, switching,
 };
-use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -21,7 +20,7 @@ use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
     TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
 };
-use crate::services::herdr_launch::runtime_marker::{HOST_KIND_TEMP_EXT, clean};
+use crate::services::herdr_launch::runtime_marker::{Release, release};
 use crate::services::herdr_launch::unplaced;
 use crate::services::provider::ProviderKind;
 
@@ -72,7 +71,7 @@ pub async fn clear_moved(record: &HostedExecution) {
         && super::unrecorded_launch_may_run(move |seen| seen == launch, |_| true, |_| false).await
             == Some(false)
     {
-        let _ = clean(owner, nonce, Some(HOST_KIND_TEMP_EXT)).await;
+        let _ = release(record, Release::Moved).await;
     }
 }
 
@@ -86,7 +85,7 @@ async fn live_sessions(
     let mut live = Vec::new();
     for row in rows {
         if let HostedRecord::Known(record) = row.record
-            && let Some(host) = host_of(&record)
+            && let Some(host) = record.host_kind()
             && let Ok(channel) = record.owner.channel_id.parse()
         {
             note_live(channel, Some(host));

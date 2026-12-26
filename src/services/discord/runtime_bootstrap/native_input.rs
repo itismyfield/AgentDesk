@@ -68,6 +68,11 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 Ok(Err(error)) => return NativeBoot::Refused(format!("{error:?}")),
                 Err(error) => return NativeBoot::Refused(error.to_string()),
             };
+            if let Some(pool) = &shared.pg_pool
+                && matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
+            {
+                active.restore_detached(pool).await;
+            }
             if shared.restart.native_channel_owners.set(active).is_err() {
                 return NativeBoot::Refused("native channel owner already started".into());
             }
