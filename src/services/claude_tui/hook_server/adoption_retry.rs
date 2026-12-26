@@ -3,7 +3,8 @@ use std::sync::{LazyLock, Mutex};
 
 use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    CapturedContext, HookBindingEnvelope, SpawnNonceMarker, observe_spawn_nonce_marker,
+    BindingContext, CapturedContext, HookBindingEnvelope, SpawnNonceMarker,
+    observe_spawn_nonce_marker,
 };
 use crate::services::tui_prompt_dedupe::binding_events::{HookSignal, refreshes_source};
 use crate::services::tui_prompt_dedupe::{
@@ -16,6 +17,10 @@ fn captured_nonce(envelope: Option<&HookBindingEnvelope>) -> Option<String> {
         Some(CapturedContext::Captured(context)) => Some(context.execution_nonce.clone()),
         _ => None,
     }
+}
+
+pub(super) fn released(context: BindingContext) -> bool {
+    session_host::execution_detached(&context.execution_nonce)
 }
 
 fn captured_pane_matches(tmux: &str, envelope: Option<&HookBindingEnvelope>) -> bool {

@@ -118,7 +118,8 @@ pub use herdr_gate::{
     PaneReading, TerminationFence,
 };
 pub use herdr_gate::{
-    close_execution_fence, execution_closing, restore_execution_fence, try_notice_fence,
+    close_execution_fence, execution_closing, execution_detached, restore_execution_fence,
+    try_notice_fence,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use herdr_registry::registry as herdr_endpoints;
