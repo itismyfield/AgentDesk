@@ -741,7 +741,7 @@ fn print_fix_actions(actions: &[FixAction]) {
 pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, String> {
     config::test_instance::environment::refuse_service_management()?;
     let mut actions = Vec::new();
-    let mut checks = run_stages(
+    let mut checks = run_stages::<(config::Config, HealthSnapshot, Option<Check>), _>(
         &options,
         std::io::stderr().is_terminal(),
         |target| eprintln!("Checking {target}..."),
