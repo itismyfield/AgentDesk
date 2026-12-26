@@ -317,10 +317,8 @@ async fn receive_hook(
                 .is_none_or(|id| id.trim().is_empty())
             || payload["agent_id"].is_string()
             || payload["agent_transcript_path"].is_string());
-    let detached = hook_event::original_context(&headers).is_some_and(|context| {
-        crate::services::session_host::execution_detached(&context.execution_nonce)
-    });
-    if unusable_failure || detached {
+    let context = hook_event::original_context(&headers);
+    if unusable_failure || context.is_some_and(adoption_retry::released) {
         let body = json!({ "ok": true, "provider": provider, "event": event, "detached": true });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
