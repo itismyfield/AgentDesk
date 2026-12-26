@@ -670,7 +670,8 @@ mod movement_tests {
         let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
         answer(&shared, "mac-b", fresh, || {}).await;
         let waiting = execution::tests::thread_admission(&fixture, parent + 20, "mac-b").await;
-        assert_eq!(spawn(pool, "mac-b", "claude").await.id, waiting);
+        let late = spawn(pool, "mac-b", "claude").await;
+        assert_eq!(late.id, waiting);
         let pending = execution::tests::thread_admission(&fixture, parent + 21, "mac-b").await;
         let pick = NodePickerPending {
             revision: 1,
@@ -679,6 +680,9 @@ mod movement_tests {
         };
         let moved = movement::apply(runtime, &pick, Some("mac-a"), &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+        let request = crate::services::cluster::intake_worker::test_executor::request(&late);
+        let replay = discord::router::message_handler::worker_replay_admission(&shared, &request);
+        assert!(replay.await.is_some());
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();
         for id in [waiting, pending] {

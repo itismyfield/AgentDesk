@@ -274,13 +274,21 @@ pub struct StoredDelivery {
     pub routing_state: String,
     pub target_instance_id: String,
     matches_input: bool,
+    pub current_start: bool,
 }
 
 pub async fn lookup_source(
     pool: &PgPool,
     input: &write::CanonicalInput,
 ) -> Result<Option<StoredDelivery>, sqlx::Error> {
-    let stored: Option<StoredDelivery> = sqlx::query_as("SELECT d.id,d.routing_state,d.target_instance_id,(r.replay_source_message_ids=$2 AND r.user_text=$3 AND r.provider=$4 AND r.channel_id=$5) AS matches_input FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE r.replay_request_key=$1")
+    let stored: Option<StoredDelivery> = sqlx::query_as("SELECT d.id,d.routing_state,d.target_instance_id,
+        (r.replay_source_message_ids=$2 AND r.user_text=$3 AND r.provider=$4 AND r.channel_id=$5) AS matches_input,
+        EXISTS(SELECT 1 FROM intake_session_owners o WHERE o.provider=d.provider AND o.raw_channel_id=d.channel_id
+          AND o.owner_instance_id=d.target_instance_id AND o.owner_instance_id=d.owner_instance_id
+          AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL
+          AND r.replay_disposition='started_unclassified' AND r.replay_preserved #> '{projection,binding}' =
+            jsonb_build_object('delivery',d.id,'owner',o.owner_instance_id,'generation',o.generation)) AS current_start
+        FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE r.replay_request_key=$1")
         .bind(&input.request_key).bind(&input.sources).bind(&input.original_text)
         .bind(&input.provider).bind(&input.channel).fetch_optional(pool).await?;
     if stored.as_ref().is_some_and(|row| !row.matches_input) {

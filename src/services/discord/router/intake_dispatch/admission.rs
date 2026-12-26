@@ -94,9 +94,11 @@ pub(super) async fn admit_after_remote_check(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
-    let channel_id = submission.request.channel_id.get().to_string();
+    let self_instance_id =
+        crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let request = &submission.request;
+    let channel_id = request.channel_id.get().to_string();
     if let Some(pool) = deps.shared.pg_pool.as_ref() {
-        let request = &submission.request;
         let input = replay_admission::discord_input(
             submission.provider.as_str(),
             request.channel_id.get(),
@@ -116,6 +118,16 @@ pub(super) async fn admit_after_remote_check(
         });
         match stored {
             Ok(Some(stored)) if stored.routing_state == "admitted" => {
+                if matches!(submission.origin, IntakeOrigin::QueuedDrain(_))
+                    && stored.target_instance_id == self_instance_id
+                    && stored.current_start
+                    && RetryPromptContext::decode(request.reply_context.as_deref())
+                        .is_some_and(|context| context.intake_outbox_id == Some(stored.id))
+                {
+                    let mut permit = LocalAdmissionPermit::for_submission(submission);
+                    permit.delivery = Some(stored.id);
+                    return IntakeAdmission::Local(permit);
+                }
                 return IntakeAdmission::Forwarded {
                     target_instance_id: stored.target_instance_id,
                     outbox_id: stored.id,
@@ -173,7 +185,7 @@ pub(super) async fn admit_after_remote_check(
     let effective_config =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
     let mode = effective_config.mode;
-    let user_msg_id = submission.request.user_msg_id.get().to_string();
+    let user_msg_id = request.user_msg_id.get().to_string();
     let authority_channel_opt_in = effective_config.owner_authority_channel_opt_in(&channel_id);
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
         let decision = if matches!(
@@ -219,8 +231,8 @@ pub(super) async fn admit_after_remote_check(
     let policy_channel_id = match policy_channel::resolve(
         deps,
         pool,
-        submission.request.channel_id,
-        submission.request.dm_hint == Some(true),
+        request.channel_id,
+        request.dm_hint == Some(true),
     )
     .await
     {
@@ -232,9 +244,6 @@ pub(super) async fn admit_after_remote_check(
             Ok(prepared) => prepared,
             Err(reason) => return dependency_refusal(reason),
         };
-    let request = &submission.request;
-    let self_instance_id =
-        crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let request_owner_id = request.request_owner.get().to_string();
     let node_override = match super::super::super::commands::channel_node_override(
         pool,

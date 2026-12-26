@@ -35,7 +35,7 @@ pub(super) fn check<'a, O: OwnedInput>(
         let Some(pool) = shared
             .pg_pool
             .as_ref()
-            .filter(|_| *provider == ProviderKind::Antigravity)
+            .filter(|_| *provider == ProviderKind::Antigravity && turn.intake_outbox_id.is_none())
         else {
             return Ok(());
         };

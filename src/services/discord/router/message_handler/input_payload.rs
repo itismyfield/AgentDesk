@@ -83,11 +83,12 @@ pub(in crate::services::discord) fn owned_original(
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     durable_context: bool,
 ) -> crate::services::turn_orchestrator::Intervention {
-    let reply = if durable_context {
+    let mut reply = if durable_context {
         RetryPromptContext::restore(request.reply_context.clone())
     } else {
         RetryPromptContext::raw(request.reply_context.clone())
     };
+    reply.intake_outbox_id = request.intake_outbox_id;
     let mut original = build_race_requeued_intervention(
         request.request_owner,
         request.user_msg_id,

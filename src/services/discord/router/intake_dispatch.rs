@@ -91,6 +91,7 @@ pub(crate) struct IntakeSubmission {
 
 #[derive(Debug)]
 pub(crate) struct LocalAdmissionPermit {
+    delivery: Option<i64>,
     admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     channel_id: serenity::ChannelId,
     request_owner: serenity::UserId,
@@ -100,6 +101,7 @@ pub(crate) struct LocalAdmissionPermit {
 impl LocalAdmissionPermit {
     fn for_submission(submission: &IntakeSubmission) -> Self {
         Self {
+            delivery: None,
             admission: None,
             channel_id: submission.request.channel_id,
             request_owner: submission.request.request_owner,
