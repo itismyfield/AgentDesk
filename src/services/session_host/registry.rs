@@ -469,12 +469,13 @@ pub fn end_session(
     liveness: &dyn Fn() -> HostLiveness,
 ) -> Result<(), NotEnded> {
     let left = || match liveness() {
-        HostLiveness::DeadOrAbsent if !idle => host
+        HostLiveness::DeadOrAbsent => host
             .left_idle(session, key)
             .map_or(HostLiveness::ProbeError, HostLiveness::from),
         seen => seen,
     };
-    match left() {
+    let seen = if idle { liveness() } else { left() };
+    match seen {
         HostLiveness::DeadOrAbsent if idle => {
             return Err(NotEnded::Refused("idle execution changed".into()));
         }
@@ -653,7 +654,7 @@ impl CoreExecution {
     }
 
     #[cfg(unix)]
-    fn end_left(&self) -> Result<(), NotEnded> {
+    pub fn end_left(&self) -> Result<(), NotEnded> {
         end_session(
             self.host(),
             self.session(),

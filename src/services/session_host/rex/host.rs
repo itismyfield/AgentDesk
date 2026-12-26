@@ -53,6 +53,10 @@ fn block_ids<'a>(view: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
+fn ours(block: &Value, target: Terminal<'_>, key: &str) -> bool {
+    block["block_id"] == target.block && block["label"] == key
+}
+
 impl RexHost {
     pub fn new(binary: PathBuf, socket: PathBuf) -> Self {
         Self {
@@ -67,12 +71,6 @@ impl RexHost {
         let params = json!({"session_id": session});
         let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
         Ok(listed.and_then(|it| it["blocks"].as_array().cloned()))
-    }
-
-    fn owns_block(&self, target: Terminal<'_>, key: &str, sole: bool) -> Result<bool, HostError> {
-        let ours = |block: &Value| block["block_id"] == target.block && block["label"] == key;
-        let blocks = self.blocks(target.session)?;
-        Ok(blocks.is_some_and(|all| (!sole || all.len() == 1) && all.iter().any(ours)))
     }
 
     fn process(&self, handle: &str) -> Result<Option<Value>, HostError> {
@@ -244,21 +242,28 @@ impl InteractiveSessionHost for RexHost {
         key: &str,
     ) -> Result<TerminateOutcome, HostError> {
         let target = Terminal::of(session.name)?;
-        if !self.owns_block(target, key, false)? {
+        let blocks = self.blocks(target.session)?;
+        if !blocks.is_some_and(|all| all.iter().any(|block| ours(block, target, key))) {
             return Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing));
         }
         let params = json!({"session_id": target.session, "block_id": target.block});
         let closed = self.cli.api("block.close", &params, MUTATION_WAIT);
-        if matches!(self.blocks(target.session), Ok(Some(left)) if left.is_empty()) {
-            let emptied = self.terminate(session);
-            tracing::info!(session = target.session, ?emptied, "rex emptied session");
+        match closed.map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))? {
+            TerminateOutcome::Closed | TerminateOutcome::AlreadyGone => {}
+            unclosed => return Ok(unclosed),
         }
-        closed.map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
+        match self.blocks(target.session)? {
+            Some(left) if left.is_empty() => self.terminate(session),
+            _ => Ok(TerminateOutcome::Closed),
+        }
     }
 
     fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
-        if !self.owns_block(Terminal::of(session.name)?, key, true)? {
-            return Ok(false);
+        let target = Terminal::of(session.name)?;
+        match self.blocks(target.session)?.as_deref() {
+            Some([]) => return Ok(true),
+            Some([only]) if ours(only, target, key) => {}
+            _ => return Ok(false),
         }
         let now = self.processes(session)?;
         let Some(idle) = now.filter(|now| now.foreground == Some(now.root)) else {

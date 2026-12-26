@@ -347,10 +347,10 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
 async fn end_core(
     core: CoreExecution,
     unsent: UnsentClose,
-    idle: bool,
+    end: fn(&CoreExecution) -> Result<(), NotEnded>,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
-    let ended = match tokio::task::spawn_blocking(move || core.end_scoped(idle)).await {
+    let ended = match tokio::task::spawn_blocking(move || end(&core)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
         Ok(Err(NotEnded::StillRuns)) => Err(ProviderSurvivedClose),
@@ -1156,7 +1156,12 @@ where
     }
     let target = match target {
         Execution::Core(core) => {
-            end_core(*core, unsent, idle.is_some() && !ended).await?;
+            let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {
+                Some(_) if ended => CoreExecution::end_left,
+                Some(_) => |core: &CoreExecution| core.end_scoped(true),
+                None => CoreExecution::end,
+            };
+            end_core(*core, unsent, end).await?;
             #[cfg(any(test, feature = "test-support"))]
             run_probe(&AFTER_CLOSE).await;
             return retire_confirmed(pool, row, record).await;
@@ -1335,7 +1340,11 @@ async fn close_target_execution(
         return Err(Refused("row changed under fence".into()));
     }
     let target = match target {
-        Execution::Core(core) => return end_core(*core, unsent, false).await.map(|()| fence),
+        Execution::Core(core) => {
+            return end_core(*core, unsent, CoreExecution::end)
+                .await
+                .map(|()| fence);
+        }
         Execution::Herdr(target) => target,
     };
     let read_target = target.clone();
