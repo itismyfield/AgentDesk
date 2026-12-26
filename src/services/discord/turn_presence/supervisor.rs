@@ -433,10 +433,7 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn observe(&self) {
-        loop {
-            if !self.still_supervised() {
-                return;
-            }
+        while self.still_supervised() {
             let now = Instant::now();
             #[cfg(unix)]
             let wake = self.quiet_unbound.begin_tick();
@@ -449,10 +446,7 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn refresh_typing(&self) {
-        loop {
-            if !self.still_supervised() {
-                return;
-            }
+        while self.still_supervised() {
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());
