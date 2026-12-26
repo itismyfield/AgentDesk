@@ -71,6 +71,19 @@ pub fn sync_claude_mcp_servers(config: &Config) -> Result<(), String> {
     sync_provider_file(config, "claude", &path, known, merge_claude_servers)
 }
 
+pub fn read_secret(name: &str) -> Option<String> {
+    let env = std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned());
+    env.filter(|value| !value.is_empty()).or_else(|| {
+        let root = crate::config::runtime_root()
+            .filter(|_| crate::utils::secret_file::is_valid_bot_name(name))?;
+        crate::utils::secret_file::read_trimmed_token(
+            &crate::runtime_layout::credential_token_path(&root, name),
+        )
+    })
+}
+
 type ServerAccess = BTreeMap<String, (String, Option<String>)>;
 
 fn sync_provider_file(
@@ -98,7 +111,7 @@ fn sync_provider_file(
     let access: ServerAccess = (resolved.into_values())
         .filter_map(|server| {
             let key = match server.bearer_token_env_var {
-                Some(name) => Some(crate::runtime_layout::secret::read_secret(&name)?),
+                Some(name) => Some(read_secret(&name)?),
                 None => None,
             };
             Some((server.name, (server.url, key)))
@@ -218,7 +231,7 @@ fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
 
 pub(crate) fn managed_memento_hook_identity() -> Option<(String, String)> {
     let server = load_runtime_mcp_servers().remove(MEMENTO_SERVER_NAME)?;
-    memento_hook_identity(server, crate::runtime_layout::secret::read_secret)
+    memento_hook_identity(server, read_secret)
 }
 
 fn memento_hook_identity(

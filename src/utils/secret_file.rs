@@ -38,6 +38,28 @@ fn ensure_secret_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn read_trimmed_token(path: &Path) -> Option<String> {
+    if !audit_or_harden_secret_file(path, "discord-bot-token") {
+        return None;
+    }
+    let token = std::fs::read_to_string(path).ok()?;
+    let trimmed = token.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        super::redact::register_known_secret(&trimmed);
+        Some(trimmed)
+    }
+}
+
+pub fn is_valid_bot_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 32 {
+        return false;
+    }
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 pub fn write_secret_file(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     write_secret_file_with_policy(path, contents, SecretFilePolicy::Replace)
 }

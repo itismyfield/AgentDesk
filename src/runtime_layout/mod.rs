@@ -1,5 +1,4 @@
 mod paths;
-pub mod secret;
 pub mod skill_sync;
 #[cfg(windows)]
 mod windows_links;
