@@ -187,7 +187,6 @@ pub(super) async fn start<I: HostIo>(
     }
     match claim.recover_boot(runtime_root, stopping, &alarms).await? {
         Ok(Recovered::Store(store)) => {
-            io.adopted(channel, provider);
             let bindings = log;
             Some(Started {
                 store: *store,

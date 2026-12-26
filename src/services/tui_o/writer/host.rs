@@ -666,6 +666,7 @@ async fn host_channel<I: HostIo>(
         }
         Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
+    io.adopted(channel, provider);
     claim.stop_prioritizing();
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
