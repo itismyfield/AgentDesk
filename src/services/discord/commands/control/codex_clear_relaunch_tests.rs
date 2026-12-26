@@ -15,7 +15,6 @@ use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as p5};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
@@ -195,14 +194,6 @@ impl CanaryFixture {
         )
         .await
         .unwrap();
-        let alive = Arc::new(AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            CANARY_TMUX,
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 6_845_051,
-                alive: alive.clone(),
-            },
-        );
         Self {
             shared,
             old_source,
@@ -229,7 +220,6 @@ impl CanaryFixture {
 
 impl Drop for CanaryFixture {
     fn drop(&mut self) {
-        let _ = crate::services::session_backend::remove_process_session(CANARY_TMUX);
         p5::forget_channel_for_tests(CANARY_CHANNEL);
         p5::set_test_root(None);
         dedupe::reset_state_for_tests();

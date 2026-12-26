@@ -622,7 +622,7 @@ E32~E64 — 동의·관계·명령
 | E45 | clear_teardown.rs:72–81,148 | 첫 커밋에서 바꿈. 저장 행 우선, 미확인 fallback 금지 |
 | E46 | clear_teardown.rs:126 | 남김. own canary 전용 |
 | E47 | clear_report.rs:147 | 바꿈(공통). 정확한 child consent 정산 |
-| E48 | execution_cleanup.rs:272 | 남김. 명령의 current/next 판정 소비 |
+| E48 | execution_cleanup.rs의 `normal_end`(삭제됨) | 남김. 명령의 current/next 판정 소비 |
 | E49 | provider_settings.rs:211 | 남김. Tmux에만 기존 relaunch |
 | E50 | control.rs:396 | 남김. 동일 명령 판정 소비 |
 | E51 | restart.rs:291 | 바꿈(공통). 빈 fresh child는 Herdr vacant 경로 — [w2-P1-7] vacant에서 `ingress::adopt` 뒤 seed. |

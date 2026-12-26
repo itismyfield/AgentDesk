@@ -180,6 +180,15 @@ impl Fixture {
         .await
     }
 
+    async fn remote_effort(&self) -> SettingResult {
+        let target = Target {
+            shared: &self.shared,
+            token: "test-token",
+            channel: ChannelId::new(CHANNEL),
+        };
+        await_within(short_wait(target.set_effort("high")), WAIT_CAP).await
+    }
+
     fn record_on_confirm(&self, rig: &HerdrRig, value: Value) {
         let path = self.record.clone();
         rig.on_send(move |params| {
@@ -430,7 +439,8 @@ fn herdr_effort_waits_for_the_turn_end_in_the_transcript_pg() {
             std::fs::write(&source, format!("{}\n", json!({
                 "type":"user","sessionId":native(),"message":{"role":"user","content":"running"}
             }))).unwrap();
-            let notice = short_wait(fx.command()).await;
+            let (outcome, notice) = fx.remote_effort().await;
+            assert!(matches!(outcome, Refused), "{notice}");
             assert!(notice.contains("앞 작업이 아직 끝나지 않아"), "{notice}");
             assert!(!notice.contains("적용했습니다"), "{notice}");
             assert!(rig.sends().is_empty());
@@ -478,7 +488,8 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
             if let Some(value) = record {
                 fx.record_on_confirm(&rig, value);
             }
-            let notice = short_wait(fx.command()).await;
+            let (outcome, notice) = fx.remote_effort().await;
+            assert!(matches!(outcome, Failed), "{notice}");
             assert!(!notice.contains("적용했습니다"), "{notice}");
             assert!(notice.contains("적용 미확인"), "{notice}");
             assert!(notice.ends_with(NEXT_STEP), "{notice}");
@@ -943,7 +954,7 @@ fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_messag
             fx.bound.source_ref.runtime_root = "/adk/other-runtime".into();
             fx.record_execution(HostedState::Bound).await;
             let notice = short_wait(fx.command_level("high")).await;
-            assert!(notice.contains("effort 적용 미확인"), "{notice}");
+            assert!(notice.contains("effort를 바꾸지 않았습니다"), "{notice}");
             assert_eq!(fx.next_launch().await, (None, None));
             fx.bound = ours;
             fx.record_execution(HostedState::Bound).await;
@@ -1062,7 +1073,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         let notice = short_wait(fx.command()).await;
         release_tx.send(()).unwrap();
         await_within(normal, WAIT_CAP).await.unwrap().unwrap();
-        assert!(notice.contains("적용 미확인"), "{notice}");
+        assert!(notice.contains("effort를 바꾸지 않았습니다"), "{notice}");
         assert_eq!(
             submitted.lock().unwrap().1,
             [prompt],
