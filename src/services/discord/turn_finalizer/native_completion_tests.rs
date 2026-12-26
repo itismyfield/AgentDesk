@@ -1412,6 +1412,11 @@ mod work_dispatch {
         } else {
             None
         };
+        let record = rig.record(&shared.token_hash, &locator);
+        let _bound = joined_case.then(|| {
+            herdr::claude_launch(&record, selected);
+            herdr::bind_claude_source(&record, selected, &source.transcript)
+        });
         let end_check = (!executed).then(|| rig.pause_end_check());
         begin_reaction_cleanup_recording();
         let clear = tokio::spawn({
@@ -1497,6 +1502,17 @@ mod work_dispatch {
         let report = await_within(clear, WAIT_CAP).await.unwrap();
         assert!(report.confirmed(), "{report:?}");
         assert!(report.stopped_turn(), "{report:?}");
+        if joined_case {
+            let ends = crate::services::tui_o::store::clear_end::read(&runtime, channel).unwrap();
+            assert_eq!(
+                ends.len(),
+                1,
+                "a cleared session must not look like direct input"
+            );
+            assert_eq!(ends[0].basis, "confirmed_clear");
+            assert_eq!(ends[0].execution_nonce, herdr::EXECUTION);
+            assert_eq!(ends[0].source.path, source.transcript);
+        }
         if !executed && !joined_case {
             assert!(
                 owner
