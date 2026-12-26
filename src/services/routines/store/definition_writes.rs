@@ -16,7 +16,7 @@ macro_rules! editable_routine {
             WHERE id = $1
               AND status <> 'detached'
               AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
-            RETURNING "#
+            "#
     };
 }
 
@@ -37,6 +37,40 @@ impl RoutinePatch {
             && self.post_prompt.is_none()
             && self.source_message_url.is_none()
     }
+}
+
+async fn finish_write(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    name: Option<String>,
+    description: Option<Option<String>>,
+    is_test: Option<bool>,
+) -> Result<RoutineRecord> {
+    if name.is_some() || description.is_some() || is_test.is_some() {
+        let mut fields = json!({});
+        if let Some(name) = name {
+            fields["name"] = json!(name);
+        }
+        if let Some(description) = description {
+            fields["description"] = json!(description);
+        }
+        if let Some(is_test) = is_test {
+            fields["is_test"] = json!(is_test);
+        }
+        sqlx::query(
+            "INSERT INTO kv_meta (key, value) VALUES ('routine-display:' || $1, $2::jsonb::text)
+             ON CONFLICT (key) DO UPDATE SET value = (kv_meta.value::jsonb || $2::jsonb)::text",
+        )
+        .bind(id)
+        .bind(fields)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let row = RoutineStore::get_routine_on(&mut *tx, id)
+        .await?
+        .ok_or_else(|| anyhow!("routine {id} missing during write"))?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 impl RoutineStore {
@@ -113,20 +147,20 @@ impl RoutineStore {
             }
         }
         let id = Uuid::new_v4().to_string();
-        sqlx::query_as(concat!(
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
             r#"
             INSERT INTO routines (
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
                 headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
-                requester_user_id, requester_agent_id, requester_channel_id, source_message_url, description, is_test
+                requester_user_id, requester_agent_id, requester_channel_id, source_message_url
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
-            RETURNING "#,
-            routine_columns!()
-        ))
-        .bind(id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+            "#,
+        )
+        .bind(&id)
         .bind(new_routine.agent_id)
         .bind(new_routine.script_ref)
         .bind(new_routine.name)
@@ -152,11 +186,17 @@ impl RoutineStore {
         .bind(lifecycle.requester.agent_id)
         .bind(lifecycle.requester.channel_id)
         .bind(new_routine.source_message_url)
-        .bind(new_routine.description)
-        .bind(new_routine.is_test)
-        .fetch_one(&*self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| map_definition_write_error("attach routine", e))
+        .map_err(|e| map_definition_write_error("attach routine", e))?;
+        finish_write(
+            tx,
+            &id,
+            None,
+            new_routine.description.map(Some),
+            new_routine.is_test.then_some(true),
+        )
+        .await
     }
 
     pub async fn patch_routine(
@@ -165,21 +205,21 @@ impl RoutineStore {
         patch: RoutinePatch,
     ) -> Result<Option<RoutineRecord>> {
         if patch.display_only() {
-            return sqlx::query_as(concat!(
-                "UPDATE routines SET display_name = COALESCE($2, display_name),
-                 description = CASE WHEN $3 THEN $4 ELSE description END,
-                 is_test = COALESCE($5, is_test)",
+            let mut tx = self.pool.begin().await?;
+            let editable = sqlx::query(concat!(
+                "SELECT id FROM routines ",
                 editable_routine!(),
-                routine_columns!()
+                " FOR UPDATE"
             ))
             .bind(routine_id)
-            .bind(patch.name)
-            .bind(patch.description.is_some())
-            .bind(patch.description.flatten())
-            .bind(patch.is_test)
-            .fetch_optional(&*self.pool)
-            .await
-            .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e));
+            .fetch_optional(&mut *tx)
+            .await?;
+            if editable.is_none() {
+                return Ok(None);
+            }
+            return finish_write(tx, routine_id, patch.name, patch.description, patch.is_test)
+                .await
+                .map(Some);
         }
         if let Some(Some(url)) = patch.source_message_url.as_ref() {
             source_message_channel(url)?;
@@ -199,16 +239,14 @@ impl RoutineStore {
             (None, Some(None)) => Some(None),
             (next_due_at, _) => next_due_at,
         };
-        sqlx::query_as(concat!(
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(concat!(
             r#"
             UPDATE routines
-            SET display_name = COALESCE($2, display_name),
-                description = CASE WHEN $29 THEN $30 ELSE description END,
-                is_test = COALESCE($31, is_test),
-                execution_strategy = CASE WHEN $18::text IS NOT NULL THEN 'fresh'
-                                          ELSE COALESCE($3, execution_strategy) END,
+            SET execution_strategy = CASE WHEN $18::text IS NOT NULL THEN 'fresh'
+                                      ELSE COALESCE($3, execution_strategy) END,
                 schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
-                one_shot = one_shot OR ($4 AND $5::text IS NULL AND script_ref IS NOT DISTINCT FROM $28),
+                one_shot = one_shot OR ($4 AND $5::text IS NULL AND script_ref IS NOT DISTINCT FROM $2),
                 next_due_at = CASE WHEN $6 THEN $7 ELSE next_due_at END,
                 checkpoint = CASE
                     WHEN NOT $8 THEN checkpoint
@@ -240,11 +278,10 @@ impl RoutineStore {
                 source_message_url = CASE WHEN $26 THEN $27 ELSE source_message_url END,
                 updated_at = NOW()
             "#,
-            editable_routine!(),
-            routine_columns!()
+            editable_routine!()
         ))
         .bind(routine_id)
-        .bind(patch.name)
+        .bind(PROMPT)
         .bind(patch.execution_strategy)
         .bind(schedule.is_some())
         .bind(schedule.flatten())
@@ -274,13 +311,15 @@ impl RoutineStore {
         .bind(patch.post_prompt)
         .bind(patch.source_message_url.is_some())
         .bind(patch.source_message_url.flatten())
-        .bind(PROMPT)
-        .bind(patch.description.is_some())
-        .bind(patch.description.flatten())
-        .bind(patch.is_test)
-        .fetch_optional(&*self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))
+        .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))?;
+        if updated.rows_affected() == 0 {
+            return Ok(None);
+        }
+        finish_write(tx, routine_id, patch.name, patch.description, patch.is_test)
+            .await
+            .map(Some)
     }
 
     async fn next_due_from_now(&self, schedule: &str) -> Result<DateTime<Utc>> {

@@ -2807,6 +2807,16 @@ async fn routine_display_patch_survives_router_reload_pg() {
         "/api/routines/{}",
         created["routine"]["id"].as_str().unwrap()
     );
+    let (status, _, other) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        &json!({"script_ref":"daily.js","schedule":"0 12 * * *"}).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    assert_ne!(other["routine"]["id"], created["routine"]["id"]);
     let before = rows(&pool).await;
     for invalid in [
         json!({"name":null}),
@@ -2831,11 +2841,7 @@ async fn routine_display_patch_survives_router_reload_pg() {
         assert_eq!(status, StatusCode::OK, "{response}");
         assert_eq!(response["routine"]["name"], "소식 확인");
     }
-    let mut expected = before;
-    expected[0]["display_name"] = json!("소식 확인");
-    expected[0]["description"] = json!("매시 20분에 소식을 확인해요.");
-    expected[0]["is_test"] = json!(true);
-    assert_eq!(rows(&pool).await, expected);
+    assert_eq!(rows(&pool).await, before);
     drop(app);
     let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
     for value in [
@@ -2847,7 +2853,14 @@ async fn routine_display_patch_survives_router_reload_pg() {
         load(&value);
         let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
         assert_eq!(status, StatusCode::OK);
-        let row = &list["routines"][0];
+        let routines = list["routines"].as_array().unwrap();
+        let find = |id: &Value| routines.iter().find(|r| &r["id"] == id).unwrap();
+        let untouched = find(&other["routine"]["id"]);
+        assert_eq!(untouched["name"], other["routine"]["name"]);
+        assert_eq!(untouched["description"], Value::Null);
+        assert_eq!(untouched["is_test"], false);
+        let row = find(&created["routine"]["id"]);
+        assert_eq!(row["name"], "소식 확인");
         assert_eq!(row["description"], "매시 20분에 소식을 확인해요.");
         assert_eq!(row["is_test"], true);
         assert_eq!(

@@ -1,9 +1,27 @@
-macro_rules! routine_columns {
+macro_rules! display_join {
     () => {
-        "id, agent_id, script_ref, COALESCE(display_name, name) AS name, description, is_test, status, execution_strategy, schedule, next_due_at,
-         last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
-         max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
-         expires_at, created_at, updated_at, source_message_url"
+        " LEFT JOIN kv_meta d ON d.key = 'routine-display:' || r.id "
+    };
+}
+
+macro_rules! display_name {
+    () => {
+        "COALESCE(d.value::jsonb->>'name', r.name) AS name"
+    };
+}
+
+macro_rules! routine_select {
+    () => {
+        concat!(
+            "SELECT id, agent_id, script_ref, ", display_name!(),
+            ", d.value::jsonb->>'description' AS description,
+             COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
+             status, execution_strategy, schedule, next_due_at,
+             last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
+             max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
+             r.expires_at, created_at, updated_at, source_message_url FROM routines r",
+            display_join!()
+        )
     };
 }
 macro_rules! claim_columns {
@@ -227,15 +245,13 @@ impl RoutineStore {
         auto_resumable: bool,
     ) -> Result<Vec<RoutineRecord>> {
         sqlx::query_as(concat!(
-            "SELECT ",
-            routine_columns!(),
+            routine_select!(),
             r#"
-            FROM routines
             WHERE status = 'paused'
               AND updated_at < $1
               AND CASE WHEN $2 THEN
                       pause_reason = 'failure'
-                      AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                      AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
                       AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)
                   ELSE COALESCE(pause_reason, '')
                       NOT IN ('completed', 'expired', 'decision', 'screen')
