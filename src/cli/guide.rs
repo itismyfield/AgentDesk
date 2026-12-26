@@ -55,7 +55,7 @@ fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "onboarding" => include_str!("../../docs/onboarding.md"),
         "automation" => {
-            r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. 요청한 사람이 조회하고 멈출 수 있도록 requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
+            r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 내 자동 작업은 Discord 글로 연 턴에서만 조회·중지할 수 있고, 세션 창에 직접 입력한 턴에서는 요청자를 확인할 수 없다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 
 봇이나 다른 에이전트가 연 턴에서는 `GET /api/routines?agent_id=<내 에이전트>`로 루틴을 찾아 자기 채널에서 만든 것만 `POST /api/routines/{id}/pause`로 멈춘다.
 
