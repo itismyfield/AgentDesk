@@ -2,6 +2,7 @@ use super::*;
 use crate::services::tui_o::store::ledger::{
     LocalRetryMark, PieceDisposition, prepared_payloads_for_test,
 };
+use crate::services::tui_o::store::tool_card_switch::Level;
 
 fn captured(value: serde_json::Value) -> CapturedRecord {
     let line = serde_json::to_vec(&value).unwrap();
@@ -706,7 +707,6 @@ async fn secret_corpus_672_actual_card_posts_hide_sentinels_and_error_result_bod
 
 #[tokio::test(start_paused = true)]
 async fn minimal_empty_poll_and_inner_call_settle_after_late_result() {
-    use crate::services::tui_o::store::{ledger::tool_cards::CardEntry, tool_card_switch::Level};
     let harness = Harness::new();
     harness.gate.acquired();
     let mut writer = harness.writer();
@@ -734,16 +734,11 @@ async fn minimal_empty_poll_and_inner_call_settle_after_late_result() {
         result("inner"),
     ] {
         let work = stream.derive(&record);
-        for rows in std::mem::take(&mut stream.cards.as_mut().unwrap().closed) {
-            writer.record(CardEntry::Closed { rows }.into()).unwrap();
-        }
-        deliver_all(&mut writer, &work).await;
+        publish_repl(&mut writer, &mut stream, work).await;
     }
     assert_eq!(harness.port.posts(), ["-# ▸ REPL  ✓", "answer", "answer"]);
     assert_eq!(stream.tool_card_debt(), 0);
 }
-
-use crate::services::tui_o::store::tool_card_switch::Level;
 
 fn repl_stream(writer: &mut Writer, level: Level) -> UnitDeriver {
     let ledger = writer.store().ledger();
@@ -782,15 +777,15 @@ async fn standalone_repl_error_survives_restart_before_card_close() {
     let mut writer = harness.writer();
     let mut replay = repl_stream(&mut writer, Level::Off);
     for record in [call, failure, body("after-error")] {
-        deliver_all(&mut writer, &replay.derive(&record)).await;
+        let work = replay.derive(&record);
+        publish_repl(&mut writer, &mut replay, work).await;
     }
     assert_eq!(harness.port.posts(), ["-# ▸ REPL  ✗", "answer"]);
 }
 
 async fn publish_repl(writer: &mut Writer, stream: &mut UnitDeriver, items: Vec<Derived>) {
-    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
-    for rows in std::mem::take(&mut stream.cards.as_mut().unwrap().closed) {
-        writer.record(CardEntry::Closed { rows }.into()).unwrap();
+    for entry in std::mem::take(&mut stream.cards.as_mut().unwrap().entries) {
+        writer.record(entry.into()).unwrap();
     }
     deliver_all(writer, &items).await;
 }
@@ -836,7 +831,7 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
             value["toolUseResult"] = serde_json::json!({"asyncDispatched":true,"evalId":7});
         })
     };
-    let calls = || {
+    let flow = || {
         let records: Vec<_> = (0..3)
             .map(|index| {
                 serde_json::json!({
@@ -844,11 +839,10 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
                 })
             })
             .collect();
-        std::iter::once(captured(
-            serde_json::json!({"type":"data-flow-records","records":records}),
-        ))
-        .chain(["one", "two", "three"].into_iter().flat_map(inner))
+        captured(serde_json::json!({"type":"data-flow-records","records":records}))
     };
+    let calls =
+        || std::iter::once(flow()).chain(["one", "two", "three"].into_iter().flat_map(inner));
     let success = || settled("<result>3</result>");
     let failed = || settled("<log>x</log>\n<error>Error: planned</error>");
     let mut shown = Vec::new();
@@ -902,7 +896,7 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
         let mut stream = repl_stream(&mut writer, level);
         for record in std::iter::once(bare("root", "REPL"))
             .chain((!late_dispatch).then(dispatch))
-            .chain([bare("poll", "Poll")])
+            .chain([bare("poll", "Poll"), flow()])
         {
             let work = stream.derive(&record);
             publish_repl(&mut writer, &mut stream, work).await;
