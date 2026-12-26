@@ -83,17 +83,14 @@ pub fn sync_claude_mcp_servers(config: &Config) -> Result<(), String> {
 }
 
 type ServerAccess = BTreeMap<String, (String, Option<String>)>;
+type MergeServers =
+    fn(&str, &BTreeSet<String>, &ServerAccess, &mut BTreeSet<String>) -> Result<String, String>;
 
 fn sync_provider_file(
     config: &Config,
     provider: &str,
     path: &Path,
-    merge: fn(
-        &str,
-        &BTreeSet<String>,
-        &ServerAccess,
-        &mut BTreeSet<String>,
-    ) -> Result<String, String>,
+    merge: MergeServers,
 ) -> Result<(), String> {
     let root = crate::config::runtime_root().ok_or("AGENTDESK_ROOT_DIR is unavailable")?;
     let state_path =
