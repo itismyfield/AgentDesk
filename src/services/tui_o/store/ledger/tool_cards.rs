@@ -20,6 +20,8 @@ pub struct ToolMeta {
     pub(crate) repl_parent: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) minimal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repl_eval: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

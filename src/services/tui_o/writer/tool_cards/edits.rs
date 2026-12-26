@@ -14,13 +14,15 @@ pub(in crate::services::tui_o::writer) struct Edits {
 
 pub(in crate::services::tui_o::writer) struct Edit {
     rows: Vec<Row>,
+    inner: Vec<Row>,
     original: String,
     dirty: bool,
 }
 
 impl Edit {
     pub(in crate::services::tui_o::writer) fn contents(&self) -> (String, String) {
-        (payload(&self.rows, true), self.original.clone())
+        let rows = [self.rows.as_slice(), &self.inner].concat();
+        (payload(&rows, true), self.original.clone())
     }
 
     pub(in crate::services::tui_o::writer) fn statuses(&self) -> Vec<char> {
@@ -52,6 +54,7 @@ impl Edits {
         );
         let edit = Edit {
             rows,
+            inner: Vec::new(),
             original,
             dirty: false,
         };
@@ -60,6 +63,26 @@ impl Edits {
         } else {
             self.settled.insert(key, edit);
         }
+    }
+
+    pub(super) fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.cards.values_mut().flat_map(|edit| &mut edit.rows)
+    }
+
+    pub(super) fn adopt(&mut self, inner: &Row) -> bool {
+        let owns =
+            |row: &Row| row.meta.minimal && inner.meta.repl_parent.as_ref() == Some(&row.meta.id);
+        let edit = self
+            .cards
+            .values_mut()
+            .find(|edit| edit.rows.iter().any(owns));
+        if let Some(edit) = edit {
+            let mut inner = inner.clone();
+            inner.meta.minimal = true;
+            edit.inner.push(inner);
+            return true;
+        }
+        false
     }
 
     pub(super) fn forget_settled(&mut self) {
