@@ -260,6 +260,17 @@ impl Engine {
             if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
             }
+            let admit = |name: &str| {
+                let space = room.slots > 0 && room.provider(name, false, false).is_ok();
+                room.slots -= usize::from(space);
+                space
+            };
+            if project.live()
+                && self.bots.is_some()
+                && let Err(error) = self.rules(config, project, admit).await
+            {
+                tracing::warn!(project=%project.id,%error,"rule review deferred");
+            }
         }
         self.close_sessions(&opened, &projects).await?;
         Ok(next)

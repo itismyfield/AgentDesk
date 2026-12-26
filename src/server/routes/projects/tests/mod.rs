@@ -22,6 +22,8 @@ mod board;
 #[cfg(unix)]
 mod loops;
 #[cfg(unix)]
+mod rules;
+#[cfg(unix)]
 mod waits;
 #[cfg(unix)]
 mod world;
