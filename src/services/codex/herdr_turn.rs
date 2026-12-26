@@ -2,6 +2,7 @@
 pub mod busy;
 mod first_input;
 mod input_hold;
+pub use input_hold::capture_codex_start;
 mod replacement;
 pub use replacement::ChangedOptions;
 use replacement::TurnSettings;
@@ -889,13 +890,12 @@ fn followup<T: CodexSeat>(
                             return Err(owned_hold("source_unavailable"));
                         }
                         let plan = crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
-                        let at = std::fs::metadata(&path)
-                            .map_err(|_| owned_hold("source_unavailable"))?
-                            .len();
+                        let start = capture_codex_start(&nonce, &path)
+                            .ok_or_else(|| owned_hold("source_unavailable"))?;
                         followup_write(
                             (&logical, channel, &nonce),
                             cancel.as_deref(),
-                            (&path, at),
+                            start,
                             target.as_ref(),
                             (&frame, &plan),
                         )
@@ -909,13 +909,12 @@ fn followup<T: CodexSeat>(
             )?)
         }
         None => with_composer_mutation_lock(logical, || {
-            let at = std::fs::metadata(&path)
-                .map_err(|_| refused(PromptRefused::NoSource))?
-                .len();
+            let start = capture_codex_start(nonce, &path)
+                .ok_or_else(|| refused(PromptRefused::NoSource))?;
             followup_write(
                 (logical, turn.channel_id, nonce),
                 turn.cancel.as_deref(),
-                (&path, at),
+                start,
                 target.as_ref(),
                 (turn.prompt, &plan),
             )
@@ -953,10 +952,11 @@ fn checked_epoch() -> Result<CheckedEpoch, SubmissionError> {
 fn followup_write(
     at: (&str, u64, &str),
     cancel: Option<&CancelToken>,
-    (path, before): (&Path, u64),
+    start: HerdrTurnStart,
     target: &impl CodexSeat,
     (prompt, plan): (&str, &[TuiInputAction]),
 ) -> Result<Option<(u64, Option<input_hold::Own>)>, SubmissionError> {
+    let (path, before) = (start.source.as_path(), start.offset);
     target.admit(path).map_err(|veto| {
         owned_hold(match veto {
             Veto::Modal => "Modal",
@@ -964,9 +964,8 @@ fn followup_write(
         })
     })?;
     let epoch = checked_epoch()?;
-    let start = Some((path, before));
-    let held = target.hold((at.0, at.2), prompt, start)?;
-    let written = write_guarded(at, cancel, epoch, target, plan, start)?;
+    let held = target.hold((at.0, at.2), prompt, Some((path, before)))?;
+    let written = write_guarded(at, cancel, epoch, target, plan, Some(start))?;
     Ok(written.then(|| (before, held.map(input_hold::Own::submitted))))
 }
 
@@ -976,21 +975,17 @@ fn write_guarded(
     (epoch_scope, checked): CheckedEpoch,
     target: &impl CodexSeat,
     plan: &[TuiInputAction],
-    start: Option<(&Path, u64)>,
+    start: Option<HerdrTurnStart>,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let mut denied = false;
+    let first = start.is_none();
     let run = observed_input(
         cancel,
         nonce,
-        || {
-            start.map(|(path, offset)| HerdrTurnStart {
-                offset,
-                ..HerdrTurnStart::at_end_of(nonce, path, None)
-            })
-        },
+        || start,
         || {
             let permit = match checked
                 .as_ref()
@@ -1009,7 +1004,7 @@ fn write_guarded(
                     };
                 }
             };
-            let result = target.type_in(at, plan, start.is_none(), cancel);
+            let result = target.type_in(at, plan, first, cancel);
             drop(permit);
             result
         },
