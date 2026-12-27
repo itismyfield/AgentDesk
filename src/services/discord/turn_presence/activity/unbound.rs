@@ -10,7 +10,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
 use crate::services::session_host::{
-    HostKindMarker, HostWitness, SessionTargetEvidence, session_record_witness,
+    HostKindMarker, HostWitness, session_record_witness,
     thread_host::{self, PolicyHost},
 };
 use crate::services::tui_o::{
@@ -134,21 +134,11 @@ struct HostReads<'a> {
     name: &'a str,
     config: &'a Config,
     expected_owner: &'a HostedOwner,
-    exact_key: &'a str,
     exact: &'a HostedLookup,
     canonical: &'a HostedLookup,
     ended_legacy: bool,
-    evidence: Result<SessionTargetEvidence, String>,
-    marker: HostKindMarker,
-}
-fn host_scope(reads: HostReads<'_>) -> HostScope {
-    let (channel, provider, name) = (reads.channel, reads.provider.clone(), reads.name.to_owned());
-    HostScope {
-        channel,
-        provider,
-        name,
-        result: host_scope_result(reads),
-    }
+    runtime: Option<RuntimeHandoffKind>,
+    marker: &'a HostKindMarker,
 }
 fn registered_endpoint(
     policy: &PolicyHost,
@@ -168,71 +158,36 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
     let hold = Scope::Hold;
-    let Ok(mut evidence) = reads.evidence else {
-        return hold("probe_failed");
-    };
-    let witnesses = [&evidence.session_record, &evidence.host_marker];
-    if witnesses
-        .iter()
-        .any(|w| matches!(w, HostWitness::ReadFailed(_)))
+    if matches!(reads.marker, HostKindMarker::ReadFailed(_))
         || matches!(reads.exact, HostedLookup::Unknown(_))
         || matches!(reads.canonical, HostedLookup::Unknown(_))
     {
         return hold("probe_failed");
     }
-    let marker = observed_marker(reads.marker);
-    if matches!(marker, HostWitness::ReadFailed(_)) {
-        return hold("probe_failed");
-    }
-    if evidence.host_marker != marker {
-        return hold("marker_witness_mismatch");
-    }
-    let key =
-        adk_session::build_namespaced_session_key(reads.token_hash, reads.provider, reads.name);
-    if reads.exact_key != key
-        || evidence.session_key.as_deref().is_some_and(|k| k != key)
-        || evidence
-            .session_name
-            .as_deref()
-            .is_some_and(|n| n != reads.name)
-    {
-        return hold("key_witness_mismatch");
-    }
     if reads.exact != reads.canonical {
         return hold("exact_canonical_mismatch");
     }
-    evidence.session_key = Some(key.clone());
-    evidence.session_name = Some(reads.name.into());
-    if evidence.session_record != observed_row(reads.exact) {
-        return hold("record_witness_mismatch");
-    }
-    if [&evidence.session_record, &evidence.host_marker]
-        .iter()
-        .any(|w| {
-            matches!(
-                w,
-                HostWitness::Unrecognized(_) | HostWitness::RowConflict(_)
-            )
-        })
+    if matches!(reads.marker, HostKindMarker::Unrecognized(_))
+        || matches!(
+            session_record_witness(reads.exact),
+            HostWitness::Unrecognized(_) | HostWitness::RowConflict(_)
+        )
     {
         return hold("witness_unrecognized");
     }
     if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
-    let quiet = evidence.durable_runtime_kind.is_none() && evidence.runtime_kind_marker.is_none();
-    let clean = quiet && evidence.host_marker == HostWitness::Absent;
+    let no_marker = matches!(reads.marker, HostKindMarker::Absent);
+    let clean = reads.runtime.is_none() && no_marker;
     let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
         Ok(endpoint) => endpoint,
         Err(reason) => return hold(reason),
     };
     if let Some(endpoint) = endpoint {
         let endpoint = reads.ended_at.unwrap_or(endpoint);
-        let retired_marker = match &evidence.host_marker {
-            HostWitness::Absent => true,
-            HostWitness::Known { kind, target: None } => *kind == endpoint.host,
-            _ => false,
-        };
+        let retired_marker = no_marker
+            || matches!(reads.marker, HostKindMarker::Known(kind) if *kind == endpoint.host);
         let owner = reads.expected_owner;
         let (provider, token_hash) = (reads.provider, reads.token_hash);
         let node = crate::config::session_hosts::local_node();
@@ -251,13 +206,9 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
                 Scope::HostedFirstCreate
             }
-            HostedLookup::Found(_)
-                if reads.ended_legacy && evidence.host_marker == HostWitness::Absent =>
-            {
-                Scope::HostedHistorical
-            }
+            HostedLookup::Found(_) if reads.ended_legacy && no_marker => Scope::HostedHistorical,
             HostedLookup::Found(found)
-                if quiet
+                if reads.runtime.is_none()
                     && retired_marker
                     && owner.owner_node == endpoint.execution_node
                     && hosted_record_at(found, HostedState::Retired, owner, endpoint) =>
@@ -397,33 +348,6 @@ pub fn decide_unbound(
     }
 }
 
-fn observed_row(lookup: &HostedLookup) -> HostWitness {
-    session_record_witness(lookup)
-}
-fn observed_marker(marker: HostKindMarker) -> HostWitness {
-    match marker {
-        HostKindMarker::Absent => HostWitness::Absent,
-        HostKindMarker::Known(kind) => HostWitness::Known { kind, target: None },
-        HostKindMarker::Unrecognized(raw) => HostWitness::Unrecognized(raw),
-        HostKindMarker::ReadFailed(error) => HostWitness::ReadFailed(error),
-    }
-}
-fn raw_evidence(
-    key: Option<String>,
-    name: Option<String>,
-    exact: &HostedLookup,
-    marker: HostKindMarker,
-    runtime: Option<RuntimeHandoffKind>,
-) -> SessionTargetEvidence {
-    SessionTargetEvidence {
-        session_key: key,
-        session_name: name,
-        session_record: observed_row(exact),
-        host_marker: observed_marker(marker),
-        runtime_kind_marker: runtime,
-        ..SessionTargetEvidence::unread()
-    }
-}
 fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, String> {
     let path = path.ok_or("runtime path unavailable")?;
     match std::fs::read(path) {

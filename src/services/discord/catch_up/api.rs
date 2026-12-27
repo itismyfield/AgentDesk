@@ -96,17 +96,13 @@ pub(super) trait CatchUpDiscordApi: Sync {
         intervention: Intervention,
         observed: ClaimObservation,
     ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
-        Box::pin(async move {
-            let observed = Some(observed);
-            queue_io::mailbox_enqueue_observed_intervention(
-                shared,
-                provider,
-                channel_id,
-                intervention,
-                observed,
-            )
-            .await
-        })
+        Box::pin(queue_io::mailbox_enqueue_observed_intervention(
+            shared,
+            provider,
+            channel_id,
+            intervention,
+            Some(observed),
+        ))
     }
 
     fn reply_to_expired<'a>(
@@ -129,7 +125,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         pool: Option<&'a sqlx::PgPool>,
         record: crate::db::relay_dead_letter::RelayDeadLetterRecord,
     ) -> BoxFuture<'a, Option<crate::db::relay_dead_letter::TooOldRecordOutcome>> {
-        Box::pin(async move { crate::db::relay_dead_letter::record_too_old(pool, record).await })
+        Box::pin(crate::db::relay_dead_letter::record_too_old(pool, record))
     }
 
     fn utility_bot_user_ids<'a>(
@@ -186,9 +182,9 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
-        Box::pin(async move {
-            resolve_runtime_channel_binding_status(self.http, provider, channel_id).await
-        })
+        Box::pin(resolve_runtime_channel_binding_status(
+            self.http, provider, channel_id,
+        ))
     }
 
     fn fetch_messages(

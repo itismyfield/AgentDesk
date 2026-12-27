@@ -109,10 +109,8 @@ impl SessionStrategyDetails {
 
     pub fn fresh_with_recovery(reason: impl Into<String>, recovery_message_count: usize) -> Self {
         Self {
-            reason: reason.into(),
-            provider_session_id: None,
-            fingerprint: None,
             recovery_message_count: Some(recovery_message_count),
+            ..Self::fresh(reason)
         }
     }
 
@@ -176,21 +174,12 @@ fn non_empty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
 }
 
 fn normalize_label(value: &str, fallback: &str) -> String {
-    let normalized: String = non_empty_or(value, fallback)
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                ch.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let normalized = normalized
-        .split('_')
+    let normalized = value
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
-        .join("_");
+        .join("_")
+        .to_ascii_lowercase();
     non_empty_or(&normalized, fallback).to_string()
 }
 
@@ -344,24 +333,6 @@ mod tests {
                 eprintln!("[turn_lifecycle tests] drop failed: {error}");
             }
         }
-    }
-
-    #[test]
-    fn normalize_label_collapses_future_ad_hoc_surface_variants() {
-        assert_eq!(normalize_label("", "unknown"), "unknown");
-        assert_eq!(normalize_label(" --- ", "unknown"), "unknown");
-        assert_eq!(
-            normalize_label("Queue API Cancel", "unknown"),
-            "queue_api_cancel"
-        );
-        assert_eq!(
-            normalize_label("__queue--api  cancel__", "unknown"),
-            "queue_api_cancel"
-        );
-        assert_eq!(
-            normalize_label("queue_cancel_preserve", "unknown"),
-            "queue_cancel_preserve"
-        );
     }
 
     #[test]

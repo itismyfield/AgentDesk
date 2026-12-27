@@ -1,9 +1,7 @@
 #[cfg(unix)]
 use std::collections::HashSet;
-use std::future::Future;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 
 use poise::serenity_prelude::{self as serenity, ChannelId};
@@ -24,9 +22,8 @@ use crate::services::turn_orchestrator::Intervention;
 
 use super::super::SharedData;
 
-pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-
-pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use futures::future::BoxFuture as PortFuture;
+pub type PromoteBlockedFuture<'a> = PortFuture<'a, bool>;
 
 #[cfg(unix)]
 type AgyCompact = for<'a> fn(

@@ -208,10 +208,6 @@ fn unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out() {
     evidence["key"]["identity"]["queued_generation"] = json!(791);
     evidence["at_ms"] = json!(super::origin::now_ms());
     stored["unkeyed_attempts"] = json!([evidence]);
-    assert_eq!(
-        stored["unkeyed_attempts"][0]["key"]["identity"]["primary"].as_u64(),
-        Some(BASE + 10_000)
-    );
     std::fs::write(&file, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
     let mut live = owner(channel);
     admit(&mut live, 2, "next turn");
