@@ -143,3 +143,7 @@ fn skill_manifest_check(report: &skills::ManifestAuditReport) -> Check {
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "configuration_audit_tests.rs"]
+mod tests;
