@@ -18,7 +18,6 @@ use super::journal::{check_socket, create_directory, invalid, open_private};
 use super::{Controller, Header, Prefix, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
-#[cfg(unix)]
 use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]

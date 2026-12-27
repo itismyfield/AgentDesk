@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), allow(dead_code))]
-
 use super::observe::RestoreUnverified;
 use super::provenance::{self, ProcessStart, StartIdentity};
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;

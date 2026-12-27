@@ -1270,7 +1270,9 @@ pub(super) fn visible_cards(
                 else {
                     continue;
                 };
-                let Some((filename, payload)) = image_label(media_type, sha256) else {
+                let Some((filename, payload)) =
+                    image_label(media_type, sha256, tool.image_summary().as_deref())
+                else {
                     continue;
                 };
                 if !known.images.insert(sha256.clone()) {

@@ -1,6 +1,5 @@
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
-use sqlx::{Postgres, Transaction};
 
 use super::{ClaimedRoutineRun, RoutineStore, next_due_on};
 
@@ -16,13 +15,6 @@ type DueRow = (
 );
 
 impl RoutineStore {
-    pub async fn seed_due_schedules(&self) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        Self::seed_scheduled_due_times(&mut tx, &self.default_timezone).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
     pub async fn claim_placed_due_runs<Fut: std::future::Future<Output = Result<bool>>>(
         &self,
         limit: u32,
@@ -128,10 +120,8 @@ impl RoutineStore {
         Ok(claimed)
     }
 
-    async fn seed_scheduled_due_times(
-        tx: &mut Transaction<'_, Postgres>,
-        default_timezone: &str,
-    ) -> Result<()> {
+    pub async fn seed_due_schedules(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
         let scheduled: Vec<(String, String)> = sqlx::query_as(
             r#"
             SELECT id, schedule
@@ -144,24 +134,24 @@ impl RoutineStore {
             FOR UPDATE SKIP LOCKED
             "#,
         )
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| anyhow!("seed routine schedules: select routines: {e}"))?;
 
         for (routine_id, schedule) in scheduled {
-            let next_due_at = match next_due_on(&mut **tx, &schedule, default_timezone, None).await
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(
-                        routine_id,
-                        schedule,
-                        error = %error,
-                        "routine has invalid schedule; next_due_at not seeded"
-                    );
-                    continue;
-                }
-            };
+            let next_due_at =
+                match next_due_on(&mut *tx, &schedule, &self.default_timezone, None).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(
+                            routine_id,
+                            schedule,
+                            error = %error,
+                            "routine has invalid schedule; next_due_at not seeded"
+                        );
+                        continue;
+                    }
+                };
             sqlx::query(
                 r#"
                 UPDATE routines
@@ -176,11 +166,11 @@ impl RoutineStore {
             )
             .bind(&routine_id)
             .bind(next_due_at)
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await
             .map_err(|e| anyhow!("seed routine {routine_id} next_due_at: {e}"))?;
         }
-
+        tx.commit().await?;
         Ok(())
     }
 }

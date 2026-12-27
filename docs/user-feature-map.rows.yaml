@@ -187,7 +187,7 @@ features:
   needs_live: true
   test_names:
   - src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
-  - src/services/discord/commands/control/retired_clear_tests.rs::live_clear_forgets_the_retired_selector_pg
+  - src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg
   applicable:
   - host: hc
     provider: claude
@@ -984,7 +984,7 @@ host_parity:
     herdr: 정확한 Herdr 재입력·취소 및 실행 grant 검증
     verdict: 같음
     owner: '검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120'
-    evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/session_host/herdr/policy/boot_grants.rs` (grant 복원), `src/services/discord/commands/stop.rs:98`.
+    evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/discord/commands/stop.rs:98`.
       E-19는 같은 Herdr pane·nonce 재연결만 관측; E-30은 퇴역했고 호스트 간 인계·취소 근거가 아님'
   - feature_id: herdr-handoff
     scope: 터미널 UI 배치

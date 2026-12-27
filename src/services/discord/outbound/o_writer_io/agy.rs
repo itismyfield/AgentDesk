@@ -767,6 +767,83 @@ mod tests {
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn boot_recovers_two_relays_with_one_bot_identity_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::services::agy_acp::relay::{Header, Relay};
+        use crate::services::discord::test_fixtures::{
+            discord_http::MockDiscord, discord_user_json,
+        };
+        use crate::services::tui_o::writer::agy_delivery::{autonomous, boot_recovery};
+        use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+        let config = serde_json::from_value(serde_json::json!({"server": {}})).unwrap();
+        let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            let gate = ownership::gate(provider.as_str());
+            gate.acquired();
+            boot_recovery::scan_journal_custody(&provider).unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let count = queries.clone();
+            let mock = MockDiscord::start_with(Arc::new(move |_, path| {
+                path.ends_with("/users/@me")
+                    .then(|| match count.fetch_add(1, SeqCst) {
+                        1 => (200, discord_user_json(9, "fixture", true)),
+                        _ => (403, serde_json::json!({"code": 0, "message": "denied"})),
+                    })
+            }))
+            .await;
+            let recover = || recovery::recover_pending(&mock.http, &shared, None);
+            recover().await;
+            assert_eq!(queries.load(SeqCst), 0);
+            let mut relays = Vec::new();
+            for channel in [83101, 83102] {
+                let nonce = uuid::Uuid::new_v4();
+                let key = format!("{}-{channel}", provider.as_str());
+                let dir = root.path().join(&key);
+                let mut owner = test_support::owner(&channel.to_string());
+                owner.provider = provider.as_str().into();
+                owner.runtime_root = root.path().display().to_string();
+                owner.discord_token_hash = shared.token_hash.clone();
+                let mut header = Header::new(channel, nonce, key.clone());
+                header.owner_node = Some(owner.owner_node.clone());
+                let mut record =
+                    test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
+                record.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+                record.source_ref.initial_source =
+                    Some(format!("{}:{}", header.log_id, dir.display()));
+                relays.push((channel, nonce, Relay::create(&dir, header).unwrap()));
+                sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,instance_id,hosted_execution)
+                    VALUES ($1,$2,'idle','discord_channel',$3,$4,$5,$6)")
+                    .bind(key).bind(&owner.provider).bind(&owner.discord_token_hash)
+                    .bind(&owner.channel_id).bind(&owner.owner_node).bind(sqlx::types::Json(record))
+                    .execute(&pool).await.unwrap();
+            }
+            recover().await;
+            assert_eq!(queries.load(SeqCst), 1);
+            assert!(mock.every_write().is_empty());
+            assert!(
+                relays
+                    .iter()
+                    .all(|&(id, nonce, _)| !autonomous::watched(id, nonce))
+            );
+            recover().await;
+            for (id, nonce, _) in &relays {
+                assert!(autonomous::watched(*id, *nonce));
+            }
+            assert_eq!(queries.load(SeqCst), 2);
+            gate.lost();
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart() {
         use crate::services::tui_o::writer::agy_delivery::QueueEvidence;

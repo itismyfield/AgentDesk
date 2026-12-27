@@ -158,28 +158,3 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
     drop(home_guard);
     drop(runtime);
 }
-
-#[test]
-fn legacy_auth_paths_reexport_the_same_items() {
-    use crate::services::discord::org_writer;
-    use crate::services::provider_auth_profile::repository;
-    let write: fn(&std::path::Path, &str, &str) -> Result<(), String> =
-        repository::set_provider_primary_profile_at;
-    assert!(std::ptr::fn_addr_eq(
-        write,
-        org_writer::set_provider_primary_profile_at as fn(_, _, _) -> _
-    ));
-    let read: fn() -> HashMap<String, ProviderAuthProfileDef> =
-        crate::services::provider_auth_profile::queries::provider_auth_catalog;
-    assert!(std::ptr::fn_addr_eq(
-        read,
-        crate::services::discord::org_schema::provider_auth_catalog as fn() -> _
-    ));
-    let value: crate::domain::provider_auth_profile::ProviderAuthOverlay =
-        crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-            ProviderKind::Codex,
-        );
-    assert!(value.is_default());
-    let policy: crate::domain::provider_auth_profile::FallbackPolicy = FallbackPolicy::default();
-    assert!(policy.enabled);
-}

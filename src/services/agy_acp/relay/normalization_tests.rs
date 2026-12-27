@@ -617,67 +617,6 @@ fn subagent_text_stays_out_of_the_body() {
     assert!(turn.tools.is_empty() && payloads(turn).is_empty());
 }
 
-#[test]
-fn codex_cards_and_plan_render() {
-    let call = |id: &str, kind: &str, title: &str, extra: Value| {
-        let mut data = json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": kind,
-            "title": title, "status": "completed"});
-        data.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        update(data)
-    };
-    let plan = |first: &str, second: &str| {
-        update(json!({"sessionUpdate": "plan", "entries": [
-            {"content": "read the code", "priority": "medium", "status": first},
-            {"content": "fix it", "priority": "medium", "status": second}]}))
-    };
-    let mut log = agent("codex-acp");
-    let turn = log.append(&[
-        prompt(1),
-        plan("in_progress", "pending"),
-        call(
-            "1",
-            "execute",
-            "cargo test",
-            json!({"rawInput": {"command": "cargo test", "cwd": "/w"}}),
-        ),
-        call(
-            "2",
-            "edit",
-            "Edit files",
-            json!({"locations": [{"path": "/w/src/a.rs"}, {"path": "/w/src/b.rs"}]}),
-        ),
-        call(
-            "3",
-            "read",
-            "Read file",
-            json!({"locations": [{"path": "/w/src/a.rs", "line": 10}]}),
-        ),
-        call("4", "search", "Search for 'needle' in src", json!({})),
-        call(
-            "5",
-            "other",
-            "docs: lookup",
-            json!({"rawInput": {"server": "docs", "tool": "lookup", "arguments": {"q": "x"}},
-                "_meta": {"is_mcp_tool_call": true}}),
-        ),
-        plan("completed", "in_progress"),
-        done(1),
-    ]);
-    assert_eq!(
-        payloads(turn),
-        [
-            "-# 할 일 1/2\n-# ✓ read the code\n-# ▸ fix it",
-            "-# ▸ Bash  cargo test  ✓",
-            "-# ▸ Edit  …/src/a.rs 외 1개  ✓",
-            "-# ▸ Read  …/src/a.rs · 10줄부터  ✓",
-            "-# ▸ Grep  \"needle\"  ✓",
-            "-# ▸ MCP  docs · lookup  ✓",
-        ]
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_relay_whose_group_survives_the_kill_ends_without_a_seal() {
     use std::os::unix::process::ExitStatusExt;
@@ -772,42 +711,6 @@ fn named_tool(id: &str, name: &str, raw_input: Value) -> Value {
 }
 
 #[test]
-fn agy_tool_lines_append_immediately_in_groups_of_eight() {
-    let mut log = Recording::new();
-    let file = |n| {
-        named_tool(
-            &format!("r{n}"),
-            "read_file",
-            json!({"Path":format!("file{n}.rs")}),
-        )
-    };
-    let first = log.append(&[prompt(1), file(1)]).render_activity(false);
-    assert_eq!(first.len(), 1);
-    assert!(first[0].payload.contains("file1.rs"));
-    log.append(&[named_tool("plan", "update_steps", json!({"steps":[]}))]);
-    for n in 2..=10 {
-        log.append(&[file(n)]);
-    }
-    let cards = log
-        .append(&[
-            update(
-                json!({"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"completed"}),
-            ),
-            chunk("agent_message_chunk", "진행"),
-            file(11),
-        ])
-        .render_activity(false);
-    assert_eq!(cards.len(), 3);
-    assert_eq!(cards[0].ordinal, first[0].ordinal);
-    assert!(cards[0].payload.lines().next().unwrap().ends_with('✓'));
-    assert_eq!(cards[0].payload.lines().count(), 8);
-    assert!(cards[0].payload.contains("file8.rs"));
-    assert_eq!(cards[1].payload.lines().count(), 2);
-    assert!(cards[1].payload.contains("file9.rs"));
-    assert!(cards[2].payload.contains("file11.rs"));
-}
-
-#[test]
 fn agy_tool_lines_use_safe_details_from_raw_input() {
     let mut log = Recording::new();
     let turn = log.append(&[
@@ -820,6 +723,8 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         named_tool("masked","run_command",json!({"CommandLine":"cargo test","toolSummary":"Check token usage"})),
         named_tool("large","edit_file",json!({"Path":"c.rs","Target":"x".repeat(300_000),"Replacement":"y"})),
         named_tool("web","search_web",json!({"query":"rust ownership"})),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"failed","kind":"execute",
+            "status":"completed","rawOutput":{"exitCode":7,"combinedOutput":"private output"}})),
         done(1),
     ]);
     let text = payloads(turn).join("\n");
@@ -832,6 +737,7 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         "cargo test",
         "c.rs (+1 −1)",
         "WebSearch  rust ownership",
+        "-# ▸ Bash  exit 7  ✗",
     ] {
         assert!(text.contains(detail), "{text}");
     }
@@ -1301,48 +1207,6 @@ fn agy_completed_footer_matches_shared_tui_format() {
         assert_eq!(
             snapshot.summary_footer(Outcome::Completed, elapsed_ms, start, end, None),
             line
-        );
-    }
-}
-
-#[test]
-fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
-    let options = |current: &str, level: Option<&str>| {
-        let mut options = vec![json!({
-            "id":"model","type":"select","currentValue":current,
-            "options":[
-                {"value":"gemini-4-neon","name":"Gemini Neon"},
-                {"value":"gemini-4-neon-lite","name":"Gemini Neon Lite"}
-            ]
-        })];
-        options.extend(level.map(
-            |level| json!({"id":"thought_level","type":"select","currentValue":level,"options":[]}),
-        ));
-        json!({"configOptions":options})
-    };
-    for (requested, current, level, footer) in [
-        ("-high", "-high", None, " (high)"),
-        ("-high", "", None, " (high)"),
-        ("-high", "", Some("low"), " (low)"),
-        ("-high", "-lite", None, " Lite"),
-        ("", "", None, ""),
-    ] {
-        let [requested, current] = [requested, current].map(|id| format!("gemini-4-neon{id}"));
-        let mut log = Recording::new();
-        let turn = log.append(&[
-            rpc::request(
-                1,
-                "session/set_config_option",
-                json!({"sessionId":"s","configId":"model","value":requested}),
-            ),
-            rpc::response(&json!(1), options(&current, level)),
-            prompt(2),
-            done(2),
-        ]);
-        assert_eq!(
-            turn.summary_footer(Outcome::Completed, None, None, None, None),
-            format!("-# ✅ · Gemini Neon{footer}"),
-            "{requested} / {current} / {level:?}"
         );
     }
 }

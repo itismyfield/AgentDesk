@@ -1,3 +1,15 @@
+macro_rules! authorize_command {
+    ($ctx:ident, $command:expr) => {
+        let (user, data) = ($ctx.author(), $ctx.data());
+        if !$crate::services::discord::check_auth(user.id, &user.name, &data.shared, &data.token)
+            .await
+        {
+            return Ok(());
+        }
+        log_command_received!($ctx.channel_id().get(), &user.name, $command);
+    };
+}
+
 macro_rules! log_command_received {
     ($channel_id:expr, $user_name:expr, $command:expr $(, $($fields:tt)+)?) => {
         log_info_event!(

@@ -5,34 +5,15 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
-/*
- * Code Block (Clean) – a single self-contained file.
- * Code on a faint panel with a hairline: a header with the file name (or the language) and a copy button that turns
- * into a check for a moment. Optional line numbers that stay put while long lines scroll sideways, highlighted lines,
- * wrapping instead of scrolling, and a max height after which the code scrolls inside.
- * A tiny built-in colorizer for TypeScript / JavaScript, JSON, Bash and Python – no highlighter to install;
- * every other language is shown as plain text.
- * The styles are injected below, so no extra files are needed.
- */
-
 export type CodeBlockProps = {
-  /** The code – copied exactly as given */
   code: string;
-  /** ts, tsx, js, jsx, json, bash, sh, python … – colors the code when known, otherwise plain text */
   language?: string;
-  /** Shown in the header, e.g. "agent.config.ts" – without it the header names the language */
   filename?: string;
-  /** Numbers in front of every line, they stay in place while the code scrolls sideways */
   showLineNumbers?: boolean;
-  /** Lines to mark, counted from 1 – e.g. [3, 4, 5] */
   highlightLines?: number[];
-  /** Long lines wrap instead of scrolling sideways */
   wrap?: boolean;
-  /** After this height the code scrolls inside, e.g. 320 or "40vh" */
   maxHeight?: number | string;
-  /** The copy button in the header */
   copyable?: boolean;
-  /** Called after the code was copied – e.g. for a toast */
   onCopy?: (code: string) => void;
   className?: string;
   style?: CSSProperties;
@@ -54,7 +35,6 @@ export function CodeBlock({
   className,
   style,
 }: CodeBlockProps) {
-  // One trailing newline is how files end – it shouldn't show as an empty last line
   const source = typeof code === "string" ? code : code == null ? "" : String(code);
   const shown = source.replace(/\r\n?/g, "\n").replace(/\n$/, "");
   const lang = resolve(language);
@@ -66,7 +46,6 @@ export function CodeBlock({
   const [scrolls, setScrolls] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // A scrolling block is reachable by Tab, so keyboard users can scroll it with the arrow keys
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -101,7 +80,6 @@ export function CodeBlock({
       data-numbers={showLineNumbers || undefined}
       style={{ ...style, ["--ui-codec-digits" as string]: digits }}
     >
-      {/* React 19 hoists this into <head> once, no matter how many blocks render */}
       <style href="ui-code-block-clean" precedence="default">
         {css}
       </style>
@@ -130,7 +108,6 @@ export function CodeBlock({
           )}
         </figcaption>
       )}
-      {/* Screen readers hear the copy – the button's new name alone isn't announced */}
       {copyable && (
         <span className="aui-code-block-clean__sr" role="status">
           {copied ? "Copied" : ""}
@@ -173,8 +150,6 @@ export function CodeBlock({
   );
 }
 
-/* ---------- The colorizer ---------- */
-
 type Lang = "js" | "json" | "bash" | "python";
 
 const ALIASES: Record<string, Lang> = {
@@ -196,7 +171,6 @@ const languageName = (language?: string) => (language ? NAMES[language.toLowerCa
 const END = "(?![\\s\\S])";
 const BLOCK_COMMENT = `\\/\\*[\\s\\S]*?(?:\\*\\/|${END})`;
 
-/** Each language: [kind, pattern] in order – at one spot the first that matches wins */
 const RULES: Record<Lang, [Kind, string][]> = {
   js: [
     ["com", `\\/\\/[^\\n]*|${BLOCK_COMMENT}`],
@@ -221,7 +195,6 @@ const RULES: Record<Lang, [Kind, string][]> = {
     ["str", `"(?:[^"\\\\]|\\\\[\\s\\S])*"?|'[^']*'?`],
     ["var", `\\$\\{[^}\\n]*\\}?|\\$[A-Za-z_]\\w*|\\$[0-9@#?*$!-]`],
     ["kw", `\\b(?:if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|export|local|readonly|unset|exit)\\b`],
-    // The command: the first word of a line or after a pipe, ;, && or $( – but not NAME=value
     ["fn", `(?<=^[ \\t]*|[|;&(][ \\t]*)[A-Za-z_.\\/~][\\w.\\/~+-]*(?![\\w=])`],
   ],
   python: [
@@ -273,7 +246,6 @@ function tokenize(text: string, lang: Lang | null): Token[] {
   return out;
 }
 
-/** Splits the tokens into lines – a comment or string that runs over several lines keeps its color on each */
 function toLines(tokens: Token[]): Token[][] {
   const lines: Token[][] = [[]];
   for (const [kind, text] of tokens) {
@@ -290,7 +262,6 @@ async function copyText(text: string) {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    // Older browsers and non-secure contexts
     const area = document.createElement("textarea");
     area.value = text;
     area.setAttribute("readonly", "");
@@ -308,11 +279,8 @@ async function copyText(text: string) {
   }
 }
 
-/* ---------- Styles ---------- */
-
 const css = /* css */ `
 @layer kit {
-/* Colors as variables – override them on .aui-code-block-clean (see Theming in the docs) */
 .aui-code-block-clean {
   --ui-codec-bg: #fafafa;
   --ui-codec-line: var(--aui-border, rgba(0, 0, 0, 0.06));
@@ -326,7 +294,6 @@ const css = /* css */ `
   --ui-codec-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
   --ui-codec-ease: var(--aui-ease, cubic-bezier(0.22, 1, 0.36, 1));
   --ui-codec-mono: var(--aui-font-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace);
-  /* Tokens */
   --ui-codec-com: rgba(0, 0, 0, 0.42);
   --ui-codec-str: #0b8576;
   --ui-codec-kw: #8a35d6;
@@ -354,7 +321,6 @@ const css = /* css */ `
 }
 .aui-code-block-clean *, .aui-code-block-clean *::before, .aui-code-block-clean *::after { box-sizing: border-box; }
 
-/* Header: the name on the left, copy on the right – 36px, the button as far from the right edge as from the top */
 .aui-code-block-clean__head {
   position: relative;
   display: flex;
@@ -378,7 +344,6 @@ const css = /* css */ `
 }
 .aui-code-block-clean__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Copy: a quiet ghost button; the copy glyph blurs into a check */
 .aui-code-block-clean__copy {
   all: unset;
   position: relative;
@@ -414,7 +379,6 @@ const css = /* css */ `
   .aui-code-block-clean__copy:hover { background: var(--ui-codec-wash); color: var(--ui-codec-ink); }
 }
 
-/* The code: scrolls sideways (or wraps) and, past maxHeight, down – never wider than its container */
 .aui-code-block-clean__scroll {
   position: relative;
   flex: 1 1 auto;
@@ -444,7 +408,6 @@ const css = /* css */ `
 .aui-code-block-clean[data-wrap] .aui-code-block-clean__text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .aui-code-block-clean__line[data-marked] { background: var(--ui-codec-mark); box-shadow: inset 2px 0 0 var(--ui-codec-mark-edge); }
 
-/* Line numbers stay in place while long lines scroll sideways */
 .aui-code-block-clean[data-numbers] .aui-code-block-clean__line { padding-left: 0; }
 .aui-code-block-clean__ln {
   position: sticky;
@@ -475,7 +438,6 @@ const css = /* css */ `
 .aui-code-block-clean__t-key { color: var(--ui-codec-key); }
 .aui-code-block-clean__t-var { color: var(--ui-codec-var); }
 
-/* Touch screens: a bigger hit area around the copy button, the look stays */
 @media (pointer: coarse), (max-width: 899px) {
   .aui-code-block-clean__copy::after { content: ""; position: absolute; inset: -6px; }
 }
@@ -484,7 +446,6 @@ const css = /* css */ `
   .aui-code-block-clean__copy, .aui-code-block-clean__copy svg { transition: none; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-code-block-clean {
   --ui-codec-bg: #1c1c1e;
   --ui-codec-line: var(--aui-border, rgba(255, 255, 255, 0.08));
@@ -507,7 +468,6 @@ const css = /* css */ `
 }
 :where(.dark, [data-theme="dark"]) .aui-code-block-clean__scroll { scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-code-block-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse), (max-width: 899px) {
   .aui-code-block-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

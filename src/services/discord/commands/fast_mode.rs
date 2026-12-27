@@ -2,7 +2,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
 use crate::services::session_host::surface_policy::uses_relay;
 
-use super::super::{Context, Error, check_auth};
+use super::super::{Context, Error};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
 use super::config::{
     channel_fast_mode_setting, feature_target, resolve_model_for_turn, session_toggle_reset_line,
@@ -53,13 +53,7 @@ pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
 /// /fast — Toggle native fast mode for the current provider session
 #[poise::command(slash_command, rename = "fast")]
 pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/fast");
+    authorize_command!(ctx, "/fast");
 
     let channel_id = ctx.channel_id();
     let (effective_provider, _) = feature_target(ctx).await;

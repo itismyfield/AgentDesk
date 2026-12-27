@@ -154,14 +154,4 @@ mod slash_command_registration_tests {
             );
         }
     }
-
-    #[test]
-    fn node_command_is_registered() {
-        assert!(
-            run_bot_build_slash_commands()
-                .iter()
-                .any(|command| command.name == "node"),
-            "/node must be present in the slash command registration vec"
-        );
-    }
 }

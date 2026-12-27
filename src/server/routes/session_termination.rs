@@ -252,5 +252,5 @@ pub(super) async fn unbind(
 }
 
 #[cfg(test)]
-#[path = "session_termination_tests.rs"]
+#[path = "herdr_terminate_tests.rs"]
 pub(super) mod tests;

@@ -597,5 +597,5 @@ mod herdr {
 }
 
 #[cfg(all(test, unix))]
-#[path = "provider_dispatch_reconnect_tests.rs"]
+#[path = "provider_dispatch_herdr_reconnect_tests.rs"]
 mod reconnect_tests;

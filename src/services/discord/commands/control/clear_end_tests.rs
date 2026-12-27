@@ -357,7 +357,7 @@ fn a_hosted_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
             .await;
         let pending = (hosted::HostedState::Pending, hosted::EXECUTION.to_string());
 
-        switches.set_terminate(None);
+        switches.set_terminate(Some(false));
         seed_backlog(&shared, &provider, channel).await;
         let reply = clear(&shared, &provider, channel).await;
         assert!(reply.contains(END_UNCONFIRMED), "{reply}");

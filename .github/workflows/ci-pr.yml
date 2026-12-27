@@ -467,7 +467,7 @@ jobs:
               - 'src/services/tui_o/writer/actor_tests.rs'
               - 'src/services/tui_o/writer/mod.rs'
               - 'src/services/discord/session_termination.rs'
-              - 'src/services/discord/session_termination_tests.rs'
+              - 'src/services/discord/herdr_terminate_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/episode.rs'
               - 'src/services/discord/turn_finalizer/finalize.rs'
@@ -917,7 +917,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
   # A job of its own, so the workers start at the plan upload rather than after a base plan rebuild.
       - name: Summarize runner memory
         if: always()
@@ -1255,7 +1254,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py bffa2392abe9ff00531454a0417eb4a89eeaf7ee18b8f0f8a339de647128c9a5
-          pin scripts/check-ci-runner-hardening.sh cff72595cca2bc248d9ff200151dac22505c4adf3cfcb444bd88ec7e9a8e86dc
+          pin scripts/check-ci-runner-hardening.sh 288e7ad28da0d579260e5bfd6e3e29bec68e1a3d08ac5ed9c8beaffeffb4775a
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

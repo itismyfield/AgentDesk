@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
 use crate::domain::tool_summary::{
-    class, description_text, plain_tool_summary, shell_comment_split, text as safe_text, tool_key,
+    class, description_text, plain_tool_summary, safe_tool_summary, shell_comment_split,
+    text as safe_text, tool_key,
 };
 use crate::services::agy_acp::{
     dialect::Dialect,
@@ -302,6 +303,11 @@ impl Tool {
         input.to_string()
     }
 
+    pub(crate) fn image_summary(&self) -> Option<String> {
+        let name = self.card_name()?;
+        safe_tool_summary(name, &self.summary_input(), self.cwd.as_deref())
+    }
+
     fn card(&self, cards: &mut ActivityTools) {
         let status = match self.status.as_deref() {
             Some("completed") => '✓',
@@ -314,6 +320,7 @@ impl Tool {
             &self.summary_input(),
             self.cwd.as_deref(),
             status,
+            self.exit_code,
         );
     }
 }

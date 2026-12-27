@@ -220,11 +220,15 @@ impl Rig {
         &self.cores[usize::from(kind == HostKind::Rex)]
     }
 
-    fn ready_writer(&self) -> impl Sized + use<> {
+    pub fn ready_writer(&self) -> impl Sized + use<> {
         let (store, era) = o_store_for_test(self.root.path(), &[self.channel]);
         let mut own = store.open_channel(&era, self.channel).unwrap().unwrap();
         own.set_binding_checkpoint(1).unwrap();
-        let kind = RuntimeHandoffKind::ClaudeTui;
+        let kind = if self.provider == ProviderKind::Codex {
+            RuntimeHandoffKind::CodexTui
+        } else {
+            RuntimeHandoffKind::ClaudeTui
+        };
         let channels = force_channels(&[(self.channel, kind)]);
         let accepts = force_writer_accepts(Some(true));
         assert!(o_writer_ready(self.channel, kind));
@@ -1266,6 +1270,7 @@ async fn rejected_model_change_cannot_resume_a_child_after_an_ordinary_exit_pg()
     let hc = HostKind::HerdrCore;
     let mut rig = Rig::open(hc, ProviderKind::Codex, 7_583_361, Some(7_583_360)).await;
     rig.model = Some("gpt-5.5");
+    let _writer = rig.ready_writer();
     rig.answers();
     rig.turn().unwrap();
     let original = rig.conversation();
@@ -1998,4 +2003,397 @@ pub async fn start_session(
     })
     .await
     .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() {
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
+    for (kind, provider, channel) in everywhere(7_583_820) {
+        let cancelled = match provider {
+            ProviderKind::Codex => crate::services::codex_tui::input::PROMPT_READY_CANCELLED_ERROR,
+            _ => crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR,
+        };
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        let record = rig.record();
+        let context = context_path(&record.owner.provider, &record.execution_nonce).unwrap();
+        let before = std::fs::read(&context).unwrap();
+        for ended in [false, true] {
+            if ended {
+                rig.core(kind).world().sessions[0].end(Some(0));
+            }
+            let calls = rig.core(kind).world().calls.clone();
+            let cancel = Arc::new(CancelToken::new());
+            cancel.cancelled.store(true, Ordering::Release);
+            let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
+            let result = rig.turn_with(cancel, None);
+            HOSTED_SETTLEMENT_OVERRIDE.set(settle);
+            assert_eq!(result.unwrap_err(), cancelled);
+            assert_eq!(rig.core(kind).world().calls, calls);
+            assert_eq!(std::fs::read(&context).unwrap(), before);
+            assert_eq!(rig.record(), record);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
+    use crate::services::tui_prompt_dedupe::binding_context::CREATE_FAULT;
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Codex, 7_583_811).await;
+    for fault in ["file", "link", "parent"] {
+        let old = CREATE_FAULT.replace(Some(fault));
+        let result = rig.turn();
+        CREATE_FAULT.set(old);
+        assert!(
+            matches!(&result, Err(error) if error.contains(&format!("injected {fault}"))),
+            "{result:?}"
+        );
+        assert_eq!(rig.row().record, HostedRecord::Legacy);
+        assert!(rig.core(kind).world().sessions.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod recorded_relay {
+    use super::*;
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::services::agy_acp::{
+        lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+    };
+    use crate::services::session_host::hosted::transport::socket_witness;
+
+    fn endpoint(rig: &Rig) -> HostedLaunchEndpoint {
+        let channel = rig.channel;
+        let target =
+            crate::services::session_host::thread_host::recorded_channel_endpoint(channel, channel)
+                .unwrap();
+        crate::services::turn_host::launch_endpoint(target)
+    }
+
+    fn relay(rig: &Rig, change: impl FnOnce(&mut RecordedStdio)) -> Arc<RelayLaunch> {
+        let core = rig.core(HostKind::HerdrCore);
+        let mut plan = RecordedStdio {
+            logical_channel: rig.channel,
+            endpoint: endpoint(rig),
+            owner: rig.owner.clone(),
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: uuid::Uuid::new_v4(),
+            witness: socket_witness(&core.socket()).unwrap(),
+        };
+        change(&mut plan);
+        let root = rig.root.path();
+        Arc::new(
+            RelayLaunch::prepare(
+                &root.join("ar"),
+                plan,
+                &fake_launch(root, "pending"),
+                "cfg".into(),
+                std::path::Path::new("/bin/false"),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_plan_for_another_owner_kind_or_endpoint_is_refused_before_any_io() {
+        let kind = HostKind::HerdrCore;
+        let rig = Rig::start(kind, ProviderKind::Antigravity, 7_583_812).await;
+        let endpoint = endpoint(&rig);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .unwrap();
+        for case in 0..3 {
+            let planned = relay(&rig, |plan| match case {
+                0 => plan.owner.logical_key.push_str("-other"),
+                1 => plan.identity = SessionIdentityKind::ScheduledSnapshot,
+                _ => plan.endpoint.socket_addr.push_str(".other"),
+            });
+            let request = HostedLaunchRequest {
+                child: None,
+                endpoint: Some(endpoint.clone()),
+                owner: rig.owner.clone(),
+                channel_id: Some(rig.channel),
+                expected_native_session_id: None,
+                resume: false,
+                resume_start: None,
+                provider_root: None,
+            };
+            let core = HostedLaunch {
+                host: kind.as_str().into(),
+                endpoint_config_key: endpoint.config_key.clone(),
+                socket_addr: endpoint.socket_addr.clone(),
+                model: None,
+                effort: None,
+            };
+            let reserved = reserve_alone(
+                &pool,
+                request,
+                Box::new(|_, _| panic!("prepared refused plan")),
+                None,
+                core,
+                &Some(planned),
+            )
+            .await;
+            assert_eq!(
+                reserved.err(),
+                Some(HostedLaunchError::Unsupported(
+                    crate::services::hosted_launch::RELAY_PLAN_DIFFERS
+                )),
+                "case {case}"
+            );
+            assert!(rig.core(kind).world().calls.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_create_naming_another_server_owner_or_host_never_reaches_the_host() {
+        let kind = HostKind::HerdrCore;
+        let rig = Rig::start(kind, ProviderKind::Antigravity, 7_583_813).await;
+        let planned = relay(&rig, |_| {});
+        let plan = planned.plan();
+        let nonce = plan.nonce();
+        let mut other = plan.witness.clone();
+        other.pid += 1;
+        let mut endpoint = plan.endpoint.clone();
+        endpoint.socket_addr.push_str(".other");
+        let create = || CreateView {
+            endpoint: &plan.endpoint,
+            label: &plan.owner.logical_key,
+            nonce: &nonce,
+            cwd: planned.cwd(),
+            command: planned.command(),
+            witness: &plan.witness,
+        };
+        for changed in [
+            CreateView {
+                witness: &other,
+                ..create()
+            },
+            CreateView {
+                label: "other",
+                ..create()
+            },
+            CreateView {
+                endpoint: &endpoint,
+                ..create()
+            },
+            CreateView {
+                nonce: "other",
+                ..create()
+            },
+        ] {
+            assert!(planned.admit(changed).is_err());
+        }
+        assert!(rig.core(kind).world().calls.is_empty());
+        planned.admit(create()).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_unstarted_claude_resumes_deliver_the_child_original_once_to_a_fresh_session_pg() {
+    let hc = HostKind::HerdrCore;
+    let rig = Rig::open(hc, ProviderKind::Claude, 7_583_391, Some(7_583_390)).await;
+    rig.answers();
+    rig.turn().unwrap();
+    let prior = rig.conversation();
+    rig.end(hc);
+    let retry = |cancel| {
+        HostedTurn::with_claimed_child_original(
+            rig.channel,
+            || Ok((71, 8)),
+            || rig.turn_with(cancel, None),
+        )
+    };
+    for resume in [true, true, false] {
+        let cancel = Arc::new(CancelToken::new());
+        let stop = cancel.clone();
+        rig.core(hc).world().on_create = Some(Box::new(move |_| {
+            stop.cancelled.store(true, Ordering::Relaxed);
+        }));
+        assert!(retry(cancel).is_err());
+        let session = rig.record();
+        let launch = execution_context("claude", &session.execution_nonce).unwrap();
+        assert_eq!(launch.expected_native_session_id.unwrap() == prior, resume);
+        rig.end(hc);
+    }
+    rig.answers();
+    retry(Arc::new(CancelToken::new())).unwrap();
+    assert_ne!(rig.conversation(), prior);
+    let world = rig.core(hc).world();
+    assert_eq!(
+        taken(&world),
+        [(false, 1), (false, 0), (false, 0), (false, 0), (true, 1)]
+    );
+    assert_eq!(world.sessions[4].typed, [PROMPT]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_pg() {
+    use crate::services::claude_tui::owner_input;
+    use crate::services::hosted_launch::clear_epoch::{
+        begin_clear,
+        test_support::{Point, watch},
+    };
+    for (channel, (provider, case)) in (75832310..).zip([
+        (ProviderKind::Claude, "worker"),
+        (ProviderKind::Codex, "worker"),
+        (ProviderKind::Claude, "checked"),
+        (ProviderKind::Codex, "checked"),
+        (ProviderKind::Claude, "commit"),
+        (ProviderKind::Codex, "commit"),
+        (ProviderKind::Codex, "nonce"),
+    ]) {
+        let hc = HostKind::HerdrCore;
+        let rig = Rig::start(hc, provider.clone(), channel).await;
+        rig.answers();
+        let owner = rig.owner.clone();
+        let (tx, rx) = mpsc::channel();
+        let guard = install_launch(Box::new(move |lineage, mut target, _, pane, submit| {
+            assert_eq!(lineage, Lineage::Created);
+            let attempt = json!({"nonce":target["execution_nonce"],"channel":channel});
+            target["_attempt"] = attempt.clone();
+            let original = owner.clone();
+            let clear = move || {
+                drop(begin_clear(
+                    &original.provider,
+                    &original.discord_token_hash,
+                    channel,
+                ));
+            };
+            let _check = if case == "checked" {
+                Some(watch(&owner, Point::Checked, clear))
+            } else {
+                if case == "worker" {
+                    clear();
+                }
+                None
+            };
+            if case == "nonce" {
+                std::fs::write(
+                    session_temp_path(&owner.logical_key, "spawn_nonce"),
+                    uuid::Uuid::new_v4().simple().to_string(),
+                )
+                .unwrap();
+            }
+            let run = move || {
+                let (commit, committed) = mpsc::channel();
+                let (result, proof) = owner_input::capture_scope(
+                    owner.provider,
+                    target,
+                    channel,
+                    Arc::new(move |_| {
+                        commit.send(()).unwrap();
+                        Err("payload commit refused".into())
+                    }),
+                    Arc::new(|_, _| Ok(())),
+                    Arc::new(|_| Ok(())),
+                    || {
+                        owner_input::bind_writer(pane.as_deref().unwrap()).unwrap();
+                        submit(PROMPT.into()).map_err(SubmissionError::into_legacy)
+                    },
+                );
+                let why = result.as_ref().unwrap_err();
+                assert_eq!(
+                    committed.try_recv().is_ok(),
+                    case == "commit",
+                    "{case}: {why}"
+                );
+                assert!(proof.expect(why).matches_attempt(&attempt));
+                tx.send(why.clone()).unwrap();
+                result
+            };
+            if case == "worker" {
+                crate::test_support::wait::join_within(std::thread::spawn(run), WAIT_CAP)
+            } else {
+                run()
+            }
+        }));
+        assert!(
+            guard
+                .finish(rig.turn(), || "missing submit".into())
+                .is_err()
+        );
+        let why = rx.try_recv().unwrap();
+        match case {
+            "worker" if provider == ProviderKind::Claude => {
+                assert!(why.contains("clear changed"), "{why}")
+            }
+            "worker" => assert!(why.contains("clear_epoch_changed"), "{why}"),
+            "nonce" => assert!(why.contains("Pending execution changed"), "{why}"),
+            _ => {}
+        }
+        let world = rig.core(hc).world();
+        assert_eq!(world.sessions.len(), 1);
+        assert!(
+            world.sessions[0].typed.is_empty() && world.sessions[0].keys.is_empty(),
+            "{provider:?} {case}: {why}"
+        );
+    }
+}
+
+impl Rig {
+    pub fn pending_claude_clear(&self, kind: HostKind) {
+        use events::{BindingCause, CauseSource, Proposal};
+        let fresh = uuid::Uuid::new_v4().to_string();
+        let path = claude_transcript_path(&self.home, &fresh, Some(&self.home)).unwrap();
+        assert!(!path.exists());
+        let payload = json!({"source":"clear", "session_id":fresh, "transcript_path":path});
+        let hook = HookSignal::from_payload_for_test("session_start", &payload);
+        let logical = &self.owner.logical_key;
+        with_tmux_source_authority(logical, |_| {
+            events::record_pending(&Proposal {
+                channel_id: self.channel,
+                provider: "claude",
+                tmux_session: logical,
+                session_id: Some(&fresh),
+                path: path.to_str().unwrap(),
+                replaced: None,
+                cause: CauseSource::Hook(BindingCause::Clear),
+                hook: Some(&hook),
+            })
+            .unwrap();
+        });
+        let envelope = Program::of(self)
+            .envelope(&self.core(kind).world().sessions[0])
+            .encode()
+            .unwrap();
+        let headers =
+            HeaderMap::from_iter([(BINDING_HEADER.parse().unwrap(), envelope.parse().unwrap())]);
+        let verdict = observation_ingress::observe_binding_hook(
+            "claude",
+            "SessionStart",
+            Some(&fresh),
+            Some(&fresh),
+            &payload,
+            &headers,
+        );
+        assert!(!verdict.refused_for_test(), "{verdict:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_start_redelivered_before_its_transcript_exists_is_acknowledged_pg() {
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Claude, 75832318).await;
+    let (start, take) = (Program::of(&rig), Program::of(&rig));
+    let core = rig.core(kind);
+    core.world().program(
+        move |session| {
+            start.start(session);
+            let path =
+                claude_transcript_path(&start.home, &session.conversation, Some(&start.home))
+                    .unwrap();
+            assert!(!path.exists());
+            start.start(session);
+        },
+        move |session| take.take(session),
+    );
+    rig.turn().unwrap();
+    assert_eq!(rig.record().state, HostedState::Bound);
+    let world = core.world();
+    assert_eq!(creates(&world), 1);
+    assert_eq!(world.sessions[0].typed, [rig.typed()]);
 }

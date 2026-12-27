@@ -17,14 +17,14 @@ from pathlib import Path
 try:
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
-    from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, match_lines
+    from rust_cfg import cfg_requires_test
+    from rust_lex import CODE, COMMENT, LITERAL, RustSource, StripState, blank_segments, lex_segments, match_lines
 except ModuleNotFoundError:  # loaded by path from another cwd
     sys.path.append(str(Path(__file__).resolve().parent))
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
-    from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, match_lines
+    from rust_cfg import cfg_requires_test
+    from rust_lex import CODE, COMMENT, LITERAL, RustSource, StripState, blank_segments, lex_segments, match_lines
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -79,11 +79,6 @@ _CFG_MOD_RE = re.compile(
 )
 
 
-def cfg_requires_test(predicate: str) -> bool:
-    """Return True when a `#[cfg(<predicate>)]` compiles only under `test` (see `rust_cfg`)."""
-
-    return _shared_cfg_requires_test(predicate)
-
 TOP_LEVEL_MODULE_PURPOSES = {
     "adk_base_lib.rs": "Library root of the `adk-base` workspace crate; builds the seed `domain` value contracts and `utils` pure helpers in place, which the parent re-exports under their old paths.",
     "adk_discord_lib.rs": "Library root of the `adk-discord` workspace crate; builds the Discord delivery, recovery, queue and session relay modules in place, which the parent re-exports under their old paths.",
@@ -115,7 +110,6 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "krx_config_unix_tests.rs": "Test-only host for KRX config tests (config_live_reload, test_instance) declared under cfg(all(test, unix)) that call root-crate items.",
     "krx_db_tests.rs": "Test-only host that declares KRX db tests calling root-crate items, so they leave the KRX crate.",
     "krx_services_tests.rs": "Test-only host that declares KRX services tests (cluster) calling root-crate items, so they leave the KRX crate.",
-    "krx_session_host_tests.rs": "Test-only host that declares KRX session_host tests calling root-crate items, so they leave the KRX crate.",
     "krx_tui_o_tests.rs": "Test-only host that declares KRX tui_o tests calling root-crate items, so they leave the KRX crate.",
     "krx_tui_o_unix_tests.rs": "Test-only host for KRX tui_o tests originally gated on `cfg(all(test, unix))` that call root-crate items.",
     "test_env_panic_probe.rs": "Isolated test-fixture panic and environment restoration probes.",
@@ -324,75 +318,7 @@ def strip_wrapping_whitespace(text: str) -> str:
     return " ".join(text.strip().split())
 
 
-def split_raw_string_start(text: str, index: int) -> tuple[int, int] | None:
-    if text[index] != "r":
-        return None
-    cursor = index + 1
-    hashes = 0
-    while cursor < len(text) and text[cursor] == "#":
-        hashes += 1
-        cursor += 1
-    if cursor < len(text) and text[cursor] == '"':
-        return cursor + 1, hashes
-    return None
-
-
-def char_literal_length(text: str, index: int) -> int | None:
-    """Return the length of a Rust char literal starting at ``index``.
-
-    ``text[index]`` is assumed to be ``'``. Returns the number of characters
-    that make up a genuine char literal (e.g. ``'a'`` -> 3, ``'\\n'`` -> 4,
-    ``'\\u{1F600}'`` -> the full escape) or ``None`` when the ``'`` actually
-    begins a lifetime (``'a``, ``'static``, ``'_``) rather than a char literal.
-
-    Distinguishing the two matters because a lifetime is *not* terminated by a
-    closing quote; treating it as a char literal makes the scanner swallow
-    everything up to the next stray ``'`` and corrupts brace balancing (#3028).
-    """
-
-    end = len(text)
-    if index >= end or text[index] != "'":
-        return None
-    body = index + 1
-    if body >= end:
-        return None
-    if text[body] == "\\":
-        # Escaped char literal (``'\n'``, ``'\\'``, ``'\''``, ``'\x41'``,
-        # ``'\u{1F600}'`` ...). First fully consume the escape sequence that
-        # follows the backslash, *then* require the closing quote. Consuming
-        # the escape is what makes ``'\''`` (escaped quote) and ``'\\'``
-        # (escaped backslash) parse correctly: the first char after ``\`` is
-        # part of the escape and must never be mistaken for the terminator.
-        cursor = body + 1  # first char of the escape sequence
-        if cursor >= end:
-            return None
-        esc = text[cursor]
-        if esc == "\n":
-            return None
-        if esc == "x":
-            # ``\xNN`` -- two hex digits.
-            cursor += 1 + 2
-        elif esc == "u":
-            # ``\u{...}`` -- braced hex escape.
-            cursor += 1
-            if cursor >= end or text[cursor] != "{":
-                return None
-            close = text.find("}", cursor)
-            if close == -1:
-                return None
-            cursor = close + 1
-        else:
-            # Simple single-char escape: ``\n \t \r \\ \' \" \0`` etc.
-            cursor += 1
-        # The closing quote must immediately follow the escape sequence.
-        if cursor < end and text[cursor] == "'":
-            return cursor - index + 1
-        return None
-    # Non-escaped: a char literal holds exactly one char then a closing quote.
-    if body + 1 < end and text[body + 1] == "'":
-        return 3
-    # Otherwise this is a lifetime (``'a``, ``'static`` ...), not a char.
-    return None
+_SOURCE_LINE = re.compile(r".*\n?")
 
 
 def scan_balanced(text: str, open_index: int, open_char: str = "(", close_char: str = ")") -> tuple[str, int]:
@@ -400,103 +326,18 @@ def scan_balanced(text: str, open_index: int, open_char: str = "(", close_char: 
         raise ParseError(f"expected {open_char!r} at offset {open_index}")
     depth = 0
     index = open_index
-    in_string = False
-    escape = False
-    raw_hashes: int | None = None
-    line_comment = False
-    block_comment_depth = 0
-    while index < len(text):
-        ch = text[index]
-
-        if line_comment:
-            if ch == "\n":
-                line_comment = False
-            index += 1
-            continue
-
-        if block_comment_depth:
-            if text.startswith("/*", index):
-                block_comment_depth += 1
-                index += 2
-                continue
-            if text.startswith("*/", index):
-                block_comment_depth -= 1
-                index += 2
-                continue
-            index += 1
-            continue
-
-        if in_string:
-            if raw_hashes is not None:
-                if ch == '"' and text[index + 1 : index + 1 + raw_hashes] == "#" * raw_hashes:
-                    closing_hashes = raw_hashes
-                    in_string = False
-                    raw_hashes = None
-                    index += 1 + closing_hashes
-                    continue
-                index += 1
-                continue
-            if escape:
-                escape = False
-                index += 1
-                continue
-            if ch == "\\":
-                escape = True
-                index += 1
-                continue
-            if ch == '"':
-                in_string = False
-            index += 1
-            continue
-
-        raw_start = split_raw_string_start(text, index)
-        if raw_start is not None:
-            index, raw_hashes = raw_start
-            in_string = True
-            continue
-        # Byte-string / raw-byte-string / byte-char literals: b"..", br#".."#, b'x'.
-        if ch == "b" and index + 1 < len(text):
-            byte_raw = split_raw_string_start(text, index + 1)
-            if byte_raw is not None:
-                index, raw_hashes = byte_raw
-                in_string = True
-                continue
-            if text[index + 1] == '"':
-                in_string = True
-                index += 2
-                continue
-            if text[index + 1] == "'":
-                byte_len = char_literal_length(text, index + 1)
-                if byte_len is not None:
-                    index += 1 + byte_len
-                    continue
-        if text.startswith("//", index):
-            line_comment = True
-            index += 2
-            continue
-        if text.startswith("/*", index):
-            block_comment_depth = 1
-            index += 2
-            continue
-        if ch == '"':
-            in_string = True
-            index += 1
-            continue
-        if ch == "'":
-            char_len = char_literal_length(text, index)
-            if char_len is not None:
-                index += char_len
-                continue
-            # Lifetime (``'a``, ``'static`` ...): skip only the quote.
-            index += 1
-            continue
-        if ch == open_char:
-            depth += 1
-        elif ch == close_char:
-            depth -= 1
-            if depth == 0:
-                return text[open_index + 1 : index], index + 1
-        index += 1
+    state = StripState()
+    for line in _SOURCE_LINE.finditer(text, open_index):
+        for kind, run in lex_segments(line[0], state, split_space=False):
+            if kind == CODE:
+                for offset, ch in enumerate(run, index):
+                    if ch == open_char:
+                        depth += 1
+                    elif ch == close_char:
+                        depth -= 1
+                        if depth == 0:
+                            return text[open_index + 1 : offset], offset + 1
+            index += len(run)
     raise ParseError(f"unterminated balanced segment starting at offset {open_index}")
 
 
@@ -910,18 +751,6 @@ def load_giant_file_issue_snapshot(
     return issues, ratchets
 
 
-def load_giant_file_issue_metadata() -> dict[int, dict[str, object]]:
-    """Return checked-in open/closed issue truth after snapshot validation."""
-    issues, _ratchets = load_giant_file_issue_snapshot()
-    return issues
-
-
-def load_giant_file_issue_ratchets() -> dict[str, int]:
-    """Return checked-in closed-deadline and transition-list baselines."""
-    _issues, ratchets = load_giant_file_issue_snapshot()
-    return ratchets
-
-
 def load_giant_file_closed_issue_transition_list() -> set[str]:
     """Load registry paths temporarily allowed to retain closed deadlines."""
     if not GIANT_FILE_CLOSED_ISSUE_TRANSITION_LIST.is_file():
@@ -1163,9 +992,8 @@ def build_giant_registrations(
     """
 
     grandfathered, entries, baseline_paths = load_giant_file_registry()
-    issue_metadata = load_giant_file_issue_metadata()
+    issue_metadata, issue_ratchets = load_giant_file_issue_snapshot()
     transition_list = load_giant_file_closed_issue_transition_list()
-    issue_ratchets = load_giant_file_issue_ratchets()
     prod_giants = {
         entry.file_path: entry.prod_line_count
         for entry in modules
@@ -1612,65 +1440,6 @@ def _route_calls(
     yield from block(start, end, prefix)
 
 
-def collect_mounted_api_route_entries(
-    function_paths: list[Path] | None = None,
-    by_file: dict[Path, dict[str, int]] | None = None,
-    by_name: dict[str, list[tuple[Path, int]]] | None = None,
-) -> list[RouteEntry]:
-    if by_file is None or by_name is None:
-        if function_paths is None:
-            function_paths = sorted(
-                path
-                for path in (REPO_ROOT / "src" / "server").rglob("*.rs")
-                if path.is_file() and not is_test_file(path)
-            )
-        by_file, by_name = build_function_index(function_paths)
-
-    root = REPO_ROOT / "src/server/routes/mod.rs"
-    route_entries = parse_route_file(root, "/api", by_file, by_name, "compose_api_router")
-    if not route_entries:
-        raise ParseError(f"could not find mounted API routes in {root}")
-    route_entries.sort(key=lambda entry: (entry.path, entry.method, entry.handler))
-    return route_entries
-
-
-def preceding_comment_block(text: str, offset: int) -> str:
-    lines = text[:offset].splitlines()
-    comments: list[str] = []
-    cursor = len(lines) - 1
-    while cursor >= 0:
-        line = lines[cursor].rstrip()
-        if not line:
-            if comments:
-                break
-            cursor -= 1
-            continue
-        stripped = line.lstrip()
-        if stripped.startswith("//"):
-            comments.append(stripped[2:].strip())
-            cursor -= 1
-            continue
-        break
-    comments.reverse()
-    return " ".join(comments)
-
-
-def find_worker_target(inner: str) -> str:
-    awaited_targets = re.findall(r"([A-Za-z_][A-Za-z0-9_:]*)\s*\([^;\n]*?\)\.await", inner, re.DOTALL)
-    awaited_targets = [target for target in awaited_targets if not target.endswith("tick")]
-    if awaited_targets:
-        return awaited_targets[-1]
-    block_on_match = re.search(r"block_on\(\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\(", inner)
-    if block_on_match is not None:
-        return block_on_match.group(1)
-    raise ParseError(f"could not infer worker target from block: {strip_wrapping_whitespace(inner)!r}")
-
-
-def find_thread_name(prefix: str) -> str | None:
-    match = re.search(r'\.name\("([^"]+)"', prefix)
-    return match.group(1) if match else None
-
-
 def collect_workers() -> list[WorkerEntry]:
     registry_path = REPO_ROOT / "src" / "server" / "worker_registry.rs"
     text = read_text(registry_path)
@@ -1937,7 +1706,10 @@ def generated_route_inventory() -> str:
         if path.is_file() and not is_test_file(path)
     )
     by_file, by_name = build_function_index(function_paths)
-    route_entries = collect_mounted_api_route_entries(function_paths, by_file, by_name)
+    root = REPO_ROOT / "src/server/routes/mod.rs"
+    route_entries = parse_route_file(root, "/api", by_file, by_name, "compose_api_router")
+    if not route_entries:
+        raise ParseError(f"could not find mounted API routes in {root}")
     route_entries.extend(
         parse_route_file(REPO_ROOT / "src" / "server" / "web_surface.rs", "", by_file, by_name)
     )

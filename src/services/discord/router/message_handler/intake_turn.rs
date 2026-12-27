@@ -1015,7 +1015,7 @@ impl TurnStart<'_> {
                     && agy_resume.is_none() =>
             {
                 super::super::intake_gate::thread_starter_context(
-                    self.http, *parent, channel, message,
+                    self.http, self.cache, *parent, channel, message,
                 )
                 .await
             }

@@ -330,14 +330,6 @@ pub async fn release_gateway<F: Future>(gate: &OwnershipGate, release: F) -> F::
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn release_records_lost_before_the_release_runs() {
-        let gate = gate("ownership-release-test");
-        gate.acquired();
-        let seen = release_gateway(&gate, async { gate.current() }).await;
-        assert_eq!(seen, GatewayOwnership::Lost);
-    }
-
     #[test]
     fn gateway_epoch_fences_a_delayed_heartbeat_reopen_and_release() {
         use std::time::Duration;

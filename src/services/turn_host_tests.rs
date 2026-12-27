@@ -45,9 +45,9 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
         refusal(for_turn(None, &provider, channel, Some(SESSION_KEY)).await)
     };
     assert_eq!(
-        judge(ProviderKind::Codex, CHANNEL).await,
+        judge(ProviderKind::Unsupported("other".into()), CHANNEL).await,
         HostedRefusal::ProviderUnsupported {
-            provider: "codex".into()
+            provider: "other".into()
         }
     );
     assert_eq!(
@@ -56,10 +56,12 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
             node: "mac-book".into()
         }
     );
-    assert!(matches!(
-        judge(ProviderKind::Claude, CHANNEL).await,
-        HostedRefusal::HostedRowUnreadable { .. }
-    ));
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        assert!(matches!(
+            judge(provider, CHANNEL).await,
+            HostedRefusal::HostedRowUnreadable { .. }
+        ));
+    }
     let _unnamed = force_hosts(None, &[(CHANNEL, "mac-mini")]);
     assert_eq!(
         judge(ProviderKind::Claude, CHANNEL).await,
@@ -441,12 +443,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
     let _open = force_admission(Admission::new(true, None));
-    let endpoint = HostedLaunchEndpoint {
-        execution_node: "mac-mini".into(),
-        config_key: "mac-mini-endpoint".into(),
-        socket_addr: "/adk/hosted/agentdesk.sock".into(),
-        session_name: "agentdesk".into(),
-    };
+    let endpoint = recorded_endpoint(CHANNEL, CHANNEL).unwrap();
     let relay = |endpoint| RecordedStdio {
         logical_channel: CHANNEL,
         endpoint,
@@ -486,7 +483,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let held = HostedRefusal::RecordedPlanHeld { detail: "endpoint" };
     assert_eq!(refusal(judge(on(elsewhere), CHANNEL).await), held);
     assert_eq!(
-        refusal(judge(on(endpoint.clone()), 8).await),
+        refusal(judge(on(recorded_endpoint(8, CHANNEL).unwrap()), 8).await),
         HostedRefusal::RecordedPlanHeld { detail: "owner" }
     );
     assert!(matches!(

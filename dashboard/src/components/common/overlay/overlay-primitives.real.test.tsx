@@ -43,12 +43,6 @@ describe("overlay primitives with real dialog libraries", () => {
     });
   }
 
-  async function waitForReturnFocus() {
-    await act(async () => {
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-    });
-  }
-
   async function finishCloseAnimation(element: Element | null) {
     if (!element) return;
     await act(async () => {
@@ -102,10 +96,9 @@ describe("overlay primitives with real dialog libraries", () => {
     expect(dialog?.getAttribute("aria-modal")).toBe("true");
 
     await pressEscape();
-    await waitForReturnFocus();
 
     expect(document.querySelector("[role='dialog']")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(warningsMatching(warnSpy, "Missing `Description`")).toHaveLength(0);
   });
 
@@ -140,10 +133,9 @@ describe("overlay primitives with real dialog libraries", () => {
 
     await pressEscape();
     await finishCloseAnimation(dialog);
-    await waitForReturnFocus();
 
     expect(document.querySelector("[role='dialog'][data-state='open']")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(warningsMatching(warnSpy, "Missing `Description`")).toHaveLength(0);
   });
   it("docks a drawer into the page pane as a non-modal dialog that only closes from inside", async () => {

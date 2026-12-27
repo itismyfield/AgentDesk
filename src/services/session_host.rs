@@ -48,7 +48,7 @@ mod resolve;
 #[cfg(unix)]
 mod rex;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub mod session_fixture_tests;
+pub use registry::session_core_rig_tests::session_fixture_tests;
 mod session_record;
 mod source_fence;
 #[cfg(unix)]
