@@ -155,7 +155,10 @@ async fn place(
         .ok_or_else(|| unavailable("the provider bot is not connected"))?;
     let parent = guild_channel(&http, parent).await?;
     if cutover::boot_snapshot().is_none_or(|snapshot| {
-        !snapshot.tui_bound(parent.id.get()) || snapshot.configured_id().is_none()
+        !snapshot.tui_bound(parent.id.get())
+            || snapshot.configured_id().is_none()
+            || snapshot.kind(parent.id.get())
+                != cutover::intake_route::provider_kind(provider.as_str())
     }) {
         return Err(unserved(parent.id));
     }
@@ -196,7 +199,7 @@ impl Place {
             }
     }
 
-    pub(super) async fn usable(&self) -> Result<(), AdoptRefusal> {
+    pub(super) async fn usable(&mut self) -> Result<(), AdoptRefusal> {
         let deadline = tokio::time::Instant::now() + LOCK_WAIT;
         let read = guild_channel(&self.http, self.thread.id);
         let thread = match tokio::time::timeout_at(deadline, read).await {
@@ -206,16 +209,15 @@ impl Place {
         if !matches!(
             thread.kind,
             ChannelType::PublicThread | ChannelType::PrivateThread
-        ) || VerifiedSurface::checked_parent(&thread) != Some(self.parent.id.get())
+        ) || thread.guild_id != self.parent.guild_id
+            || VerifiedSurface::checked_parent(&thread) != Some(self.parent.id.get())
         {
             return Err(AdoptRefusal::NotAThread);
         }
-        if thread
-            .thread_metadata
-            .is_none_or(|state| state.archived || state.locked)
-        {
+        if !matches!(&thread.thread_metadata, Some(state) if !state.archived && !state.locked) {
             return Err(AdoptRefusal::ThreadClosed);
         }
+        self.thread = thread;
         match tokio::time::timeout_at(deadline, self.unused_here()).await {
             Ok(true) => Ok(()),
             Ok(false) => Err(AdoptRefusal::ThreadHasOutput),
