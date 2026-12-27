@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
@@ -175,6 +175,47 @@ impl DerefMut for LockedFile {
 impl Drop for LockedFile {
     fn drop(&mut self) {
         let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn read_limited(
+    path: &Path,
+    limit: u64,
+    oversized: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(oversized.into());
+    }
+    Ok(Some(bytes))
+}
+
+pub(super) fn replace_checked(path: &Path, bytes: &[u8]) -> Result<Option<String>, String> {
+    match replace(path, bytes) {
+        Ok(()) => Ok(None),
+        Err(error) if fs::read(path).is_ok_and(|now| now == bytes) => Ok(Some(error.to_string())),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(super) fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Object};
+    match (read, model) {
+        (Object(read), Object(model)) => read.iter().all(|(key, value)| {
+            model
+                .get(key)
+                .is_some_and(|expected| known_fields(value, expected))
+        }),
+        (Array(read), Array(model)) => read.iter().zip(model).all(|(a, b)| known_fields(a, b)),
+        _ => true,
     }
 }
 

@@ -71,28 +71,21 @@ impl Exclusions {
 }
 
 impl LedgerState {
-    pub(super) fn index_original(&mut self, serial: u64, key: &UnitKey, index: u32, queued: bool) {
-        let previous = self.latest_piece(key, index).map(|(previous, piece)| {
-            (
-                previous,
-                matches!(piece.outcome, Some(PieceOutcome::Rejected(_))),
-            )
+    pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32, queued: bool) {
+        let previous = self.latest.insert((key.clone(), index), serial);
+        self.budget_roots.remove(&serial);
+        let previous = previous.and_then(|id| {
+            self.budget_roots.remove(&id);
+            self.pieces.get(&id).map(|piece| (id, &piece.outcome))
         });
         let resumes = match previous {
             None => Some(None),
-            Some((previous, true)) => Some(self.approval(previous).map(|_| previous)),
-            Some((previous, false)) => self.unsent_originals.remove(&previous),
+            Some((id, Some(PieceOutcome::Rejected(_)))) => Some(self.approval(id).map(|_| id)),
+            Some((id, _)) => self.unsent_originals.remove(&id),
         };
         if queued && let Some(resumes) = resumes {
             self.unsent_originals.insert(serial, resumes);
         }
-    }
-
-    pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32) {
-        if let Some(previous) = self.latest.insert((key.clone(), index), serial) {
-            self.budget_roots.remove(&previous);
-        }
-        self.budget_roots.remove(&serial);
     }
 
     pub(super) fn index_resolved(&mut self, serial: u64) {
