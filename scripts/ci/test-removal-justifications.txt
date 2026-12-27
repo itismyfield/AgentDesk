@@ -169,6 +169,7 @@ agentdesk services::discord::commands::control::model_catalog_observation_tests:
 agentdesk services::discord::commands::control::relaunch_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::commands::diagnostics::recovery_command_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::commands::text_commands::clear_refusal_reply_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
+agentdesk services::discord::commands::tool_call::tests::* | removed | #9307 가짜 명령 문맥을 없앴다. 권한 거절·비대상 채널·공개와 비공개 응답은 cancel_backstop_tests::tool_call_tests에서 실제 명령으로 확인한다.
 agentdesk services::discord::commands::tui_passthrough::herdr_settings_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::commands::tui_passthrough::host_guard_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::dl_herdr_terminate_test_host::exit_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
