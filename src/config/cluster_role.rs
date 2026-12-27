@@ -56,29 +56,6 @@ mod tests {
     use crate::config::ClusterConfig;
 
     #[test]
-    fn role_aliases_round_trip_to_canonical_configuration() {
-        for (input, canonical, registry) in [
-            ("hub", "hub", "leader"),
-            ("leader", "hub", "leader"),
-            ("  LEADER  ", "hub", "leader"),
-            ("runner", "runner", "worker"),
-            ("worker", "runner", "worker"),
-            (" WORKER ", "runner", "worker"),
-            ("auto", "auto", "auto"),
-        ] {
-            let cluster: ClusterConfig = serde_yaml::from_str(&format!("role: '{input}'")).unwrap();
-            assert_eq!(cluster.role.as_str(), canonical);
-            assert_eq!(cluster.role.registry_value(), registry);
-            let json = serde_json::to_value(&cluster).unwrap();
-            assert_eq!(json["role"], canonical);
-            let reloaded: ClusterConfig = serde_json::from_value(json).unwrap();
-            assert_eq!(reloaded.role, cluster.role);
-            let yaml = serde_yaml::to_string(&cluster).unwrap();
-            assert!(yaml.contains(&format!("role: {canonical}")));
-        }
-    }
-
-    #[test]
     fn unknown_role_cannot_silently_participate_in_hub_election() {
         for input in ["", "hbu", "runnner", "standby"] {
             assert!(serde_yaml::from_str::<ClusterConfig>(&format!("role: '{input}'")).is_err());

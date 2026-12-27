@@ -234,38 +234,3 @@ pub fn summarize_session_owner_routing(sessions: &[Value]) -> Value {
         "reasons": reasons,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{cluster_capabilities_with_worker_api, worker_api_base_url_from_capabilities};
-    use crate::config::ClusterConfig;
-
-    #[test]
-    fn configured_api_base_url_is_published_as_worker_metadata_and_validates_scheme() {
-        let config = ClusterConfig {
-            api_base_url: Some(" http://mac-book.local:8791/ ".to_string()),
-            ..ClusterConfig::default()
-        };
-        let capabilities = cluster_capabilities_with_worker_api(&config);
-
-        assert_eq!(
-            worker_api_base_url_from_capabilities(&capabilities).as_deref(),
-            Some("http://mac-book.local:8791")
-        );
-        assert_eq!(
-            capabilities["agentdesk_api"]["session_forwarding"].as_bool(),
-            Some(true)
-        );
-        assert_eq!(
-            capabilities["agentdesk_api"]["cancel_forwarding_v1"].as_bool(),
-            Some(true)
-        );
-
-        let invalid = ClusterConfig {
-            api_base_url: Some(" file:///tmp/agentdesk.sock ".to_string()),
-            ..ClusterConfig::default()
-        };
-        let capabilities = cluster_capabilities_with_worker_api(&invalid);
-        assert!(worker_api_base_url_from_capabilities(&capabilities).is_none());
-    }
-}

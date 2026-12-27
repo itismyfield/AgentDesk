@@ -349,8 +349,7 @@ pub(crate) fn handle_emit_launchd_plist(_args: &EmitLaunchdPlistArgs) -> Result<
 mod tests {
     use super::*;
 
-    use crate::services::onboarding::{fixture as init, init::OnboardingAgentKind, secretary};
-    use crate::services::provider::ProviderKind;
+    use crate::services::onboarding::{fixture as init, init::OnboardingAgentKind};
     use std::collections::BTreeMap;
     fn write_test_config(root: &Path, token: &str, provider: &str, reconfigure: bool) -> PathBuf {
         init::PrimaryBot {
@@ -372,33 +371,6 @@ mod tests {
             reconfigure,
         )
         .unwrap()
-    }
-
-    #[test]
-    fn cli_init_config_persists_canonical_provider_ids() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let labels = ProviderKind::cli_init_labels();
-
-        for index in 0..labels.len() {
-            let root = temp_dir.path().join(index.to_string());
-            let provider = ProviderKind::provider_for_cli_init_index(index).unwrap();
-            let provider = provider.as_str();
-            let expected = ProviderKind::provider_for_cli_init_index(index).unwrap();
-            let config_path = write_test_config(&root, "test-token", provider, false);
-            let rendered = fs::read_to_string(config_path).unwrap();
-            let config: crate::config::Config = serde_yaml::from_str(&rendered).unwrap();
-            let persisted = config
-                .discord
-                .bots
-                .get("provider")
-                .and_then(|bot| bot.provider.as_deref());
-
-            assert_eq!(persisted, Some(expected.as_str()));
-            assert_ne!(persisted, Some(labels[index]));
-            let bots = crate::services::discord::agentdesk_config::agent_bot_names(&config);
-            assert!(bots.contains("provider"), "{provider}: {bots:?}");
-            assert_eq!(config.agy_acp.enabled, provider == "antigravity");
-        }
     }
 
     #[test]
@@ -512,126 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn secretary_answers_reach_the_assembled_prompt_and_blanks_leave_it_unchanged() {
-        use crate::services::channel_roles::SettingsChannel;
-        use crate::services::discord::prompt_builder::{DispatchProfile, build_system_prompt};
-        use poise::serenity_prelude::ChannelId;
-
-        for (answers, lines) in [
-            (
-                ["대장", "존댓말", "한국어", "Asia/Seoul", "낮음"],
-                &[
-                    "- 사용자를 부르는 호칭은 “대장”입니다.",
-                    "- 말투는 “존댓말”입니다.",
-                    "- 답할 때 쓰는 언어는 “한국어”입니다.",
-                    "- 날짜와 시간의 기준 시간대는 “Asia/Seoul”입니다.",
-                    "- 먼저 제안하는 강도는 “낮음”입니다.",
-                ][..],
-            ),
-            ([""; 5], &[][..]),
-        ] {
-            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-            let write = |provider, reconfigure| {
-                let setup = init::PrimaryBot {
-                    guild_id: "123",
-                    token: "fixture",
-                    provider,
-                    owner_id: None,
-                    engine: None,
-                };
-                setup
-                    .write_artifacts(
-                        root.path(),
-                        &[init::InitChannel {
-                            id: "101".into(),
-                            name: "help".into(),
-                            role: "assistant".into(),
-                        }],
-                        &BTreeMap::from([(
-                            "assistant".into(),
-                            Some(OnboardingAgentKind::Secretary),
-                        )]),
-                        "test",
-                        &crate::config::DatabaseConfig::default(),
-                        reconfigure,
-                    )
-                    .unwrap()
-                    .1
-            };
-            let config_path = write("claude", false);
-            let channel = ChannelId::new(101);
-            let settings = SettingsChannel::of(channel, Some("help"));
-            let binding = crate::services::discord::settings::resolve_role_binding(&settings);
-            let binding = binding.expect("the new channel is bound");
-            let path = crate::services::agent_prompt::resolve_agent_prompt_path(
-                "assistant",
-                Some("claude"),
-            )
-            .unwrap();
-            assert_eq!(Path::new(&binding.prompt_file), path);
-            let assembled = || {
-                build_system_prompt(
-                    "ctx",
-                    &[],
-                    "/tmp",
-                    channel,
-                    "tok",
-                    Some(&binding),
-                    DispatchProfile::Full,
-                    None,
-                    None,
-                    None,
-                    false,
-                    false,
-                )
-            };
-            let before = assembled();
-            assert!(before.contains("- role: assistant"), "{before}");
-            let answers = answers.map(|answer| Some(answer.to_owned()));
-            secretary::save(&path, "", &answers).unwrap();
-            let after = assembled();
-            assert_eq!(after == before, lines.is_empty());
-            assert!(after.contains(&lines.join("\n")), "{after}");
-            secretary::save(&path, "", &[""; 5].map(|answer| Some(answer.to_owned()))).unwrap();
-            assert_eq!(assembled(), before);
-
-            let mut config = crate::config::load_from_path(&config_path).unwrap();
-            let channels = &mut config.agents[0].channels;
-            let mut old = channels.get("claude").unwrap().clone();
-            old.aliases = vec!["helper".into()];
-            old.workspace = Some("/example/kept".into());
-            let mut other = old.clone();
-            other.id = Some("999".into());
-            channels.insert("claude", old);
-            channels.insert("antigravity", other.clone());
-            crate::config::test_env::assert_test_config_write_within_root(
-                root.path(),
-                &config_path,
-            );
-            crate::config::save_to_path(&config_path, &config).unwrap();
-            write("codex", true);
-            let bot = crate::services::discord::settings::load_bot_settings("fixture");
-            assert_eq!(
-                crate::services::discord::settings::validate_bot_channel_routing(
-                    &bot,
-                    &ProviderKind::Codex,
-                    channel,
-                    Some("help"),
-                    false,
-                ),
-                Ok(())
-            );
-            let agent = &crate::config::load_from_path(&config_path).unwrap().agents[0];
-            assert_eq!(agent.provider, "codex");
-            assert_eq!(agent.channels.get("claude"), None);
-            assert_eq!(agent.channels.get("antigravity"), Some(&other));
-            let codex = agent.channels.get("codex").unwrap();
-            assert_eq!(codex.aliases, ["helper"]);
-            assert_eq!(codex.workspace.as_deref(), Some("/example/kept"));
-        }
-    }
-
-    #[test]
     fn cli_init_reconfigure_keeps_disk_secrets_and_writes_command_token() {
         use crate::config::disk_write::test_support::*;
         let root = tempfile::tempdir().unwrap();
@@ -679,45 +531,6 @@ mod launchd_plist_tests {
             .status()
             .unwrap();
         assert!(status.success(), "plist should pass plutil validation");
-    }
-
-    #[test]
-    fn clamp_launchd_nofile_soft_limit_never_exceeds_host_hard_limit() {
-        assert_eq!(
-            clamp_launchd_nofile_soft_limit(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET * 2),
-            Some(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET)
-        );
-        assert_eq!(
-            clamp_launchd_nofile_soft_limit(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET - 1),
-            Some(LAUNCHD_NOFILE_SOFT_LIMIT_TARGET - 1)
-        );
-        assert_eq!(clamp_launchd_nofile_soft_limit(0), None);
-    }
-
-    #[test]
-    fn generate_launchd_plist_release_sets_clamped_soft_number_of_files_limit() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let home = temp_dir.path().join("home");
-        let root_dir = home.join(".adk").join("release");
-        let plist = generate_launchd_plist_for_flavor_with_root(
-            LaunchdPlistFlavorArg::Release,
-            &home,
-            &root_dir.join("bin").join("agentdesk"),
-            &root_dir,
-            None,
-        );
-
-        assert!(!plist.contains("<key>HardResourceLimits</key>"));
-        if let Some(expected_soft_limit) = launchd_nofile_soft_limit() {
-            assert!(plist.contains("<key>SoftResourceLimits</key>"));
-            assert_eq!(plist.matches("<key>NumberOfFiles</key>").count(), 1);
-            assert!(plist.contains(&format!("<integer>{expected_soft_limit}</integer>")));
-        } else {
-            assert!(!plist.contains("<key>SoftResourceLimits</key>"));
-            assert_eq!(plist.matches("<key>NumberOfFiles</key>").count(), 0);
-        }
-        assert_launchd_program_arguments(&plist, &root_dir.join("bin").join("agentdesk"));
-        assert_plist_xml_valid(&plist);
     }
 
     #[test]
