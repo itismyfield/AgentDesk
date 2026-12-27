@@ -23,14 +23,15 @@ use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persist
 use crate::services::provider_usage::policy;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
-const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
+const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
      WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
        AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
        AND NOT EXISTS (SELECT 1 FROM project_items WHERE project_id = $1 AND eval IS NULL
                        AND status NOT IN ('done', 'cancelled'))
-     HAVING MAX(e.seq) > COALESCE((SELECT MAX(seq) FROM project_events
-                                   WHERE project_id = $1 AND kind = 'project_done'), 0)";
+       AND e.seq > COALESCE((SELECT MAX(seq) FROM project_events
+                             WHERE project_id = $1 AND kind = 'project_done'), 0)
+     ORDER BY e.seq DESC LIMIT 1";
 
 #[derive(Default)]
 struct Room {
@@ -252,13 +253,13 @@ impl Engine {
     }
 
     async fn tell_finished(&self, config: &Config, id: &str) -> Result<()> {
-        let finished = || sqlx::query_scalar::<_, i64>(FINISHED).bind(id);
+        let finished = || sqlx::query_as::<_, (i64, String)>(FINISHED).bind(id);
         if finished().fetch_optional(&self.pool).await?.is_none() {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
         let project = crate::db::projects::lock(&mut tx, id).await?;
-        let Some(seq) = finished().fetch_optional(&mut *tx).await? else {
+        let Some((seq, title)) = finished().fetch_optional(&mut *tx).await? else {
             return Ok(());
         };
         let owner = decision::asker(config, &project);
@@ -266,9 +267,18 @@ impl Engine {
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
         let name = &project.name;
         let session = format!("project:{id}:done:{seq}");
+        let masked = crate::utils::redact::redact_known_secrets(&title);
+        let title = crate::domain::tool_summary::safe_section(&masked)
+            .map(|title| {
+                super::work::short_title(&title.split_whitespace().collect::<Vec<_>>().join(" "))
+            })
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "제목 표시 생략".into());
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
-            content: &format!("프로젝트 {name}의 모든 일감이 끝났습니다. ({id})"),
+            content: &format!(
+                "프로젝트 {name}의 모든 일감이 끝났습니다. ({id}) 마지막으로 끝난 일감: {title}"
+            ),
             bot: UtilityBotRole::Notify.alias(),
             source: "system",
             reason_code: Some("project_done"),
