@@ -20,10 +20,6 @@
    {"file": "src/services/claude/fresh_notice.rs", "item": "fn posted_for_tests", "cfg": "test"},
    {"file": "src/services/claude/fresh_notice.rs", "item": "static POSTED", "cfg": "test"}
   ]},
-  {"name": "observe_cold_for_tests", "class": "A", "why": "step-e errors: src/services/claude/herdr_turn.rs:247 E0425", "items": [
-   {"file": "src/services/claude/herdr_turn.rs", "item": "fn observe_cold_prompt_for_tests", "cfg": "all(test, unix)"},
-   {"file": "src/services/claude/herdr_turn/first_input.rs", "item": "fn observe_cold_for_tests", "cfg": "all(test, unix)"}
-  ]},
   {"name": "OBSERVED", "class": "A", "why": "step-e errors: src/services/claude_tui/host_input/busy.rs:279 E0425", "items": [
    {"file": "src/services/claude_tui/host_input/busy.rs", "item": "fn observed", "cfg": "test"},
    {"file": "src/services/claude_tui/host_input/busy.rs", "item": "static OBSERVED", "cfg": "test"}
@@ -59,20 +55,6 @@
    {"file": "src/services/session_host/create.rs", "item": "fn create > stmt let entered = IN_PORT.replace(true);", "cfg": "test"},
    {"file": "src/services/session_host/create.rs", "item": "fn create_in_effect", "cfg": "test"},
    {"file": "src/services/session_host/create.rs", "item": "thread_local!{IN_PORT}", "cfg": "test"}
-  ]},
-  {"name": "TestReads", "class": "A", "why": "step-e errors: src/services/session_host/herdr_registry.rs:224 E0425; src/services/session_host/herdr_registry.rs:226 E0560", "items": [
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "impl HerdrRegistry > const EMPTY > field reads", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "impl HerdrRegistry > fn over > field reads", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "impl HerdrRegistry > fn retired_probe > stmt let probe = match &self.reads {", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "impl HerdrRegistry > fn target_with_evidence_result > stmt let target = match &self.reads {", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "impl HerdrRegistry > fn view > stmt let view = match &self.reads {", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "impl HerdrRegistry > fn with_reads", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "struct HerdrRegistry > field reads", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "type TestReads", "cfg": "test"}
-  ]},
-  {"name": "FORCED", "class": "A", "why": "step-e errors: src/services/session_host/herdr_registry.rs:460 E0425", "items": [
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "fn force_for_test", "cfg": "test"},
-   {"file": "src/services/session_host/herdr_registry.rs", "item": "thread_local!{FORCED}", "cfg": "test"}
   ]},
   {"name": "IN_PORT#2", "class": "A", "why": "step-e errors: src/services/session_host/recover.rs:267 E0425", "items": [
    {"file": "src/services/session_host/recover.rs", "item": "fn recover > stmt IN_PORT.set(entered);", "cfg": "test"},
@@ -144,24 +126,6 @@
    {"file": "src/services/discord/runtime_store.rs", "item": "fn lock_unpoisoned", "cfg": "test"},
    {"file": "src/services/discord/runtime_store.rs", "item": "fn set_process_generation_for_tests", "cfg": "test"},
    {"file": "src/services/discord/runtime_store.rs", "item": "mod test_generation_publication", "cfg": "test"}
-  ]},
-  {"name": "checker", "class": "A", "why": "step-e errors: src/services/session_host/herdr/launch_host.rs:460 E0609", "items": [
-   {"file": "src/services/session_host/herdr/launch_host.rs", "item": "impl SocketHerdrLaunchHost > fn new > field checker", "cfg": "test"},
-   {"file": "src/services/session_host/herdr/launch_host.rs", "item": "impl SocketHerdrLaunchHost > fn observe_policy_from > stmt let checker = self.checker.as_deref().unwrap_or(checker);", "cfg": "test"},
-   {"file": "src/services/session_host/herdr/launch_host.rs", "item": "impl SocketHerdrLaunchHost > fn with_policy_checker_for_test", "cfg": "test"},
-   {"file": "src/services/session_host/herdr/launch_host.rs", "item": "struct SocketHerdrLaunchHost > field checker", "cfg": "test"}
-  ]},
-  {"name": "poison_for_test", "class": "A", "why": "step-e errors: src/services/session_host/herdr/launch_host.rs:500 E0599", "items": [
-   {"file": "src/services/session_host/herdr/launch_host.rs", "item": "impl SocketHerdrLaunchHost > fn poison_proof_for_test", "cfg": "test"},
-   {"file": "src/services/session_host/herdr/policy/cache.rs", "item": "impl ProofCache > fn poison_for_test", "cfg": "test"}
-  ]},
-  {"name": "from_grants", "class": "A", "why": "step-e errors: src/services/session_host/herdr/launch_host.rs:509 E0599", "items": [
-   {"file": "src/services/session_host/herdr/launch_host.rs", "item": "impl SocketHerdrLaunchHost > fn with_prepared_for_test", "cfg": "test"},
-   {"file": "src/services/session_host/herdr/policy/grant_store.rs", "item": "impl GrantRestoration > fn from_grants", "cfg": "test"}
-  ]},
-  {"name": "proof_for_test", "class": "A", "why": "step-e errors: src/services/session_host/herdr/policy/permit.rs:224 E0425", "items": [
-   {"file": "src/services/session_host/herdr/policy/permit.rs", "item": "fn proof_for_test", "cfg": "test"},
-   {"file": "src/services/session_host/herdr/policy/permit.rs", "item": "fn startup_for_test", "cfg": "test"}
   ]},
   {"name": "fail_after", "class": "A", "why": "step-e errors: src/services/tui_o/repost/runner.rs:595 E0609", "items": [
    {"file": "src/services/tui_o/repost/provenance.rs", "item": "impl ProvenanceLog > fn open > field fail_after", "cfg": "test"},

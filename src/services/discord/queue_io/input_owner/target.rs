@@ -37,9 +37,9 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     ClaudeBusy,
-    CodexHerdrBusy,
+    CodexHostedBusy,
     Cold,
-    HerdrIdle,
+    HostedIdle,
     Held(Cause),
 }
 
@@ -58,8 +58,8 @@ pub fn route(
     Some(match (provider, phase) {
         ("claude" | "codex", Phase::Absent) => Route::Cold,
         ("claude", Phase::Busy) => Route::ClaudeBusy,
-        ("codex", Phase::Busy) => Route::CodexHerdrBusy,
-        ("claude" | "codex", Phase::Idle) => Route::HerdrIdle,
+        ("codex", Phase::Busy) => Route::CodexHostedBusy,
+        ("claude" | "codex", Phase::Idle) => Route::HostedIdle,
         _ => Route::Held(Cause::ProviderUnsupported),
     })
 }
@@ -88,7 +88,7 @@ mod tests {
         ] {
             for (provider, busy) in [
                 ("claude", Route::ClaudeBusy),
-                ("codex", Route::CodexHerdrBusy),
+                ("codex", Route::CodexHostedBusy),
             ] {
                 assert_eq!(
                     route(Execution::LocalTui, origin, provider, Phase::Busy),

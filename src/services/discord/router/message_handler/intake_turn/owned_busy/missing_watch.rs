@@ -5,7 +5,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
 };
-use crate::services::herdr_launch::retire::Proof;
+use crate::services::hosted_launch::retire::Proof;
 use crate::services::session_host::{PaneReading, registry};
 
 pub(in crate::services::discord) fn guard(
