@@ -13,16 +13,11 @@ export interface AgentMonitorStep {
   id: string;
   label: string;
   status?: AgentMonitorStepStatus;
-  /** Earlier kit shape: done · current · upcoming. */
   state?: "done" | "current" | "upcoming";
   kind?: AgentMonitorStepKind;
-  /** Neutral mark that overrides the kind icon. Reuse the same element to group a tool. */
   icon?: ReactNode;
-  /** Epoch milliseconds. */
   started?: number;
-  /** Finished duration in milliseconds. */
   duration?: number;
-  /** Tool name. Defaults to the generic name of the kind. */
   tool?: string;
   description?: string;
   output?: string;
@@ -35,17 +30,12 @@ export interface AgentMonitorResult { added?: number; removed?: number; files?: 
 export interface AgentMonitorProps {
   status?: AgentMonitorStatus;
   agent?: AgentMonitorAgent;
-  /** Oldest first. */
   steps?: AgentMonitorStep[];
-  /** Overrides the well only; the bar, tools and position still come from steps. */
   current?: { label: string; kind?: AgentMonitorStepKind; icon?: ReactNode };
   started?: number;
   ended?: number;
-  /** Accumulated paused milliseconds, kept by the host. */
   pausedMs?: number;
-  /** Reference clock (epoch ms). Without it running and waiting tick every 100ms. */
   now?: number;
-  /** USD. A string is shown verbatim (earlier kit shape). */
   cost?: number | string;
   approval?: AgentMonitorApproval;
   result?: AgentMonitorResult;
@@ -58,22 +48,16 @@ export interface AgentMonitorProps {
   onDeny?: () => void;
   onRetry?: () => void;
   onOpenLog?: () => void;
-  /** Every visible and spoken text. Missing keys keep the Korean defaults. */
   labels?: Partial<AgentMonitorLabels>;
-  /** Earlier kit shape: agent name. */
   name?: string;
-  /** Earlier kit shape: current step text. */
   step?: string;
-  /** Earlier kit shape: preformatted elapsed text. */
   elapsed?: string;
-  /** Earlier kit shape: approval title. */
   needsApproval?: string;
   className?: string;
   style?: CSSProperties;
 }
 
 export interface AgentMonitorLabels {
-  /** Name used when the agent has none. */
   agent: string;
   statusIdle: string;
   statusRunning: string;
@@ -92,22 +76,14 @@ export interface AgentMonitorLabels {
   kindRun: string;
   kindThink: string;
   kindWeb: string;
-  /** Well text while waiting without an approval title. */
   waiting: string;
-  /** Announced while waiting without an approval title. */
   waitingAnnounce: string;
-  /** Well text of a failure without an error message. */
   failed: string;
-  /** Announced for a failure without an error message. */
   failedAnnounce: string;
-  /** Accessible name of the approval command. */
   command: (command: string) => string;
-  /** Well prefix while paused. */
   paused: string;
-  /** Done well line, from the formatted span. */
   done: (span: string) => string;
   files: (count: number) => string;
-  /** Cancelled well line, from the formatted span. */
   cancelled: (span: string) => string;
   idle: string;
   cancel: string;
@@ -117,13 +93,9 @@ export interface AgentMonitorLabels {
   pause: string;
   resume: string;
   log: string;
-  /** Accessible name of the folded bar, from the card label. */
   expand: (label: string) => string;
-  /** Accessible name of the fold button, from the agent name. */
   fold: (name: string) => string;
-  /** Accessible name of the folded tools button. */
   tools: (count: number) => string;
-  /** Heading of the tools sheet. */
   toolsTitle: (count: number) => string;
   close: string;
   closeStep: string;
@@ -131,25 +103,16 @@ export interface AgentMonitorLabels {
   factDuration: string;
   factShare: string;
   factStatus: string;
-  /** Accessible name of a step output. */
   output: (output: string) => string;
-  /** Accessible name of the waiting card. */
   request: (name: string, title: string) => string;
   cost: string;
   elapsed: string;
-  /** Accessible name of the step bar, from "label time" parts joined by commas. */
   timeline: (steps: string) => string;
-  /** Accessible name of the finished-step list. */
   recent: string;
-  /** Accessible name of a finished-step row. */
   stepDetail: (label: string, time: string) => string;
-  /** Spoken before "3/5". */
   position: string;
-  /** Spoken keyboard hint for the shortcuts the host enabled. */
   keys: (approve: boolean, deny: boolean) => string;
-  /** Done and cancelled spans. */
   span: (ms: number) => string;
-  /** Step durations. */
   stepTime: (ms: number) => string;
 }
 
@@ -160,22 +123,18 @@ const kindIcon: Record<AgentMonitorStepKind, typeof FileText> = { read: FileText
 const MOVE = "cubic-bezier(0.32, 0.72, 0.24, 1)";
 
 const pad = (value: number) => String(value).padStart(2, "0");
-/** Running clock: floor seconds, m:ss under an hour, then h:mm:ss. */
 export function formatAgentMonitorClock(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 3600) return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`;
   return `${Math.floor(seconds / 3600)}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`;
 }
-/** Done and cancelled spans: seconds under a minute, then minutes with two-digit seconds. */
 export function formatAgentMonitorSpan(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds}초` : `${Math.floor(seconds / 60)}분 ${pad(seconds % 60)}초`;
 }
-/** Step durations: one decimal under 10s, otherwise the span format. */
 export function formatAgentMonitorStep(ms: number) {
   return ms < 10_000 ? `${(Math.max(0, ms) / 1000).toFixed(1)}초` : formatAgentMonitorSpan(ms);
 }
-/** Under a tenth of a cent reads "<$0.001", under $1 keeps three decimals, otherwise two. */
 export function formatAgentMonitorCost(value: number) {
   if (value > 0 && value < 0.001) return "<$0.001";
   return value < 1 ? `$${value.toFixed(3)}` : `$${value.toFixed(2)}`;
@@ -253,7 +212,6 @@ function useMedia(query: string) {
   return matches;
 }
 
-/** Keeps removed keyed items for one exit animation, at their old index, without input. */
 function usePresence<T extends { key: string }>(items: T[], exitMs: number, reduced: boolean) {
   const committed = useRef<T[]>(items);
   const [leaving, setLeaving] = useState<{ item: T; index: number }[]>([]);
@@ -353,7 +311,6 @@ export function AgentMonitor(props: AgentMonitorProps) {
   const runningStep = steps.find((step) => step.status === "running");
   const position = status === "idle" || !steps.length ? "" : `${Math.min(steps.length, executed.length)}/${steps.length}`;
 
-  // Unique tools by kind or by the identical supplied mark, in first-use order, keeping the last use.
   const tools = useMemo(() => {
     const iconKeys = new Map<unknown, string>();
     const list: { key: string; kind?: AgentMonitorStepKind; icon?: ReactNode; tool: string; step: Normal["steps"][number] }[] = [];
@@ -380,14 +337,12 @@ export function AgentMonitor(props: AgentMonitorProps) {
     pendingFocus.current = null;
   }, [folded]);
 
-  // Shared highlight between the bar and the recent rows.
   const [hoverId, setHoverId] = useState<string | null>(null);
   const leaveTimer = useRef(0);
   const enterStep = (id: string) => { window.clearTimeout(leaveTimer.current); setHoverId(id); };
   const leaveStep = () => { window.clearTimeout(leaveTimer.current); leaveTimer.current = window.setTimeout(() => setHoverId(null), 70); };
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
 
-  // Step detail and tool info share one dialog: a sheet below 900px, an overlay otherwise.
   const [panel, setPanel] = useState<{ kind: "step"; id: string; anchor: "row" | "bar" } | { kind: "tools" } | null>(null);
   const openId = panel?.kind === "step" ? panel.id : null;
   const highlight = hoverId ?? openId;
@@ -467,7 +422,6 @@ export function AgentMonitor(props: AgentMonitorProps) {
 
   const toggleStep = (id: string, anchor: "row" | "bar") => setPanel((current) => current?.kind === "step" && current.id === id ? null : { kind: "step", id, anchor });
 
-  // Bar hover reveals the matching row inside the list only.
   const revealRow = (id: string) => {
     const list = listRef.current;
     const row = rowButtons.current.get(id)?.parentElement;
@@ -983,7 +937,6 @@ const agentMonitorStyles = `
 .aui-agent-monitor-tip-title { overflow: hidden; color: var(--aui-agent-monitor-ink); font-size: 13px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 .aui-agent-monitor-tip-sub { color: var(--aui-agent-monitor-muted); font-size: 12px; line-height: 16px; }
 .aui-agent-monitor-end { position: relative; z-index: 1; flex: none; margin-left: auto; pointer-events: none; }
-/* Full name and role without hover: keyboard focus anywhere in the monitor (or on the folded bar) wraps them in place, so fold, step and request state stay as they are. */
 .aui-agent-monitor:has(:focus-visible) :is(.aui-agent-monitor-name, .aui-agent-monitor-role) { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .aui-agent-monitor:has(:focus-visible) .aui-agent-monitor-head { flex-wrap: wrap; row-gap: 10px; }
 .aui-agent-monitor:has(:focus-visible) .aui-agent-monitor-head-end { margin-left: auto; }
@@ -1039,10 +992,8 @@ const agentMonitorStyles = `
   .aui-agent-monitor-well { height: auto; min-height: 44px; padding-block: 8px; }
   .aui-agent-monitor-ask { flex-wrap: wrap; }
   .aui-agent-monitor-command, .aui-agent-monitor-output { white-space: pre-wrap; overflow-wrap: anywhere; }
-  /* Touch has no hover tooltip: the name and role (and the folded chip name) wrap to their last letter. */
   .aui-agent-monitor :is(.aui-agent-monitor-name, .aui-agent-monitor-role) { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
   .aui-agent-monitor-who { align-items: flex-start; }
-  /* A name that does not fit on one line pushes cost, status and fold to a second row instead of squeezing into a narrow column. */
   .aui-agent-monitor-head { flex-wrap: wrap; row-gap: 10px; }
   .aui-agent-monitor-head-end { margin-left: auto; }
   .aui-agent-monitor-bar-folded { height: auto; min-height: 52px; }
@@ -1068,6 +1019,5 @@ const agentMonitorStyles = `
   .aui-agent-monitor *, .aui-agent-monitor *::before, .aui-agent-monitor *::after { animation: none !important; transition: none !important; }
   .aui-agent-monitor-swap-item[data-leaving], .aui-agent-monitor-action-slot[data-leaving] { display: none; }
 }
-:where(.dark, [data-theme="dark"]) :is(.aui-agent-monitor-demo-cell > p, .aui-agent-monitor-demo-log) { color: var(--aui-fg-muted, #8b8b92); }
 }
 `;
