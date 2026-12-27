@@ -1141,6 +1141,37 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 }
 
 #[tokio::test]
+async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() {
+    let mut world = World::open().await;
+    let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
+    world.shaped("code", thread(), thread_writers).await;
+    world.held.send_replace(true);
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let ready = |runs: &Value| runs[0]["evidence"]["thread_id"].is_string();
+    let first = world.until("/project-runs", "runs", ready).await[0].take();
+    assert_eq!(first["executor"]["provider"], "codex");
+    let tomorrow = Utc::now().timestamp() + 86_400;
+    codex_used(
+        &world,
+        json!([{"name":"7d","utilization":95,"reset":tomorrow}]),
+    )
+    .await;
+    world.held.send_replace(false);
+    let turn = world.turn().await;
+    codex_used(&world, json!([])).await;
+    assert_eq!(turn.provider, "claude");
+    let path = format!("/project-runs/{}", first["id"].as_str().unwrap());
+    let run = world.site.get(&path).await["run"].take();
+    assert_eq!(run["outcome"], "not_started");
+    assert!(run["started_at"].is_null());
+    assert!(world.quiet());
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn raised_work_line_admits_new_work_and_matches_rate_limits_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
