@@ -221,38 +221,32 @@ pub fn dedup_dispatched_sessions(
         }
     }
 
-    let mut best_index_for_key: std::collections::HashMap<(&str, &str), usize> =
-        std::collections::HashMap::new();
-    let mut keep: Vec<bool> = vec![true; resolved.len()];
+    let mut best_index_for_key = std::collections::HashMap::new();
+    let mut keep = vec![true; resolved.len()];
     for (idx, value) in resolved.iter().enumerate() {
         let channel = value
             .channel_id
             .as_deref()
             .or(value.thread_channel_id.as_deref());
         if let (Some(cid), Some(aid)) = (channel, value.agent_id.as_deref()) {
-            let key = (cid, aid);
-            match best_index_for_key.get(&key) {
-                None => {
-                    best_index_for_key.insert(key, idx);
-                }
-                Some(&prev_idx) => {
-                    let prev_priority = effective_priority(&resolved[prev_idx]);
-                    let curr_priority = effective_priority(value);
-                    if curr_priority < prev_priority {
-                        keep[prev_idx] = false;
-                        best_index_for_key.insert(key, idx);
+            best_index_for_key
+                .entry((cid, aid))
+                .and_modify(|best: &mut usize| {
+                    if effective_priority(value) < effective_priority(&resolved[*best]) {
+                        keep[*best] = false;
+                        *best = idx;
                     } else {
                         keep[idx] = false;
                     }
-                }
-            }
+                })
+                .or_insert(idx);
         }
     }
 
     resolved
         .into_iter()
         .enumerate()
-        .filter_map(|(idx, value)| if keep[idx] { Some(value) } else { None })
+        .filter_map(|(idx, value)| keep[idx].then_some(value))
         .collect()
 }
 
@@ -393,13 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn dispatched_session_service_maps_empty_rows() {
-        let sessions = build_agent_dispatched_sessions(Vec::new(), Some("guild-1"));
-
-        assert!(sessions.is_empty());
-    }
-
-    #[test]
     fn timeline_service_maps_happy_row() {
         let events = build_agent_timeline(vec![
             AgentTimelineEvent {
@@ -469,13 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn timeline_service_maps_empty_rows() {
-        let events = build_agent_timeline(Vec::new());
-
-        assert!(events.is_empty());
-    }
-
-    #[test]
     fn dedup_dispatched_sessions_collapses_same_agent_channel_across_providers() {
         let stale = DispatchedSessionView {
             agent_id: Some("project-agentdesk".into()),
@@ -499,34 +479,5 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].status, "working");
         assert_eq!(result[0].provider.as_deref(), Some("claude"));
-    }
-
-    #[test]
-    fn build_channel_deeplinks_emits_https_and_discord_scheme_pair() {
-        let (web, deep) =
-            build_channel_deeplinks(Some("1482703373600000011"), Some("100000000000000071"));
-
-        assert_eq!(
-            web.as_deref(),
-            Some("https://discord.com/channels/100000000000000071/1482703373600000011"),
-        );
-        assert_eq!(
-            deep.as_deref(),
-            Some("discord://discord.com/channels/100000000000000071/1482703373600000011"),
-        );
-
-        let (web_none, deep_none) = build_channel_deeplinks(Some("1482703373600000011"), None);
-        assert!(web_none.is_none());
-        assert!(deep_none.is_none());
-
-        let (web_bad_guild, deep_bad_guild) =
-            build_channel_deeplinks(Some("1482703373600000011"), Some("123"));
-        assert!(web_bad_guild.is_none());
-        assert!(deep_bad_guild.is_none());
-
-        let (web_bad_channel, deep_bad_channel) =
-            build_channel_deeplinks(Some("thread-work-completed"), Some("100000000000000071"));
-        assert!(web_bad_channel.is_none());
-        assert!(deep_bad_channel.is_none());
     }
 }

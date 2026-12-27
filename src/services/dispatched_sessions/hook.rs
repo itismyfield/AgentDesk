@@ -4,12 +4,17 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::domain::session_identity::SessionIdentity;
 
-async fn hook_session_pg<R>(
-    state: &AppState<R>,
-    pool: &sqlx::PgPool,
-    body: HookSessionBody,
-    expected_terminal_nonce: Option<&str>,
+#[derive(Debug, Default, Deserialize)]
+pub struct HookSessionQuery {
+    pub expected_turn_nonce: Option<String>,
+}
+
+pub async fn hook_session_with_query<R>(
+    State(state): State<AppState<R>>,
+    Query(query): Query<HookSessionQuery>,
+    Json(body): Json<HookSessionBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    let pool = state.database_pool()?;
     let thread_channel_id = normalize_thread_channel_id(body.thread_channel_id.as_deref())
         .or_else(|| {
             body.name
@@ -78,7 +83,7 @@ async fn hook_session_pg<R>(
         turn_start_nonce,
         dispatched_origin,
     };
-    let result = match expected_terminal_nonce {
+    let result = match query.expected_turn_nonce.as_deref() {
         Some(nonce) => {
             crate::db::dispatched_session_canonical_identity::upsert_hook_session_terminal_pg(
                 pool, params, identity, nonce,
@@ -181,20 +186,6 @@ fn hook_session_upsert_error_to_app_error(error: HookSessionUpsertError) -> AppE
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct HookSessionQuery {
-    pub expected_turn_nonce: Option<String>,
-}
-
-pub async fn hook_session_with_query<R>(
-    State(state): State<AppState<R>>,
-    Query(query): Query<HookSessionQuery>,
-    Json(body): Json<HookSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.database_pool()?;
-    hook_session_pg(&state, pool, body, query.expected_turn_nonce.as_deref()).await
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HookIdentityError {
     Partial,
@@ -211,24 +202,19 @@ fn parse_hook_identity<'a>(
     discord_token_hash: Option<&'a str>,
     channel_id: Option<&'a str>,
 ) -> Result<Option<CanonicalSessionIdentity<'a>>, HookIdentityError> {
-    let identity_fields = [identity_kind.is_some(), discord_token_hash.is_some()];
-    if identity_fields.iter().all(|value| !value) {
-        return Ok(None);
+    let (kind, discord_token_hash, channel_id) =
+        match (identity_kind, discord_token_hash, channel_id) {
+            (None, None, _) => return Ok(None),
+            (Some(kind), Some(hash), Some(channel)) => (kind, hash.trim(), channel.trim()),
+            _ => return Err(HookIdentityError::Partial),
+        };
+    let kind = SessionIdentityKind::parse(kind).ok_or(HookIdentityError::InvalidKind)?;
+    if !valid_discord_token_hash(discord_token_hash) {
+        return Err(HookIdentityError::InvalidTokenHash);
     }
-    if !identity_fields.iter().all(|value| *value) || channel_id.is_none() {
-        return Err(HookIdentityError::Partial);
+    if !channel_id.parse::<u64>().is_ok_and(|id| id != 0) {
+        return Err(HookIdentityError::InvalidChannelId);
     }
-
-    let kind = SessionIdentityKind::parse(identity_kind.unwrap_or_default())
-        .ok_or(HookIdentityError::InvalidKind)?;
-    let discord_token_hash = discord_token_hash
-        .map(str::trim)
-        .filter(|value| valid_discord_token_hash(value))
-        .ok_or(HookIdentityError::InvalidTokenHash)?;
-    let channel_id = channel_id
-        .map(str::trim)
-        .filter(|value| valid_channel_id(value))
-        .ok_or(HookIdentityError::InvalidChannelId)?;
 
     let locator = SessionIdentity::parse(session_key).ok_or(HookIdentityError::LocatorMismatch)?;
     if locator.provider_from_key.as_deref() != Some(provider)
@@ -252,10 +238,6 @@ fn valid_discord_token_hash(value: &str) -> bool {
         && hex
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-fn valid_channel_id(value: &str) -> bool {
-    value.parse::<u64>().is_ok_and(|id| id != 0)
 }
 
 #[cfg(test)]

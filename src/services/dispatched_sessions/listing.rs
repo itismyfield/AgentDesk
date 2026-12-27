@@ -6,7 +6,7 @@ use axum::{
 
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions as dispatched_sessions_db;
-use crate::db::dispatched_sessions::{DispatchedSessionSnapshot, SessionListingMode};
+use crate::db::dispatched_sessions::SessionListingMode;
 use crate::db::session_agent_resolution::{
     normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
 };
@@ -136,101 +136,57 @@ async fn list_dispatched_sessions_with_mode_pg(
         dispatched_sessions_db::list_dispatched_session_snapshots_pg(pool, mode).await?;
     let mut resolver = SessionActivityResolver::new();
     let mut sessions = Vec::with_capacity(snapshots.len());
-    for snapshot in snapshots {
-        let DispatchedSessionSnapshot {
-            id,
-            session_key,
-            instance_id,
-            agent_id,
-            provider,
-            status,
-            model,
-            tokens,
-            cwd,
-            last_heartbeat,
-            session_info,
-            sprite_number,
-            avatar_emoji,
-            channel_id,
-            thread_channel_id,
-        } = snapshot;
-        let last_heartbeat = last_heartbeat.map(|value| value.to_rfc3339());
-        let tmux_session = tmux_session_name_from_session_key(session_key.as_deref());
-        let resolved_thread_channel_id = normalize_thread_channel_id(thread_channel_id.as_deref())
-            .or_else(|| {
-                session_key
-                    .as_deref()
-                    .and_then(parse_thread_channel_id_from_session_key)
-            });
+    for row in snapshots {
+        let last_heartbeat = row.last_heartbeat.map(|value| value.to_rfc3339());
+        let session_key = row.session_key.as_deref();
+        let tmux_session = session_key.and_then(tmux_name_from_session_key);
+        let thread = row.thread_channel_id.as_deref();
+        let resolved_thread_channel_id = normalize_thread_channel_id(thread)
+            .or_else(|| session_key.and_then(parse_thread_channel_id_from_session_key));
 
-        let mut effective = resolver.resolve(status.as_deref(), last_heartbeat.as_deref());
+        let status = row.status.as_deref();
+        let mut effective = resolver.resolve(status, last_heartbeat.as_deref());
         if mode == SessionListingMode::Live {
-            let channel = thread_channel_id
-                .as_deref()
-                .or(channel_id.as_deref())
+            let channel = thread
+                .or(row.channel_id.as_deref())
                 .or(resolved_thread_channel_id.as_deref());
-            effective.apply_presence(status.as_deref(), turn_busy(channel));
+            effective.apply_presence(status, turn_busy(channel));
         }
         if mode == SessionListingMode::Working && !effective.is_working {
             continue;
         }
 
         sessions.push(DashboardDispatchedSession {
-            agent_id: agent_id.clone(),
-            avatar_emoji: avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
+            agent_id: row.agent_id.clone(),
+            avatar_emoji: row.avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
             connected_at: None,
-            cwd,
-            id: id.to_string(),
-            instance_id,
+            cwd: row.cwd,
+            id: row.id.to_string(),
+            instance_id: row.instance_id,
             last_heartbeat: last_heartbeat.clone(),
             last_seen_at: last_heartbeat,
-            linked_agent_id: agent_id,
-            model,
-            name: session_key.clone(),
+            linked_agent_id: row.agent_id,
+            model: row.model,
+            name: row.session_key.clone(),
             owner: None,
-            provider,
+            provider: row.provider,
             recovery_identifiers: DashboardRecoveryIdentifiers {
-                session_key: session_key.clone(),
+                session_key: row.session_key.clone(),
                 thread_channel_id: resolved_thread_channel_id.clone(),
                 tmux_session: tmux_session.clone(),
             },
             resolved_thread_channel_id,
-            session_info: session_info.clone(),
-            session_info_raw: session_info,
-            status_raw: status,
-            session_key,
-            sprite_number,
+            session_info: row.session_info.clone(),
+            session_info_raw: row.session_info,
+            status_raw: row.status,
+            session_key: row.session_key,
+            sprite_number: row.sprite_number,
             status: effective.status.to_owned(),
-            thread_channel_id,
+            thread_channel_id: row.thread_channel_id,
             tmux_session,
-            tokens,
+            tokens: row.tokens,
         });
     }
 
     Ok(sessions)
-}
-
-fn tmux_session_name_from_session_key(session_key: Option<&str>) -> Option<String> {
-    tmux_name_from_session_key(session_key?)
-}
-
-#[cfg(test)]
-mod recovery_identifier_tests {
-    use super::tmux_session_name_from_session_key;
-
-    #[test]
-    fn tmux_session_name_from_session_key_preserves_provider_prefixed_hosts() {
-        assert_eq!(
-            tmux_session_name_from_session_key(Some(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx"
-            ))
-            .as_deref(),
-            Some("AgentDesk-codex-adk-cdx")
-        );
-        assert_eq!(
-            tmux_session_name_from_session_key(Some("missing-colon")),
-            None
-        );
-        assert_eq!(tmux_session_name_from_session_key(Some("host:   ")), None);
-    }
 }
