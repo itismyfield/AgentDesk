@@ -16,23 +16,6 @@ const PROVIDER_ACCENTS: Record<string, string> = {
   api: "var(--api)",
 };
 
-const PROVIDER_SOFTS: Record<string, string> = {
-  claude: "var(--claude-soft)",
-  codex: "var(--codex-soft)",
-  gemini: "var(--gemini-soft)",
-  copilot: "var(--copilot-soft)",
-  antigravity: "var(--antigravity-soft)",
-  api: "var(--api-soft)",
-};
-
-export interface ProviderMeta {
-  id: string | null;
-  label: string;
-  bg: string;
-  color: string;
-  border: string;
-}
-
 function normalizeProviderId(provider: string | null | undefined): string | null {
   if (!provider) return null;
   const normalized = provider.trim().toLowerCase();
@@ -51,24 +34,6 @@ export function getProviderAccent(provider: string | null | undefined): string {
   return PROVIDER_ACCENTS[normalized] ?? "var(--fg-faint)";
 }
 
-export function getProviderSoft(provider: string | null | undefined): string {
-  const normalized = normalizeProviderId(provider);
-  if (!normalized) {
-    return "color-mix(in oklch, var(--fg-faint) 18%, var(--bg-2) 82%)";
-  }
-  return PROVIDER_SOFTS[normalized] ?? "color-mix(in oklch, var(--fg-faint) 18%, var(--bg-2) 82%)";
-}
-
-export function getProviderBorder(provider: string | null | undefined): string {
-  return `color-mix(in oklch, ${getProviderAccent(provider)} 34%, var(--line) 66%)`;
-}
-
-export function getProviderMeta(provider: string | null | undefined): ProviderMeta {
-  return {
-    id: normalizeProviderId(provider),
-    label: getProviderLabel(provider),
-    bg: getProviderSoft(provider),
-    color: getProviderAccent(provider),
-    border: getProviderBorder(provider),
-  };
+export function getProviderMeta(provider: string | null | undefined) {
+  return { label: getProviderLabel(provider) };
 }

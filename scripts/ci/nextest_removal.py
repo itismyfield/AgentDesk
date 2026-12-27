@@ -9,6 +9,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 PLATFORMS = ("linux", "macos", "windows")
+REMOVAL_DIR = "test-removals"
 REMOVAL_KINDS = ("removed", "runnable->ignored")
 # IDs outside this alphabet would need unverified filterset escaping.
 ID_RE = re.compile(r"^[A-Za-z0-9_:.\-]+$")
@@ -30,16 +31,30 @@ def _targets(test):
         yield test[:end] + "*"
 
 
+def justification_lines(path):
+    seen = set()
+    for source in (path, *sorted((path.parent / REMOVAL_DIR).glob("*.txt"))):
+        lines = source.read_text(encoding="utf-8").splitlines()
+        for n, line in enumerate(lines, 1):
+            if line not in seen:
+                yield source, n, line
+        seen.update(lines)
+
+
 def load_justifications(path, base=None, inherited=None):
-    previous = Path(base).read_text(encoding="utf-8") if base else ""
-    return parse_justifications(Path(path).read_text(encoding="utf-8"), path, previous, inherited)
+    previous = {line for _, _, line in justification_lines(Path(base))} if base else set()
+    return _parse_lines(justification_lines(Path(path)), previous, inherited)
 
 
 def parse_justifications(text, path, base=None, inherited=None):
     previous = set(base.splitlines()) if base is not None else None
+    return _parse_lines(((path, n, line) for n, line in enumerate(text.splitlines(), 1)), previous, inherited)
+
+
+def _parse_lines(lines, previous, inherited):
     rows = {}
     covered = set()
-    for n, line in enumerate(text.splitlines(), 1):
+    for path, n, line in lines:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         parts = [part.strip() for part in line.split("|")]
@@ -133,7 +148,10 @@ def landed_rows(rows, repo, base_ref, result_root, result_ref=None):
 
     landed = set()
     try:
-        previous = set(git("show", f"{base_ref}:{REASONS}").decode().splitlines())
+        directory = Path(REASONS).parent / REMOVAL_DIR
+        files = git("ls-tree", "-z", "--name-only", base_ref, "--", f"{directory}/").decode().split("\0")
+        previous = {line for path in [REASONS, *files] if path.endswith(".txt")
+                    for line in git("show", f"{base_ref}:{path}").decode().splitlines()}
         landed = {row for row, line in rows.items() if row[0].endswith("*") and line in previous}
         new = inventory(result_ref) if result_ref else platform_tests(result_root)[0]
         refs = (base_ref, result_ref) if result_ref else (base_ref,)

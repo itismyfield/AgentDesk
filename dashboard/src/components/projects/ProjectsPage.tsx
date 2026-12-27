@@ -1,6 +1,6 @@
-import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { onlineManager, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ChevronLeft, ExternalLink, Lock, X } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { Link, useSearchParams } from "react-router";
 import { isMissing } from "../../api/projects";
 import { PageFrame } from "../../app/PageFrame";
@@ -26,6 +26,7 @@ import { PROJECTS_PATH, countsLine, progressOf, projectState, timelineSearch, ty
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
 
+const subscribe = (listener: () => void) => onlineManager.subscribe(listener);
 const isView = (value: string | null): value is ProjectView => value === "timeline" || value === "list" || value === "pipeline" || value === "board";
 
 function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
@@ -119,6 +120,9 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
   const project = query.data;
   const client = useQueryClient();
   const board = useQuery({ ...boardOptions(client, id), enabled: !!project && (view === "board" || view === "list") });
+  const online = useSyncExternalStore(subscribe, () => onlineManager.isOnline());
+  const stale = query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching;
+  const locked = !wsConnected || !online || stale;
   const scope = useProjectScope();
   const placed = useRef(false);
   useEffect(() => {
@@ -178,7 +182,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
               ) : null}
               {project.controls && project.status !== "archived" ? (
                 <div hidden={view === "timeline"} className="min-w-0">
-                  <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching} />
+                  <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} online={online} locked={locked} />
                 </div>
               ) : null}
             </header>
@@ -203,7 +207,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
             </div>
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("일감", "items")} isKo={isKo}>
               {view === "timeline" ? <ProjectTimeline project={project} tr={tr} />
-                : view === "pipeline" ? <PipelineEditor projectId={id} counts={project.stage_counts} isKo={isKo} tr={tr} />
+                : view === "pipeline" ? <PipelineEditor project={project} locked={locked} isKo={isKo} tr={tr} />
                 : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>
             {view === "pipeline" ? (

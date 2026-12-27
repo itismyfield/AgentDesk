@@ -1,26 +1,25 @@
-import { onlineManager, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState, useSyncExternalStore } from "react";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { refusalReason } from "../../api/decisions";
 import { ApiRequestError } from "../../api/httpClient";
-import { changeProject, getProjectItem, type Project, type ProjectChange } from "../../api/projects";
+import { changeProject, type Project, type ProjectChange } from "../../api/projects";
 import { Button } from "../../kit/free/button-clean";
 import { plainLine } from "../../lib/plainLine";
 import { seoulTime } from "../../lib/seoulTime";
 import { AgentDetailSection } from "../agent-manager/AgentInfoCardSections";
 import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
 import { ExistingItem, inputClass, ProjectItemForm } from "./ProjectItemForm";
-import { boardKey, itemKey, olderProject, projectKey, refreshProject } from "./projectQueries";
+import { boardKey, itemKey, itemOptions, olderProject, projectKey, refreshProject } from "./projectQueries";
 import { itemState, projectPath, projectState, type Tr } from "./projectView";
 
 type Attempt = { before: Project; change: ProjectChange };
-const subscribe = (listener: () => void) => onlineManager.subscribe(listener);
 const stopping = ({ kind }: ProjectChange) => kind === "immediate" || kind === "finish";
 
 function sameDefinition(p: Project, before: Project) {
   return p.id === before.id && p.pipeline_revision === before.pipeline_revision && p.revision === before.revision;
 }
 
-async function reflected({ before, change }: Attempt, p: Project) {
+async function reflected(client: QueryClient, { before, change }: Attempt, p: Project) {
   if (p.id !== before.id || !p.controls || p.pipeline_revision !== before.pipeline_revision) return false;
   const epoch = p.control_epoch - before.control_epoch;
   if (change.kind === "start") return !epoch && p.status === "active" && p.revision === before.revision + 1;
@@ -33,8 +32,8 @@ async function reflected({ before, change }: Attempt, p: Project) {
     return change.kind === "cancel" ? task?.status === "cancelled" : task?.status === "running" && !task.run_state && !task.retryable && p.control === "stopped" && p.controls.can_resume;
   }
   if (!("fields" in change) || !p.controls.tasks.some((t) => t.id === change.id)) return false;
-  const item = await getProjectItem(p.id, change.id);
-  return item.project_id === p.id && item.id === change.id && item.revision > (change.revision ?? 0) &&
+  const item = await client.fetchQuery({ ...itemOptions(p.id, change.id), staleTime: 0 });
+  return item.revision > (change.revision ?? 0) &&
     Object.entries(change.fields).every(([key, value]) => JSON.stringify(item[key as keyof typeof item]) === JSON.stringify(value));
 }
 
@@ -43,11 +42,10 @@ function refusal(error: ApiRequestError) {
   return [error.message, ctx?.path?.join(" → "), typeof ctx?.dependency === "string" ? ctx.dependency : ctx?.dependency?.item_id].filter(Boolean).join(" · ");
 }
 
-export default function ProjectControls({ project, tr, connected, stale, observed }: {
-  project: Project; tr: Tr; connected: boolean; stale: boolean; observed: number;
+export default function ProjectControls({ project, tr, connected, online, locked, observed }: {
+  project: Project; tr: Tr; connected: boolean; online: boolean; locked: boolean; observed: number;
 }) {
   const client = useQueryClient();
-  const online = useSyncExternalStore(subscribe, () => onlineManager.isOnline());
   const [selection, select] = useState("");
   const [message, show] = useState("");
   const [connecting, connect] = useState<Attempt>();
@@ -55,7 +53,6 @@ export default function ProjectControls({ project, tr, connected, stale, observe
   const [open, setOpen] = useState(project.status !== "active" || project.control !== "running" || facts.unknown > 0);
   const { id } = project;
   const task = facts.tasks.find((t) => t.id === selection);
-  const locked = !connected || !online || stale;
   const refresh = async (saved?: Project) => {
     await client.cancelQueries({ queryKey: projectKey(id) });
     if (saved?.id === id) {
@@ -79,7 +76,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
       if (why === "user_session_required" || why === "actor_required") return connect(attempt);
       const current = await refresh(saved);
       if (error instanceof ApiRequestError && error.status < 500 && error.status !== 408) return show(refusal(error));
-      if (error && (!current || !await reflected(attempt, current).catch(() => false))) {
+      if (error && (!current || !await reflected(client, attempt, current).catch(() => false))) {
         return show(tr("응답을 받지 못해 적용 여부를 확인할 수 없어요. 최신 상태를 확인하세요.", "Response lost. Check the latest state before acting again."));
       }
       if ("fields" in attempt.change) select("");
@@ -124,7 +121,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
           {facts.unknown > 0 ? <> · {tr(`상태를 확인하지 못한 실행이 ${facts.unknown}개 있어요`, `${facts.unknown} runs could not be checked`)}</> : null}
         </div>
         {(!connected || !online) && <span role="alert">{tr("연결이 끊겼어요. 다시 연결한 뒤 변경할 수 있어요.", "Disconnected. Reconnect to make changes.")}</span>}
-        {connected && online && stale && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
+        {connected && online && locked && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
         {facts.edit_denied && <span>{tr("세션과 실행이 모두 끝난 뒤 편집하고 재개할 수 있어요.", "Editing and resuming require all sessions and runs to settle.")}</span>}
         {selection === "+" ? <ProjectItemForm {...props} /> : task && <ExistingItem key={task.id} {...props} task={task} />}
         {connecting && <ConnectDeviceDialog tr={tr} followUp={tr("변경 전 상태를 다시 확인해요.", "The project will be checked again.")} onClose={() => connect(undefined)} onConnected={async () => {

@@ -14,14 +14,14 @@ pub(super) fn needs_reconciliation(
 }
 
 pub(super) async fn reconcile_legacy<T: TaskCardTransport>(
-    pool: Option<&PgPool>,
+    pool: &PgPool,
     clients: &CardDeliveryClients,
     transport: &T,
     claimed: &ClaimedCard,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {
     let Some(bot) = clients.by_key(&claimed.bot_key) else {
         let error = "legacy task POST bot unavailable; preserved without fallback";
-        store::mark_post_failure(pool, claimed, error)
+        store::mark_failure(pool, claimed, error)
             .await
             .map_err(CardEnsureError::Store)?;
         return Err(CardEnsureError::Transient(error.to_string()));
@@ -53,7 +53,7 @@ pub(super) async fn reconcile_legacy<T: TaskCardTransport>(
         CardPostReconcile::Ambiguous(error)
         | CardPostReconcile::Transient(error)
         | CardPostReconcile::Permanent(error) => {
-            store::mark_post_failure(pool, claimed, &error)
+            store::mark_failure(pool, claimed, &error)
                 .await
                 .map_err(CardEnsureError::Store)?;
             Err(CardEnsureError::Ambiguous(format!(
@@ -63,7 +63,7 @@ pub(super) async fn reconcile_legacy<T: TaskCardTransport>(
     }
 }
 pub(super) async fn deliver_claim<T: TaskCardTransport>(
-    pool: Option<&PgPool>,
+    pool: &PgPool,
     clients: &CardDeliveryClients,
     transport: &T,
     event: &TaskCardEvent,
@@ -76,13 +76,9 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
     }
     let Some(bot) = clients.by_key(&claimed.bot_key) else {
         let error = format!("the card's pinned bot {} is unavailable", claimed.bot_key);
-        match claimed.action {
-            store::ClaimAction::Post => store::mark_post_failure(pool, &claimed, &error).await,
-            store::ClaimAction::Edit { message_id } => {
-                store::mark_edit_failure(pool, &claimed, message_id, &error).await
-            }
-        }
-        .map_err(CardEnsureError::Store)?;
+        store::mark_failure(pool, &claimed, &error)
+            .await
+            .map_err(CardEnsureError::Store)?;
         return Err(CardEnsureError::Permanent(error));
     };
     let content = match &claimed.action {
@@ -143,7 +139,7 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
                     })
                 }
                 Err(error) => {
-                    store::mark_edit_failure(pool, &claimed, message_id, &error.to_string())
+                    store::mark_failure(pool, &claimed, &error.to_string())
                         .await
                         .map_err(CardEnsureError::Store)?;
                     Err(map_transport_error(error))

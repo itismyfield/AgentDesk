@@ -48,23 +48,6 @@ mod idle_queue_backlog_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn completion_event_empty_queue_does_not_arm_backstop() {
-        let shared = make_shared_data_for_tests();
-        let channel = ChannelId::new(4_048_200);
-        spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
-        publish_turn_completion_event(shared.as_ref(), TurnCompletionEvent::new(channel));
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
-        assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn race_loss_requeue_does_not_rekick_until_holding_turn_completes_4078() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = shared_with_wake();
@@ -207,52 +190,5 @@ mod idle_queue_backlog_tests {
         )
         .await
         .unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn normal_event_path_drains_before_backstop_records_zero_fires() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(4_024_292);
-        backlog(&shared, channel, 4_024_293).await;
-        let handle = shared.mailbox(channel);
-        let capture = handle.try_capture_v2().await.unwrap().unwrap();
-        let purge = handle
-            .try_purge_queue_if_unchanged(shared.queue_persistence_context(&provider), capture)
-            .await
-            .unwrap();
-        assert!(purge.failed.is_none());
-        assert_eq!(purge.receipt.len(), 1);
-        let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
-        let wakes = Arc::new(tokio::sync::Notify::new());
-        let signal = wakes.clone();
-        let saved = cancel_backstop_test_support::set_owner_wake_for_tests(
-            channel,
-            Some(Arc::new(move || signal.notify_one())),
-        );
-        schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider,
-            channel,
-            "normal-event",
-        );
-        completion.processed(0, Duration::from_secs(5)).await;
-        assert_eq!(completion.pending_requests(), 0);
-        tokio::task::yield_now().await;
-        assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
-        assert!(
-            handle
-                .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
-                .await
-                .unwrap()
-        );
-        cancel_backstop_test_support::set_owner_wake_for_tests(channel, saved);
     }
 }
