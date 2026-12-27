@@ -20,11 +20,12 @@ use crate::services::discord::{
     ChannelId, SharedData,
     session_transition::{SessionTransitionHost, SessionTransitionLease},
 };
-use crate::services::hosted_launch::retire::Scope;
+use crate::services::hosted_launch::{retire::Scope, unplaced::launch_in_flight};
 use crate::services::session_host::{
     HostedEndpointId, HostedExecutionMatch, HostedExecutionReader, HostedPaneReading,
     HostedUnknown, NoHostedEndpoint, ServerWitness, registry,
     thread_host::{self, PolicyHost, ReattachRoute},
+    thread_launch::placed_elsewhere,
 };
 use crate::services::tui_prompt_dedupe::{admitted_hosted_source_at, hosted_listing};
 
@@ -357,10 +358,26 @@ pub fn reconnect_unless_pending(
         use crate::services::claude::hosted_turn::load;
         use crate::services::tui_prompt_dedupe as dedupe;
         let logical = &record.owner.logical_key;
+        let Ok(id) = record.owner.channel_id.parse::<std::num::NonZeroU64>() else {
+            return Reconnect::Pending;
+        };
+        let channel = id.get();
+        let route = thread_host::reattach_route(channel);
+        if owns_restart_row(shared, record)
+            && placed_elsewhere(record, route.as_ref().map(|route| &route.endpoint))
+        {
+            if !record.is_recorded()
+                && record.external().is_none()
+                && !launch_in_flight(&record.execution_nonce)
+                && runtime.block_on(reconnect_row(shared, pool, record, row, None))
+                    == Reconnect::Retired
+            {
+                return Reconnect::Retired;
+            }
+            return Reconnect::Pending;
+        }
         if record.owner.provider == "codex"
             && record.location.is_some()
-            && let Ok(channel) = record.owner.channel_id.parse::<u64>()
-            && channel != 0
             && !dedupe::hosted_execution_listed(logical)
             && let Ok(Some(event)) = dedupe::binding_events::latest_logged_read(channel, logical)
             && matches!(
@@ -558,6 +575,7 @@ async fn reconnect_row(
         let attached =
             (shared.router_ports.attach_restarted_hosted_source)(pool, row, id, &reader).await;
         if settle_old
+            && !record.is_recorded()
             && matches!(
                 attached,
                 HostedSourceAttach::Refused(HostReconcile::Missing)

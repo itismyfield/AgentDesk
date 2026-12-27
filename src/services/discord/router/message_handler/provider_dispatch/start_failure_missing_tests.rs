@@ -332,15 +332,15 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
             .unwrap()
             .socket_addr
             .clone_from(&at.socket_addr);
-        let hosts = |socket| {
+        let hosts = |socket, node: &str| {
             force_at_for_test(
                 Some(&prior.owner_node),
-                &[(parent, &prior.owner_node)],
+                &[(parent, node)],
                 root.path().join(socket),
                 Some("hosted.default"),
             )
         };
-        let _old = hosts("old.sock");
+        let _old = hosts("old.sock", &prior.owner_node);
         let judge = async || {
             intake_refusal_before_turn_in_mode(
                 Some(&pool),
@@ -352,8 +352,11 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
             .await
         };
         test_support::insert_session(&pool, &pending).await;
-        {
-            let _moved = hosts("new.sock");
+        for (socket, node) in [
+            ("new.sock", prior.owner_node.as_str()),
+            ("old.sock", "other"),
+        ] {
+            let _moved = hosts(socket, node);
             assert!(matches!(
                 judge().await,
                 Some(HostedRefusal::HostedUnconfigured { .. })
@@ -375,7 +378,7 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
             Some(HostedRefusal::HostedUnconfigured { .. })
         ));
         let mailbox = shared.mailbox(channel);
-        let path = root.path().join(format!("queue-{id}.json"));
+        let path = root.path().join(format!("runtime/queue-{id}.json"));
         mailbox
             .v2_adopt(path.clone(), "placement".into())
             .await
@@ -387,7 +390,7 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
             )
             .await
             .unwrap();
-        let _changed = hosts("new.sock");
+        let _changed = hosts("new.sock", &prior.owner_node);
         let (owner, _) = OwnerTurn::claimed_for_test(&shared, channel).await;
         let refusal = judge().await.unwrap();
         let kind = confirmed_front(&refusal, &shared, channel, InputOrigin::Discord)

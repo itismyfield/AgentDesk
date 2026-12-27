@@ -10,6 +10,8 @@ Only one engine can have a `default_endpoint`. Explicit channel assignments take
 
 Finish active sessions before changing a socket, renaming an endpoint or removing an engine. If a channel reports a host mismatch, its undelivered input is retained. End the old session on the original host and keep its socket reachable so the server can verify the exit. Restart with the new assignment, then resend the message once. If the old socket is unreachable, restore access to it first.
 
+The same check applies if startup stopped after AgentDesk recorded the terminal and its process. For an ACP session, let pending deliveries finish and wait for its tools to exit. If startup stopped before the terminal was recorded, restore the previous assignment on the original node and restart there so AgentDesk can check the launch before you change hosts again.
+
 ## Roll back across the Herdr removal
 
 The current server ignores the retired `session_hosts.herdr` section. An older server counts its `default_endpoint` alongside the hc and rex defaults and rejects multiple defaults.

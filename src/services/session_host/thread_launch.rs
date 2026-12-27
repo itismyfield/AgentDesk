@@ -165,6 +165,12 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 }
 
+pub fn placed_elsewhere(record: &HostedExecution, endpoint: Option<&ChannelEndpoint>) -> bool {
+    record.location.as_ref().is_some_and(|at| {
+        endpoint.is_none_or(|ep| !at.is_at(ep.location_fields(), &ep.session_name))
+    })
+}
+
 pub(crate) fn live_elsewhere(record: &HostedExecution, endpoint: &ChannelEndpoint) -> bool {
     if record.state == HostedState::Retired {
         return false;
@@ -172,11 +178,12 @@ pub(crate) fn live_elsewhere(record: &HostedExecution, endpoint: &ChannelEndpoin
     if let Some(at) = &record.location {
         return !at.on_endpoint(endpoint.location_fields());
     }
-    record.launch.as_ref().is_some_and(|launch| {
-        launch.host != endpoint.host.as_str()
-            || launch.endpoint_config_key != endpoint.key
-            || launch.socket_addr != endpoint.socket_path.to_string_lossy()
-    })
+    record.owner.owner_node != endpoint.execution_node
+        || record.launch.as_ref().is_some_and(|launch| {
+            launch.host != endpoint.host.as_str()
+                || launch.endpoint_config_key != endpoint.key
+                || launch.socket_addr != endpoint.socket_path.to_string_lossy()
+        })
 }
 
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {

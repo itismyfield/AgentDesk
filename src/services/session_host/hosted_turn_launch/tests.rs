@@ -380,7 +380,7 @@ impl Rig {
         append(&self.transcript(id), &[applied]);
     }
 
-    fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
+    pub fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
         let cancel = Arc::new(CancelToken::new());
         let (starts, stop) = (Program::of(self), Arc::clone(&cancel));
         self.core(kind).world().on_create = Some(Box::new(move |session| {
