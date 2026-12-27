@@ -12,12 +12,6 @@ pub(in crate::services::discord) struct TurnContext<'a> {
     pub user_input: String,
 }
 
-impl TurnContext<'_> {
-    pub(super) fn build(self) -> String {
-        super::input_payload::render_turn(self)
-    }
-}
-
 pub(super) async fn fill_thread(
     turn: &mut ExecutionContext,
     http: &Arc<serenity::Http>,

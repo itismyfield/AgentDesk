@@ -11,9 +11,6 @@ mod admission;
 use admission::owner_start;
 mod replay_start;
 
-mod launch_settings;
-use launch_settings::headless_tmux_session_name;
-
 mod entrypoints;
 pub(in crate::services::discord) use entrypoints::*;
 

@@ -103,7 +103,8 @@ Draft v2 incorporates codex round-1 review findings (Appendix A).
   (`src/services/discord/router/intake_gate.rs:781`)
 - → `handle_text_message()`
   (`src/services/discord/router/message_handler/intake_turn.rs`)
-- → `start_reserved_headless_turn()` (`router/turn_start.rs`)
+- → `start_reserved_headless_turn_with_owner()`
+  (`src/services/discord/router/message_handler/headless_turn/entrypoints.rs`)
 - → `spawn_turn_bridge()` (`turn_bridge/mod.rs`, now `spawn_turn_bridge_with_pin`)
 - → provider tmux create — `platform::tmux::create_session()`
   (`platform/tmux.rs:67`)

@@ -1,4 +1,5 @@
-use super::super::response_format::retry_prompt_context;
+use super::super::response_format::{append_queued_sources, retry_prompt_context};
+pub(in crate::services::discord) use super::attachments::prepare_busy_uploads;
 #[cfg(test)]
 pub(in crate::services::discord) use super::intake_turn::session_preparation::selected_reply;
 pub(in crate::services::discord) use super::intake_turn::session_preparation::{
@@ -6,33 +7,35 @@ pub(in crate::services::discord) use super::intake_turn::session_preparation::{
 };
 pub(in crate::services::discord) use super::turn_context::TurnContext;
 use super::*;
-use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
+pub(in crate::services::discord) use crate::services::cluster::attachment_transfer::materialize::prepare as prepare_uploads;
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
-pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> String {
-    let mut chunks = Vec::new();
-    if let Some(trigger) = input.trigger {
-        chunks.push(trigger);
+impl TurnContext<'_> {
+    pub(super) fn build(self) -> String {
+        let mut chunks = Vec::new();
+        if let Some(trigger) = self.trigger {
+            chunks.push(trigger);
+        }
+        if let Some(recent) = self.recent {
+            recent.append_rendered_context_to(&mut chunks);
+        }
+        if let Some(knowledge) = self.knowledge {
+            chunks.push(knowledge.to_string());
+        }
+        if let Some(reply) = self.reply {
+            chunks.push(reply.to_string());
+        }
+        let preserved = crate::services::discord::decision_drain::preserved_frame(
+            self.author_name,
+            &self.user_input,
+        );
+        let user_input = preserved.unwrap_or_else(|| {
+            wrap_user_prompt_with_author(self.author_name, self.author_id, self.user_input)
+        });
+        let context = render_input_chunks(self.uploads, chunks, String::new());
+        let context = crate::utils::format::normalize_line_separators(&context);
+        render_input_chunks(&[], (!context.is_empty()).then_some(context), user_input)
     }
-    if let Some(recent) = input.recent {
-        recent.append_rendered_context_to(&mut chunks);
-    }
-    if let Some(knowledge) = input.knowledge {
-        chunks.push(knowledge.to_string());
-    }
-    if let Some(reply) = input.reply {
-        chunks.push(reply.to_string());
-    }
-    let preserved = crate::services::discord::decision_drain::preserved_frame(
-        input.author_name,
-        &input.user_input,
-    );
-    let user_input = preserved.unwrap_or_else(|| {
-        wrap_user_prompt_with_author(input.author_name, input.author_id, input.user_input)
-    });
-    let context = render_input_chunks(input.uploads, chunks, String::new());
-    let context = crate::utils::format::normalize_line_separators(&context);
-    render_input_chunks(&[], (!context.is_empty()).then_some(context), user_input)
 }
 
 pub(in crate::services::discord) fn steering_frame(
@@ -62,21 +65,6 @@ pub(in crate::services::discord) fn render_input_chunks(
     chunks.join("\n\n")
 }
 
-pub(in crate::services::discord) async fn prepare_uploads(
-    uploads: &[Upload],
-    pool: Option<&sqlx::PgPool>,
-) -> Result<materialize::MaterializedUploads, String> {
-    materialize::prepare(uploads, pool).await
-}
-
-pub(in crate::services::discord) async fn prepare_busy_uploads(
-    channel: ChannelId,
-    uploads: &[Upload],
-    pool: Option<&sqlx::PgPool>,
-) -> Result<Vec<String>, String> {
-    super::prepare_busy_inject_uploads(channel, uploads, pool).await
-}
-
 pub(in crate::services::discord) fn owned_original(
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     author_is_bot: bool,
@@ -99,24 +87,12 @@ pub(in crate::services::discord) fn owned_original(
         uploads,
     );
     original.author_is_bot = author_is_bot;
-    for source in request
-        .source_message_ids
-        .iter()
-        .filter(|id| **id != request.user_msg_id)
-    {
-        original.source_message_ids.push(*source);
-        let generation = original.queued_generation;
-        let source = if request.preserve_on_cancel {
-            crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
-                *source, generation,
-            )
-        } else {
-            crate::services::turn_orchestrator::SourceMessageQueuedGeneration::new(
-                *source, generation,
-            )
-        };
-        original.source_message_queued_generations.push(source);
-    }
+    let absorbed = request.source_message_ids.iter().copied();
+    append_queued_sources(
+        &mut original,
+        absorbed.filter(|id| *id != request.user_msg_id),
+        request.preserve_on_cancel,
+    );
     original.with_verified_human_origin(request.prompt_origin.verified_human())
 }
 
@@ -127,19 +103,12 @@ pub(in crate::services::discord) async fn busy_body(
 ) -> Result<String, String> {
     let uploads =
         prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await?;
-    Ok(member_body(item, &uploads))
-}
-
-pub(in crate::services::discord) fn member_body(
-    item: &crate::services::turn_orchestrator::PendingQueueItem,
-    uploads: &[String],
-) -> String {
     let context = RetryPromptContext::restore(item.reply_context.clone());
-    render_input_chunks(
-        uploads,
+    Ok(render_input_chunks(
+        &uploads,
         retry_prompt_context::render(&context),
         item.text.clone(),
-    )
+    ))
 }
 
 #[cfg(test)]
