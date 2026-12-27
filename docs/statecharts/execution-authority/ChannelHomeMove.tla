@@ -3,7 +3,7 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANT FenceOld
 
-Hosts == {"herdr", "herdr_core", "rex"}
+Hosts == {"herdr_core", "rex"}
 Nodes == {"gateway", "worker"}
 
 CaseOf(provider, raw, start, channel, agent, source, expected) ==

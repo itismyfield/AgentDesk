@@ -525,7 +525,7 @@ fn clear_holds_retired_owner_and_removed_reservation_until_confirmation() {
             "identity": {"primary": 1, "queued_generation": 1,
                 "sources": [{"message_id": 1, "queued_generation": 1}]},
             "attempt": {"nonce": "primary", "provider": "claude",
-                "target": {"host": "herdr", "owner": "pane", "root": "/fixture", "execution_nonce": "run"},
+                "target": {"host": "herdr_core", "owner": "pane", "root": "/fixture", "execution_nonce": "run"},
                 "source": {"kind": "pre_source"}}
         },
         "owning_episode": {"user_message_id": 1, "turn_nonce": "turn", "generation": 1}

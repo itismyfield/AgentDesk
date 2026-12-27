@@ -10,7 +10,7 @@ fn native_8148_boot_adopts_full_registration_without_reopening_a_live_slot() {
         81489951,
         81489952,
         true,
-        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+        json!({"host":"herdr_core","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
         "claude/native-fixture",
     );
     let mut raw = serde_json::to_value(
@@ -55,7 +55,7 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
         81489995,
         81489996,
         true,
-        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+        json!({"host":"herdr_core","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
         ns,
     );
     let source = f.ticket.source.as_ref().unwrap();
@@ -98,7 +98,7 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
         85360005,
         85360006,
         true,
-        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+        json!({"host":"herdr_core","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
         ns,
     );
     f.history.note_native_any_key(ns, &f.ticket).unwrap();
