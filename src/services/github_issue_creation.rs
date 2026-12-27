@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use crate::github::{self, CreatedIssue, issue_format::PreparedIssue};
 use crate::services::issue_announcements::{
     IssueAnnouncementCreate, IssueAnnouncementCreated, IssueCompletionEvent, IssueCompletionKind,
-    complete_issue_announcement_pg, create_issue_announcement_pg, trim_non_empty,
+    complete_issue_announcement_pg, create_issue_announcement_pg,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -196,11 +196,8 @@ async fn sync_issue_announcement(
         }
     };
 
-    let agent_id = options.agent_id.as_deref().and_then(trim_non_empty);
-    let announcement_channel_id = options
-        .announcement_channel_id
-        .as_deref()
-        .and_then(trim_non_empty);
+    let agent_id = trim_non_empty(options.agent_id.as_deref());
+    let announcement_channel_id = trim_non_empty(options.announcement_channel_id.as_deref());
     let Some(pool) = pool else {
         if agent_id.is_some() || announcement_channel_id.is_some() {
             return IssueAnnouncementSyncOutcome::failed(
@@ -270,7 +267,7 @@ pub async fn resolve_known_agent_id_pg(
     pool: &PgPool,
     agent_id: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let Some(agent_id) = agent_id.and_then(trim_non_empty) else {
+    let Some(agent_id) = trim_non_empty(agent_id) else {
         return Ok(None);
     };
 
@@ -285,6 +282,11 @@ pub async fn resolve_known_agent_id_pg(
     }
 
     Ok(exists)
+}
+
+fn trim_non_empty(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 #[cfg(test)]

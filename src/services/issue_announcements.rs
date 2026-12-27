@@ -312,14 +312,14 @@ async fn resolve_announcement_channel_pg(
     agent_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     if let Some(channel_id) = requested_channel_id.and_then(trim_non_empty) {
-        return Ok(Some(normalize_channel_id(&channel_id)));
+        return Ok(Some(normalize_channel_id(channel_id)));
     }
 
     let Some(agent_id) = agent_id.and_then(trim_non_empty) else {
         return Ok(None);
     };
     let Some(channel_id) =
-        crate::services::agent_channels::resolve_agent_primary_channel_pg(pool, &agent_id)
+        crate::services::agent_channels::resolve_agent_primary_channel_pg(pool, agent_id)
             .await
             .map_err(|error| format!("resolve announcement channel for {agent_id}: {error}"))?
     else {
@@ -458,7 +458,7 @@ fn normalize_channel_id(channel_id: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
-pub(super) fn trim_non_empty(value: &str) -> Option<String> {
+fn trim_non_empty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    (!trimmed.is_empty()).then_some(trimmed)
 }
