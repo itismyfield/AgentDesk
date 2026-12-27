@@ -31,7 +31,12 @@ fn production_probe() -> &'static Path {
 
 fn run_probe(home: &Path, root: Option<&str>, test_process: bool) -> Output {
     let mut command = Command::new(production_probe());
-    command.env("HOME", home).env_remove("AGENTDESK_ROOT_DIR");
+    command
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .env("TMP", home)
+        .env("TEMP", home)
+        .env_remove("AGENTDESK_ROOT_DIR");
     if let Some(root) = root {
         command.env("AGENTDESK_ROOT_DIR", root);
     }
@@ -72,7 +77,7 @@ fn integration_process_and_ordinary_child_use_process_temporary_roots() {
         let output = run_probe(home.path(), root, true);
         assert!(output.status.success(), "{output:?}");
         let root = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(root.starts_with(home.path()));
         assert!(!root.starts_with(home.path().join(".adk/release")));
         assert!(roots.insert(root));
     }

@@ -99,8 +99,8 @@ Run the local first-start proof with the pipeline skill installed on that host:
 ```sh
 unset TMUX TMUX_PANE
 export CARGO_PROFILE_DEV_STRIP=none CARGO_PROFILE_TEST_STRIP=none
-bash "$PIPELINE_SKILL/scripts/pg_throwaway.sh" cargo test --lib \
-  s1_real_missing_namespace_reaches_selected_tmux_start_pg -- --nocapture
+bash "$PIPELINE_SKILL/scripts/pg_throwaway.sh" cargo nextest run --lib \
+  s1_real_missing_namespace_reaches_selected_tmux_start_pg --no-capture
 ```
 
 Require a nonzero selection and the selected driver I/O count, in addition to
@@ -116,8 +116,8 @@ Record the positive execution count beside every negative zero-effect case.
 ```sh
 unset TMUX TMUX_PANE
 export CARGO_PROFILE_DEV_STRIP=none CARGO_PROFILE_TEST_STRIP=none
-bash "$PIPELINE_SKILL/scripts/pg_throwaway.sh" cargo test --lib \
-  s1_herdr_first_create_and_retired_use_herdr_pg -- --nocapture
+bash "$PIPELINE_SKILL/scripts/pg_throwaway.sh" cargo nextest run --lib \
+  s1_herdr_first_create_and_retired_use_herdr_pg --no-capture
 ```
 
 The automated fixture uses the production Herdr executor and native Unix peer

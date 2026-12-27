@@ -2,7 +2,6 @@
 
 use super::source_admission::TurnBind;
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
@@ -104,7 +103,6 @@ async fn requeue(handle: &ChannelMailboxHandle) -> usize {
 
 #[tokio::test(flavor = "current_thread")]
 async fn only_an_untold_proven_unsent_input_requeues_and_a_told_one_stays() {
-    let _root = TestRuntimeRootGuard::new();
     for (channel, told) in [(767_630, true), (767_631, false)] {
         let (registry, handle) = adopt(channel).await;
         admit(&handle, channel, &[10, 11, 20]).await;
@@ -154,7 +152,6 @@ async fn only_an_untold_proven_unsent_input_requeues_and_a_told_one_stays() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_clear_takes_untold_inputs_and_leaves_told_ones_retained() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = 767_635;
     let (_registry, handle) = adopt(channel).await;
     admit(&handle, channel, &[10, 11, 20, 30]).await;
