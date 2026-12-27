@@ -6,11 +6,11 @@ export type Transcript = { text: string; confidence: number | null }
 export type Turn = Transcript & { userId: string; generation: number; utterance: number }
 type Models = ReturnType<typeof localModels>
 
-function worker<T>(name: string) {
-  const { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN } = process.env
+function worker<T>(name: string, limit = 12) {
+  const { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN, VOICE_SILERO } = process.env
   const child = spawn('python3', ['-u', '-m', 'models.worker', name], {
     cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'ignore'],
-    env: { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN, HF_HUB_OFFLINE: '1' },
+    env: { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
   })
   const pending: PromiseWithResolvers<T>[] = []
   let deadline: NodeJS.Timeout
@@ -34,7 +34,7 @@ function worker<T>(name: string) {
   return {
     close,
     async run(pcm: Buffer) {
-      if (child.killed || child.exitCode !== null || pending.length >= 12) throw new Error('voice model unavailable')
+      if (child.killed || child.exitCode !== null || pending.length >= limit) throw new Error('voice model unavailable')
       const job = Promise.withResolvers<T>()
       if (pending.push(job) === 1) deadline = setTimeout(close, 20_000)
       child.stdin.write(pcm.toString('base64') + '\n')
@@ -46,7 +46,15 @@ function worker<T>(name: string) {
 function localModels() {
   const turn = worker<boolean>('end')
   const asr = worker<Transcript>('transcribe')
-  return { end: turn.run, transcribe: asr.run, close() { turn.close(); asr.close() } }
+  const vad = worker<[number, string][]>('vad', 256)
+  return {
+    end: turn.run, transcribe: asr.run,
+    async detect(pcm: Buffer, userId: string): Promise<[number, Buffer][]> {
+      const frames = await vad.run(Buffer.concat([Buffer.from(userId + '\n'), pcm]))
+      return frames.map(([score, data]) => [score, Buffer.from(data, 'base64')])
+    },
+    close() { turn.close(); asr.close(); vad.close() },
+  }
 }
 
 function echo(text: string, history: string[], playing: string) {
@@ -64,6 +72,8 @@ function echo(text: string, history: string[], playing: string) {
   return row.some(distance => distance <= a.length * 0.2)
 }
 
+const pauseMs = 1000
+
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
   timer?: NodeJS.Timeout
@@ -80,6 +90,7 @@ export function listen<T>(owner: string, hooks: {
   failed(): void
 }, open: () => Models = localModels) {
   const active = new Map<string, Speech>()
+  const lastFrame = new Map<string, number>()
   let generation = 0, serial = 0
   let models: Models | undefined
   let ready: Promise<unknown>
@@ -87,6 +98,7 @@ export function listen<T>(owner: string, hooks: {
   function reset() {
     for (const s of active.values()) clearTimeout(s.timer)
     active.clear()
+    lastFrame.clear()
     models?.close()
     models = undefined
   }
@@ -115,7 +127,7 @@ export function listen<T>(owner: string, hooks: {
         local.transcribe(pcm).then(transcript => {
           if (!current() || echo(transcript.text, s.playing, hooks.playing())) return
           const turn = { ...transcript, userId, generation, utterance }
-          const intent = isOwner && !incomplete && (turn.confidence ?? 0) >= 0.8 ? classify(turn) : undefined
+          const intent = isOwner && !incomplete && (turn.confidence === null || turn.confidence >= 0.8) ? classify(turn) : undefined
           return { turn, intent }
         }),
       ])
@@ -146,7 +158,7 @@ export function listen<T>(owner: string, hooks: {
       try {
         local = models = open()
         const silence = Buffer.alloc(32000)
-        ready = Promise.all([local.end(silence), local.transcribe(silence)])
+        ready = Promise.all([local.end(silence), local.transcribe(silence), local.detect(silence.subarray(0, 1024), '')])
         await ready
       } catch {
         if (generation === event.generation && models === local) {
@@ -159,25 +171,36 @@ export function listen<T>(owner: string, hooks: {
     }
     if (event.generation !== generation || !models) return
     if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) return reset()
-    if (event.type !== 'frame') return
-    const { userId, pcm16 } = event
-    let energy = 0
-    for (let i = 0; i + 1 < pcm16.length; i += 2) energy += pcm16.readInt16LE(i) ** 2
-    const voiced = energy > 300 ** 2 * pcm16.length / 2
+    if (event.type !== 'frame' && event.type !== 'speechEnd') return
+    const local = models, playing = hooks.playing(), { userId } = event
+    const at = event.type === 'frame' ? Date.now() : lastFrame.get(userId) ?? Date.now()
+    if (event.type === 'frame') lastFrame.set(userId, at)
+    else lastFrame.delete(userId)
+    try {
+      const frames = await local.detect(event.type === 'frame' ? event.pcm16 : Buffer.alloc(0), userId)
+      if (models !== local || event.generation !== generation) return
+      for (const [score, pcm] of frames) append(local, userId, pcm, score >= 0.5, playing, at)
+    } catch (error) {
+      if (models !== local) return
+      reset()
+      throw error
+    }
+  }
+
+  function append(local: Models, userId: string, pcm16: Buffer, voiced: boolean, playing: string, at: number) {
     let s = active.get(userId)
     if (!s && !voiced) return
     s ??= { chunks: [], bytes: 0, voiced: 0, playing: [], utterance: 0 }
     active.set(userId, s)
-    const playing = hooks.playing()
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
     if (voiced && (!s.bytes || s.utterance)) s.resolveSpeech = hooks.speech(userId) || undefined
-    if (!voiced && s.chunks.length - s.voiced >= 15) return
+    if (!voiced && (s.chunks.length - s.voiced) * 32 >= pauseMs) return
     s.bytes += pcm16.length
     if (s.bytes <= 960_000) s.chunks.push(pcm16)
     if (!voiced) return
     s.voiced = s.chunks.length
     s.utterance = 0
     clearTimeout(s.timer)
-    s.timer = setTimeout(pause, 300, userId, s, models)
+    s.timer = setTimeout(pause, Math.max(0, at + pauseMs - Date.now()), userId, s, local)
   }
 }

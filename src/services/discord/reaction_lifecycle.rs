@@ -39,7 +39,6 @@ pub(in crate::services::discord) fn test_parent_retry_failure_status(
 pub(in crate::services::discord) struct ReactionLifecycleError {
     message: String,
     status: Option<u16>,
-    discord_code: Option<isize>,
 }
 
 impl ReactionLifecycleError {
@@ -48,17 +47,15 @@ impl ReactionLifecycleError {
     }
 
     pub(in crate::services::discord) fn from_serenity(error: serenity::Error) -> Self {
-        let (status, discord_code) = match &error {
-            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => (
-                Some(response.status_code.as_u16()),
-                Some(response.error.code),
-            ),
-            _ => (None, None),
+        let status = match &error {
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+                Some(response.status_code.as_u16())
+            }
+            _ => None,
         };
         Self {
             message: error.to_string(),
             status,
-            discord_code,
         }
     }
 
@@ -70,7 +67,6 @@ impl ReactionLifecycleError {
                 self, parent_channel_id, second
             ),
             status,
-            discord_code: second.discord_code,
         }
     }
 }
@@ -120,12 +116,22 @@ fn failure_class(error: &ReactionLifecycleError) -> &'static str {
     }
 }
 
-async fn apply_reaction_action_detailed(
+pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     at: (ChannelId, ChannelId, serenity::MessageId),
     request: ReactionRequest,
 ) -> Result<(), ReactionLifecycleError> {
     let (_, channel_id, message_id) = at;
+    if !is_real_discord_message_id(message_id) {
+        tracing::debug!(
+            channel_id = channel_id.get(),
+            message = message_id.get(),
+            emoji = %request.emoji,
+            action = request.label(),
+            "discord reaction skipped for non-Discord/synthetic message id"
+        );
+        return Ok(());
+    }
     let reaction = serenity::ReactionType::Unicode(request.emoji.to_string());
     request.record(at, "reaction_attempt", "started", None);
     let started = request.observe.then(Instant::now);
@@ -177,25 +183,6 @@ async fn thread_parent_channel_from_http(
         .filter(|parent| *parent != channel_id)
 }
 
-pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
-    http: &serenity::Http,
-    at: (ChannelId, ChannelId, serenity::MessageId),
-    request: ReactionRequest,
-) -> Result<(), ReactionLifecycleError> {
-    let (_, channel_id, message_id) = at;
-    if !is_real_discord_message_id(message_id) {
-        tracing::debug!(
-            channel_id = channel_id.get(),
-            message = message_id.get(),
-            emoji = %request.emoji,
-            action = request.label(),
-            "discord reaction skipped for non-Discord/synthetic message id"
-        );
-        return Ok(());
-    }
-    apply_reaction_action_detailed(http, at, request).await
-}
-
 pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -212,9 +199,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
         Ok(()) => Ok(()),
         Err(first_error) => {
             let started = request.observe.then(Instant::now);
-            let parent = thread_parent_channel_from_http(http, channel_id)
-                .await
-                .filter(|parent| *parent != channel_id);
+            let parent = thread_parent_channel_from_http(http, channel_id).await;
             request.record(
                 (channel_id, parent.unwrap_or(channel_id), message_id),
                 "reaction_parent_lookup",

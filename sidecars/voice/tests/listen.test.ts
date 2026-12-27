@@ -6,12 +6,13 @@ import { listen, type Transcript } from '../src/listen.ts'
 const draft = (text: string) => ({ text, confidence: 0.95 })
 
 async function room(t: TestContext, overrides: {
+  detect?: (pcm: Buffer) => Promise<[number, Buffer][]>
   end?: () => Promise<boolean>
   transcribe?: (pcm: Buffer) => Promise<Transcript>
   classify?: (text: string) => Promise<string>
   playing?: () => string
 } = {}) {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const local: string[] = [], external: string[] = [], output: string[] = []
   const receive = listen('owner', {
     playing: overrides.playing ?? (() => ''),
@@ -25,6 +26,7 @@ async function room(t: TestContext, overrides: {
     clarify: () => output.push('되묻기'),
     failed: () => output.push('사용 불가'),
   }, () => ({
+    detect: overrides.detect ?? (async pcm => pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : []),
     end: overrides.end ?? (async () => true),
     transcribe: overrides.transcribe ?? (async () => draft('작업 42 확인')),
     close() {},
@@ -33,9 +35,9 @@ async function room(t: TestContext, overrides: {
   return {
     local, external, output, receive,
     async say(userId = 'owner', pcm16 = Buffer.alloc(640, 12)) {
-      receive({ type: 'frame', generation: 1, userId, pcm16 })
-      receive({ type: 'speechEnd', generation: 1, userId })
-      t.mock.timers.tick(350)
+      await receive({ type: 'frame', generation: 1, userId, pcm16 })
+      await receive({ type: 'speechEnd', generation: 1, userId })
+      t.mock.timers.tick(1000)
       await setImmediate()
     },
   }
@@ -43,7 +45,7 @@ async function room(t: TestContext, overrides: {
 
 test('voice_model_readiness', async t => {
   const unavailable = async (): Promise<never> => { throw new Error() }
-  for (const models of [{ end: unavailable }, { transcribe: unavailable }]) {
+  for (const models of [{ detect: unavailable }, { end: unavailable }, { transcribe: unavailable }]) {
     await t.test(Object.keys(models)[0], async child => {
       const f = await room(child, models)
       await f.say()
@@ -103,10 +105,39 @@ test('voice_guest_stays_local_and_playback_echo_is_dropped', async t => {
   assert.deepEqual(f.output, [])
 })
 
-test('voice_unknown_confidence_requires_confirmation', async t => {
-  const f = await room(t, { transcribe: async () => ({ text: '삭제', confidence: null }) })
+test('voice_silero_keeps_quiet_speech_and_rejects_loud_noise', async t => {
+  const quiet = Buffer.from(new Int16Array(320).fill(20).buffer)
+  const f = await room(t, {
+    detect: async pcm => pcm.length ? [[pcm.equals(quiet) ? 0.9 : 0.1, pcm]] : [],
+  })
   await f.say()
-  assert.deepEqual(f.output, ['되묻기'])
+  assert.deepEqual(f.local, [])
+  await f.say('owner', quiet)
+  assert.deepEqual(f.output, ['작업 42 확인/작업'])
+})
+
+test('voice_pause_under_one_second_keeps_the_sentence_together', async t => {
+  const f = await room(t, { transcribe: async pcm => draft(pcm.length === 1280 ? '작업 42 확인' : '일부분') })
+  await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) })
+  t.mock.timers.tick(999)
+  await setImmediate()
+  assert.deepEqual(f.external, [])
+  await f.say()
+  assert.deepEqual(f.output, ['작업 42 확인/작업'])
+})
+
+test('voice_silero_tail_keeps_last_packet_deadline', async t => {
+  const tail = Buffer.alloc(640, 2)
+  const f = await room(t, { detect: async pcm => pcm.length ? [] : [[0.8, tail]] })
+  await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: tail })
+  t.mock.timers.tick(100)
+  await f.receive({ type: 'speechEnd', generation: 1, userId: 'owner' })
+  t.mock.timers.tick(899)
+  await setImmediate()
+  assert.deepEqual(f.output, [])
+  t.mock.timers.tick(1)
+  await setImmediate()
+  assert.deepEqual(f.output, ['작업 42 확인/작업'])
 })
 
 test('voice_unfinished_turn_is_not_lost_after_silence', async t => {

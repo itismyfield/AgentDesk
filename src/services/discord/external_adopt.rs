@@ -20,7 +20,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::TerminationFence;
-use crate::services::session_host::herdr_gate::{HostedGateRefusal, close_execution_fence};
+use crate::services::session_host::host_action_gate::{HostedGateRefusal, close_execution_fence};
 use crate::services::session_host::hosted::external_probe::ProbeRefusal;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::store::thread_children::ChildStore;

@@ -15,24 +15,46 @@ const FIVE_MIN_POLICY_TICK_INTERVAL: u64 = 10;
 const POLICY_TICK_ADVISORY_LOCK_ID: i64 = 7_801_001;
 const IDLE_CLEANUP_WORK_TIME: Duration = Duration::from_millis(4800);
 
-pub(super) struct MaintenanceEpoch<'a> {
-    pub(super) pool: Option<&'a PgPool>,
-    pub(super) cluster_runtime: Option<&'a node_registry::ClusterRuntime>,
-    pub(super) shutdown: Option<&'a AtomicBool>,
-    pub(super) health_registry: Option<Arc<HealthRegistry>>,
-    pub(super) config: Arc<crate::config::Config>,
+struct MaintenanceEpoch<'a> {
+    pool: &'a PgPool,
+    cluster_runtime: &'a node_registry::ClusterRuntime,
+    shutdown: &'a AtomicBool,
+    health_registry: Option<Arc<HealthRegistry>>,
+    config: Arc<crate::config::Config>,
 }
 
-pub(super) enum Work<'a> {
+enum Work<'a> {
     Slo(&'static str),
     Minute,
     FiveMinutes(&'a ForwardCallerContext, &'a mut IdleCleanupScan),
 }
 
-pub(super) async fn run_maintenance_epoch(
-    epoch: MaintenanceEpoch<'_>,
-    mut work: impl AsyncFnMut(Work<'_>),
+pub(super) async fn policy_tick_loop(
+    pool: &PgPool,
+    cluster_runtime: &node_registry::ClusterRuntime,
+    shutdown: &AtomicBool,
+    health_registry: Option<Arc<HealthRegistry>>,
+    config: Arc<crate::config::Config>,
 ) {
+    let epoch = MaintenanceEpoch {
+        pool,
+        cluster_runtime,
+        shutdown,
+        health_registry,
+        config,
+    };
+    let mut work = async |work: Work<'_>| match work {
+        Work::Slo(reason) => slo::run_slo_api_friction_aggregation_tick(pool, reason).await,
+        Work::Minute => {
+            let instance = Some(cluster_runtime.instance_id().to_owned());
+            if let Err(error) =
+                super::campaign_deploy_checks::tick(pool, epoch.config.clone(), instance).await
+            {
+                tracing::warn!(target: LOG_TARGET, %error, "[policy-tick] campaign verification failed");
+            }
+        }
+        Work::FiveMinutes(context, scan) => run_idle_cleanup(context, scan).await,
+    };
     tracing::info!(target: LOG_TARGET, "[policy-tick] 3-tier tick started: 30s / 1min / 5min");
 
     if !epoch.active(" before leader-epoch kickstart") {
@@ -53,40 +75,6 @@ pub(super) async fn run_maintenance_epoch(
     }
 }
 
-pub(super) async fn policy_tick_loop(
-    pg_pool: Option<Arc<PgPool>>,
-    cluster_runtime: Option<node_registry::ClusterRuntime>,
-    shutdown: Option<Arc<AtomicBool>>,
-    health_registry: Option<Arc<HealthRegistry>>,
-    config: Arc<crate::config::Config>,
-) {
-    let pool = pg_pool.as_deref();
-    let epoch = MaintenanceEpoch {
-        pool,
-        cluster_runtime: cluster_runtime.as_ref(),
-        shutdown: shutdown.as_deref(),
-        health_registry,
-        config: config.clone(),
-    };
-    let work = async |work: Work<'_>| match work {
-        Work::Slo(reason) => slo::run_slo_api_friction_aggregation_tick(pool, reason).await,
-        Work::Minute => {
-            if let Some(pool) = pool {
-                let instance = cluster_runtime
-                    .as_ref()
-                    .map(|runtime| runtime.instance_id().to_owned());
-                if let Err(error) =
-                    super::campaign_deploy_checks::tick(pool, config.clone(), instance).await
-                {
-                    tracing::warn!(target: LOG_TARGET, %error, "[policy-tick] campaign verification failed");
-                }
-            }
-        }
-        Work::FiveMinutes(context, scan) => run_idle_cleanup(context, scan).await,
-    };
-    run_maintenance_epoch(epoch, work).await;
-}
-
 #[derive(Default)]
 struct TickState {
     count: u64,
@@ -96,17 +84,12 @@ struct TickState {
 
 impl MaintenanceEpoch<'_> {
     fn active(&self, stage: &str) -> bool {
-        if self
-            .shutdown
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-        {
+        if self.shutdown.load(Ordering::Acquire) {
             tracing::info!(target: LOG_TARGET, "[policy-tick] shutdown requested{stage}");
             return false;
         }
-        if let Some(runtime) = self.cluster_runtime
-            && runtime.leader_epoch().is_none()
-        {
-            tracing::warn!(target: LOG_TARGET, instance_id = runtime.instance_id(),
+        if self.cluster_runtime.leader_epoch().is_none() {
+            tracing::warn!(target: LOG_TARGET, instance_id = self.cluster_runtime.instance_id(),
                 "[policy-tick] self-fenced{stage} after cluster leadership was lost");
             return false;
         }
@@ -119,22 +102,22 @@ impl MaintenanceEpoch<'_> {
         if !self.active("") {
             return false;
         }
-        let advisory_lock = if let Some(pool) = self.pool {
-            match try_acquire_pg_singleton_lock(pool, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick")
-                .await
-            {
-                Ok(Some(conn)) => Some(conn),
-                Ok(None) => {
-                    tracing::debug!(target: LOG_TARGET, "[policy-tick] skipped: advisory lock held elsewhere");
-                    return true;
-                }
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, "[policy-tick] advisory lock failed: {error}");
-                    return true;
-                }
+        let conn = match try_acquire_pg_singleton_lock(
+            self.pool,
+            POLICY_TICK_ADVISORY_LOCK_ID,
+            "policy-tick",
+        )
+        .await
+        {
+            Ok(Some(conn)) => conn,
+            Ok(None) => {
+                tracing::debug!(target: LOG_TARGET, "[policy-tick] skipped: advisory lock held elsewhere");
+                return true;
             }
-        } else {
-            None
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, "[policy-tick] advisory lock failed: {error}");
+                return true;
+            }
         };
 
         if should_run_slo_api_friction_aggregation(count, state.slo_pending) {
@@ -146,30 +129,24 @@ impl MaintenanceEpoch<'_> {
             .await;
             state.slo_pending = false;
         }
-        if let Some(pool) = self.pool {
-            crate::services::maintenance::run_thirty_second_maintenance_pg(pool).await;
-        }
+        crate::services::maintenance::run_thirty_second_maintenance_pg(self.pool).await;
         if count % 2 == 0 {
             work(Work::Minute).await;
         }
         if is_five_min_policy_tick(count) {
             let context = ForwardCallerContext {
-                pg_pool: self.pool.cloned(),
+                pg_pool: Some(self.pool.clone()),
                 config: crate::config_live_reload::current().unwrap_or_else(|| self.config.clone()),
-                cluster_instance_id: self
-                    .cluster_runtime
-                    .map(|runtime| runtime.instance_id().to_owned()),
+                cluster_instance_id: Some(self.cluster_runtime.instance_id().to_owned()),
             };
             state
                 .idle_cleanup
                 .set_hosted_port(self.health_registry.clone());
             work(Work::FiveMinutes(&context, &mut state.idle_cleanup)).await;
-            refresh_memory_health_for_five_min_tick().await;
+            crate::services::memory::refresh_backend_health(MEMORY_HEALTH_FIVE_MIN_REASON).await;
             cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;
         }
-        if let Some(conn) = advisory_lock {
-            release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
-        }
+        release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
         true
     }
 }
@@ -179,10 +156,6 @@ pub(super) async fn run_idle_cleanup(
     idle_cleanup: &mut IdleCleanupScan,
 ) {
     idle_cleanup.tick(context, IDLE_CLEANUP_WORK_TIME).await;
-}
-
-async fn refresh_memory_health_for_five_min_tick() {
-    crate::services::memory::refresh_backend_health(MEMORY_HEALTH_FIVE_MIN_REASON).await;
 }
 
 async fn cleanup_stale_pending_queue_tmp_files_for_five_min_tick() {
@@ -240,9 +213,9 @@ mod tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let epoch = MaintenanceEpoch {
-            pool: Some(&pool),
-            cluster_runtime: None,
-            shutdown: None,
+            pool: &pool,
+            cluster_runtime: &node_registry::ClusterRuntime::test_node("leader", true),
+            shutdown: &AtomicBool::new(false),
             health_registry: None,
             config: Arc::default(),
         };

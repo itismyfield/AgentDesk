@@ -2651,7 +2651,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             );
             for log in ["dcserver.stdout.log", "dcserver.stderr.log"] {
                 let log = fs::read_to_string(test.evidence.join(log)).unwrap();
-                assert!(!log.contains("expired_herdr_not_closed"));
+                assert!(!log.contains("expired_hosted_not_closed"));
             }
             db.close().await.unwrap();
             test.assert_handled();
