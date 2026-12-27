@@ -1,10 +1,7 @@
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
-use super::{
-    NextRecord, RecordAcceptance, RelaySuppressionSender, RolloutParseState, hosted_terminal_kind,
-    promote_own_task_complete_fallback_text,
-};
+use super::{RelaySuppressionSender, RolloutParseState, finish_hosted_turn};
 use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
 use crate::services::provider::CancelToken;
 
@@ -24,10 +21,7 @@ impl super::RolloutRecordDecoder {
         actor: &Arc<CancelToken>,
     ) -> Option<ReplayedTerminal> {
         let mut state = replay(file, (start, len), actor)?;
-        let kind = hosted_terminal_kind(&state)?;
-        if kind == NativeTerminalKind::Completed && state.terminal_error.is_none() {
-            promote_own_task_complete_fallback_text(&mut state);
-        }
+        let kind = finish_hosted_turn(&mut state)?;
         Some(ReplayedTerminal {
             kind,
             end: start.saturating_add(state.bytes_read),
@@ -49,11 +43,8 @@ fn replay(
         ..Default::default()
     };
     let mut reader = BufReader::new(file.take(want));
-    let (tx, rx) = std::sync::mpsc::channel();
-    let sender = super::super::RelaySuppressionSender::new(&tx, None);
-    let accept = RecordAcceptance::new(actor);
     let (mut line, mut through) = (Vec::new(), 0);
-    while accept.accept_next_record(&state) != NextRecord::StopBefore {
+    while state.accept_next_record(actor) {
         line.clear();
         let read = reader.read_until(b'\n', &mut line).ok()?;
         if read == 0 {
@@ -61,14 +52,10 @@ fn replay(
         }
         through += read as u64;
         if line.last() != Some(&b'\n') {
-            take_whole_tail(&mut line, (&sender, &mut state), &accept, || {
-                through == want
-            });
+            take_whole_tail(&mut line, None, &mut state, actor, || through == want);
             break;
         }
-        state.record(read);
-        super::process_rollout_line_bytes(&line, &sender, &mut state);
-        rx.try_iter().for_each(drop);
+        super::process_rollout_line_bytes(&line, None, &mut state);
     }
     through += io::copy(&mut reader, &mut io::sink()).ok()?;
     (through == want).then_some(state)
@@ -76,15 +63,15 @@ fn replay(
 
 pub(super) fn take_whole_tail(
     partial: &mut Vec<u8>,
-    (sender, state): (&RelaySuppressionSender<'_>, &mut RolloutParseState),
-    accept: &RecordAcceptance<'_>,
+    sender: Option<&RelaySuppressionSender<'_>>,
+    state: &mut RolloutParseState,
+    actor: &CancelToken,
     gone: impl FnOnce() -> bool,
 ) -> bool {
-    if !whole(partial) || accept.accept_next_record(state) == NextRecord::StopBefore || !gone() {
+    if !whole(partial) || !state.accept_next_record(actor) || !gone() {
         return false;
     }
     let line = std::mem::take(partial);
-    state.record(line.len());
     super::process_rollout_line_bytes(&line, sender, state);
     true
 }
