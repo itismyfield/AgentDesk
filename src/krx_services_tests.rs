@@ -167,7 +167,7 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
             for role in ["cli", "prepare"] {
                 let mut child = test_support::command(&root);
                 if role == "cli" {
-                    child.env("HOME", root.join("herdr-home"));
+                    child.env("HOME", root.join("hc-home"));
                 }
                 let result = child
                     .args(["--exact", TEST])
@@ -189,7 +189,7 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
         endpoint: HostedLaunchEndpoint {
             execution_node: owner.owner_node.clone(),
             config_key: "test".into(),
-            socket_addr: root.join("runtime/herdr/socket").display().to_string(),
+            socket_addr: root.join("runtime/hc/socket").display().to_string(),
             session_name: "test".into(),
         },
         owner,
@@ -218,12 +218,12 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
         .arg("-c")
         .arg(format!("{} --exact {TEST}", relay.command()))
         .env(ROLE, "relay")
-        .env("HOME", root.join("herdr-home"))
-        .env("XDG_CONFIG_HOME", root.join("herdr-home/.config"))
-        .env("XDG_STATE_HOME", root.join("herdr-home/state"))
-        .env("XDG_DATA_HOME", root.join("herdr-home/data"))
-        .env("XDG_CACHE_HOME", root.join("herdr-home/cache"))
-        .env("XDG_RUNTIME_DIR", root.join("runtime/herdr"))
+        .env("HOME", root.join("hc-home"))
+        .env("XDG_CONFIG_HOME", root.join("hc-home/.config"))
+        .env("XDG_STATE_HOME", root.join("hc-home/state"))
+        .env("XDG_DATA_HOME", root.join("hc-home/data"))
+        .env("XDG_CACHE_HOME", root.join("hc-home/cache"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime/hc"))
         .output()
         .unwrap();
     test_support::assert_single_test_passed(&result, TEST);

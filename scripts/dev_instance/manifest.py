@@ -24,7 +24,7 @@ API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
-HOST_DIRS = ("runtime/tmux", "runtime/herdr", "herdr-home")
+HOST_DIRS = ("runtime/tmux", "runtime/hc", "hc-home")
 
 
 def reject_database_env(ambient):

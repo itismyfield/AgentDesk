@@ -16,7 +16,7 @@ mod call_failure;
 #[cfg(unix)]
 pub mod event_stream;
 #[cfg(unix)]
-mod herdr_core;
+mod hc;
 pub mod host_action_gate;
 pub mod host_decision;
 pub mod hosted_run;

@@ -52,9 +52,9 @@ YAML
 
 echo "§1 the smoke cells resolve to their channels through the smoke's own resolver"
 
-ids=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$CONFIG" claude-herdr codex-herdr)
+ids=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$CONFIG" claude-hc codex-hc)
 if [ "$ids" = "111|222" ]; then pass "both smoke cells resolve ($ids)"; else fail "expected '111|222', got '$ids'"; fi
-codex_ids=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$CONFIG" codex-herdr codex-herdr)
+codex_ids=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$CONFIG" codex-hc codex-hc)
 if [ "$codex_ids" = "222" ]; then pass "a Codex-only smoke adds no Claude channel"; else fail "expected '222', got '$codex_ids'"; fi
 
 echo "§2 a smoke E2E channel's reader-count alarm does not fail a deploy or a rollback"
@@ -96,7 +96,7 @@ printf 'agents: [unterminated\n' > "$TMP_ROOT/broken.yaml"
 printf 'agents:\n  - id: adk-claude-tui-e2e\n    channels:\n      claude: {id: "111"}\n' \
     > "$TMP_ROOT/claude-only.yaml"
 for case in "missing:$TMP_ROOT/absent.yaml" "malformed:$TMP_ROOT/broken.yaml"; do
-    DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "${case#*:}" claude-herdr codex-herdr)
+    DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "${case#*:}" claude-hc codex-hc)
     if [ -z "$DEPLOY_E2E_SMOKE_CHANNEL_IDS" ]; then
         pass "${case%%:*} config resolves no channel"
     else
@@ -104,7 +104,7 @@ for case in "missing:$TMP_ROOT/absent.yaml" "malformed:$TMP_ROOT/broken.yaml"; d
     fi
     expect_blocked "${case%%:*} config keeps the reader alarm blocking" "$INCIDENT"
 done
-DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/claude-only.yaml" claude-herdr codex-herdr)
+DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "$TMP_ROOT/claude-only.yaml" claude-hc codex-hc)
 expect_ready "a resolved cell is accepted when its sibling is unconfigured" "$INCIDENT"
 expect_blocked "the unconfigured cell's channel is not" "$(body '["tui_o:too_many_readers:222"]')"
 DEPLOY_E2E_SMOKE_CHANNEL_IDS='.*'

@@ -179,7 +179,7 @@
     },
     "E-19": {
       "path": "tests/e2e/tui_relay/scenarios/E-19-session-continuity-after-restart.yaml",
-      "sha256": "1f9c743d48be90a70efb3bf3f66c30f3b42406b2b6fcb363b83a23b5e1ec3f6d",
+      "sha256": "51fcaa5f1787d569bed9fef908421739ef10b681f24e341443ed87164998f59b",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
