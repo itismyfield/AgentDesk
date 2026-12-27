@@ -218,6 +218,31 @@ impl super::super::OStore {
 }
 
 impl ChannelStore {
+    pub(in crate::services::tui_o) fn retired_output_settled(
+        &mut self,
+        source: &SourceId,
+        provider: ShadowProvider,
+    ) -> bool {
+        let Some(cursor) = self.cursor(source).filter(|c| c.retired) else {
+            return false;
+        };
+        if self.ledger.violation().is_some() || self.ledger.unresolved().is_some() {
+            return false;
+        }
+        let through = cursor.captured_through;
+        let route = (self.init.channel, provider);
+        let mut end = Some(0);
+        let read = self.for_each_frame_with_ledger(source, |frame, version, ledger| {
+            end = match frame {
+                SpoolFrame::Record(r) if end == Some(r.start) => {
+                    tail_settled(ledger, route, source, &r, version).then_some(r.end)
+                }
+                _ => None,
+            };
+        });
+        read.is_ok() && end == Some(through)
+    }
+
     pub(in crate::services::tui_o) fn outlived_retention(at: SystemTime, now: SystemTime) -> bool {
         now.duration_since(at)
             .is_ok_and(|age| age >= SPOOL_RETENTION)
