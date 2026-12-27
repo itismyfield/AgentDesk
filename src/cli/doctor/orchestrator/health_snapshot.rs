@@ -27,9 +27,10 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
         };
     }
 
-    match crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(|detail_error| {
+    let get = |path| crate::cli::client::get_json_at(&base, path, true);
+    match get("/api/health/detail").or_else(|detail_error| {
         if detail_error.status == Some(404) {
-            crate::cli::client::get_json_at(&base, "/api/health")
+            get("/api/health")
         } else {
             Err(detail_error)
         }

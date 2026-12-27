@@ -45,7 +45,7 @@ pub(super) fn onboarding(path: Option<&Path>) -> ! {
     let (reply, start) = result.unwrap_or_else(|reply| finish(reply));
     let running = || {
         let base = crate::config::runtime_config().server.local_base_url();
-        super::client::get_json_at(&base, "/api/health").is_ok()
+        super::client::get_json_at(&base, "/api/health", false).is_ok()
     };
     if !running() {
         let wait = |action| finish(steps::waiting("start", action));
