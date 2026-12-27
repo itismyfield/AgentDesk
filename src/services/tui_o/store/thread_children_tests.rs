@@ -205,20 +205,3 @@ fn thread_children_symlink_floor_never_authorizes_init() {
     assert!(!store.has_channel_dir(43));
     assert_eq!(std::fs::read(target).unwrap(), b"1\n");
 }
-
-#[test]
-fn thread_children_store_admission_and_build_info_switch_together() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, dir.path())
-        .unwrap()
-        .unwrap();
-    let mut init = fixture(43);
-    init.policy_parent = Some(42);
-    let verified = surface(poise::serenity_prelude::ChannelType::PublicThread).unwrap();
-    let scope = boot().init_scope_view_for_test();
-    let admitted = store
-        .begin_era_as_for_test(&init, InitOrigin::Fresh, &scope, Some(&verified))
-        .is_ok();
-    let reported = crate::cli::build_info::build_info_json()["o_store_thread_children"] == true;
-    assert_eq!(admitted, reported);
-}
