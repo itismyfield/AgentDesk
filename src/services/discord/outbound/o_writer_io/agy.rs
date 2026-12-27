@@ -429,8 +429,6 @@ pub mod projection {
             place: EntryPlace<'_>,
             entry: Entry,
         ) -> Result<(), String> {
-            use crate::services::session_host::terminal_choice::{Mode, switch_mode};
-            use crate::services::session_host::thread_host::switching;
             let provider = &self.0.provider;
             if *provider == ProviderKind::Antigravity {
                 return Ok(());
@@ -443,14 +441,22 @@ pub mod projection {
             let channel = record.owner.channel_id.parse::<u64>();
             let channel = channel.map_err(|error| error.to_string())?;
             let at = (provider, channel);
-            discord::official_range::enter(pool, at, conversation, place, entry).await?;
-            if entry == Entry::Resuming || switch_mode(channel) == Some(Mode::Tui) {
-                return Ok(());
-            }
+            discord::official_range::enter(pool, at, conversation, place, entry).await
+        }
+
+        #[cfg(unix)]
+        async fn conversation_ready(&self, record: &HostedExecution) -> Result<(), String> {
+            use crate::services::session_host::terminal_choice::{Mode, switch_mode};
+            use crate::services::session_host::thread_host::switching;
+            let channel = record.owner.channel_id.parse::<u64>();
+            let channel = channel.map_err(|error| error.to_string())?;
             let here = record.location.as_ref().map(|at| at.host.as_str());
-            match switching(channel).filter(|host| here == Some(host.as_str())) {
-                Some(host) => settle_move(pool, channel, Some(host.as_str())).await,
-                None => Ok(()),
+            let arrived = switching(channel).filter(|host| here == Some(host.as_str()));
+            match (arrived, self.0.pg_pool.as_ref()) {
+                (Some(host), Some(pool)) if switch_mode(channel) != Some(Mode::Tui) => {
+                    settle_move(pool, channel, Some(host.as_str())).await
+                }
+                _ => Ok(()),
             }
         }
 

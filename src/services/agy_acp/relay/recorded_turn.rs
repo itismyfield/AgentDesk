@@ -19,7 +19,7 @@ use crate::services::agy_acp::{
     protocol,
     recorded_steering::{SteeringSeat, active},
     relay::{
-        idle::{self, Activity},
+        idle::{self, Activity, OPENED},
         journal::LOG,
         transport,
     },
@@ -75,6 +75,9 @@ pub trait RecordedObserver: Send {
 
     fn discard(&mut self, selector: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn ready(&mut self) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
     fn observed(
         &mut self,
         prompt: &output::RecordedPrompt,
@@ -410,7 +413,7 @@ async fn drive(
                     Err(error) if protocol::resume_rejected(dialect, &error, selector) => {
                         observer.discard(selector).await?;
                         if opening {
-                            return Ok(());
+                            return driver.opened(observer).await;
                         }
                         fallback = request.cancel.and_then(|token| {
                             token.fallback_instructions_with_pairs(
@@ -489,8 +492,9 @@ async fn drive(
             return Err("agy prompt was cancelled before admission".into());
         }
         if opening {
-            return Ok(());
+            return driver.opened(observer).await;
         }
+        observer.ready().await?;
 
         let recovery_pairs = context_lost.then(|| fallback.as_ref().map_or(0, |(_, pairs)| *pairs));
         let restored_pairs = recovery_pairs.or_else(|| {
@@ -1333,6 +1337,12 @@ impl Driver<'_> {
                 error.message
             ))
         })
+    }
+
+    async fn opened(&mut self, observer: &mut impl RecordedObserver) -> Result<(), PromptFailure> {
+        let done = self.controller.intent(json!({"kind": OPENED}));
+        done.await.map_err(error)?;
+        Ok(observer.ready().await?)
     }
 
     async fn call_reply(

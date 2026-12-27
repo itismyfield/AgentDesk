@@ -480,7 +480,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
         Ok(child) => {
             let recorded = super::journal::replace_json(
                 &base.join(super::CHILD),
-                &crate::services::process::tree::Owned::of(child.id()),
+                &crate::services::process::tree::OwnedGroup::of(child.id()),
             );
             if recorded.is_err() {
                 let retire = |state: &mut super::State| {

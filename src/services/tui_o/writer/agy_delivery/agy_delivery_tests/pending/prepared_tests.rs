@@ -3,7 +3,7 @@ use super::*;
 use crate::config::session_hosts::force_config_for_test;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
 use crate::services::agy_acp::dialect::Dialect;
-use crate::services::agy_acp::lifecycle_tests::{alive, eventually, pid_file};
+use crate::services::agy_acp::lifecycle_tests::{alive, pid_file};
 use crate::services::agy_acp::relay::{
     Prefix, Record,
     launch::{recorded_state, serve},
@@ -46,13 +46,12 @@ case "$line" in
   *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$sid" ;;
   *talks-later*) say 'on its own' ;;
   *leaves-tool*) sleep 600 >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
-  *quiet-child*)
-    sleep 3
-    python3 -c 'import os, time; os.setsid(); time.sleep(600)' </dev/null >/dev/null 2>&1 &
+  *exits-first*)
+    sleep 600 </dev/null >/dev/null 2>&1 &
     echo $! > "${0%/*}/tool.pid"
-    sleep 4
     exit 0 ;;
-  *detaches-tool*) python3 -c 'import os, time; os.setsid(); time.sleep(600)' >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
+  *leaves-server*)
+    python3 -c 'import os,socket,sys,time,pathlib; os.setsid(); s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); pathlib.Path(sys.argv[1]).write_text(str(os.getpid())+"\n"); time.sleep(600)' "${0%/*}/tool.pid" </dev/null >/dev/null 2>&1 & ;;
 esac
 while IFS= read -r line; do
   case "$line" in
@@ -544,14 +543,6 @@ fn agy_first_input_after_retired_host_reaches_acp_once_pg() {
     });
 }
 
-async fn detached_tool(rig: &Rig) -> u32 {
-    let tool = pid_file(&rig.root, "tool.pid");
-    while unsafe { libc::getsid(tool as i32) } != tool as i32 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    tool
-}
-
 #[test]
 fn recorded_close_requires_owned_children_gone_pg() {
     after_a_settled_turn("leaves-tool", async |rig: &Rig, log: Log| {
@@ -563,24 +554,8 @@ fn recorded_close_requires_owned_children_gone_pg() {
         let placement = rig.prepare(&rig.request("followup")).await.unwrap();
         assert!(!placement.reattach && !alive(tool));
     });
-    after_a_settled_turn("detaches-tool", async |rig: &Rig, log: Log| {
-        let tool = detached_tool(rig).await;
-        let record = log.0.with_file_name("child.json");
-        let owned =
-            || std::fs::read_to_string(&record).is_ok_and(|r| r.contains(&tool.to_string()));
-        eventually(Duration::from_secs(5), owned);
-        log.2.abort();
-        log.stopped().await;
-        rig.world.lock().unwrap().sessions[0].end(None);
-        let placement = rig.prepare(&rig.request("followup")).await;
-        let survived = alive(tool);
-        if survived {
-            unsafe { libc::kill(tool as i32, libc::SIGKILL) };
-        }
-        assert!(!survived && !placement.unwrap().reattach);
-    });
-    after_a_settled_turn("detaches-tool", async |rig: &Rig, log: Log| {
-        let tool = detached_tool(rig).await;
+    after_a_settled_turn("leaves-server", async |rig: &Rig, log: Log| {
+        let server = pid_file(&rig.root, "tool.pid");
         loop {
             let end = Prefix::open(&log.0, &log.1).unwrap().durable_end().unwrap();
             if retire_quiet(&log.0, log.1.clone(), end).await.unwrap() {
@@ -588,10 +563,13 @@ fn recorded_close_requires_owned_children_gone_pg() {
             }
         }
         log.stopped().await;
-        assert!(!alive(tool));
-        assert!(log.sealed());
+        let survived = alive(server);
+        if survived {
+            unsafe { libc::kill(server as i32, libc::SIGKILL) };
+        }
+        assert!(log.sealed() && survived);
     });
-    after_a_settled_turn("quiet-child", async |rig: &Rig, log: Log| {
+    after_a_settled_turn("exits-first", async |rig: &Rig, log: Log| {
         log.stopped().await;
         let tool = pid_file(&rig.root, "tool.pid");
         let survived = alive(tool);

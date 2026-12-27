@@ -263,6 +263,14 @@ pub trait Projection {
         std::future::ready(Ok(()))
     }
 
+    #[cfg(unix)]
+    fn conversation_ready(
+        &self,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }
