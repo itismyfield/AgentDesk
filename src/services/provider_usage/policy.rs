@@ -10,10 +10,20 @@ pub struct WorkLine {
     pub free_sec: i64,
 }
 
-pub const WORK_LINE: WorkLine = WorkLine {
+const DEFAULT_WORK_LINE: WorkLine = WorkLine {
     pct: 95,
     free_sec: 3 * 60 * 60,
 };
+
+pub fn work_line() -> WorkLine {
+    let pct = crate::config_live_reload::current()
+        .and_then(|config| config.runtime.work_line_pct)
+        .unwrap_or(DEFAULT_WORK_LINE.pct);
+    WorkLine {
+        pct,
+        ..DEFAULT_WORK_LINE
+    }
+}
 
 pub const DEFAULT_STALE_SEC: i64 = 600;
 
