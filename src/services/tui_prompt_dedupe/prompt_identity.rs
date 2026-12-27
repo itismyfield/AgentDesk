@@ -4,27 +4,6 @@ pub fn extract_prompt_id_from_hook_payload(payload: &Value) -> Option<String> {
     crate::services::tui_input::first_nonempty_str(payload, &["prompt_id"])
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn age_observed_prompt_records_for_tests(
-    provider: &str,
-    tmux_session_name: &str,
-    by: Duration,
-) {
-    let key = PromptKey::new(provider, tmux_session_name);
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.aged_stamp_for_tests(by);
-    for entry in state
-        .recent_observed_by_tmux
-        .entry(key.clone())
-        .or_default()
-    {
-        entry.recorded_at -= by;
-    }
-    for entry in state.relayed_entry_ids_by_tmux.entry(key).or_default() {
-        entry.recorded_at -= by;
-    }
-}
-
 #[cfg(test)]
 #[path = "prompt_identity_tests.rs"]
 mod tests;

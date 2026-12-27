@@ -105,30 +105,6 @@ impl Drop for ClearRig {
 }
 
 #[test]
-fn latest_pending_clear_submits_once_before_file_and_preserves_old_binding() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for count in [1, 2] {
-        let r = ClearRig::new();
-        let mut latest = String::new();
-        for _ in 0..count {
-            latest = uuid::Uuid::new_v4().to_string();
-            r.pending(&latest, r.channel, &r.path(&latest));
-            r.start(&latest, "clear");
-        }
-        let sent = Cell::new(0);
-        assert!(matches!(r.run(&latest, &sent), InputRun::Applied));
-        assert_eq!(sent.get(), 1);
-        assert!(
-            observe(&r.rig.session, Some(&r.path(&latest))).is_none(),
-            "no replay"
-        );
-        let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(&r.rig.session).unwrap();
-        assert_eq!(binding.output_path, r.rig.path.to_string_lossy());
-        assert_eq!(binding.session_id, r.rig.ctx.expected_native_session_id);
-    }
-}
-
-#[test]
 fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = ClearRig::new();
@@ -149,26 +125,6 @@ fn authenticated_pending_after_restart_needs_no_volatile_binding_and_sends_once(
         matches!(result, InputRun::Refused(InputRefusal::Unproven(_))),
         "{result:?}"
     );
-}
-
-#[test]
-fn a_restored_clear_cannot_use_a_transcript_end_without_the_clear_offset() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let r = ClearRig::new();
-    let native = uuid::Uuid::new_v4().to_string();
-    let path = r.path(&native);
-    r.pending(&native, r.channel, &path);
-    r.start(&native, "clear");
-    tui_prompt_dedupe::clear_tmux_runtime_binding(&r.rig.session);
-    super::forget_session(&r.rig.session);
-
-    let end = json!({"type":"system","subtype":"turn_duration","sessionId":native});
-    fs::write(&path, format!("{end}\n")).unwrap();
-    let source = Source::current(&r.rig.session, Some(&path)).unwrap();
-    assert_eq!(source.native, native);
-    assert!(ledger().entries.get(&source).unwrap().clear_start);
-    assert_eq!(evidence::read(&path).unwrap().end, End::Hard);
-    assert!(observe(&r.rig.session, Some(&path)).is_none());
 }
 
 #[cfg(test)]

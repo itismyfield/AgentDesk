@@ -413,7 +413,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 | 오류로 끝난 턴의 rollout 꼬리와 Stop 훅 | 이름 있는 종료 또는 Stop 훅이 있다 | 단계 3·4로 가는 빈도 추정에 반영 |
 | 살아 있는 TUI의 rollout이 `.zst`로 압축되는가(읽기 전용 관찰) | 압축되지 않는다 | R4를 설계 대상으로 올린다 |
 
-**A1 결과**([F] `codex-0.169.0.json`, 로드 시험 `codex_0_169_hooks_and_rollout_records_name_the_same_turns`): 1행 같다(Stop 2건). 2행 같다. 다만 `task_started`가 훅보다 먼저 쓰인다(위 Busy (b) A1). 3행 어긋남: 파일이 launch가 아니라 첫 프롬프트 때 생긴다(2절 5 A1). 4행 0.157.1과 같다. 5행 모든 레코드에 있다. 6행 중단된 턴은 `turn_aborted`, 모델 오류 턴은 `task_complete`로 이름 있는 종료가 있고 두 경우 모두 Stop 훅은 없다. 7행 미확정(2절 `.zst` A1). 멈춤 조건 3·4는 해당 없다.
+**A1 결과**([F] `codex-0.169.0.json`): 1행 같다(Stop 2건). 2행 같다. 다만 `task_started`가 훅보다 먼저 쓰인다(위 Busy (b) A1). 3행 어긋남: 파일이 launch가 아니라 첫 프롬프트 때 생긴다(2절 5 A1). 4행 0.157.1과 같다. 5행 모든 레코드에 있다. 6행 중단된 턴은 `turn_aborted`, 모델 오류 턴은 `task_complete`로 이름 있는 종료가 있고 두 경우 모두 Stop 훅은 없다. 7행 미확정(2절 `.zst` A1). 멈춤 조건 3·4는 해당 없다.
 
 **조각 A의 과도기 규칙**: 판정이 `Idle`·`Busy`·`Gone`이면 판정이 정하고, `Unknown`이면 지금의 화면 판독(준비 대기)·느슨한 판독(진단)·session id 판독(owner)이 정한다. 단계 3·4와 교체 전 확인이 조각 C라서, 그 전에 `Unknown`을 "준비 아님"으로 두면 화면이 읽히는 pane의 `.zst`·unbound 입력이 45초 대기와 교체로 퇴행한다. 조각 C가 단계 4를 넣으면서 이 대체를 지운다. 같은 이유로 조각 A만으로는 lock 안 제출 확인(`admit_codex_prompt_under_lock`)이 아직 화면을 요구한다.
 

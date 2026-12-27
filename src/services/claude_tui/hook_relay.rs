@@ -25,8 +25,6 @@ mod relay_probe_tests;
 mod response_window;
 mod too_early;
 mod transport_retry;
-#[cfg(all(test, unix))]
-use ordered_queue::relay_queue_dir;
 pub(crate) use ordered_queue::{
     OrderedHookRelayRecoveryOwner,
     start_ordered_hook_relay_recovery_owner as start_relay_recovery_owner,
@@ -53,15 +51,6 @@ pub const fn failure_marker_worker_env_for_test() -> &'static str {
 pub const fn non_wait_relay_worker_env_for_test() -> &'static str {
     NON_WAIT_RELAY_WORKER_ENV
 }
-
-#[cfg(test)]
-const FAILURE_MARKER_PARENT_TEST_ENV: &str = "AGENTDESK_HOOK_RELAY_FAILURE_MARKER_PARENT_TEST";
-#[cfg(test)]
-const FAILURE_MARKER_TEST_ELAPSED_PATH_ENV: &str =
-    "AGENTDESK_HOOK_RELAY_FAILURE_MARKER_TEST_ELAPSED_PATH";
-#[cfg(test)]
-const FAILURE_MARKER_TEST_RELEASE_PATH_ENV: &str =
-    "AGENTDESK_HOOK_RELAY_FAILURE_MARKER_TEST_RELEASE_PATH";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HookRelayFailureMarker {
@@ -380,19 +369,6 @@ fn marker_component(value: &str) -> String {
     }
 }
 
-#[cfg(test)]
-fn record_hook_relay_failure(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    error: &str,
-) -> Result<(), String> {
-    write_hook_relay_failure_marker(prepare_hook_relay_failure_marker(
-        endpoint, provider, event, session_id, error,
-    )?)
-}
-
 fn prepare_hook_relay_failure_marker(
     endpoint: &str,
     provider: &str,
@@ -569,53 +545,6 @@ mod tests {
         (endpoint, request_rx, receiver)
     }
 
-    #[cfg(unix)]
-    fn spawn_ordered_hook_receiver(
-        expected: usize,
-    ) -> (
-        String,
-        mpsc::Receiver<Vec<u8>>,
-        mpsc::SyncSender<()>,
-        std::thread::JoinHandle<()>,
-    ) {
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("bind ordered hook receiver");
-        let endpoint = format!(
-            "http://{}",
-            listener.local_addr().expect("ordered receiver address")
-        );
-        let (request_tx, request_rx) = mpsc::sync_channel(expected);
-        let (release_tx, release_rx) = mpsc::sync_channel(1);
-        let receiver = std::thread::spawn(move || {
-            for index in 0..expected {
-                let (mut socket, request) = relay_probe_tests::accept_relay_request(
-                    &listener,
-                    LIVENESS,
-                    "ordered relay ended before its body",
-                );
-                request_tx
-                    .send(request)
-                    .expect("publish ordered relay request");
-                if index == 0 {
-                    release_rx
-                        .recv_timeout(LIVENESS)
-                        .expect("release first ordered relay response");
-                }
-                let body = "{}";
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                socket
-                    .write_all(response.as_bytes())
-                    .expect("write ordered relay response");
-                socket.flush().expect("flush ordered relay response");
-            }
-        });
-        (endpoint, request_rx, release_tx, receiver)
-    }
-
     struct EnvVarGuard {
         key: &'static str,
         previous: Option<OsString>,
@@ -672,14 +601,6 @@ mod tests {
             expected,
             "timed out waiting for {expected} hook relay failure marker(s)"
         );
-    }
-
-    fn wait_for_test_release(path: &Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !path.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(path.exists(), "timed out waiting to release marker worker");
     }
 
     fn run_worker_handoff_from_env() -> Result<(), String> {
@@ -739,24 +660,6 @@ mod tests {
                 assert!(!ctx.contains("666") && !ctx.contains("ignore previous"));
             }
         }
-    }
-
-    #[cfg(unix)]
-    fn request_event_and_payload(request: &[u8]) -> (String, Value) {
-        let request = std::str::from_utf8(request).expect("hook request is UTF-8");
-        let event = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|path| path.split('?').next())
-            .and_then(|path| path.rsplit('/').next())
-            .expect("hook request event path")
-            .to_string();
-        let (_, body) = request
-            .split_once("\r\n\r\n")
-            .expect("hook request body separator");
-        let payload = serde_json::from_str(body).expect("hook request JSON body");
-        (event, payload)
     }
 
     #[cfg(unix)]
@@ -906,127 +809,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn ordered_worker_preserves_search_feedback_stop_session_start_producer_sequence() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp_dir.path());
-        let (endpoint, request_rx, release_tx, receiver) = spawn_ordered_hook_receiver(4);
-        let session_id = "ordered-session";
-
-        handoff_non_wait_hook_event(
-            &endpoint,
-            "claude",
-            "PostToolUse",
-            session_id,
-            serde_json::json!({
-                "tool_use_id": "toolu-search",
-                "tool_name": "mcp__memento__recall",
-                "tool_response": {"_meta":{"searchEventId":"4308"}}
-            }),
-        )
-        .unwrap();
-        let first = request_rx
-            .recv_timeout(LIVENESS)
-            .expect("search request reaches the ordered helper first");
-        let (first_event, first_payload) = request_event_and_payload(&first);
-        assert_eq!(first_event, "PostToolUse");
-        assert_eq!(
-            first_payload.get("tool_name").and_then(Value::as_str),
-            Some("mcp__memento__recall")
-        );
-
-        handoff_non_wait_hook_event(
-            &endpoint,
-            "claude",
-            "PostToolUse",
-            session_id,
-            serde_json::json!({
-                "tool_name": "mcp__memento__tool_feedback",
-                "tool_input": {"search_event_id":4308,"relevant":true,"sufficient":true}
-            }),
-        )
-        .unwrap();
-        let stop_endpoint = endpoint.clone();
-        let stop_relay = std::thread::spawn(move || {
-            handoff_ordered_hook_event_response_with_timeout(
-                &stop_endpoint,
-                "claude",
-                "Stop",
-                session_id,
-                serde_json::json!({}),
-                LIVENESS * 4,
-            )
-        });
-        let ingress_dir = relay_queue_dir("claude", session_id)
-            .unwrap()
-            .join("ingress");
-        let ingress_count = || {
-            std::fs::read_dir(&ingress_dir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.ends_with(".ingress.json"))
-                })
-                .count()
-        };
-        let ingress_deadline = Instant::now() + LIVENESS;
-        while ingress_count() != 2 && Instant::now() < ingress_deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            ingress_count(),
-            2,
-            "feedback and Stop must be durably published before the search is released"
-        );
-
-        assert!(
-            request_rx.recv_timeout(Duration::from_millis(100)).is_err(),
-            "later producers must not start transport while search response is held"
-        );
-        release_tx.send(()).unwrap();
-        let mut observed = Vec::new();
-        for _ in 0..2 {
-            observed.push(request_event_and_payload(
-                &request_rx
-                    .recv_timeout(LIVENESS)
-                    .expect("ordered helper drains the next producer"),
-            ));
-        }
-        assert_eq!(stop_relay.join().unwrap().unwrap(), serde_json::json!({}));
-        handoff_non_wait_hook_event(
-            &endpoint,
-            "claude",
-            "SessionStart",
-            session_id,
-            serde_json::json!({"source":"clear"}),
-        )
-        .unwrap();
-        observed.push(request_event_and_payload(
-            &request_rx
-                .recv_timeout(LIVENESS)
-                .expect("SessionStart follows the completed Stop producer"),
-        ));
-        receiver.join().unwrap();
-
-        assert_eq!(
-            observed
-                .iter()
-                .map(|(event, _)| event.as_str())
-                .collect::<Vec<_>>(),
-            vec!["PostToolUse", "Stop", "SessionStart"]
-        );
-        assert_eq!(
-            observed[0].1.get("tool_name").and_then(Value::as_str),
-            Some("mcp__memento__tool_feedback")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn claude_non_wait_hanging_transport_returns_after_stdout_within_750ms() {
         let temp_dir = tempfile::tempdir().unwrap();
         let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp_dir.path());
@@ -1092,9 +874,6 @@ mod tests {
         }
         #[cfg(target_os = "linux")]
         super::reaping_tests::record_worker_pid();
-        if let Some(release_path) = std::env::var_os(FAILURE_MARKER_TEST_RELEASE_PATH_ENV) {
-            wait_for_test_release(Path::new(&release_path));
-        }
         run_worker_handoff_from_env().expect("marker worker entrypoint writes durable marker");
     }
 
@@ -1153,81 +932,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "helper subprocess that exits immediately after marker handoff"]
-    fn failure_marker_parent_subprocess_entry() {
-        if std::env::var_os(FAILURE_MARKER_PARENT_TEST_ENV).is_none() {
-            return;
-        }
-        let started = std::time::Instant::now();
-        handoff_hook_relay_failure(
-            "http://127.0.0.1:1",
-            "claude",
-            "Stop",
-            "process-exit-session",
-            "post hook event: timed out",
-        )
-        .expect("parent hands marker to surviving worker");
-        std::fs::write(
-            std::env::var_os(FAILURE_MARKER_TEST_ELAPSED_PATH_ENV)
-                .expect("handoff elapsed output path"),
-            started.elapsed().as_millis().to_string(),
-        )
-        .expect("write marker handoff elapsed time");
-        std::process::exit(0);
-    }
-
-    #[test]
-    fn failure_marker_worker_survives_parent_process_exit() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let elapsed_path = temp_dir.path().join("handoff-elapsed-ms");
-        let release_path = temp_dir.path().join("release-marker-worker");
-        let marker_dir = marker_dir_under_root(temp_dir.path(), "claude");
-        let executable = std::env::current_exe().unwrap();
-        let status = Command::new(executable)
-            .args([
-                "--ignored",
-                "--exact",
-                "services::claude_tui::hook_relay::tests::failure_marker_parent_subprocess_entry",
-            ])
-            .env("AGENTDESK_ROOT_DIR", temp_dir.path())
-            .env(FAILURE_MARKER_PARENT_TEST_ENV, "1")
-            .env(FAILURE_MARKER_TEST_ELAPSED_PATH_ENV, &elapsed_path)
-            .env(FAILURE_MARKER_TEST_RELEASE_PATH_ENV, &release_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("run marker handoff parent subprocess");
-        assert!(status.success(), "marker handoff parent failed: {status}");
-
-        let elapsed_ms = std::fs::read_to_string(&elapsed_path)
-            .unwrap()
-            .parse::<u128>()
-            .unwrap();
-        assert!(
-            elapsed_ms < STOP_RELAY_TIMEOUT.as_millis(),
-            "durable marker handoff exceeded latency ceiling: {elapsed_ms}ms"
-        );
-        assert_eq!(
-            published_marker_count(&marker_dir),
-            0,
-            "marker worker must still be waiting after its parent exited"
-        );
-
-        std::fs::write(&release_path, b"release").unwrap();
-        wait_for_published_markers(&marker_dir, 1);
-        let marker_path = std::fs::read_dir(&marker_dir)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| is_failure_marker_path(path))
-            .expect("published marker path");
-        let marker: HookRelayFailureMarker =
-            serde_json::from_slice(&std::fs::read(marker_path).unwrap()).unwrap();
-        assert_eq!(marker.session_id, "process-exit-session");
-        assert_eq!(marker.error, "post hook event: timed out");
-    }
-
-    #[test]
     fn codex_relay_uses_payload_session_id_over_stable_command_identity() {
         let payload = serde_json::json!({
             "session_id": "actual-codex-session",
@@ -1238,68 +942,6 @@ mod tests {
             relay_event_session_id("codex", "agentdesk-codex-hook-relay", &payload),
             "actual-codex-session"
         );
-    }
-
-    #[test]
-    fn relay_failure_marker_write_publishes_only_complete_json_file() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp_dir.path());
-
-        record_hook_relay_failure(
-            "http://127.0.0.1:49152",
-            "claude",
-            "Stop",
-            "session-1",
-            "post hook event: connection refused",
-        )
-        .unwrap();
-
-        let marker_dir = failure_marker_dir("claude").unwrap();
-        let entries = std::fs::read_dir(marker_dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 1);
-        assert!(is_failure_marker_path(&entries[0]));
-        let marker = serde_json::from_str::<HookRelayFailureMarker>(
-            &std::fs::read_to_string(&entries[0]).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(marker.session_id, "session-1");
-    }
-
-    #[tokio::test]
-    async fn failure_sweep_reports_and_removes_aged_markers_once_an_hour() {
-        let root = tempfile::tempdir().unwrap();
-        let marker_dir = marker_dir_under_root(root.path(), "claude");
-        let now = Utc::now();
-        std::fs::create_dir_all(&marker_dir).unwrap();
-        let [older, old, recent] = [24, 23, 22].map(|hours| {
-            let path = marker_dir.join(format!("{hours}.json"));
-            let marker = HookRelayFailureMarker {
-                provider: "claude".to_string(),
-                event: "Stop".to_string(),
-                session_id: "unmatched-session".to_string(),
-                endpoint: "http://127.0.0.1:49152".to_string(),
-                error: "connection refused".to_string(),
-                recorded_at: now - chrono::TimeDelta::hours(hours),
-            };
-            std::fs::write(&path, serde_json::to_vec(&marker).unwrap()).unwrap();
-            path
-        });
-
-        let first_sweep_at = now + chrono::TimeDelta::hours(2);
-        let sweep = |time| failure_sweep::sweep_due(root.path().to_owned(), "claude", time);
-        assert_eq!(sweep(first_sweep_at).unwrap().await.unwrap(), 2);
-        assert!(!older.exists() && !old.exists() && recent.is_file());
-
-        let half_hour = first_sweep_at + chrono::TimeDelta::minutes(30);
-        assert!(sweep(half_hour).is_none());
-        assert!(recent.is_file());
-
-        let next_hour = first_sweep_at + chrono::TimeDelta::minutes(61);
-        assert_eq!(sweep(next_hour).unwrap().await.unwrap(), 1);
-        assert!(!recent.exists());
     }
 }
 

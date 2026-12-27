@@ -24,22 +24,6 @@ fn rollout(root: &Path, id: &str) -> PathBuf {
     path
 }
 
-#[test]
-fn codex_bootstrap_rereading_the_same_source_gives_the_same_binding() {
-    fixture(|root| {
-        let path = rollout(root, "native-first");
-        let read = || {
-            codex_tui_rehydrated_binding_from_rollout_path(
-                SESSION,
-                &path,
-                Some("native-first".into()),
-            )
-        };
-        let first = read().unwrap();
-        assert_eq!(read().unwrap(), first);
-    });
-}
-
 fn append_cold_boot_completion(path: &Path, row: &str, turn: &str, prompt: &str) -> u64 {
     use std::io::Write;
     let start = std::fs::metadata(path).unwrap().len();

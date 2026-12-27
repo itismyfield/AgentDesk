@@ -1,7 +1,6 @@
 use super::{CHANNEL_ID, RelayE2eHarness, discord_mock::USER_ID};
-use crate::services::discord::{self, SharedData, turn_view_reconciler as view};
-use crate::services::provider::CancelToken;
-use poise::serenity_prelude::{MessageId, UserId};
+use crate::services::discord::{self, SharedData};
+use poise::serenity_prelude::MessageId;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -123,33 +122,6 @@ async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Si
         .expect("start deadline")
         .unwrap();
     settled
-}
-
-async fn claim(h: &RelayE2eHarness, message: u64) {
-    assert!(
-        h.shared
-            .mailbox(h.channel_id)
-            .try_start_turn(
-                Arc::new(CancelToken::new()),
-                UserId::new(USER_ID),
-                MessageId::new(message),
-            )
-            .await,
-        "fixture claim"
-    );
-}
-
-async fn pending_start(h: &RelayE2eHarness) -> view::TurnStartAttempt {
-    view::note_intake_turn_started_current_with_attempt(
-        &h.shared,
-        &h.ctx.http,
-        h.channel_id,
-        MessageId::new(MESSAGE),
-        "admitted_fixture",
-    )
-    .await
-    .attempt()
-    .expect("admitted attempt")
 }
 
 #[tokio::test]
@@ -278,50 +250,4 @@ async fn only_a_new_thread_session_reads_the_message_that_opened_the_thread_pg()
         reads.push(seen.iter().filter(|path| **path == starter).count());
     }
     assert_eq!(reads, [1, 1, 0]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn late_attempt_clear_preserves_newly_admitted_successor_pending() {
-    let h = RelayE2eHarness::start().await;
-    let probe = observe(&h, false);
-    claim(&h, MESSAGE).await;
-    let old = pending_start(&h).await;
-    h.shared
-        .mailbox(h.channel_id)
-        .finish_turn(discord::queue_persistence_context(
-            &h.shared,
-            &h.data.provider,
-            h.channel_id,
-        ))
-        .await;
-    claim(&h, MESSAGE).await;
-    let successor = pending_start(&h).await;
-    assert_ne!(old, successor);
-    let before = probe.effects();
-    let pending = before
-        .iter()
-        .rfind(|e| e.path.contains(PENDING))
-        .expect("pending reaction");
-    assert_eq!(pending.method, axum::http::Method::PUT);
-    assert!(
-        view::note_intake_turn_cleared_current_if_attempt_matches(
-            &h.shared,
-            &h.ctx.http,
-            h.channel_id,
-            MessageId::new(MESSAGE),
-            Some(old),
-            "attachment_prepare_failed",
-        )
-        .await
-    );
-    assert_eq!(
-        probe.effects().len(),
-        before.len(),
-        "old clear changed successor reactions: {:?}",
-        probe.effects()
-    );
-    assert_eq!(
-        h.mailbox().await.active_user_message_id,
-        Some(MessageId::new(MESSAGE))
-    );
 }

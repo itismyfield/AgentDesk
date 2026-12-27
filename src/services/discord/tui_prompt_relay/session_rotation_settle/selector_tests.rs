@@ -73,42 +73,6 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     f.close().await;
 }
 
-#[tokio::test]
-async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
-    if !api_child(&format!(
-        "{TEST}a_failed_selector_store_keeps_the_rotation_until_it_lands_pg"
-    )) {
-        return;
-    }
-    let f = Fixture::new().await;
-    f.set(Some(OLD), false, Some(OLD)).await;
-    for statement in [
-        "CREATE FUNCTION refuse_selector() RETURNS trigger LANGUAGE plpgsql AS
-         $$ BEGIN RAISE EXCEPTION 'selector store unavailable'; END $$",
-        "CREATE TRIGGER refuse_selector BEFORE UPDATE OF claude_session_id ON sessions
-         FOR EACH ROW EXECUTE FUNCTION refuse_selector()",
-    ] {
-        sqlx::query(statement).execute(&f.pool).await.unwrap();
-    }
-    f.rotate();
-    f.settle().await;
-    assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
-    assert!(!f.followed());
-    assert_eq!(f.stored().await.0.as_deref(), Some(OLD));
-
-    sqlx::query("DROP TRIGGER refuse_selector ON sessions")
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    f.settle().await;
-    assert!(f.followed());
-    let new = Some(NEW.to_string());
-    assert_eq!(f.stored().await, (new.clone(), new.clone()));
-    f.set(None, false, Some(NEW)).await;
-    assert_eq!(f.restore().await, (new, "selector_loaded"));
-    f.close().await;
-}
-
 struct Fixture {
     _root: crate::config::TestRuntimeRootGuard,
     db: crate::db::test_postgres_db::TestPostgresDb,

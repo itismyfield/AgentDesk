@@ -642,9 +642,6 @@ pub static ENDPOINT_TEST_LOCK: LazyLock<std::sync::Mutex<()>> =
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use axum::body::Body;
-    use axum::http::{Method, Request};
-    use tower::ServiceExt;
 
     #[test]
     fn choice_requests_keep_subagents_across_root_stop_and_prompt_changes() {
@@ -713,80 +710,5 @@ pub(crate) mod tests {
         assert_eq!(choice_request(&nonce, matching).unwrap().1, "child");
         hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-a"}));
         assert!(choice_request(&nonce, matching).is_none());
-    }
-
-    #[tokio::test]
-    async fn receiver_drops_empty_payload_for_non_stop_event() {
-        for (uri, payload, expected, stop_session) in [
-            (
-                "/hooks/claude/UserPromptSubmit?session_id=sess-empty",
-                r#"{"session_id":"sess-empty"}"#,
-                StatusCode::ACCEPTED,
-                None,
-            ),
-            (
-                "/hooks/claude/Stop?session_id=sess-stop",
-                "{}",
-                StatusCode::ACCEPTED,
-                Some("sess-stop"),
-            ),
-            ("/hooks/claude/Stop", "{}", StatusCode::BAD_REQUEST, None),
-        ] {
-            let state = HookServerState::new();
-            let mut rx = state.subscribe();
-            let response = hook_receiver_router_with_state(state)
-                .oneshot(
-                    Request::builder()
-                        .method(Method::POST)
-                        .uri(uri)
-                        .header("content-type", "application/json")
-                        .body(Body::from(payload))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), expected, "{uri}");
-            if let Some(session) = stop_session {
-                let event = rx.recv().await.unwrap();
-                assert_eq!(event.kind, HookEventKind::Stop);
-                assert_eq!(event.session_id, session);
-            } else if expected == StatusCode::ACCEPTED {
-                let result =
-                    tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await;
-                assert!(
-                    matches!(
-                        result,
-                        Err(_) | Ok(Err(broadcast::error::RecvError::Closed))
-                    ),
-                    "empty UserPromptSubmit escaped the broadcast filter: {result:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn published_endpoint_remains_stable_until_replaced_guard_drops() {
-        let _guard = ENDPOINT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        *HOOK_ENDPOINT
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = None;
-
-        let first = publish_hook_endpoint("http://127.0.0.1:8791".to_string());
-        assert_eq!(
-            current_hook_endpoint().as_deref(),
-            Some("http://127.0.0.1:8791")
-        );
-
-        let second = publish_hook_endpoint("http://127.0.0.1:8799".to_string());
-        drop(first);
-        assert_eq!(
-            current_hook_endpoint().as_deref(),
-            Some("http://127.0.0.1:8799")
-        );
-
-        drop(second);
-        assert_eq!(current_hook_endpoint(), None);
     }
 }

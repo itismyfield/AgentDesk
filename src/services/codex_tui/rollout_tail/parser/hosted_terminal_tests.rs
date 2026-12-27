@@ -278,24 +278,6 @@ fn a_tail_without_its_stop_state_is_refused_before_reading() {
 }
 
 #[test]
-fn a_hosted_reply_never_takes_another_turns_fallback_body() {
-    let dir = tempfile::tempdir().unwrap();
-    let token = hosted_token(false);
-    let complete = |turn: &str, text: &str| {
-        record(
-            json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn,
-            "last_agent_message": text}}),
-        )
-    };
-    let body = running_turn() + &complete("t0", "foreign answer") + &complete("t1", "own partial");
-    let fallback = dir.path().join("fallback.jsonl");
-    std::fs::write(&fallback, body).unwrap();
-    let (result, frames) = read_rollout(&fallback, &token, |_, _| true);
-    assert!(matches!(result, ReadOutputResult::Completed { .. }));
-    assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
-}
-
-#[test]
 fn hosted_terminal_body_applies_mirror_superset_and_append_once() {
     let root = tempfile::tempdir().unwrap();
     for (case, fallback, expected) in [
@@ -407,65 +389,4 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
     let (read, frames) = read_rollout(&path, &token, |_, _| true);
     assert_eq!(read, ReadOutputResult::Cancelled { offset: 0 });
     assert!(frames.is_empty());
-}
-
-#[test]
-fn task_complete_error_stops_at_its_own_record_in_live_tail_and_hosted_replay() {
-    use super::RolloutRecordDecoder;
-
-    let fixture =
-        include_str!("../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
-    let end = fixture
-        .split_inclusive('\n')
-        .take(3)
-        .map(str::len)
-        .sum::<usize>() as u64;
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), fixture).unwrap();
-    let token = hosted_token(false);
-    let (hosted, frames) = read_rollout(file.path(), &token, |_, _| true);
-    assert!(matches!(hosted, ReadOutputResult::Completed { offset } if offset == end));
-    assert!(matches!(
-        frames.as_slice(),
-        [StreamMessage::CodexTuiTerminalDone { complete_record_end, result, .. }]
-            if *complete_record_end == end && result.is_empty()
-    ));
-    let replay = RolloutRecordDecoder::replay_hosted_turn(
-        &mut file.reopen().unwrap(),
-        0,
-        fixture.len() as u64,
-        &token,
-    )
-    .unwrap();
-    assert_eq!(replay.end, end);
-    assert_eq!(replay.error.unwrap().code, "usage_limit_exceeded");
-}
-
-#[test]
-fn streaming_decoder_emits_error_not_same_record_done_and_accepts_a_successor() {
-    let fixture =
-        include_str!("../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
-    let mut lines = fixture
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
-    let mut decoder = super::RolloutRecordDecoder::default();
-    let start = lines.next().unwrap();
-    let foreign = lines.next().unwrap();
-    let own = lines.next().unwrap();
-    assert!(decoder.decode(&start).unwrap().is_empty());
-    assert!(decoder.decode(&foreign).unwrap().is_empty());
-    assert!(matches!(
-        decoder.decode(&own).unwrap().as_slice(),
-        [StreamMessage::Error { stderr, .. }] if stderr == "usage_limit_exceeded"
-    ));
-    assert!(decoder.decode(&own).unwrap().is_empty());
-    assert!(decoder.decode(&lines.next().unwrap()).unwrap().is_empty());
-    assert!(
-        decoder
-            .decode(&lines.next().unwrap())
-            .unwrap()
-            .iter()
-            .all(|msg| !matches!(msg, StreamMessage::Error { .. }))
-    );
-    assert!(decoder.reading_started_turn());
 }

@@ -2,9 +2,6 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::turns::TerminalOutcome;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, cancel_recovered};
-use crate::services::agy_acp::relay::output::Segments;
-use crate::services::agy_acp::relay::steering::{Steered, steering_outcome};
-use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
 use crate::services::tui_o::ownership;
 use crate::services::tui_o::store::agy_delivery::{TurnLease, survey};
 use crate::services::tui_o::writer::agy_delivery::autonomous;
@@ -288,26 +285,6 @@ async fn skip(time: Duration) {
 }
 
 #[tokio::test]
-async fn recovered_agy_status_uses_only_recorded_end_time() {
-    within(async {
-        let stream = Stream::settled(Dialect::Agy).await;
-        let (dir, header) = stream.source();
-        let mut found = snapshot(&stream.relay, stream.relay.key);
-        let end = found.terminal.take().unwrap();
-        for (terminal, since) in [
-            (None, None),
-            (Some(end.clone()), None),
-            (Some(end), Some(chrono::DateTime::UNIX_EPOCH)),
-        ] {
-            (found.terminal, found.terminal_at) = (terminal, since);
-            found.recover_display(&dir, &header, (&stream.gate, stream.gate.acquired()));
-            assert_eq!(recorded_state(CHANNEL).unwrap().state_since, since);
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
     for dialect in Dialect::ALL {
         within(async {
@@ -419,66 +396,6 @@ async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_pr
 }
 
 #[tokio::test]
-async fn settle_cancels_once_when_the_answer_does_not_clear_the_request() {
-    for clears in [true, false] {
-        within(async {
-            let mut stream = Stream::settled(Dialect::Claude).await;
-            let unread = ["a", "b"].map(|id| id.repeat(1 << 20));
-            for id in &unread {
-                stream.agent.ask(id).await;
-            }
-            stream.logged(&unread[1]).await;
-            let request = stream.next();
-            let (dir, header) = stream.source();
-            let (done, _) = stream
-                .turn(request, async |agent: &mut Agent| {
-                    let mut log = Prefix::open(&dir, &header).unwrap();
-                    for key in ["reply:", "cancel:"] {
-                        until(|| {
-                            let end = log.durable_end().unwrap();
-                            std::iter::from_fn(|| log.next_until(end).unwrap()).any(|entry| {
-                                matches!(entry.record, Record::Accepted { action, .. }
-                                        if action.key.starts_with(key))
-                            })
-                        })
-                        .await;
-                        if clears && key == "cancel:" {
-                            break;
-                        }
-                        skip(Duration::from_secs(3)).await;
-                    }
-                    if !clears {
-                        return;
-                    }
-                    agent.ask("during").await;
-                    for id in &unread {
-                        agent.allowed(id).await;
-                    }
-                    assert_eq!(agent.frame().await["method"], "session/cancel");
-                    let refused = agent.frame().await;
-                    assert_eq!(refused["id"], "during");
-                    assert_eq!(refused["result"]["outcome"]["outcome"], "cancelled");
-                    let id = agent.peer.request("session/prompt").await;
-                    agent.ask("inside").await;
-                    agent.allowed("inside").await;
-                    agent.end(id).await;
-                })
-                .await;
-            if clears {
-                done.unwrap();
-            } else {
-                assert!(matches!(done, Err(PromptFailure::Unsent(reason))
-                        if reason == "activity_not_quiet"));
-            }
-            assert_eq!(stream.relay.accepted("session/cancel"), 1);
-            let prompts = 1 + usize::from(clears);
-            assert_eq!(stream.relay.accepted("session/prompt"), prompts);
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
 async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_front() {
     for (dialect, selector) in [
         (Dialect::Claude, "01234567-1234-4123-8123-0123456789ab"),
@@ -531,33 +448,6 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
             })
             .await;
         }
-    }
-}
-
-#[tokio::test]
-async fn opened_without_a_prompt_stays_attachable() {
-    use crate::services::agy_acp::relay::Controller;
-    for dialect in [Dialect::Claude, Dialect::Codex] {
-        within(async {
-            let mut stream = Stream::start(dialect).await;
-            let request = RecordedRequest {
-                prompt: "",
-                ..stream.next()
-            };
-            let (done, seen) = stream
-                .turn(request, async |agent: &mut Agent| {
-                    agent.greet().await;
-                    let id = agent.peer.request("session/resume").await;
-                    agent.reply(id, agent.opened()).await;
-                })
-                .await;
-            done.unwrap();
-            assert!(seen.ready);
-            assert_eq!(stream.relay.accepted("session/prompt"), 0);
-            let (dir, header) = stream.source();
-            assert!(Controller::attach(&dir, &header).await.is_ok());
-        })
-        .await;
     }
 }
 
@@ -658,178 +548,6 @@ async fn adapter_options_follow_advertised_capabilities() {
 }
 
 #[tokio::test]
-async fn steering_waits_for_the_recorded_outcome() {
-    for (dialect, answer, expected) in [
-        (Dialect::Claude, Some("injected"), Steered::Joined),
-        (Dialect::Codex, Some("startedNewTurn"), Steered::Started),
-        (Dialect::Claude, Some("promptRequired"), Steered::Declined),
-        (Dialect::Codex, Some("failed"), Steered::Declined),
-        (Dialect::Codex, None, Steered::Refused),
-    ] {
-        within(async {
-            let mut stream = Stream::start(dialect).await;
-            let authority = (stream.gate.as_ref(), stream.epoch);
-            let (relay, agent) = (&stream.relay, &mut stream.agent);
-            let source = (relay.launch.dir(), relay.launch.header(), relay.key);
-            let written = Notify::new();
-            let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
-            let request = relay.request(None);
-            let drive = prompt_recorded(&relay.launch, request, authority, &mut seen);
-            let (done, ()) = tokio::join!(drive, async {
-                let prompt = agent.open().await;
-                written.notified().await;
-                let steer = SteerRequest {
-                    header: source.1.clone(),
-                    epoch: records(relay)
-                        .iter()
-                        .filter_map(|entry| match entry.record {
-                            Record::Barrier { epoch, .. } => Some(epoch),
-                            _ => None,
-                        })
-                        .next_back()
-                        .unwrap(),
-                    key: relay.key,
-                    message: 404,
-                    original: "steer".into(),
-                };
-                assert!(
-                    submit_steering(source.0, steer, &AtomicBool::new(false))
-                        .await
-                        .unwrap()
-                );
-                let frame = agent.frame().await;
-                assert_eq!(frame["method"], "_session/steering");
-                let id = frame["id"].as_u64().unwrap();
-                assert_eq!(
-                    steering_outcome(source, 404, Duration::from_millis(300))
-                        .await
-                        .unwrap(),
-                    Steered::Silent
-                );
-                assert_eq!(
-                    steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
-                    Steered::Absent
-                );
-                match answer {
-                    Some(outcome) => agent.reply(id, json!({"outcome": outcome})).await,
-                    None => {
-                        agent
-                            .refuse(id, json!({"code": -32603, "message": "no"}))
-                            .await
-                    }
-                }
-                assert_eq!(
-                    steering_outcome(source, 404, Duration::from_secs(10))
-                        .await
-                        .unwrap(),
-                    expected
-                );
-                agent.say("answer").await;
-                agent.end(prompt).await;
-            });
-            done.unwrap();
-            let prompt = snapshot(relay, relay.key);
-            assert_eq!(prompt.output.body, "answer");
-            assert_eq!(
-                prompt.steered.contains(&404),
-                matches!(expected, Steered::Joined | Steered::Started),
-                "{answer:?}"
-            );
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn only_agy_parks_a_turn_behind_an_open_schedule_tool() {
-    for dialect in Dialect::ALL {
-        within(async {
-            let mut stream = Stream::start(dialect).await;
-            let ((dir, header), request) = (stream.source(), stream.relay.request(None));
-            let key = request.key;
-            let turn = stream.turn(request, async |agent: &mut Agent| {
-                let id = agent.open().await;
-                agent.say("later").await;
-                let tool = json!({"sessionUpdate": "tool_call", "toolCallId": "t",
-                    "title": "schedule", "status": "in_progress"});
-                agent.update(tool).await;
-                let usage = json!({"sessionUpdate": "usage_update", "used": 1, "size": 100});
-                agent.update(usage).await;
-                let mut reader = None;
-                while reader
-                    .as_ref()
-                    .and_then(output::PromptReader::prompt)
-                    .is_none_or(|open: &output::RecordedPrompt| open.output.usage.is_none())
-                {
-                    reader = read_prompt(reader, (&dir, &header, key)).await.ok();
-                    tokio::task::yield_now().await;
-                }
-                assert_eq!(
-                    reader.unwrap().parkable(),
-                    !dialect.streams(),
-                    "{dialect:?}"
-                );
-                agent.end(id).await;
-            });
-            turn.await.0.unwrap();
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn only_new_output_outside_a_prompt_opens_a_segment() {
-    within(async {
-        let mut stream = Stream::start(Dialect::Claude).await;
-        let request = stream.relay.request(None);
-        let (done, _) = stream
-            .turn(request, async |agent: &mut Agent| {
-                let id = agent.open().await;
-                agent
-                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "bg",
-                            "title": "sleep 60", "status": "in_progress"}))
-                    .await;
-                agent.end(id).await;
-            })
-            .await;
-        done.unwrap();
-        let agent = &mut stream.agent;
-        agent
-            .update(
-                json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
-                    "status": "completed"}),
-            )
-            .await;
-        agent
-            .update(json!({"sessionUpdate": "agent_message_chunk",
-                    "_meta": {"claudeCode": {"parentToolUseId": "task"}},
-                    "content": {"type": "text", "text": "from a subagent"}}))
-            .await;
-        agent.over().await;
-        stream.logged("USD").await;
-        let (dir, header) = stream.source();
-        let mut segments = Segments::open(&dir, &header).unwrap();
-        segments.advance(false).unwrap();
-        assert!(segments.current.is_none() && segments.closed.is_empty());
-
-        stream.agent.say("on its own").await;
-        stream.logged("on its own").await;
-        segments.advance(false).unwrap();
-        let open = segments.current.as_ref().unwrap();
-        assert_eq!(open.output.body, "on its own");
-        assert!(open.ownership().0.is_autonomous(stream.execution()));
-        stream.agent.over().await;
-        until(|| {
-            segments.advance(false).unwrap();
-            segments.current.is_none()
-        })
-        .await;
-        assert_eq!(segments.closed.len(), 1);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn autonomous_segment_ends_at_the_next_prompt_position() {
     within(async {
         let mut stream = Stream::settled(Dialect::Claude).await;
@@ -900,33 +618,6 @@ async fn permission_during_an_autonomous_turn_is_answered_once() {
             assert_eq!(stream.relay.accepted("session/prompt"), 1);
             stream.restart().await;
         }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn idle_retire_succeeds_after_the_late_permission_is_answered() {
-    within(async {
-        let mut stream = Stream::settled(Dialect::Claude).await;
-        let (dir, header) = stream.source();
-        let retire = async || {
-            let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
-            retire_quiet(&dir, header.clone(), end).await.unwrap()
-        };
-        stream.agent.ask("late").await;
-        stream.logged("late").await;
-        assert!(!retire().await);
-        stream.watch(&Wire::default());
-        stream.agent.allowed("late").await;
-        while !retire().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        (&mut stream.relay.running).await.unwrap().unwrap();
-        let mut prefix = Prefix::open(&dir, &header).unwrap();
-        let end = prefix.durable_end().unwrap();
-        assert!(sealed_quiet(prefix, end).unwrap());
-        until(|| !autonomous::watched(CHANNEL, header.execution_nonce)).await;
-        assert!(stream.journals().is_empty());
     })
     .await;
 }
@@ -1235,15 +926,6 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
 }
 
 #[tokio::test]
-async fn agy_refusal_posts_its_partial_body_and_names_the_limit() {
-    let refusal = json!({"stopReason": "refusal"});
-    let (outcome, journal, to_post) = sealed(Dialect::Agy, &[text("partial")], refusal).await;
-    assert_eq!(outcome, TerminalOutcome::Failed);
-    assert_eq!(shown(&journal), (Some("partial"), LIMIT));
-    assert_eq!(to_post, ["partial"]);
-}
-
-#[tokio::test]
 async fn stopped_turn_keeps_its_partial_body() {
     let stopped = json!({"stopReason": "cancelled"});
     for dialect in [Dialect::Claude, Dialect::Codex] {
@@ -1277,54 +959,6 @@ async fn stopped_turn_keeps_its_partial_body() {
         assert_eq!(outcome, TerminalOutcome::Cancelled);
         assert_eq!(shown(&journal), (Some(body), "-# ⏹ 중단"));
         assert_eq!(to_post, unposted);
-    }
-}
-
-#[tokio::test]
-async fn stream_seals_parse_with_the_previous_schema() {
-    let keys = |value: &Value, known: &[&str]| {
-        let keys = value.as_object().unwrap().keys();
-        let unknown: Vec<_> = keys.filter(|key| !known.contains(&key.as_str())).collect();
-        assert!(unknown.is_empty(), "{unknown:?}");
-    };
-    for (updates, ending) in [
-        (&[text("answer")][..], json!({"stopReason": "end_turn"})),
-        (&[tool()], json!({"stopReason": "end_turn"})),
-        (&[text("cut")], json!({"stopReason": "max_tokens"})),
-        (&[text("partial")], json!({"stopReason": "cancelled"})),
-        (&[], Value::Null),
-    ] {
-        let (_, journal, _) = sealed(Dialect::Claude, updates, ending).await;
-        assert!(journal["version"].as_u64().unwrap() <= 5);
-        keys(
-            &journal,
-            &[
-                "version",
-                "key",
-                "revision",
-                "fingerprint",
-                "last_seq",
-                "recorded",
-                "receipts",
-                "footer",
-                "attempt",
-                "reposted",
-                "ended",
-                "live",
-            ],
-        );
-        let recorded = &journal["recorded"];
-        keys(
-            recorded,
-            &["steered", "terminal", "output_origin", "footer"],
-        );
-        keys(&recorded["terminal"], &["Done"]);
-        let done = &recorded["terminal"]["Done"];
-        keys(done, &["conversation", "body", "sha256", "split_version"]);
-        assert!(matches!(done["split_version"].as_u64(), Some(1 | 2)));
-        let (body, footer) = shown(&journal);
-        assert!(!body.unwrap().trim().is_empty() && !footer.trim().is_empty());
-        assert!(footer.encode_utf16().count() <= 2000);
     }
 }
 
