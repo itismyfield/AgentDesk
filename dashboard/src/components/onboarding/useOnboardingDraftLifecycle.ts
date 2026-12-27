@@ -27,31 +27,12 @@ import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
 
-interface UseOnboardingDraftLifecycleArgs {
-  agents: AgentDef[];
-  commandBotInfo: BotInfo | null;
-  commandToken: string;
-  channelAssignments: ChannelAssignment[];
-  providerBots: ProviderBotEntry[];
+interface UseOnboardingDraftLifecycleArgs extends Omit<OnboardingDraft, "version" | "updatedAtMs"> {
   completionChecklist: CompletionChecklistItem[] | null;
-  confirmRerunOverwrite: boolean;
-  customDesc: string;
-  customDescEn: string;
-  customName: string;
-  customNameEn: string;
   draftSyncReady: boolean;
-  expandedAgent: string | null;
-  hasExistingSetup: boolean;
   initialDraftRef: MutableRefObject<OnboardingDraft | null>;
   isKo: boolean;
-  notifyBotInfo: BotInfo | null;
-  notifyToken: string;
-  ownerId: string;
-  providerStatuses: Record<string, ProviderStatus>;
-  selectedGuild: string;
-  engine: string | null;
   setEngine: Setter<string | null>;
-  selectedTemplate: string | null;
   setAgents: Setter<AgentDef[]>;
   setCommandBotInfo: Setter<BotInfo | null>;
   setCommandToken: Setter<string>;
@@ -77,8 +58,7 @@ interface UseOnboardingDraftLifecycleArgs {
   setSelectedGuild: Setter<string>;
   setSelectedTemplate: Setter<string | null>;
   setStep: Setter<number>;
-  step: number;
-  setRequired: Dispatch<SetStateAction<string[] | null>>;
+  setRequired: Setter<string[] | null>;
   suppressNextServerDraftSyncRef: MutableRefObject<boolean>;
 }
 
@@ -137,35 +117,35 @@ export function useOnboardingDraftLifecycle({
   setRequired,
 }: UseOnboardingDraftLifecycleArgs) {
   const applyDraft = useCallback(
-    (draft: OnboardingDraft) => {
+    (draft: OnboardingDraft | null) => {
       initialDraftRef.current = draft;
       setStep(1);
       setProviderBots(
-        draft.providerBots.length
+        draft?.providerBots.length
           ? draft.providerBots
           : [{ provider: "claude", token: "", botInfo: null }],
       );
-      setCommandToken(draft.commandToken);
-      setNotifyToken(draft.notifyToken);
-      setCommandBotInfo(draft.commandBotInfo);
-      setNotifyBotInfo(draft.notifyBotInfo);
+      setCommandToken(draft?.commandToken ?? "");
+      setNotifyToken(draft?.notifyToken ?? "");
+      setCommandBotInfo(draft?.commandBotInfo ?? null);
+      setNotifyBotInfo(draft?.notifyBotInfo ?? null);
       setProviderStatuses({});
-      setEngine(draft.engine);
-      setSelectedTemplate(draft.selectedTemplate);
-      setAgents(draft.agents);
-      setCustomName(draft.customName);
-      setCustomDesc(draft.customDesc);
-      setCustomNameEn(draft.customNameEn);
-      setCustomDescEn(draft.customDescEn);
-      setExpandedAgent(draft.expandedAgent);
-      setSelectedGuild(draft.selectedGuild);
-      setChannelAssignments(draft.channelAssignments);
-      setOwnerId(draft.ownerId);
-      setHasExistingSetup(draft.hasExistingSetup);
+      setEngine(draft?.engine ?? null);
+      setSelectedTemplate(draft?.selectedTemplate ?? null);
+      setAgents(draft?.agents ?? []);
+      setCustomName(draft?.customName ?? "");
+      setCustomDesc(draft?.customDesc ?? "");
+      setCustomNameEn(draft?.customNameEn ?? "");
+      setCustomDescEn(draft?.customDescEn ?? "");
+      setExpandedAgent(draft?.expandedAgent ?? null);
+      setSelectedGuild(draft?.selectedGuild ?? "");
+      setChannelAssignments(draft?.channelAssignments ?? []);
+      setOwnerId(draft?.ownerId ?? "");
+      if (draft) setHasExistingSetup(draft.hasExistingSetup);
       setConfirmRerunOverwrite(false);
       setCompletionChecklist(null);
       setError("");
-      setDraftNoticeVisible(true);
+      setDraftNoticeVisible(Boolean(draft));
     },
     [
       initialDraftRef,
@@ -195,64 +175,16 @@ export function useOnboardingDraftLifecycle({
     ],
   );
 
-  const resetDraft = useCallback(() => {
+  function resetDraft() {
     clearOnboardingDraft();
-    initialDraftRef.current = null;
-    setStep(1);
-    setProviderBots([{ provider: "claude", token: "", botInfo: null }]);
-    setCommandToken("");
-    setNotifyToken("");
-    setCommandBotInfo(null);
-    setNotifyBotInfo(null);
-    setProviderStatuses({});
-    setEngine(null);
-    setSelectedTemplate(null);
-    setAgents([]);
-    setCustomName("");
-    setCustomDesc("");
-    setCustomNameEn("");
-    setCustomDescEn("");
-    setExpandedAgent(null);
+    applyDraft(null);
     setGuilds([]);
-    setSelectedGuild("");
-    setChannelAssignments([]);
-    setOwnerId("");
-    setConfirmRerunOverwrite(false);
-    setCompletionChecklist(null);
-    setError("");
     setResumeState("none");
-    setDraftNoticeVisible(false);
     void request("/api/onboarding/draft", {
       method: "DELETE",
       suppressErrorToast: true,
     }, "OnboardingDraftDeletedResponse").catch(() => {});
-  }, [
-    initialDraftRef,
-    setAgents,
-    setCommandBotInfo,
-    setCommandToken,
-    setChannelAssignments,
-    setProviderBots,
-    setCompletionChecklist,
-    setConfirmRerunOverwrite,
-    setCustomDesc,
-    setCustomDescEn,
-    setCustomName,
-    setCustomNameEn,
-    setDraftNoticeVisible,
-    setError,
-    setExpandedAgent,
-    setGuilds,
-    setNotifyBotInfo,
-    setNotifyToken,
-    setOwnerId,
-    setProviderStatuses,
-    setResumeState,
-    setSelectedGuild,
-    setEngine,
-    setSelectedTemplate,
-    setStep,
-  ]);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -282,33 +214,23 @@ export function useOnboardingDraftLifecycle({
         const nextResumeState =
           draftData?.resume_state ?? statusData.resume_state ?? "none";
 
-        setHasExistingSetup(serverHasExistingSetup);
         setResumeState(nextResumeState);
 
         if (preferredDraft) {
           suppressNextServerDraftSyncRef.current = preferredDraft === serverDraft;
-
-          let draftToApply = preferredDraft;
-          if (preferredDraft === serverDraft) {
-            draftToApply = restoreServerDraftLocation(
-              serverDraft,
-              statusData,
-            );
-          }
-
+          const draftToApply = preferredDraft === serverDraft
+            ? restoreServerDraftLocation(serverDraft, statusData)
+            : preferredDraft;
           applyDraft({
             ...draftToApply,
             hasExistingSetup: serverHasExistingSetup || draftToApply.hasExistingSetup,
           });
-          setHasExistingSetup(serverHasExistingSetup || preferredDraft.hasExistingSetup);
-
-          if (nextResumeState === "partial_apply") setError(partialApplyMessage);
-          return;
+        } else {
+          suppressNextServerDraftSyncRef.current = true;
+          setHasExistingSetup(serverHasExistingSetup);
+          if (statusData.owner_id) setOwnerId(statusData.owner_id);
+          if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
         }
-
-        suppressNextServerDraftSyncRef.current = true;
-        if (statusData.owner_id) setOwnerId(statusData.owner_id);
-        if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
         if (nextResumeState === "partial_apply") setError(partialApplyMessage);
       } catch {
       } finally {
@@ -360,23 +282,17 @@ export function useOnboardingDraftLifecycle({
       hasExistingSetup,
       confirmRerunOverwrite,
     };
+    const skipServerSync = suppressNextServerDraftSyncRef.current;
+    suppressNextServerDraftSyncRef.current = false;
+    const meaningful = isMeaningfulOnboardingDraft(nextDraft);
+    initialDraftRef.current = meaningful ? nextDraft : null;
+    if (meaningful) writeOnboardingDraft(nextDraft);
+    else clearOnboardingDraft();
+
+    if (skipServerSync) return;
+
     const controller = new AbortController();
-
-    if (suppressNextServerDraftSyncRef.current) {
-      suppressNextServerDraftSyncRef.current = false;
-      if (isMeaningfulOnboardingDraft(nextDraft)) {
-        initialDraftRef.current = nextDraft;
-        writeOnboardingDraft(nextDraft);
-      } else {
-        initialDraftRef.current = null;
-        clearOnboardingDraft();
-      }
-      return () => controller.abort();
-    }
-
-    if (!isMeaningfulOnboardingDraft(nextDraft)) {
-      initialDraftRef.current = null;
-      clearOnboardingDraft();
+    if (!meaningful) {
       void request("/api/onboarding/draft", {
         method: "DELETE",
         signal: controller.signal,
@@ -385,8 +301,6 @@ export function useOnboardingDraftLifecycle({
       return () => controller.abort();
     }
 
-    initialDraftRef.current = nextDraft;
-    writeOnboardingDraft(nextDraft);
     const timer = window.setTimeout(() => {
       void request("/api/onboarding/draft", {
         method: "PUT",
