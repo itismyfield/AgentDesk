@@ -559,15 +559,16 @@ close_recovered_issue() {
   local repo="$1"
   local identifier="$2"
   local run_url="$3"
-  local number body
+  local number body filled
 
   number="$(lookup_open_issue_by_identifier "$identifier")"
   [[ -n "$number" ]] || return 0
 
-  body="$(gh issue view "$number" --repo "$repo" --json body --jq .body | sed -E \
+  body="$(gh issue view "$number" --repo "$repo" --json body --jq .body)"
+  filled="$(sed -E \
     -e 's/^- \[ \] (해당 검사가 두 번 연속 통과합니다\.)/- [x] \1/' \
-    -e 's/^완료 기준 1개 중 0개 끝남/완료 기준 1개 중 1개 끝남/')"
-  gh issue edit "$number" --repo "$repo" --body "$body" >/dev/null
+    -e 's/^완료 기준 1개 중 0개 끝남/완료 기준 1개 중 1개 끝남/' <<<"$body")"
+  [[ "$filled" == "$body" ]] || gh issue edit "$number" --repo "$repo" --body "$filled" >/dev/null
 
   gh issue comment "$number" --repo "$repo" --body "$(comment_for_recovery "$run_url")" >/dev/null
   gh issue close "$number" --repo "$repo" >/dev/null
@@ -1058,34 +1059,13 @@ if [[ "$cmd" == "run" && "$sub" == "view" ]]; then
   exit 0
 fi
 
-if [[ "$cmd" == "issue" && "$sub" == "list" ]]; then
-  cat "$scenario_dir/open-issues.json"
-  exit 0
-fi
-
-if [[ "$cmd" == "issue" && "$sub" == "create" ]]; then
-  printf '%s\n' "$*" >"$scenario_dir/issue-create.txt"
-  exit 0
-fi
-
-if [[ "$cmd" == "issue" && "$sub" == "view" ]]; then
-  jq -r '.[0].body' "$scenario_dir/open-issues.json"
-  exit 0
-fi
-
-if [[ "$cmd" == "issue" && "$sub" == "edit" ]]; then
-  printf '%s\n' "$*" >"$scenario_dir/issue-edit.txt"
-  exit 0
-fi
-
-if [[ "$cmd" == "issue" && "$sub" == "comment" ]]; then
-  printf '%s\n' "$*" >>"$scenario_dir/issue-comment.txt"
-  exit 0
-fi
-
-if [[ "$cmd" == "issue" && "$sub" == "close" ]]; then
-  printf '%s\n' "$*" >>"$scenario_dir/issue-close.txt"
-  exit 0
+if [[ "$cmd" == "issue" ]]; then
+  case "$sub" in
+    list) cat "$scenario_dir/open-issues.json"; exit 0 ;;
+    view) jq -r --arg n "$3" '.[] | select((.number | tostring) == $n) | .body // ""' "$scenario_dir/open-issues.json"; exit 0 ;;
+    create) printf '%s\n' "$*" >"$scenario_dir/issue-create.txt"; exit 0 ;;
+    edit | comment | close) printf '%s\n' "$*" >>"$scenario_dir/issue-$sub.txt"; exit 0 ;;
+  esac
 fi
 
 echo "unexpected gh args: $*" >&2
