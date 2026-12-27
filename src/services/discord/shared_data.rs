@@ -256,9 +256,7 @@ pub fn make_shared_data_for_tests_with_ports(
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {
             model_overrides: dashmap::DashMap::new(),
-            fast_mode_session_reset_pending: dashmap::DashSet::new(),
             model_session_reset_pending: dashmap::DashSet::new(),
-            session_reset_pending: dashmap::DashSet::new(),
             model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),
