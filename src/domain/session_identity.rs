@@ -78,7 +78,6 @@ impl SessionIdentity {
         })
     }
 
-    #[cfg(test)]
     pub fn legacy_key(&self) -> String {
         format!("{}:{}", self.host, self.tmux_name)
     }

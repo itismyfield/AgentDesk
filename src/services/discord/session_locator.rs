@@ -1,19 +1,12 @@
 use sqlx::PgPool;
 use std::time::Instant;
 
+use super::session_canonical_identity::channel_identity;
 use super::{SharedData, adk_session, session_identity::SessionIdentity};
 use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
+    HookSessionUpsertError, resolve_session_row_pg,
 };
 use crate::domain::provider::ProviderKind;
-
-fn identity<'a>(hash: &'a str, channel: &'a str) -> CanonicalSessionIdentity<'a> {
-    CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: hash,
-        channel_id: channel,
-    }
-}
 
 pub async fn current_row(
     pool: &PgPool,
@@ -31,15 +24,12 @@ pub(super) async fn current_row_typed(
     hash: &str,
     provider: &ProviderKind,
     channel: u64,
-) -> Result<
-    Option<(i64, String)>,
-    crate::db::dispatched_session_canonical_identity::HookSessionUpsertError,
-> {
+) -> Result<Option<(i64, String)>, HookSessionUpsertError> {
     resolve_session_row_pg(
         pool,
         None,
         Some(provider.as_str()),
-        Some(identity(hash, &channel.to_string())),
+        Some(channel_identity(hash, &channel.to_string())),
     )
     .await
 }
@@ -143,14 +133,17 @@ pub(super) async fn candidates_pg(
     channel: Option<u64>,
 ) -> Result<[String; 2], String> {
     let channel = channel.map(|id| id.to_string());
-    let canonical = channel.as_deref().map(|channel| identity(hash, channel));
+    let canonical = channel
+        .as_deref()
+        .map(|channel| channel_identity(hash, channel));
+    let resolve = async |key: &str| {
+        resolve_session_row_pg(pool, Some(key), Some(provider.as_str()), canonical)
+            .await
+            .map_err(|error| format!("session locator: {error:?}"))
+    };
     let mut found = None;
     for key in &raw {
-        if let Some(row) =
-            resolve_session_row_pg(pool, Some(key), Some(provider.as_str()), canonical)
-                .await
-                .map_err(|error| format!("session locator: {error:?}"))?
-        {
+        if let Some(row) = resolve(key).await? {
             if found
                 .as_ref()
                 .is_some_and(|existing: &(i64, String)| existing != &row)
@@ -183,17 +176,13 @@ pub(super) async fn candidates_pg(
         return Err("session locator ownership does not match".into());
     }
     let parsed = SessionIdentity::parse(&primary).ok_or("invalid primary locator")?;
-    let legacy = format!("{}:{}", parsed.host, parsed.tmux_name);
+    let legacy = parsed.legacy_key();
     let alternate = if parsed.namespaced {
         legacy
     } else {
         format!("{}/{hash}/{legacy}", provider.as_str())
     };
-    if resolve_session_row_pg(pool, Some(&alternate), Some(provider.as_str()), canonical)
-        .await
-        .map_err(|error| format!("session locator: {error:?}"))?
-        .is_some_and(|row| row.0 != id)
-    {
+    if resolve(&alternate).await?.is_some_and(|row| row.0 != id) {
         return Err("alternate actual locator belongs to another row".into());
     }
     Ok([primary, alternate])
@@ -235,11 +224,10 @@ pub async fn verified_thread_key(
     if !matches_namespace(&parsed, &shared.token_hash, provider) {
         return None;
     }
-    let expected = row.filter(|(_, primary)| primary == &key);
     let located = resolve_session_row_pg(pool, Some(&key), None, None)
         .await
         .ok()?;
-    (located == expected).then_some(key)
+    (located == row).then_some(key)
 }
 
 pub(super) async fn origin_deferred(
