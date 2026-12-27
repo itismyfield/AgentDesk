@@ -1105,6 +1105,50 @@ async fn independent_items_progress_but_only_a_landed_predecessor_releases_one_t
     world.close(server).await;
 }
 
+async fn idle_session(world: &World, turn: &Turn) {
+    sqlx::query(
+        "INSERT INTO sessions (session_key,agent_id,status,thread_channel_id)
+        VALUES ($1,'lab-agent','idle',$2)",
+    )
+    .bind(format!("idle-{}", turn.channel))
+    .bind(turn.channel.to_string())
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pipeline_save_blocks_work_but_allows_a_finished_items_idle_session_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    world.add("code", "work", "초안").await;
+    let server = world.serve(SOON);
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |r| r["state"] == "started")
+        .await;
+    let path = "/projects/code/pipeline";
+    let definition =
+        world.site.get("/projects/code/pipeline/revisions/1").await["pipeline"]["definition"]
+            .take();
+    let save = json!({"definition":definition,"expected_revision":1,"reason":"구조 변경"});
+    world
+        .site
+        .send("PUT", path, save.clone())
+        .await
+        .refused(409, "project_session_live");
+
+    world.write(&turn).await;
+    idle_session(&world, &turn).await;
+    world.status("code", "work", "done").await;
+    let controls = &world.site.get("/projects/code").await["project"]["controls"];
+    assert_eq!(controls["sessions"], 1);
+    let saved = world.site.send("PUT", path, save).await;
+    assert_eq!(saved.status.as_u16(), 200, "{}", saved.json());
+    assert!(controls["graph_denied"].is_null());
+    world.close(server).await;
+}
+
 #[tokio::test]
 async fn related_turns_but_not_management_or_historical_sessions_block_graph_edits_pg() {
     for mode in ["finish", "immediate"] {
@@ -1998,15 +2042,7 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     let (one, two) = (world.turn().await, world.turn().await);
     for turn in [&one, &two] {
         world.write(turn).await;
-        sqlx::query(
-            "INSERT INTO sessions (session_key,agent_id,status,thread_channel_id)
-            VALUES ($1,'lab-agent','idle',$2)",
-        )
-        .bind(format!("idle-{}", turn.channel))
-        .bind(turn.channel.to_string())
-        .execute(&world.site.pool)
-        .await
-        .unwrap();
+        idle_session(&world, turn).await;
     }
     for turn in [world.turn().await, world.turn().await] {
         assert_eq!(world.work(&turn).await["stage"]["id"], "check");
