@@ -1072,13 +1072,15 @@ async fn pause_after_first_route_read(
     bind: &mut std::pin::Pin<Box<impl Future>>,
     source_lock: &str,
 ) {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
     let read = Arc::new(FirstReadDone(tokio::sync::Notify::new()));
     let waker = std::task::Waker::from(read.clone());
     session_host::with_session_temp_source_authority(source_lock, || {
         let mut context = std::task::Context::from_waker(&waker);
         assert!(bind.as_mut().poll(&mut context).is_pending());
     });
-    read.0.notified().await;
+    await_within(read.0.notified(), WAIT_CAP).await;
 }
 
 #[tokio::test]
