@@ -23,13 +23,11 @@ pub struct CleanupWitness {
 
 impl CleanupWitness {
     fn validate(&self, source: &SourceId) -> Result<(), StoreError> {
-        let hash = self.prefix_hash.as_bytes();
         if self.source != *source
             || self.fingerprint.ino != source.ino
             || self.fingerprint.len != self.captured_through
             || !(0..1_000_000_000).contains(&self.fingerprint.change.1)
-            || hash.len() != 64
-            || !hash.iter().all(u8::is_ascii_hexdigit)
+            || !super::is_hex(&self.prefix_hash, 64)
             || self.observed_at.duration_since(UNIX_EPOCH).is_err()
             || self
                 .fingerprint
@@ -72,24 +70,17 @@ impl ChannelStore {
     }
 
     pub fn cleanup_witness(&self, source: &SourceId) -> Result<Option<CleanupWitness>, StoreError> {
-        let Some(witness) = self.recorded_witness(&source_key(source), source)? else {
+        let name = format!("{}.json", source_key(source));
+        let Some(witness) =
+            durable::read_json::<CleanupWitness>(&self.dir.join(CLEANUP_DIR).join(name))?
+        else {
             return Ok(None);
         };
+        witness.validate(source)?;
         let cursor = self
             .cursor(source)
             .ok_or_else(|| damage("witness source not attached"))?;
         Ok(witness.bound_to(cursor).then_some(witness))
-    }
-
-    pub(super) fn recorded_witness(
-        &self,
-        key: &str,
-        source: &SourceId,
-    ) -> Result<Option<CleanupWitness>, StoreError> {
-        let name = format!("{key}.json");
-        let witness: Option<CleanupWitness> =
-            durable::read_json(&self.dir.join(CLEANUP_DIR).join(name))?;
-        witness.map(|w| w.validate(source).map(|()| w)).transpose()
     }
 
     pub fn write_cleanup_witness(&mut self, witness: &CleanupWitness) -> Result<(), StoreError> {
