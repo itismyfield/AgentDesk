@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
+pub use crate::db::agents::upsert_agent_from_config_pg;
 use crate::db::agents::{self, AgentDefinition};
 
 pub async fn sync_agents_from_config_pg(
@@ -79,13 +80,4 @@ async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<
     }
     crate::db::dispatched_sessions::termination::forget_agent_pg(conn, agent_id).await?;
     agents::delete_agent_row_pg(conn, agent_id).await.map(drop)
-}
-
-pub async fn upsert_agent_from_config_pg(
-    conn: &mut PgConnection,
-    agent: &AgentDefinition<'_>,
-) -> Result<(), String> {
-    agents::store_agent_definition_pg(conn, agent)
-        .await
-        .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
 }

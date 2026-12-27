@@ -257,10 +257,10 @@ pub async fn insert_agent_row_pg(
     Ok(inserted.rows_affected() == 1)
 }
 
-pub(crate) async fn store_agent_definition_pg(
+pub async fn upsert_agent_from_config_pg(
     connection: &mut PgConnection,
     agent: &AgentDefinition<'_>,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), String> {
     sqlx::query(
         "INSERT INTO agents (
             id, name, name_ko, provider, avatar_emoji,
@@ -295,6 +295,7 @@ pub(crate) async fn store_agent_definition_pg(
     .execute(connection)
     .await
     .map(drop)
+    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
