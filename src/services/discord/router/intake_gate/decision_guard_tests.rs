@@ -108,8 +108,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
     use crate::domain::{agent_handoff::AgentHandoffChannelKind, bot_role::UtilityBotRole};
     use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
     use crate::services::discord::command_audit::CommandActor;
-    use crate::services::discord::herdr_terminate::route_tests;
     use crate::services::discord::mailbox_snapshot;
+    use crate::services::discord::session_termination::route_tests;
     use crate::services::discord::{
         health::{HealthRegistry, runtime_registry::publish_runtime_registry},
         outbound::{send_gate, send_to_agent},

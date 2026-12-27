@@ -76,7 +76,7 @@ impl<'a> Execution<'a> {
         has_hosted_record: bool,
     ) -> Option<Self> {
         match (hosted, tmux) {
-            (Some(nonce), None) => Self::target("herdr", None, nonce),
+            (Some(nonce), None) => (!nonce.trim().is_empty()).then_some(Self::Hosted(nonce)),
             (None, Some(nonce)) if !has_hosted_record => Self::target("tmux", owner, nonce),
             _ => None,
         }

@@ -1,7 +1,7 @@
 use super::super::super::actor::{Demand, Owing, Undelivered, spawn_projecting};
 use super::*;
 
-fn herdr_configured() -> crate::config::session_hosts::ForcedSessionHosts {
+fn hosted_configured() -> crate::config::session_hosts::ForcedSessionHosts {
     crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(CHANNEL, "mac-mini")])
 }
 

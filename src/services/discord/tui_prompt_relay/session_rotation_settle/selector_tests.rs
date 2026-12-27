@@ -147,8 +147,8 @@ impl Fixture {
         let hosted = wire(&record(&hosted_owner, NONCE, HostedState::Bound));
         seed_session_row_hashed(&pool, &key, channel.get(), &shared.token_hash, Some(hosted)).await;
         dedupe::register_tmux_channel(&tmux, channel.get());
-        dedupe::install_herdr_execution(&tmux, NONCE);
-        dedupe::admit_herdr_execution(&tmux, NONCE);
+        dedupe::install_hosted_execution(&tmux, NONCE);
+        dedupe::admit_hosted_execution(&tmux, NONCE);
         Self {
             _root: root,
             db,
@@ -164,7 +164,7 @@ impl Fixture {
 
     async fn settle(&self) {
         let rotation = dedupe::claude_session_rotation_for_tmux(&self.tmux).unwrap();
-        follow_herdr_rotation_selector(&self.shared, &rotation).await;
+        follow_hosted_rotation_selector(&self.shared, &rotation).await;
     }
 
     fn followed(&self) -> bool {

@@ -3,24 +3,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::HerdrMutation;
-use super::herdr_gate::HerdrTarget;
+use super::HostedMutation;
 use super::model::{
     HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation, InterruptOutcome,
     LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest, SubmitAck,
 };
-use super::registry::{CoreExecution, Execution, execution_host};
+use super::registry::CoreExecution;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::host_input::{
-    self, EMPTY_COMPOSER_KEYS, HostedPane, InputRefusal, InputRun, StopCause, past_completion,
+    EMPTY_COMPOSER_KEYS, HostedPane, InputRefusal, InputRun, StopCause, past_completion,
 };
-use crate::services::claude_tui::input::TuiInputAction;
 #[cfg(unix)]
 use crate::services::claude_tui::input::compact::{self, Outcome};
 use crate::services::claude_tui::session::atomic_replace_preserving_permissions;
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, readiness};
-use crate::services::codex_tui::signal::CodexPane;
+use crate::services::codex_tui::busy_inject::Veto;
+use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait HostedRun: CodexPane {
@@ -30,9 +29,7 @@ pub trait HostedRun: CodexPane {
         false
     }
     fn ended(&self) -> bool;
-    fn cancel_wait(&self) -> Duration {
-        super::herdr_gate::HERDR_MUTATION_WAIT
-    }
+    fn cancel_wait(&self) -> Duration;
     fn pin_cancel(&self, wait: Duration) -> bool;
     fn drop_pin(&self);
     fn interrupt(&self) -> Result<HostMutation, HostError>;
@@ -42,84 +39,7 @@ pub trait HostedRun: CodexPane {
 }
 
 pub fn of(record: &HostedExecution) -> Option<Box<dyn HostedRun>> {
-    Some(match execution_host(record)? {
-        Execution::Core(core) => core,
-        Execution::Herdr(target) => Box::new(target),
-    })
-}
-
-impl HostedRun for HerdrTarget {
-    fn nonce(&self) -> &str {
-        self.execution_nonce()
-    }
-
-    fn rests(&self) -> bool {
-        true
-    }
-
-    fn ended(&self) -> bool {
-        matches!(self.provider_absent(), Ok(true))
-    }
-
-    fn pin_cancel(&self, wait: Duration) -> bool {
-        self.pin(HerdrMutation::Cancel(wait)).is_ok()
-    }
-
-    fn drop_pin(&self) {
-        self.discard_pin();
-    }
-
-    fn interrupt(&self) -> Result<HostMutation, HostError> {
-        HerdrTarget::interrupt(self)
-    }
-
-    fn enter(&self, command: &str) -> InputRun {
-        host_input::run_herdr(self, &TuiInputAction::command(command), None)
-    }
-
-    #[cfg(unix)]
-    fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome {
-        match claude {
-            true => compact::send(self, logical, current),
-            false => crate::services::codex_tui::input::compact::send(self, logical, &|| {
-                current() == Some(true)
-            }),
-        }
-    }
-}
-
-impl HostedPane for HerdrTarget {
-    fn host(&self) -> &'static str {
-        "herdr"
-    }
-
-    fn alive(&self) -> bool {
-        self.execution_alive()
-    }
-
-    fn present(&self) -> bool {
-        HerdrTarget::present(self)
-    }
-
-    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
-        let plan = [
-            TuiInputAction::PasteBuffer(frame.to_owned()),
-            TuiInputAction::Enter,
-        ];
-        match provider {
-            ProviderKind::Codex => host_input::run_codex_herdr(self, &plan, None).run,
-            _ => host_input::run_herdr(self, &plan, None),
-        }
-    }
-
-    fn empty_composer(&self) -> InputRun {
-        host_input::run_herdr(self, &[TuiInputAction::EmptyComposer], None)
-    }
-
-    #[cfg(unix)]
-    fn after_busy(&self, session: &str) {
-        host_input::busy::resolve_prior_hold(session.to_owned(), self.clone());
-    }
+    Some(Box::new(CoreExecution::of(record)?))
 }
 
 impl HostedPane for CoreExecution {
@@ -155,6 +75,15 @@ impl CodexPane for CoreExecution {
             _ => Ok(false),
         }
     }
+
+    fn admit(&self, rollout: &Path) -> Result<(), Veto> {
+        self.alive().then_some(()).ok_or(Veto::PaneUnavailable)?;
+        match awaits_answer(self, self.execution_nonce(), rollout) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Veto::Modal),
+            Err(_) => Err(Veto::PaneUnavailable),
+        }
+    }
 }
 
 impl HostedRun for CoreExecution {
@@ -182,7 +111,7 @@ impl HostedRun for CoreExecution {
     fn pin_cancel(&self, wait: Duration) -> bool {
         let mut pinned = self.cancel_pin.lock();
         *pinned = None;
-        *pinned = self.permit(HerdrMutation::Cancel(wait)).ok();
+        *pinned = self.permit(HostedMutation::Cancel(wait)).ok();
         pinned.is_some()
     }
 

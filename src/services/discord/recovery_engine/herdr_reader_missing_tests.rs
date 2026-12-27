@@ -2,16 +2,15 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::provider::ProviderKind;
 
-fn check(missing: bool, shell: bool, provider: ProviderKind) {
+fn check(missing: bool, provider: ProviderKind) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let mut record = record(&rig);
     record.owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     record.source_ref.runtime_root = record.owner.runtime_root.clone();
@@ -34,36 +33,22 @@ fn check(missing: bool, shell: bool, provider: ProviderKind) {
         (db, pool, row)
     });
     if missing {
-        rig.show_panes(&[]);
-    } else if shell {
-        rig.run_provider(&rig.context(NONCE), false);
-        rig.show_panes(&[PANE]);
-        rig.foreground(&[SHELL]);
+        rig.end();
+    } else {
+        rig.core.world().down = true;
     }
     let mut shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     std::sync::Arc::get_mut(&mut shared).unwrap().token_hash =
         record.owner.discord_token_hash.clone();
     if provider == ProviderKind::Codex {
-        use crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;
+        use crate::services::discord::recovery_engine::session_reader::reconnect_restarted_sessions_with_shared;
         assert_eq!(shared.provider, ProviderKind::Claude);
         assert!(shared.health_registry().is_none());
-        let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let _runtime = runtime.enter();
-        reconnect_restarted_herdr_with_shared(&shared, &provider);
-    } else if shell {
-        use crate::services::herdr_launch::retire::{RetireRefusal, Scope};
-        use crate::services::session_host::registry;
-        let result = runtime.block_on(registry::retire(&pool, &row, Scope::Missing));
-        assert!(
-            matches!(
-                result,
-                Err(RetireRefusal::Unproven("pane is not confirmed missing"))
-            ),
-            "automatic recovery accepts only Missing"
-        );
+        reconnect_restarted_sessions_with_shared(&shared, &provider);
     } else {
-        let result = reconnect_unless_pending(runtime.handle(), &pool, &record, &shared, &row).0;
+        let result = reconnect_unless_pending(runtime.handle(), &pool, &record, &shared, &row);
         assert_eq!(result == Reconnect::Retired, missing);
     }
     let actual = runtime.block_on(load_hosted_execution_pg(
@@ -81,7 +66,7 @@ fn check(missing: bool, shell: bool, provider: ProviderKind) {
     } else {
         assert_eq!(*actual, record, "unreadable is not Missing");
     }
-    assert!(rig.sends().is_empty(), "reconnect never writes a pane");
+    assert!(rig.keys().is_empty(), "reconnect never writes a pane");
     runtime.block_on(async {
         pool.close().await;
         db.drop().await;
@@ -90,20 +75,15 @@ fn check(missing: bool, shell: bool, provider: ProviderKind) {
 
 #[test]
 fn a_missing_bound_pane_is_retired_by_the_restart_reader_pg() {
-    check(true, false, ProviderKind::Claude);
+    check(true, ProviderKind::Claude);
 }
 
 #[test]
 fn an_unreadable_bound_pane_is_kept_by_the_restart_reader_pg() {
-    check(false, false, ProviderKind::Claude);
-}
-
-#[test]
-fn automatic_missing_retire_does_not_retire_an_ended_shell_pg() {
-    check(false, true, ProviderKind::Claude);
+    check(false, ProviderKind::Claude);
 }
 
 #[test]
 fn one_shared_runtime_retires_a_missing_codex_row_on_the_codex_pass_pg() {
-    check(true, false, ProviderKind::Codex);
+    check(true, ProviderKind::Codex);
 }

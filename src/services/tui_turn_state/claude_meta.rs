@@ -15,7 +15,7 @@ pub(super) fn observe_running(path: &Path) -> TuiTurnState {
 }
 
 pub(crate) fn claude_idle_without_marker(path: &Path) -> bool {
-    crate::services::claude::herdr_unanswered_stop::or_idle(path, |path| {
+    crate::services::claude::hosted_unanswered_stop::or_idle(path, |path| {
         window(path, decides_running)
             .map(|(window, open, _)| direct_state(&window, open))
             .unwrap_or(TuiTurnState::Unknown)

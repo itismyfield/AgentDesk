@@ -88,7 +88,7 @@ mod scenario {
         health_url: String,
         attachment_proxy: Option<(Process, String, String)>,
         server: Option<Process>,
-        herdr: Option<Process>,
+        hc: Option<Process>,
         transport: tokio::task::JoinHandle<()>,
     }
 
@@ -112,11 +112,13 @@ mod scenario {
                     self.root.path().join("logs/dcserver.stdout.log"),
                     self.evidence.join("runtime.log"),
                 );
-                let screen = self.screen().unwrap_or_else(|e| e.to_string());
-                let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
+                let screen = self
+                    .hc_call("terminal.list", json!({}))
+                    .unwrap_or_else(|e| e.to_string());
+                let _ = fs::write(self.evidence.join("hc-terminals.json"), screen);
             }
             self.server.take();
-            self.herdr.take();
+            self.hc.take();
             self.transport.abort();
             eprintln!(
                 "{} elapsed {:?}",
@@ -137,8 +139,8 @@ mod scenario {
                     "early-inputs.jsonl",
                     "hook-receipts.jsonl",
                     "runtime.log",
-                    "herdr-pane-screen.txt",
-                    "herdr.stderr.log",
+                    "hc-terminals.json",
+                    "hc.stderr.log",
                     "provider-inputs.jsonl",
                 ] {
                     let log = fs::read_to_string(self.evidence.join(file)).unwrap_or_default();
@@ -148,7 +150,7 @@ mod scenario {
                             .filter(|line| file != "runtime.log"
                                 || line.contains("WARN")
                                 || line.contains("ERROR")
-                                || line.contains("herdr"))
+                                || line.contains("hc"))
                             .rev()
                             .take(18)
                             .collect::<Vec<_>>()
@@ -163,26 +165,14 @@ mod scenario {
     }
 
     impl Scenario {
-        fn screen(&self) -> std::io::Result<String> {
-            let (method, params) = match self.receipts("starts").last() {
-                Some(start) => (
-                    "pane.read",
-                    json!({"pane_id":start["pane"],"source":"visible","strip_ansi":true}),
-                ),
-                None => ("session.snapshot", json!({})),
-            };
-            self.herdr_read(method, params)
-        }
-
-        fn herdr_read(&self, method: &str, params: Value) -> std::io::Result<String> {
+        fn hc_call(&self, method: &str, params: Value) -> std::io::Result<String> {
             use std::io::{BufRead, BufReader, Write};
-            let mut stream =
-                UnixStream::connect(self.root.path().join("home/.config/herdr/herdr.sock"))?;
+            let mut stream = UnixStream::connect(self.root.path().join("run/hc.sock"))?;
             stream.set_read_timeout(Some(Duration::from_millis(500)))?;
             writeln!(
                 stream,
                 "{}",
-                json!({"id":"evidence","method":method,"params":params})
+                json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
             )?;
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line)?;
@@ -226,7 +216,7 @@ mod scenario {
             let r = root.path();
             for dir in [
                 "bin",
-                "home/.config/herdr",
+                "home/.config",
                 "tmp",
                 "run",
                 "work",
@@ -237,16 +227,12 @@ mod scenario {
                 fs::create_dir_all(r.join(dir)).unwrap();
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
-            let config = r.join("home/.config/herdr/config.toml");
-            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
-            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-            let herdr =
-                PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
-                    .canonicalize()
-                    .unwrap();
-            std::os::unix::fs::symlink(herdr, r.join("bin/herdr")).unwrap();
+            let hc = PathBuf::from(std::env::var_os("ADK_TEST_HC_BIN").expect("real hc required"))
+                .canonicalize()
+                .unwrap();
+            std::os::unix::fs::symlink(hc, r.join("bin/hc")).unwrap();
             let provider = r.join("bin").join(binary_name(kind));
-            let script = include_str!("../fixtures/herdr_t14_fake_provider.py")
+            let script = include_str!("../fixtures/hc_t14_fake_provider.py")
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
                 .replace("__PROVIDER__", &json!(kind).to_string());
@@ -257,7 +243,7 @@ mod scenario {
                 )
                 .unwrap();
                 r#"#!/bin/sh
-if [ -n "$HERDR_PANE_ID" ]; then exit 73; fi
+if [ -n "$AGENTDESK_BINDING_CONTEXT" ]; then exit 73; fi
 exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 "#
                 .to_string()
@@ -279,13 +265,15 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channels":{
                     (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
                 }}],
-                "runtime":{"herdr_turn_enabled":true,"herdr_codex_turn_enabled":true},
-                "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
-                    "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
+                "session_hosts":{"herdr_core":{"default_endpoint":"local","endpoints":{"local":{
+                    "execution_node":"single-node","socket_path":r.join("run/hc.sock")
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data")},"database":{"enabled":true}
             });
+            if name == "scheduled-prompt" {
+                config["routines"] = json!({"enabled": true, "tick_interval_secs": 1, "startup_grace_secs": 0, "dir": r.join("routines")});
+            }
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
@@ -295,8 +283,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 }
             }
             if name == "new-thread" && kind != "antigravity" {
-                config["runtime"]["herdr_cancel_enabled"] = json!(true);
-                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["runtime"]["session_cancel_enabled"] = json!(true);
+                config["runtime"]["session_terminate_enabled"] = json!(true);
                 config["discord"]["bots"]["provider"]["auth"] =
                     json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
@@ -305,16 +293,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     json!({"allowed_tools":["Read","Grep","Glob"]});
             }
             if name == "idle-first-http-retained" {
-                config["runtime"]["herdr_terminate_enabled"] = json!(false);
+                config["runtime"]["session_terminate_enabled"] = json!(false);
             }
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
             if name == "active-clear" {
-                config["runtime"]["herdr_cancel_enabled"] = json!(true);
+                config["runtime"]["session_cancel_enabled"] = json!(true);
             }
             if matches!(name, "clear" | "agy-clear" | "active-clear") {
-                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["runtime"]["session_terminate_enabled"] = json!(true);
             }
             if name == "default-node" {
                 config["cluster"] = json!({"enabled":true,"role":"hub","instance_id":"single-node",
@@ -330,7 +318,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if name == "upgrade-thread" {
                 config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
                 config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
-                config["session_hosts"]["herdr"]
+                config["session_hosts"]["herdr_core"]
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
@@ -352,7 +340,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "new-thread" | "default-node" | "upgrade-thread" | "missing-workspace"
                 )
             {
-                config["session_hosts"]["herdr"]["channels"] =
+                config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
                 let mut thread = config["agents"][0].clone();
@@ -361,7 +349,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 thread["channels"][kind]["id"] = json!(THREAD_ID.to_string());
                 thread["channels"][kind]["name"] = json!("busy-thread");
                 config["agents"].as_array_mut().unwrap().push(thread);
-                config["session_hosts"]["herdr"]["channels"] =
+                config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(THREAD_ID.to_string()):"local"});
             }
             fs::write(
@@ -389,13 +377,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 health_url: format!("http://127.0.0.1:{port}/api/health"),
                 attachment_proxy: None,
                 server: None,
-                herdr: None,
+                hc: None,
                 transport,
             };
-            let mut cmd = test.command(test.root.path().join("bin/herdr"), "herdr");
-            test.herdr = Some(Process(cmd.arg("server").spawn().unwrap()));
-            test.until("Herdr socket", || {
-                UnixStream::connect(test.root.path().join("home/.config/herdr/herdr.sock")).is_ok()
+            let mut cmd = test.command(test.root.path().join("bin/hc"), "hc");
+            test.hc = Some(Process(cmd.arg("serve").spawn().unwrap()));
+            test.until("hc socket", || {
+                UnixStream::connect(test.root.path().join("run/hc.sock")).is_ok()
             })
             .await;
 
@@ -421,11 +409,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .env("XDG_RUNTIME_DIR", r.join("run"))
                 .env("TMPDIR", r.join("tmp"))
                 .env("TMUX_TMPDIR", r.join("tmp"))
-                .env("HERDR_SOCKET_PATH", r.join("home/.config/herdr/herdr.sock"))
-                .env(
-                    "HERDR_CONFIG_PATH",
-                    r.join("home/.config/herdr/config.toml"),
-                )
+                .env("HC_SOCKET", r.join("run/hc.sock"))
                 .env("CODEX_HOME", r.join("codex-home"))
                 .env("CLAUDE_CONFIG_DIR", r.join("claude-config"))
                 .env("SHELL", "/bin/bash")
@@ -653,8 +637,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         fn snapshot(&self) -> Value {
-            let reply = self.herdr_read("session.snapshot", json!({})).unwrap();
-            serde_json::from_str::<Value>(&reply).unwrap()["result"]["snapshot"].clone()
+            let reply = self.hc_call("terminal.list", json!({})).unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
         }
 
         fn assert_no_tmux(&self) {
@@ -687,6 +671,79 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             pool.close().await;
         }
 
+        pub(crate) async fn scheduled_prompt(missing: bool) {
+            let t = Self::start(
+                "scheduled-prompt",
+                json!({
+                    "warm8484":{"answer":"ready8484"},
+                    "scheduled8484":{"answer":"delivered8484"}
+                }),
+            )
+            .await;
+            let warm = t.send("warm8484");
+            t.visible("ready8484").await;
+            t.completed(&warm).await;
+            t.assert_bound_session().await;
+            let nonce = t.receipts("starts")[0]["nonce"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if missing {
+                let snapshot = t.snapshot();
+                let terminal = snapshot["terminals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["labels"]["adk_op"] == nonce)
+                    .unwrap();
+                let reply = t
+                    .hc_call("terminal.kill", json!({"terminal":terminal["address"]}))
+                    .unwrap();
+                let killed: Value = serde_json::from_str(&reply).unwrap();
+                assert!(killed["result"].is_object(), "{killed}");
+                assert_ne!(killed["result"]["state"], "live");
+            }
+            let origin = t.health_url.strip_suffix("/api/health").unwrap();
+            let response = reqwest::Client::builder().no_proxy().build().unwrap()
+                .post(format!("{origin}/api/routines"))
+                .header(reqwest::header::ORIGIN, origin)
+                .json(&json!({"agent_id":"scenario","prompt":"scheduled8484","next_due_at":"2000-01-01T00:00:00Z"}))
+                .send().await.unwrap();
+            let status = response.status();
+            let created: Value = response.json().await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::CREATED, "{created}");
+            let id = created["routine"]["id"].as_str().unwrap();
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            poll_within(
+                async || {
+                    let runs = sqlx::query_scalar::<_, String>(
+                        "SELECT status FROM routine_runs WHERE routine_id=$1",
+                    )
+                    .bind(id)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                    (runs == ["succeeded"])
+                        .then_some(())
+                        .ok_or_else(|| format!("{runs:?}"))
+                },
+                FAKE_E2E_WAIT_CAP,
+                "scheduled prompt accepted",
+            )
+            .await
+            .unwrap();
+            t.visible("delivered8484").await;
+            t.assert_bound_session().await;
+            t.assert_inputs(&["warm8484", "scheduled8484"]);
+            let starts = t.receipts("starts");
+            assert_eq!(starts.len(), 1 + usize::from(missing));
+            let bound = sqlx::query_scalar::<_,String>("SELECT hosted_execution->>'execution_nonce' FROM sessions WHERE identity_kind='discord_channel' AND channel_id=$1 AND provider=$2 AND hosted_execution->>'state'='bound'")
+                .bind(t.channel.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
+            assert_eq!(starts.last().unwrap()["nonce"], bound);
+            assert_eq!(bound != nonce, missing);
+            pool.close().await;
+        }
+
         pub(crate) async fn recover_pending_thread() {
             let mut t = Self::start(
                 "new-thread",
@@ -702,7 +759,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.visible("warm-ok8118").await;
             t.completed(&parent).await;
             t.assert_bound_session().await;
-            let parent_pane = t.receipts("starts")[0]["pane"].clone();
+            let parent_nonce = t.receipts("starts")[0]["nonce"].clone();
             t.channel = THREAD_ID;
             let path = t.evidence.join("script.json");
             let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -733,16 +790,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(t.count("next-ok8118"), 1);
             assert_eq!(t.receipts("starts").len(), 2);
             assert!(
-                t.snapshot()["panes"]
+                t.snapshot()["terminals"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|pane| pane["pane_id"] == parent_pane)
+                    .any(|pane| pane["labels"]["adk_op"] == parent_nonce)
             );
             t.assert_no_tmux();
         }
 
-        pub(crate) async fn herdr_thread(provider: &'static str, warm: bool) {
+        pub(crate) async fn hc_thread(provider: &'static str, warm: bool) {
             let mut t = Self::start_for(
                 provider,
                 "new-thread",
@@ -771,7 +828,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.mock.seed_history_message(original);
             }
             t.mock.stall_message_read.store(THREAD_ID, Ordering::SeqCst);
-            let before = t.snapshot();
             let first = t.send("thread9379");
             t.until("thread reply", || {
                 t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
@@ -789,21 +845,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let after = t.snapshot();
             let starts = t.receipts("starts");
             assert_eq!(starts.len(), 1 + usize::from(warm));
-            let panes = after["panes"].as_array().unwrap();
+            let panes = after["terminals"].as_array().unwrap();
             let pane = |i: usize| {
                 panes
                     .iter()
-                    .find(|p| p["pane_id"] == starts[i]["pane"])
+                    .find(|p| p["labels"]["adk_op"] == starts[i]["nonce"])
                     .unwrap()
             };
             let child = pane(usize::from(warm));
-            let workspace = child["workspace_id"].as_str().unwrap();
-            let spaces = before["workspaces"].as_array().unwrap();
+            assert_eq!(child["labels"]["adk_parent"], CHANNEL_ID.to_string());
+            assert_eq!(child["labels"]["adk_channel"], THREAD_ID.to_string());
             if warm {
-                assert_eq!(pane(0)["workspace_id"], workspace);
-                assert_ne!(pane(0)["tab_id"], child["tab_id"]);
-            } else {
-                assert!(spaces.iter().all(|w| w["workspace_id"] != workspace));
+                assert_eq!(pane(0)["labels"]["adk_channel"], CHANNEL_ID.to_string());
+                assert_ne!(pane(0)["address"], child["address"]);
             }
             let follow = t.send("again8118");
             t.visible("follow-ok8118").await;
@@ -845,9 +899,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .await;
                 assert_eq!((t.count(cleared), t.count(held)), (1, 0));
                 let snapshot = t.snapshot();
-                let remaining = snapshot["panes"].as_array().unwrap();
-                assert!(!remaining.iter().any(|p| p["pane_id"] == starts[0]["pane"]));
-                assert!(remaining.iter().any(|p| p["pane_id"] == child["pane_id"]));
+                let remaining = snapshot["terminals"].as_array().unwrap();
+                assert!(
+                    !remaining
+                        .iter()
+                        .any(|p| p["labels"]["adk_op"] == starts[0]["nonce"])
+                );
+                assert!(remaining.iter().any(|p| p["address"] == child["address"]));
                 t.channel = THREAD_ID;
             }
             t.send("!clear");
@@ -1465,13 +1523,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let (pane, session): (String, String) = sqlx::query_as("SELECT hosted_execution->'location'->>'pane_id', raw_provider_session_id FROM sessions WHERE channel_id=$1 AND provider=$2 AND identity_kind='discord_channel'")
                     .bind(THREAD_ID.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
                 let snapshot = t.snapshot();
-                let panes = snapshot["panes"].as_array().unwrap();
-                assert!(panes.iter().any(|p| p["pane_id"] == pane));
+                let panes = snapshot["terminals"].as_array().unwrap();
+                assert!(panes.iter().any(|p| p["address"] == pane));
                 assert!(!session.is_empty());
                 if let Some((previous_pane, previous_session)) =
                     previous.replace((pane, session.clone()))
                 {
-                    assert!(panes.iter().all(|p| p["pane_id"] != previous_pane));
+                    assert!(panes.iter().all(|p| p["address"] != previous_pane));
                     assert_ne!(session, previous_session);
                 }
             }
@@ -1591,7 +1649,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .all(|input| !input["prompt"].as_str().unwrap().contains("refused8118"))
             );
             assert_eq!(t.count(notice), 1);
-            assert_eq!(t.count("herdr turn refused"), 0);
+            assert_eq!(t.count("session turn refused"), 0);
         }
 
         pub(crate) async fn replay_bundle(
@@ -1863,7 +1921,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
             }
-            control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
@@ -1887,24 +1944,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            let sessions = t.root.path().join("runtime/sessions");
-            let markers: Vec<_> = fs::read_dir(&sessions)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "host_kind"))
-                .collect();
-            let [marker] = markers.as_slice() else {
-                panic!("{markers:?}")
-            };
-            let hidden = sessions.join("hidden-marker");
-            fs::rename(marker, &hidden).unwrap();
+            let socket = t.root.path().join("run/hc.sock");
+            let permissions = socket.metadata().unwrap().permissions();
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0)).unwrap();
             let failure = t.slash("clear", "fixture-refused-clear").await;
+            fs::set_permissions(&socket, permissions).unwrap();
             assert!(failure.contains("현재 턴이 계속 실행 중"), "{failure}");
             t.release();
             t.visible("finished10184").await;
             t.upgrade_completed(&event).await;
             t.expect_idle_queue_hold(false).await;
-            fs::rename(hidden, marker).unwrap();
             let cleared = t.slash("clear", "fixture-retry-clear").await;
             assert!(cleared.starts_with("세션을 초기화했어요."), "{cleared}");
             let next = t.send("next10184");
@@ -1949,11 +1998,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let starts = t.receipts("starts");
             assert_eq!(starts.len(), 1);
             assert!(
-                !t.snapshot()["panes"]
+                !t.snapshot()["terminals"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|pane| pane["pane_id"] == starts[0]["pane"])
+                    .any(|pane| pane["labels"]["adk_op"] == starts[0]["nonce"])
             );
             t.send("next10184");
             t.blocked().await;
@@ -2517,7 +2566,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 );
             }
             let control = json!({
-                "pane_env":"HERDR_PANE_ID",
                 "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap(),
                 "steps":{
@@ -2730,7 +2778,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 if line.contains("another turn's durable inflight row holds") {
                     refused.get_or_insert(at);
                 }
-                if line.contains("herdr busy entry decision")
+                if line.contains("busy entry decision")
                     || line.contains("owner front not delivered")
                 {
                     first_hold.get_or_insert(line);

@@ -2,7 +2,7 @@ use super::*;
 use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
 #[tokio::test]
-async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
+async fn early_hourglass_retired_clear_discard_removes_hourglass() {
     use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
     use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
     use crate::services::discord::{
@@ -21,7 +21,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 .reconcile_done
                 .store(true, std::sync::atomic::Ordering::Release);
             let mut marks = Vec::new();
-            for (case, started, herdr) in [(0, false, true), (1, true, true), (2, true, false)] {
+            for (case, started, hosted) in [(0, false, true), (1, true, true), (2, true, false)] {
                 let (channel, message) = (
                     ChannelId::new(7_340_504 + case),
                     poise::serenity_prelude::MessageId::new(100_000_000_839_804 + case),
@@ -72,7 +72,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                             .await
                     );
                 }
-                if herdr {
+                if hosted {
                     let mut report = ClearReport::default();
                     discard_waiting(&shared, &shared.provider, channel, &mut report).await;
                 } else {
@@ -137,13 +137,13 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
 
 mod retired_selector {
     use super::*;
-    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
+    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
     };
     use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
     use crate::services::discord::host_defer_gate::tests as gate;
-    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
 
     const SELECTOR: &str = "pre-clear-sid";
     const LIVE: u64 = 5_340_221;
@@ -153,7 +153,7 @@ mod retired_selector {
     const KEPT: u64 = 5_340_225;
     const GENERAL: u64 = 5_340_226;
 
-    fn runtime(rig: &herdr::P11TerminationRig) -> tokio::runtime::Runtime {
+    fn runtime(rig: &hosted::P11TerminationRig) -> tokio::runtime::Runtime {
         let install = rig.thread_installer();
         install();
         tokio::runtime::Builder::new_multi_thread()
@@ -170,13 +170,13 @@ mod retired_selector {
         shared: Arc<crate::services::discord::SharedData>,
         channel: ChannelId,
         key: String,
-        _switches: herdr::LiveSwitches,
+        _switches: hosted::LiveSwitches,
     }
 
     async fn seeded(
-        rig: &herdr::P11TerminationRig,
+        rig: &hosted::P11TerminationRig,
         channel: u64,
-        state: herdr::HostedState,
+        state: hosted::HostedState,
     ) -> Seeded {
         let (db, pool) = gate::postgres().await;
         let shared =
@@ -189,7 +189,7 @@ mod retired_selector {
             .unwrap();
         let identity = (shared.token_hash.as_str(), key.as_str());
         let record = rig.record_as(identity, state, "claude");
-        let launch = herdr::claude_launch(&record, SELECTOR);
+        let launch = hosted::claude_launch(&record, SELECTOR);
         let switches = rig
             .bind_as(&pool, identity, state, "claude", &launch.path)
             .await;
@@ -219,7 +219,7 @@ mod retired_selector {
                 .unwrap()
                 .join("transcript.jsonl");
             std::fs::write(&path, "{}\n").unwrap();
-            herdr::bind_claude_source(&record, SELECTOR, &path);
+            hosted::bind_claude_source(&record, SELECTOR, &path);
             host
         }
 
@@ -234,7 +234,7 @@ mod retired_selector {
                 expected
             );
             for end in ends {
-                assert_eq!(end.execution_nonce, herdr::EXECUTION);
+                assert_eq!(end.execution_nonce, hosted::EXECUTION);
                 assert_eq!(end.source.session_id, SELECTOR);
             }
         }
@@ -286,8 +286,8 @@ mod retired_selector {
         }
     }
 
-    fn retired() -> Option<(herdr::HostedState, String)> {
-        Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
+    fn retired() -> Option<(hosted::HostedState, String)> {
+        Some((hosted::HostedState::Retired, hosted::EXECUTION.to_string()))
     }
 
     #[test]
@@ -296,18 +296,18 @@ mod retired_selector {
             module_path!(),
             "::live_clear_forgets_the_retired_selector_pg"
         );
-        if !herdr::in_child(path, LIVE) {
+        if !hosted::in_child(path, LIVE) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(LIVE);
+        let rig = hosted::P11TerminationRig::boot(LIVE);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, LIVE, herdr::HostedState::Bound).await;
+            let seeded = seeded(&rig, LIVE, hosted::HostedState::Bound).await;
 
             let report = seeded.clear().await;
 
             assert_eq!(report.reply(), SESSION_CLEARED_RESPONSE, "{report:?}");
-            assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
+            assert_eq!(hosted::row(&seeded.pool, &seeded.key).await, retired());
             assert!(seeded.take_clear_flag().await, "the clear set its flag");
             assert_eq!(seeded.selected().await, None, "the next input starts fresh");
             seeded.done().await;
@@ -320,13 +320,13 @@ mod retired_selector {
             module_path!(),
             "::live_clear_whose_selector_write_fails_says_so_pg"
         );
-        if !herdr::in_child(path, KEPT) {
+        if !hosted::in_child(path, KEPT) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(KEPT);
+        let rig = hosted::P11TerminationRig::boot(KEPT);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, KEPT, herdr::HostedState::Bound).await;
+            let seeded = seeded(&rig, KEPT, hosted::HostedState::Bound).await;
             for refuse in [
                 "CREATE FUNCTION refuse_selector_clear() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'selector clear refused'; END $$",
                 "CREATE TRIGGER refuse_selector_clear BEFORE UPDATE ON sessions FOR EACH ROW WHEN (OLD.hosted_execution->>'state' = 'retired' AND NEW.hosted_execution->>'state' = 'retired' AND OLD.claude_session_id IS NOT NULL AND NEW.claude_session_id IS NULL) EXECUTE FUNCTION refuse_selector_clear()",
@@ -337,7 +337,7 @@ mod retired_selector {
             let report = seeded.clear().await;
 
             let reply = report.reply();
-            assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
+            assert_eq!(hosted::row(&seeded.pool, &seeded.key).await, retired());
             assert_eq!(seeded.selected().await.as_deref(), Some(SELECTOR));
             assert_eq!(report.failed, ["session_selector"], "{report:?}");
             assert!(!reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
@@ -352,13 +352,13 @@ mod retired_selector {
             module_path!(),
             "::replaced_root_clear_forgets_the_retired_selector_pg"
         );
-        if !herdr::in_child(path, REPLACED) {
+        if !hosted::in_child(path, REPLACED) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(REPLACED);
+        let rig = hosted::P11TerminationRig::boot(REPLACED);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, REPLACED, herdr::HostedState::Bound).await;
+            let seeded = seeded(&rig, REPLACED, hosted::HostedState::Bound).await;
             let _host = seeded.bind_source().await;
             seeded
                 .shared
@@ -369,14 +369,14 @@ mod retired_selector {
                 .get_mut(&seeded.channel)
                 .unwrap()
                 .session_id = Some("stale-memory-selector".into());
-            rig.restore_shell();
+            rig.end();
 
             let report = seeded.clear().await;
 
             assert_eq!(report.reply(), SESSION_CLEARED_RESPONSE, "{report:?}");
             seeded.assert_ends(&["confirmed_clear"]);
             assert!(rig.writes().is_empty(), "the restored shell is not closed");
-            assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
+            assert_eq!(hosted::row(&seeded.pool, &seeded.key).await, retired());
             assert!(seeded.take_clear_flag().await, "the clear set its flag");
             assert_eq!(seeded.selected().await, None, "the next input starts fresh");
             let (_, boundary) =
@@ -402,16 +402,16 @@ mod retired_selector {
             module_path!(),
             "::held_clear_keeps_the_selector_and_says_so_pg"
         );
-        if !herdr::in_child(path, HELD) {
+        if !hosted::in_child(path, HELD) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(HELD);
+        let rig = hosted::P11TerminationRig::boot(HELD);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, HELD, herdr::HostedState::Retired).await;
+            let seeded = seeded(&rig, HELD, hosted::HostedState::Retired).await;
             let _host = seeded.bind_source().await;
             let (_, record) = seeded.record().await;
-            crate::services::tui_prompt_dedupe::admit_herdr_execution(
+            crate::services::tui_prompt_dedupe::admit_hosted_execution(
                 &record.owner.logical_key,
                 &record.execution_nonce,
             );
@@ -434,7 +434,7 @@ mod retired_selector {
                 reply.starts_with("대화는 초기화했어요.\n이전 실행"),
                 "{reply}"
             );
-            assert!(!reply.contains("Herdr execution is admitted"), "{reply}");
+            assert!(!reply.contains("Hosted execution is admitted"), "{reply}");
             assert!(reply.contains("/clear"), "{reply}");
             seeded.assert_ends(&[]);
             let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
@@ -491,8 +491,9 @@ mod retired_selector {
                 .await
                 .unwrap();
             let mut held_report = ClearReport::default();
-            held_report.execution =
-                Some(ExecutionCleanup::Held("Herdr execution is admitted".into()));
+            held_report.execution = Some(ExecutionCleanup::Held(
+                "Hosted execution is admitted".into(),
+            ));
             let mut locked_audit = super::super::super::clear_audit::ClearAudit::new(
                 &seeded.pool,
                 seeded.channel,
@@ -532,7 +533,7 @@ mod retired_selector {
                     }),
                 ),
             );
-            crate::services::tui_prompt_dedupe::release_herdr_execution(
+            crate::services::tui_prompt_dedupe::release_hosted_execution(
                 &record.owner.logical_key,
                 &record.execution_nonce,
             );
@@ -561,15 +562,15 @@ mod retired_selector {
             module_path!(),
             "::general_clear_fences_legacy_missing_unknown_and_failed_boundary_pg"
         );
-        if !herdr::in_child(path, GENERAL) {
+        if !hosted::in_child(path, GENERAL) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(GENERAL);
+        let rig = hosted::P11TerminationRig::boot(GENERAL);
         runtime(&rig).block_on(async {
             for case in ["legacy", "missing", "unknown", "boundary_failure"] {
                 let _root = crate::config::TestRuntimeRootGuard::new();
                 let _tmux = gate::ScriptedTmux::install();
-                let seeded = seeded(&rig, GENERAL, herdr::HostedState::Bound).await;
+                let seeded = seeded(&rig, GENERAL, hosted::HostedState::Bound).await;
                 if case == "missing" {
                     sqlx::query("DELETE FROM sessions WHERE session_key = $1")
                         .bind(&seeded.key).execute(&seeded.pool).await.unwrap();
@@ -606,13 +607,13 @@ mod retired_selector {
             module_path!(),
             "::retired_selector_clear_requires_the_exact_retired_record_pg"
         );
-        if !herdr::in_child(path, EXACT) {
+        if !hosted::in_child(path, EXACT) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(EXACT);
+        let rig = hosted::P11TerminationRig::boot(EXACT);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, EXACT, herdr::HostedState::Retired).await;
+            let seeded = seeded(&rig, EXACT, hosted::HostedState::Retired).await;
             let (id, record) = seeded.record().await;
             sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'k06-clear-retired', tokens = 70 WHERE id = $1")
                 .bind(id).execute(&seeded.pool).await.unwrap();
@@ -628,7 +629,7 @@ mod retired_selector {
             let mut other_owner = record.clone();
             other_owner.owner.logical_key = "AgentDesk-claude-another".into();
             for other in [&other_nonce, &other_owner] {
-                let cleared = clear_retired_selector_pg(&seeded.pool, id, other).await;
+                let cleared = clear_after_retirement_pg(&seeded.pool, id, other).await;
                 assert_eq!(cleared, Ok(false), "{other:?}");
                 let mut report = ClearReport::default();
                 super::super::super::clear_teardown::note_retired_selector(cleared, &mut report);
@@ -637,13 +638,13 @@ mod retired_selector {
             }
             sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', '\"bound\"') WHERE id = $1")
                 .bind(id).execute(&seeded.pool).await.unwrap();
-            let live = clear_retired_selector_pg(&seeded.pool, id, &record).await;
+            let live = clear_after_retirement_pg(&seeded.pool, id, &record).await;
             assert_eq!(live, Ok(false), "a live execution keeps its selector");
             assert_eq!(seeded.selected().await.as_deref(), Some(SELECTOR));
             sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', '\"retired\"') WHERE id = $1")
                 .bind(id).execute(&seeded.pool).await.unwrap();
 
-            let exact = clear_retired_selector_pg(&seeded.pool, id, &record).await;
+            let exact = clear_after_retirement_pg(&seeded.pool, id, &record).await;
 
             assert_eq!(exact, Ok(true));
             let mut report = ClearReport::default();
@@ -678,7 +679,7 @@ mod retired_selector {
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
         clear: &tokio::task::JoinHandle<ClearReport>,
     ) {
-        use crate::services::herdr_launch::clear_epoch::Launching;
+        use crate::services::hosted_launch::clear_epoch::Launching;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match Launching::for_launch(&record.owner) {
@@ -703,29 +704,25 @@ mod retired_selector {
             module_path!(),
             "::authorized_submit_is_terminated_before_clear_returns_pg"
         );
-        if !herdr::in_child(path, CHANNEL) {
+        if !hosted::in_child(path, CHANNEL) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(CHANNEL);
+        let rig = hosted::P11TerminationRig::boot(CHANNEL);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, CHANNEL, herdr::HostedState::Bound).await;
+            let seeded = seeded(&rig, CHANNEL, hosted::HostedState::Bound).await;
             let (_, record) = seeded.record().await;
             let startup =
-                crate::services::herdr_launch::clear_epoch::Launching::for_launch(&record.owner)
+                crate::services::hosted_launch::clear_epoch::Launching::for_launch(&record.owner)
                     .unwrap();
             let scope = startup.scope_for_test();
             let permit = scope.effect_permit_for_test().unwrap();
-            crate::services::tui_prompt_dedupe::admit_herdr_execution(
+            crate::services::tui_prompt_dedupe::admit_hosted_execution(
                 &record.owner.logical_key,
                 &record.execution_nonce,
             );
-            let target = crate::services::session_host::herdr_endpoints()
-                .target(&record)
-                .unwrap();
-            target
-                .pin(crate::services::session_host::HerdrMutation::Input)
-                .unwrap();
+            let target =
+                crate::services::session_host::registry::CoreExecution::of(&record).unwrap();
             let clear = start_clear(&seeded);
             wait_for_clear_epoch(&record, &clear).await;
             assert!(
@@ -733,12 +730,12 @@ mod retired_selector {
                 "clear cannot complete while startup owns a possible effect"
             );
             assert_eq!(
-                herdr::row(&seeded.pool, &seeded.key).await,
-                Some((herdr::HostedState::Bound, herdr::EXECUTION.to_owned()))
+                hosted::row(&seeded.pool, &seeded.key).await,
+                Some((hosted::HostedState::Bound, hosted::EXECUTION.to_owned()))
             );
             assert_eq!(
                 target
-                    .send_keys_for_test(&[crate::services::session_host::HostKey::Enter])
+                    .press(&[crate::services::session_host::HostKey::Enter])
                     .unwrap(),
                 crate::services::session_host::HostMutation::Confirmed
             );
@@ -761,7 +758,7 @@ mod retired_selector {
             );
             let writes = rig.writes();
             assert_eq!(writes.len(), 2, "one permitted submit and one exact end");
-            assert_eq!(writes[0].0, "pane.send_keys");
+            assert_eq!(writes[0].0, "terminal.keys");
             assert_eq!(
                 writes[0].1, writes[1].1,
                 "both effects target the same pane"
@@ -772,7 +769,7 @@ mod retired_selector {
                 .unwrap()
                 .unwrap();
             assert!(!report.end_unconfirmed, "{report:?}");
-            assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
+            assert_eq!(hosted::row(&seeded.pool, &seeded.key).await, retired());
             assert_eq!(seeded.selected().await, None);
             assert_eq!(
                 rig.writes(),
@@ -790,21 +787,21 @@ mod retired_selector {
             module_path!(),
             "::clear_startup_overlap_stays_sticky_after_submit_returns_pg"
         );
-        if !herdr::in_child(path, CHANNEL) {
+        if !hosted::in_child(path, CHANNEL) {
             return;
         }
-        let rig = herdr::P11TerminationRig::boot(CHANNEL);
+        let rig = hosted::P11TerminationRig::boot(CHANNEL);
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let seeded = seeded(&rig, CHANNEL, herdr::HostedState::Retired).await;
+            let seeded = seeded(&rig, CHANNEL, hosted::HostedState::Retired).await;
             let _host = seeded.bind_source().await;
             let (_, record) = seeded.record().await;
-            crate::services::tui_prompt_dedupe::admit_herdr_execution(
+            crate::services::tui_prompt_dedupe::admit_hosted_execution(
                 &record.owner.logical_key,
                 &record.execution_nonce,
             );
             let startup =
-                crate::services::herdr_launch::clear_epoch::Launching::for_launch(&record.owner)
+                crate::services::hosted_launch::clear_epoch::Launching::for_launch(&record.owner)
                     .unwrap();
             let transition = seeded
                 .shared
@@ -813,7 +810,7 @@ mod retired_selector {
                 .lock_owned()
                 .await;
             let contender = async {
-                while crate::services::herdr_launch::clear_epoch::Launching::for_launch(
+                while crate::services::hosted_launch::clear_epoch::Launching::for_launch(
                     &record.owner,
                 )
                 .is_ok()

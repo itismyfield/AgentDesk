@@ -1,7 +1,7 @@
-use super::super::fresh_notice::{Lost, announce_herdr};
+use super::super::fresh_notice::{Lost, announce_hosted};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
-use crate::services::herdr_launch::{ResumePreparation, Start, launch_from_predecessor};
+use crate::services::hosted_launch::{ResumePreparation, Start};
 use crate::services::session_host;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
@@ -69,17 +69,18 @@ fn launch_error(stage: &str, error: String) -> String {
     if error.starts_with("NotSent(") {
         error
     } else {
-        format!("herdr launch {stage}: {error}")
+        format!("hosted launch {stage}: {error}")
     }
 }
 
+#[path = "../hosted_turn/handoff/resume.rs"]
 mod resume;
 use crate::services::claude_tui::transcript_tail::previous_transcript_path;
 use resume::{Decision, operator_claude_cwd};
 
 impl Decision {
     fn after_dead_resume(
-        turn: &HerdrTurn<'_>,
+        turn: &HostedTurn<'_>,
         runtime: &Handle,
         overlay: &ProviderAuthOverlay,
         row: i64,
@@ -138,7 +139,7 @@ impl Decision {
         Self::lost(session, path())
     }
 
-    fn instructions<'a>(&self, turn: &HerdrTurn<'a>) -> Option<std::borrow::Cow<'a, str>> {
+    fn instructions<'a>(&self, turn: &HostedTurn<'a>) -> Option<std::borrow::Cow<'a, str>> {
         let system = turn.system_prompt;
         turn.cancel
             .as_ref()
@@ -151,14 +152,14 @@ impl Decision {
 }
 
 fn resumed_session(
-    turn: &HerdrTurn<'_>,
+    turn: &HostedTurn<'_>,
     runtime: &Handle,
     overlay: &ProviderAuthOverlay,
     selected: &Selection,
 ) -> Result<Decision, String> {
     let target = (turn.pool, turn.channel_id);
     let lost = |id: &str, why: Lost<'_>| {
-        announce_herdr(runtime, target, id, why);
+        announce_hosted(runtime, target, id, why);
         Decision::lost(id, None)
     };
     if let Some(source) = &selected.missing {
@@ -193,7 +194,7 @@ fn resumed_session(
         if !conversed(&source.path) {
             return Ok(Decision::default());
         }
-        announce_herdr(runtime, target, session, Lost::Unresumable);
+        announce_hosted(runtime, target, session, Lost::Unresumable);
         let pin = selected.target.as_ref().map(|target| &target.source);
         let path = previous_transcript_path(&source, || operator_claude_root(overlay), pin);
         return Ok(Decision::lost(session, path));
@@ -248,7 +249,7 @@ pub fn operator_claude_source(
 }
 
 fn select_operator(
-    turn: &HerdrTurn<'_>,
+    turn: &HostedTurn<'_>,
     overlay: &ProviderAuthOverlay,
     target: &resume_plan::OperatorTarget,
 ) -> Result<(Selection, Option<events::SourceId>), String> {
@@ -263,7 +264,7 @@ fn select_operator(
         return Err("Claude operator resume target does not match the launch".into());
     }
     let source = operator_claude_source(target)?;
-    let records = crate::services::herdr_launch::operator_resume_records(
+    let records = crate::services::hosted_launch::operator_resume_records(
         turn.channel_id,
         &turn.owner.runtime_root,
     )?;
@@ -290,46 +291,10 @@ fn select_operator(
     ))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn launched_source_for_test(
-    turn: &HerdrTurn<'_>,
-    runtime: &Handle,
-    ports: &dyn HerdrTurnPorts,
-) -> Result<Attached, String> {
-    launched_source(turn, runtime, ports)
-}
-
-pub(super) fn launched_source(
-    turn: &HerdrTurn<'_>,
-    runtime: &Handle,
-    ports: &dyn HerdrTurnPorts,
-) -> Result<Attached, String> {
-    launch_planned(turn, runtime, ports, None)
-}
-
-pub(super) fn launch_planned(
-    turn: &HerdrTurn<'_>,
-    runtime: &Handle,
-    ports: &dyn HerdrTurnPorts,
-    child: Option<dispatch::Child>,
-) -> Result<Attached, String> {
-    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
-    let turn = &HerdrTurn {
-        force_fresh: turn.force_fresh || child.as_ref().is_some_and(|(plan, _)| !plan.resumes()),
-        ..turn.clone()
-    };
-    launch_on(turn, runtime, ports, child, &|launch, prepare, resume| {
-        let host = host.clone();
-        runtime.block_on(launch_from_predecessor(
-            turn.pool, launch, prepare, host, resume,
-        ))
-    })
-}
-
 pub(crate) fn launch_on<T: Seat>(
-    turn: &HerdrTurn<'_>,
+    turn: &HostedTurn<'_>,
     runtime: &Handle,
-    ports: &dyn HerdrTurnPorts,
+    ports: &dyn HostedTurnPorts,
     child: Option<dispatch::Child>,
     start: &Start<'_>,
 ) -> Result<Attached<T>, String> {
@@ -339,7 +304,7 @@ pub(crate) fn launch_on<T: Seat>(
     let hook_endpoint = turn
         .hook_endpoint
         .clone()
-        .ok_or("herdr turn: no hook endpoint")?;
+        .ok_or("hosted turn: no hook endpoint")?;
     let logical = &turn.owner.logical_key;
     let overlay = ports
         .auth_overlay(logical)
@@ -389,14 +354,14 @@ pub(crate) fn launch_on<T: Seat>(
         .is_some_and(|checks| (checks.present)(channel))
     {
         let Some(HostedRecord::Known(prior)) = turn.row else {
-            return Err("herdr launch: missing writer has no retired execution".into());
+            return Err("hosted launch: missing writer has no retired execution".into());
         };
         if prior.state != HostedState::Retired
             || prior.owner != turn.owner
             || !matches!(&observed.record, HostedRecord::Known(current) if current == prior)
             || !missing_writer_admits(channel, logical, &prior.execution_nonce)
         {
-            return Err("herdr launch: missing writer claim changed".into());
+            return Err("hosted launch: missing writer claim changed".into());
         }
         Some(prior.execution_nonce.clone())
     } else {
@@ -414,7 +379,7 @@ pub(crate) fn launch_on<T: Seat>(
     });
     if let Some(spent) = switched {
         let target = (turn.pool, turn.channel_id);
-        announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
+        announce_hosted(runtime, target, &spent.session, Lost::Unresumable);
     }
     let (selected, decision) = if let Some(intent) = &registered {
         let records = events::records_strict(channel)
@@ -473,7 +438,7 @@ pub(crate) fn launch_on<T: Seat>(
             &prepared.context.execution_nonce,
         )
         .map_err(|e| launch_error("prepare_command", e))?;
-        super::super::tui_session_launch::prepare_claude_herdr_launch(
+        super::super::tui_session_launch::prepare_claude_hosted_launch(
             prepared,
             working_dir,
             (&session_id, resumed.as_ref()),
@@ -500,7 +465,7 @@ pub(crate) fn launch_on<T: Seat>(
                     != approval.reboot_handoff
             {
                 return Err(
-                    "herdr launch: resume transcript differs from the approved target".into(),
+                    "hosted launch: resume transcript differs from the approved target".into(),
                 );
             }
             Some(serde_json::json!({
@@ -582,21 +547,6 @@ pub(crate) fn launch_on<T: Seat>(
     };
     let mut hooks = ports.hook_events();
     let outcome = start(launch, Box::new(prepare), Some(preparation));
-    if let Ok(HerdrLaunchOutcome::Launched {
-        execution_nonce,
-        evidence: Err(EvidenceGap::NoneYet),
-        ..
-    }) = &outcome
-    {
-        return Err(retry_probe::refused(
-            turn,
-            &session_id,
-            crate::domain::retry_wait::RetryCause::PendingUnproven {
-                nonce: execution_nonce.clone(),
-            },
-            "herdr launch recorded its pane but has no provider evidence yet",
-        ));
-    }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     session_started::<T>(
         turn,
@@ -1011,7 +961,11 @@ fn verified_file(
     }
 }
 
-pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> Result<(), String> {
+pub(super) async fn promote_auth(
+    turn: &HostedTurn<'_>,
+    id: i64,
+    nonce: &str,
+) -> Result<(), String> {
     let Some((native, profile)) = resume_plan::bound_auth_pg(turn.pool, id, nonce)
         .await
         .map_err(|e| e.to_string())?
@@ -1021,7 +975,7 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
     let logical = &turn.owner.logical_key;
     session_host::with_tmux_source_authority(logical, |_| {
         if !matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(current) if current == nonce)
-            || crate::services::tui_prompt_dedupe::herdr_listing(logical) != Some((nonce.to_owned(), true))
+            || crate::services::tui_prompt_dedupe::hosted_listing(logical) != Some((nonce.to_owned(), true))
             || !latest_logged(turn.channel_id, logical).is_some_and(|event| event.execution_nonce.as_deref() == Some(nonce)
                 && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None).ok().flatten().is_some()))
         {
@@ -1066,7 +1020,7 @@ mod tests {
         assert_eq!(launch_error("auth_overlay", held.clone()), held);
         assert_eq!(
             launch_error("auth_overlay", "forced failure".into()),
-            "herdr launch auth_overlay: forced failure"
+            "hosted launch auth_overlay: forced failure"
         );
     }
 
@@ -1318,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reboot_renumbered_transcript_of_a_herdr_execution_resumes_only_once_its_own_row_is_retired()
+    fn a_reboot_renumbered_transcript_of_a_hosted_execution_resumes_only_once_its_own_row_is_retired()
      {
         let _root_guard = crate::config::TestRuntimeRootGuard::new();
         let session = uuid::Uuid::new_v4().to_string();
@@ -1331,7 +1285,7 @@ mod tests {
             std::fs::write(&path, format!("{first}\n")).unwrap();
             let temp = |ext| session_host::session_temp_path(log.logical, ext);
             std::fs::write(temp("spawn_nonce"), &nonce).unwrap();
-            std::fs::write(temp("host_kind"), "herdr").unwrap();
+            std::fs::write(temp("host_kind"), "herdr_core").unwrap();
             crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
                 log.logical,
@@ -1401,7 +1355,7 @@ mod tests {
             std::fs::write(&path, format!("{first}\n")).unwrap();
             let temp = |ext| session_host::session_temp_path(log.logical, ext);
             std::fs::write(temp("spawn_nonce"), &self.marker).unwrap();
-            std::fs::write(temp("host_kind"), "herdr").unwrap();
+            std::fs::write(temp("host_kind"), "herdr_core").unwrap();
             let context = BindingContext {
                 schema: 1,
                 provider: "claude".into(),
@@ -1485,7 +1439,7 @@ mod tests {
         assert!(session_host::execution_closing(&nonce));
     }
 
-    fn idle_herdr_pin(
+    fn idle_hosted_pin(
         log: &Log,
         nonce: &str,
         started: chrono::DateTime<chrono::Utc>,
@@ -1498,7 +1452,7 @@ mod tests {
         std::fs::write(&path, format!("{first}\n")).unwrap();
         let temp = |ext| session_host::session_temp_path(log.logical, ext);
         std::fs::write(temp("spawn_nonce"), nonce).unwrap();
-        std::fs::write(temp("host_kind"), "herdr").unwrap();
+        std::fs::write(temp("host_kind"), "herdr_core").unwrap();
         let context = BindingContext {
             schema: 1,
             provider: "claude".into(),
@@ -1550,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn a_herdr_session_idle_across_a_reboot_resumes_or_starts_fresh_once_without_a_recorded_end() {
+    fn a_session_name_idle_across_a_reboot_resumes_or_starts_fresh_once_without_a_recorded_end() {
         let _root_guard = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _instance = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_INSTANCE_ID",
@@ -1561,7 +1515,7 @@ mod tests {
         let nonce = "f".repeat(32);
         let owner = owner();
         let judged = |log: &Log, started, ino_shift| {
-            let session = idle_herdr_pin(log, &nonce, started, ino_shift);
+            let session = idle_hosted_pin(log, &nonce, started, ino_shift);
             let mut prior = PriorExecution {
                 owner: &owner,
                 row: None,
@@ -1664,15 +1618,15 @@ mod tests {
             assert!(old.path.is_none());
             format!("[직전 세션 session_id={}]", old.session_id)
         });
-        let turn = HerdrTurn {
+        let turn = HostedTurn {
             pool: &pool,
             owner: owner.clone(),
             channel_id: log.channel,
-            endpoint: HerdrLaunchEndpoint {
+            endpoint: HostedLaunchEndpoint {
                 execution_node: String::new(),
                 config_key: String::new(),
                 socket_addr: String::new(),
-                herdr_session: String::new(),
+                session_name: String::new(),
             },
             row: None,
             prompt: "after reboot",

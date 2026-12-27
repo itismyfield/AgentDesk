@@ -3,13 +3,13 @@ title: Claude 연속 턴 → !clear → 새 세션 턴, 턴마다 본문 정확�
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-hc, claude-herdr]
+cells: [claude-hc]
 isolation: required
 feature_coverage:
   schema: 1
   claims:
     - feature_id: message-delivery
-      host: herdr
+      host: hc
       provider: claude
       surface: channel
       state: idle
@@ -17,7 +17,7 @@ feature_coverage:
       assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
   references:
     - feature_id: reset-clear
-      scope: Claude hc와 수동 Herdr 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
+      scope: Claude hc 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
       needs_live: true
 acceptance_criteria:
   - T1·T2 are consecutive turns on one live session; each marker arrives exactly once
@@ -29,7 +29,7 @@ acceptance_criteria:
   - The first post-clear turn reports its restored pair count
   - On hc the native provider session stays the same through T1 and T2 and changes after clear
 fresh_session_after_clear:
-  cells: [claude-hc, claude-herdr]
+  cells: [claude-hc]
   secret: "[E2E:E50:{run_id}:PRIOR_SECRET]"
   # Only the T1 input carries the secret, so finding it after clear proves restoration.
   remember_prompt: "응답에는 정확히 한 줄로 [E2E:E50:{run_id}:T1]만 출력해줘. 이 대화에서만 비밀 문자열 [E2E:E50:{run_id}:PRIOR_SECRET]를 기억하고 이번 응답에는 비밀을 쓰지 마."

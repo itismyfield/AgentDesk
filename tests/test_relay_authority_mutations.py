@@ -923,7 +923,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
         owners = judge_fixture_owners()
-        self.assertIn("src/services/discord/herdr_terminate.rs", owners)
+        self.assertIn("src/services/discord/session_termination.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:
