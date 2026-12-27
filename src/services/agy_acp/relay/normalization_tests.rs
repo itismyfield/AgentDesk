@@ -1265,10 +1265,7 @@ async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
     let relay = Relay::create(&tmp.path().join("relay"), header).unwrap();
     let mut command = std::process::Command::new("/bin/sh");
     configure_child_process_group(&mut command);
-    let mut child = RelayChild::Std(
-        command.args(["-c", "exit 7"]).spawn_reaping().unwrap(),
-        relay.dir.with_file_name(super::CHILD),
-    );
+    let mut child = RelayChild::Std(command.args(["-c", "exit 7"]).spawn_reaping().unwrap());
     let pid = child.pid().unwrap();
     let mut sigchld = signal(SignalKind::child()).unwrap();
     crate::test_support::wait::await_within(

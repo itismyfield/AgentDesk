@@ -36,6 +36,8 @@ fn recorded_setup(action: &Action, frame: &Value) -> bool {
         )
 }
 
+pub(super) const OPENED: &str = "recorded_opened";
+
 pub(super) struct Activity {
     since: Instant,
     outgoing: HashMap<Value, Outgoing>,
@@ -79,7 +81,14 @@ impl Activity {
 
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
         match record {
-            Record::Intent { .. } => {}
+            Record::Intent { epoch, body } => {
+                let opened = body["kind"] == OPENED
+                    && !self
+                        .outgoing
+                        .values()
+                        .any(|kind| matches!(kind, Outgoing::Setup));
+                self.setup.take_if(|setup| opened && setup.epoch == *epoch);
+            }
             Record::Accepted { action, epoch } => {
                 if action.key.starts_with("foreground-prompt:") {
                     self.setup = None;
@@ -331,8 +340,9 @@ pub(in crate::services::agy_acp) fn ended(
     match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         child => {
-            let mut owned: crate::services::process::tree::Owned = serde_json::from_reader(child?)?;
-            return owned.end();
+            let group: crate::services::process::tree::OwnedGroup =
+                serde_json::from_reader(child?)?;
+            return group.end();
         }
     }
     Ok(!accepted)

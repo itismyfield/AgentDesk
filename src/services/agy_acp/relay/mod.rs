@@ -42,8 +42,6 @@ use crate::services::process::child_group::EXIT_DRAIN;
 use crate::services::process::child_group::UnreapedChild;
 #[cfg(unix)]
 use crate::services::process::reaping::ReapingChild;
-#[cfg(unix)]
-use crate::services::process::tree::Owned;
 
 pub(crate) use cancel::CancelExecution;
 pub(super) use idle::{ended, sealed_quiet};
@@ -325,7 +323,7 @@ pub struct Relay {
 enum RelayChild {
     Tokio(Child),
     #[cfg(unix)]
-    Std(ReapingChild, PathBuf),
+    Std(ReapingChild),
 }
 
 impl RelayChild {
@@ -333,7 +331,7 @@ impl RelayChild {
     fn pid(&self) -> io::Result<u32> {
         match self {
             Self::Tokio(child) => child.id().ok_or_else(|| invalid("missing relay child")),
-            Self::Std(child, _) => Ok(child.id()),
+            Self::Std(child) => Ok(child.id()),
         }
     }
 
@@ -345,7 +343,7 @@ impl RelayChild {
                 child.stdout.take().ok_or_else(missing)?,
             )),
             #[cfg(unix)]
-            Self::Std(child, _) => Ok((
+            Self::Std(child) => Ok((
                 ChildStdin::from_std(child.stdin.take().ok_or_else(missing)?)?,
                 ChildStdout::from_std(child.stdout.take().ok_or_else(missing)?)?,
             )),
@@ -356,7 +354,7 @@ impl RelayChild {
         match self {
             Self::Tokio(child) => child.start_kill(),
             #[cfg(unix)]
-            Self::Std(child, _) => child.kill(),
+            Self::Std(child) => child.kill(),
         }
     }
 
@@ -364,7 +362,7 @@ impl RelayChild {
         match self {
             Self::Tokio(child) => child.wait().await,
             #[cfg(unix)]
-            Self::Std(child, _) => child.wait(),
+            Self::Std(child) => child.wait(),
         }
     }
 }
@@ -374,8 +372,6 @@ const SPAWN_FAILED: &str = "spawn_failed";
 const GROUP_EXIT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 const CHILD: &str = "child.json";
-#[cfg(unix)]
-const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     log.append(&Record::Intent {
@@ -499,8 +495,7 @@ impl Relay {
 
     #[cfg(unix)]
     pub(super) async fn run_reaping(self, child: ReapingChild) -> io::Result<()> {
-        let record = self.dir.with_file_name(CHILD);
-        self.run_child(RelayChild::Std(child, record)).await
+        self.run_child(RelayChild::Std(child)).await
     }
 
     async fn run_child(self, mut child: RelayChild) -> io::Result<()> {
@@ -657,29 +652,6 @@ async fn reap(
 }
 
 #[cfg(unix)]
-async fn follow(owned: &mut Owned, record: Option<&Path>) -> io::Result<()> {
-    let (mut next, record) = (owned.clone(), record.map(Path::to_owned));
-    let followed = tokio::task::spawn_blocking(move || {
-        if let (true, Some(record)) = (next.follow()?, record) {
-            journal::replace_json(&record, &next)?;
-        }
-        Ok::<_, io::Error>(next)
-    });
-    *owned = followed.await??;
-    Ok(())
-}
-
-#[cfg(unix)]
-async fn keep_following(owned: &mut Owned, record: Option<&Path>) {
-    loop {
-        tokio::time::sleep(FOLLOW_EVERY).await;
-        if let Err(error) = follow(owned, record).await {
-            tracing::warn!(%error, "relay tools are not followed");
-        }
-    }
-}
-
-#[cfg(unix)]
 async fn reap(
     child: &mut RelayChild,
     stdout_eof: tokio::sync::oneshot::Receiver<()>,
@@ -687,13 +659,7 @@ async fn reap(
     progress: watch::Receiver<Progress>,
 ) -> io::Result<(ExitStatus, bool)> {
     use tokio::signal::unix::{SignalKind, signal};
-    let pid = child.pid()?;
-    let record = match child {
-        RelayChild::Std(_, record) => Some(record.clone()),
-        RelayChild::Tokio(_) => None,
-    };
-    let group = UnreapedChild::new(pid, record.is_some());
-    let mut owned = Owned::of(pid);
+    let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
     let mut child_exit = signal(SignalKind::child())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -704,7 +670,6 @@ async fn reap(
         _ = hangup.recv() => (false, false),
         _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
-        () = keep_following(&mut owned, record.as_deref()) => unreachable!(),
     };
     let grace = shared
         .with(move |s| {
@@ -716,10 +681,8 @@ async fn reap(
             Ok(s.idle.dialect().exit_grace())
         })
         .await?;
-    let followed = follow(&mut owned, record.as_deref()).await;
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
-    let detached = owned.signal_tools(false);
     if !ended {
         match tokio::time::timeout_at(deadline, await_exit(&group, &mut child_exit)).await {
             Ok(result) => result?,
@@ -737,13 +700,11 @@ async fn reap(
     } else {
         group.signal_orphans(false)?
     };
-    if remaining || detached {
+    if remaining {
         sleep_until(deadline).await;
         group.signal_orphans(true)?;
-        owned.signal_tools(true);
     }
-    let left = || Ok(group.has_orphans()? || owned.tools_run());
-    Ok((status, vanished(left).await? && followed.is_ok()))
+    Ok((status, vanished(|| group.has_orphans()).await?))
 }
 
 #[cfg(unix)]
