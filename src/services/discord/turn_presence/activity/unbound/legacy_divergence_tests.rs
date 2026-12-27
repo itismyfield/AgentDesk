@@ -63,7 +63,7 @@ impl LegacyFixture {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn divergent_legacy_rows_never_prove_current_herdr_absence_pg() {
+async fn divergent_legacy_rows_never_prove_current_hosted_absence_pg() {
     let fixture = LegacyFixture::connect_and_migrate(69_186_101).await;
     let id = fixture.rig.channel;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id.get());

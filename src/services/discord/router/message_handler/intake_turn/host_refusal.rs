@@ -11,9 +11,9 @@ pub(super) async fn admitted_owner_uploads(
 ) -> Result<Option<PendingUploads>, Error> {
     use super::super::headless_turn::planned_session_key;
     use crate::services::discord::session_runtime::is_actual_thread_kind;
-    use crate::services::turn_host::HerdrRefusal;
+    use crate::services::turn_host::HostedRefusal;
     let refusal = if agy_ready == Some(false) {
-        Some(HerdrRefusal::OWriterNotReady)
+        Some(HostedRefusal::OWriterNotReady)
     } else {
         let channel_name = match channel {
             Some(serenity::Channel::Guild(guild)) if !is_actual_thread_kind(guild.kind) => {
@@ -31,7 +31,7 @@ pub(super) async fn admitted_owner_uploads(
         )
         .await
         .filter(|refusal| {
-            agy_ready != Some(true) || !matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+            agy_ready != Some(true) || !matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
         })
     };
     let Some(refusal) = refusal else {
@@ -47,7 +47,7 @@ pub(super) async fn admitted_owner_uploads(
         return Err(refusal.to_string().into());
     }
     let notice = if *provider == ProviderKind::Antigravity
-        && matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+        && matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
     {
         if cfg!(unix) {
             "이 채널에서 agy를 사용하려면 관리자에게 ACP 채널 등록을 요청해 주세요."
