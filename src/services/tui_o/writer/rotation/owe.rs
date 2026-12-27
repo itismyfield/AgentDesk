@@ -118,9 +118,7 @@ impl<B: BindingEvents> Sources<B> {
         identity_version: u32,
     ) {
         #[cfg(unix)]
-        if let Some(native) = &mut self.native
-            && !streamed(self.channel, source, record)
-        {
+        if let Some(native) = &mut self.native {
             native.append(source, record);
         }
         let key = self.owe_key(source);

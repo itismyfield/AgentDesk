@@ -5,6 +5,9 @@ use crate::services::tui_o::writer::test_support::transition::{started, transcri
 
 #[path = "archive_boot_tests.rs"]
 mod archive_boot;
+#[cfg(unix)]
+#[path = "official_range_tests.rs"]
+mod official_range;
 
 fn row_at(id: &str, text: &str, at: DateTime<Utc>) -> Vec<u8> {
     let mut value: serde_json::Value = serde_json::from_slice(&row(id, text)).unwrap();
