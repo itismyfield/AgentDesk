@@ -46,7 +46,8 @@ pub(super) fn wake_action(
             prompt.push_str(output);
         }
     }
-    Ok(RoutineAction::wake(prompt, output))
+    RoutineAction::validate(json!({"action": "agent", "prompt": prompt}))
+        .map(|action| action.with_detection(output))
 }
 
 pub(super) fn run_check(script: &LoadedRoutineScript, input: Option<&Value>) -> Value {

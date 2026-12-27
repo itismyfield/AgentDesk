@@ -52,14 +52,11 @@ impl RoutineAction {
         validate_routine_action(value)
     }
 
-    pub(super) fn wake(prompt: String, output: &str) -> Self {
-        Self::Agent {
-            prompt,
-            detection: (!output.trim().is_empty()).then(|| output.to_owned()),
-            checkpoint: None,
-            last_result: None,
-            next_due_at: None,
+    pub(super) fn with_detection(mut self, output: &str) -> Self {
+        if let Self::Agent { detection, .. } = &mut self {
+            *detection = (!output.trim().is_empty()).then(|| output.to_owned());
         }
+        self
     }
 
     pub fn action_name(&self) -> &'static str {

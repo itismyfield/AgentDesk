@@ -318,10 +318,11 @@ async fn evaluate_with_fetch(
         }
         _ => bail!("unknown builtin watch"),
     };
-    match matched {
-        Some(detail) => Ok(RoutineAction::wake(format!("{name}\n{detail}"), &detail)),
-        None => RoutineAction::validate(json!({"action":"skip","reason":"check_not_met"})),
-    }
+    let Some(detail) = matched else {
+        return RoutineAction::validate(json!({"action":"skip","reason":"check_not_met"}));
+    };
+    RoutineAction::validate(json!({"action":"agent","prompt":format!("{name}\n{detail}")}))
+        .map(|action| action.with_detection(&detail))
 }
 
 #[cfg(test)]
