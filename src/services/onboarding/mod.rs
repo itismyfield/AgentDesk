@@ -362,6 +362,18 @@ pub struct OnboardingConnectionStatus {
     rerun_policy: serde_json::Value,
 }
 
+fn bot_startup_settings(config: &crate::config::Config) -> impl PartialEq + '_ {
+    let bots = config.discord.bots.iter().map(|(name, bot)| {
+        let provider = bot.provider.as_deref();
+        let provider = provider
+            .and_then(ProviderKind::from_str_or_retired)
+            .unwrap_or(ProviderKind::Claude);
+        let channels = &bot.auth.allowed_channel_ids;
+        (name, (&bot.token, provider, &bot.agent, channels))
+    });
+    bots.collect::<std::collections::HashMap<_, _>>()
+}
+
 pub async fn status(
     pool: Option<&sqlx::PgPool>,
     boot: &crate::config::Config,
@@ -369,7 +381,7 @@ pub async fn status(
     let saved = saved_config();
     let changed = saved
         .as_ref()
-        .is_ok_and(|c| c.discord.bots != boot.discord.bots);
+        .is_ok_and(|saved| bot_startup_settings(saved) != bot_startup_settings(boot));
     let mut status = match pool {
         Some(pool) => status_pg(pool).await,
         None => saved.map(status_config),

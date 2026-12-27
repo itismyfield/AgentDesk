@@ -400,7 +400,12 @@ mod runtime_settings_tests {
         fs::write(path, serde_json::json!({
             (key.clone()): {"token": "fixture-bot", "provider": "codex", "allow_all_users": true}
         }).to_string()).unwrap();
-        assert!(load_discord_bot_launch_configs().is_empty());
+        assert!(
+            load_discord_bot_launch_configs(
+                &crate::config::runtime_config_optional().unwrap_or_default()
+            )
+            .is_empty()
+        );
         assert!(resolve_discord_token_by_hash(&key).is_none());
         let loaded = load_bot_settings("fixture-bot");
         assert_eq!(loaded.provider, ProviderKind::Claude);
