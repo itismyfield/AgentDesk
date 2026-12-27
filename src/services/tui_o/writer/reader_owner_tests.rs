@@ -139,13 +139,14 @@ fn codex_count_after_pending(pending_nonce: &str) -> usize {
 }
 
 #[test]
-fn codex_ended_execution_pending_leaves_only_current_reader_counted() {
-    assert_eq!(codex_count_after_pending("ended"), 1);
-}
-
-#[test]
-fn codex_same_execution_pending_keeps_both_readers_counted() {
-    assert_eq!(codex_count_after_pending("current"), 2);
+fn codex_pending_counts_only_readers_of_the_current_execution() {
+    for (pending_nonce, readers) in [("ended", 1), ("current", 2)] {
+        assert_eq!(
+            codex_count_after_pending(pending_nonce),
+            readers,
+            "{pending_nonce}"
+        );
+    }
 }
 
 #[test]

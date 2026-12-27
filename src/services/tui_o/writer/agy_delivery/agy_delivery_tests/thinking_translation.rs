@@ -619,53 +619,70 @@ async fn text_said_while_a_background_tool_runs_is_posted_before_the_tool_ends()
 }
 
 #[tokio::test]
-async fn silent_tool_end_preserves_the_transcript_without_another_post() {
-    for (tail, transcript) in [
-        (None, "Part one. "),
-        (Some("\n\n"), "Part one. \n\n"),
-        (Some("NO_REPLY"), "Part one. NO_REPLY"),
-    ] {
-        let mut middle = vec![runs("git status")];
-        middle.extend(tail.map(says));
-        let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
-        assert_eq!(shown, ["Part one.", "git status"], "{tail:?}");
-        assert_eq!(stored.as_deref(), Some(transcript), "{tail:?}");
-    }
-}
-
-#[tokio::test]
-async fn text_after_a_tool_is_posted_alone_and_the_transcript_keeps_both_parts() {
-    let middle = [runs("git status"), says("Part two.")];
-    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
-    assert_eq!(shown, ["Part one.", "git status", "Part two."]);
-    assert_eq!(stored.as_deref(), Some("Part one. Part two."));
-}
-
-#[tokio::test]
-async fn turn_without_spoken_cards_posts_and_stores_the_whole_text_once() {
-    let (shown, stored) = Resumed::finished(&[says("Part two.")], "end_turn").await;
-    assert_eq!(shown, ["Part one. Part two."]);
-    assert_eq!(stored.as_deref(), Some("Part one. Part two."));
-}
-
-#[tokio::test]
-async fn turn_cut_at_the_length_limit_after_a_tool_posts_only_the_notice() {
-    let (shown, stored) = Resumed::finished(&[runs("git status")], "max_tokens").await;
+async fn finished_turn_posts_each_part_once_and_keeps_the_transcript() {
+    let tool = || runs("git status");
     let notice = "(agy 응답이 길이 한도에서 잘렸습니다.)";
-    assert_eq!(shown, ["Part one.", "git status", notice]);
-    assert_eq!(stored, Some(format!("Part one. \n\n{notice}")));
-}
-
-#[tokio::test]
-async fn file_links_around_a_tool_keep_the_posted_boundary() {
-    let middle = [
-        says("[one](file:///tmp/one.rs)"),
-        runs("git status"),
-        says("[two](file:///tmp/two.rs)"),
+    let cut_off = format!("Part one. \n\n{notice}");
+    let cases: [(&str, Vec<_>, &str, &[&str], &str); 7] = [
+        (
+            "silent tool end",
+            vec![tool()],
+            "end_turn",
+            &["Part one.", "git status"],
+            "Part one. ",
+        ),
+        (
+            "blank text after a tool",
+            vec![tool(), says("\n\n")],
+            "end_turn",
+            &["Part one.", "git status"],
+            "Part one. \n\n",
+        ),
+        (
+            "NO_REPLY after a tool",
+            vec![tool(), says("NO_REPLY")],
+            "end_turn",
+            &["Part one.", "git status"],
+            "Part one. NO_REPLY",
+        ),
+        (
+            "text after a tool",
+            vec![tool(), says("Part two.")],
+            "end_turn",
+            &["Part one.", "git status", "Part two."],
+            "Part one. Part two.",
+        ),
+        (
+            "no tool",
+            vec![says("Part two.")],
+            "end_turn",
+            &["Part one. Part two."],
+            "Part one. Part two.",
+        ),
+        (
+            "length limit after a tool",
+            vec![tool()],
+            "max_tokens",
+            &["Part one.", "git status", notice],
+            &cut_off,
+        ),
+        (
+            "file links around a tool",
+            vec![
+                says("[one](file:///tmp/one.rs)"),
+                tool(),
+                says("[two](file:///tmp/two.rs)"),
+            ],
+            "end_turn",
+            &["Part one. `one`", "git status", "`two`"],
+            "Part one. `one``two`",
+        ),
     ];
-    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
-    assert_eq!(shown, ["Part one. `one`", "git status", "`two`"]);
-    assert_eq!(stored.as_deref(), Some("Part one. `one``two`"));
+    for (name, middle, stop, posts, transcript) in cases {
+        let (shown, stored) = Resumed::finished(&middle, stop).await;
+        assert_eq!(shown, posts, "{name}");
+        assert_eq!(stored.as_deref(), Some(transcript), "{name}");
+    }
 }
 
 async fn translate_with(handler: MethodRouter) -> impl Drop {

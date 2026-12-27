@@ -189,24 +189,27 @@ fn interrupted_last(
 }
 
 #[tokio::test(start_paused = true)]
-async fn i9743_history_recovers_trimmed_piece_after_lost_response() {
-    let harness = interrupted_posts("never sent", "  was sent\n");
-    harness.port.say(BOT, "was sent");
-    let mut writer = harness.writer();
-    writer.settle_open().await.unwrap();
-    assert_eq!(outcome(&mut writer, "c1"), Some(PieceOutcome::Posted(1000)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn i9743_history_cannot_assign_echo_shared_with_an_earlier_piece() {
-    let harness = interrupted_posts("  was sent\n", "was sent");
-    harness.port.say(BOT, "was sent");
-    let mut writer = harness.writer();
-    writer.settle_open().await.unwrap();
-    assert_eq!(
-        outcome(&mut writer, "c1"),
-        Some(PieceOutcome::Ambiguous(vec![1000]))
-    );
+async fn history_settles_a_lost_response_only_when_one_piece_matches_the_echo() {
+    for (name, earlier, current, settled) in [
+        (
+            "trimmed piece",
+            "never sent",
+            "  was sent\n",
+            PieceOutcome::Posted(1000),
+        ),
+        (
+            "echo shared with an earlier piece",
+            "  was sent\n",
+            "was sent",
+            PieceOutcome::Ambiguous(vec![1000]),
+        ),
+    ] {
+        let harness = interrupted_posts(earlier, current);
+        harness.port.say(BOT, "was sent");
+        let mut writer = harness.writer();
+        writer.settle_open().await.unwrap();
+        assert_eq!(outcome(&mut writer, "c1"), Some(settled), "{name}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
