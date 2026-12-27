@@ -126,7 +126,7 @@ def _socket_witnesses(root, live_sockets):
         port = declaration["postgres"]["port"]
         hc = hc_socket(root)
         if type(port) is not int or port not in range(25432, 25448) or (
-                declaration["hosts"]["herdr"]["socket"] != str(root / "runtime/herdr/socket")):
+                declaration["hosts"]["hc"]["socket"] != str(root / "runtime/hc/socket")):
             raise ValueError()
         allowed = {root / "postgres/socket" / f".s.PGSQL.{port}", root / f".s.PGSQL.{port}",
                    hc, root / "runtime/keeper.sock",

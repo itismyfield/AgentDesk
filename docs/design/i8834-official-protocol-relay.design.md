@@ -900,7 +900,7 @@ main에도 있는 파일은 후보에서의 줄이다.
 | `session_host/hosted_turn_launch.rs` (제안, 후보에 있음) | `Place::create` | 277 |
 | `session_host/hosted_turn_launch.rs` (제안, 후보에 있음) | `Place::settle` | 412 |
 | `session_host/create.rs` | `admit_recorded` | 123 |
-| `session_host/herdr_core/host.rs` (제안, 후보에 있음) | hc 구현 | 43 |
+| `session_host/hc/host.rs` (제안, 후보에 있음) | hc 구현 | 43 |
 | `session_host/rex/host.rs` (제안, 후보에 있음) | rex 구현 | 100 |
 | `session_host/thread_host.rs` | `begin_switch` | 45 |
 | `session_host/thread_host.rs` | `end_switch` | 57 |

@@ -500,7 +500,7 @@ fn e07_force_retires_then_applies_effects_once_pg() {
         let claims: Value = keys.iter().map(|k| (k.to_string(), reply[k].clone())).collect();
         assert_eq!(
             claims,
-            json!({"ok": true, "tmux_killed": false, "lifecycle_path": "herdr-terminate",
+            json!({"ok": true, "tmux_killed": false, "lifecycle_path": "hosted-terminate",
                 "queued_remaining": 0, "queue_purged": 1, "queue_dead_lettered_message_ids": [61],
                 "queue_unpreserved_message_ids": [],
                 "turn_status": "cancelled", "session_key": node.key,
