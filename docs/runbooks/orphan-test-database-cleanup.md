@@ -75,7 +75,7 @@ rule, not approval of a reviewed list. To opt in a shared test server:
 
 1. Read its `system_identifier`; confirm it is not the canonical server and
    hosts no `agentdesk` or `memento` database.
-2. Run `cargo test --lib pg_reclaim_dry_run -- --ignored --nocapture` against
+2. Run `cargo nextest run --workspace --lib pg_reclaim_dry_run --run-ignored only --no-capture` against
    it and review every row.
 3. Set `AGENTDESK_TEST_PG_RECLAIM_SERVER=<sysid>` only in the environment that
    runs fixtures against that server. Unset it to stop.

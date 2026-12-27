@@ -297,7 +297,7 @@ fn render_precedence_table() -> String {
     let mut out = format!(
         "{DOC_BEGIN}\n\
          <!-- Generated from the key table in src/services/settings/resolve; regenerate: \
-         ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo test --lib services::settings::resolve:: -->\n\n\
+         ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo nextest run --lib services::settings::resolve:: -->\n\n\
          Rust readers resolve these keys with \
          `settings::resolve`: the persisted value when it outranks YAML, else the node's YAML \
          snapshot, else the default. An unreadable kv layer falls through to YAML and the \
@@ -342,7 +342,7 @@ fn precedence_tables_in_readme_and_adr_match_the_key_table() {
         assert!(
             block == rendered,
             "{doc} precedence table is stale; regenerate with \
-             ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo test --lib services::settings::resolve::"
+             ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo nextest run --lib services::settings::resolve::"
         );
     }
 }
