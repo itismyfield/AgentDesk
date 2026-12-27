@@ -190,12 +190,12 @@ impl ToolCardRun {
             .collect()
     }
 
-    fn pending_repl(&self, eval: u64) -> Option<String> {
+    fn pending_repl(&self, eval: u64) -> Option<&ToolMeta> {
         self.rows
             .iter()
             .chain(self.edits.rows())
             .find(|row| row.status == '?' && row.meta.repl_eval == Some(eval))
-            .map(|row| row.meta.id.clone())
+            .map(|row| &row.meta)
     }
 
     fn change_repl(&mut self, id: &str, change: ReplChange) -> bool {
@@ -215,7 +215,7 @@ impl ToolCardRun {
             && let Some(eval) = result["evalId"].as_u64()
         {
             self.edits.finish_repls(&mut self.entries, false);
-            if let Some(other) = self.pending_repl(eval)
+            if let Some(other) = self.pending_repl(eval).map(|repl| repl.id.clone())
                 && other != id
             {
                 self.change_repl(&other, ReplChange::Dispatch(None));
@@ -223,29 +223,21 @@ impl ToolCardRun {
             self.change_repl(id, ReplChange::Dispatch(Some(eval)));
         }
         let settled = settled_evals(value);
-        let one = settled.len() == 1
-            && result["eventCount"] == 1
-            && value["attachment"]["type"] != "poll_events";
+        let failed_poll = value["message"]["content"]
+            .as_array()
+            .filter(|blocks| blocks.len() == 1 && settled.len() == 1 && result["eventCount"] == 1)
+            .map(|blocks| &blocks[0])
+            .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
+            .and_then(|block| block["tool_use_id"].as_str());
         for (eval, failed) in settled {
-            if let Some(id) = self.pending_repl(eval) {
-                if one
-                    && let Some([block]) = value["message"]["content"].as_array().map(Vec::as_slice)
-                    && block["type"] == "tool_result"
-                    && block["is_error"] == true
-                {
-                    let mut rows = self.rows.iter_mut().skip_while(|row| row.meta.id != id);
-                    if let Some(name) = rows.next().and_then(|row| row.meta.repl_summary.clone())
-                        && let Some(poll) = rows.find(|row| {
-                            row.meta.claude_poll
-                                && row.meta.summary.is_none()
-                                && Some(row.meta.id.as_str()) == block["tool_use_id"].as_str()
-                        })
-                    {
-                        poll.meta.repl_summary = Some(name);
-                    }
-                }
-                self.change_repl(&id, ReplChange::Settled(failed));
+            let Some(repl) = self.pending_repl(eval) else {
+                continue;
+            };
+            let (id, name) = (repl.id.clone(), repl.repl_summary.clone());
+            if let Some((poll, name)) = failed_poll.zip(name) {
+                self.change_repl(poll, ReplChange::Awaited(name));
             }
+            self.change_repl(&id, ReplChange::Settled(failed));
         }
     }
 
@@ -728,9 +720,7 @@ impl Layout {
                     .as_deref()
                     .filter(|_| matches!(self, Self::Full));
                 let repl = meta.repl_summary.as_deref();
-                repl.filter(|_| !meta.claude_poll || row.status == '✗')
-                    .or(detail)
-                    .or(meta.summary.as_deref())
+                repl.or(detail).or(meta.summary.as_deref())
             }
             Self::Labels | Self::PostedPoll => None,
         }

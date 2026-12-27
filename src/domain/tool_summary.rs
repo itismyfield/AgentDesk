@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 pub(crate) mod code_mode;
+pub use code_mode::program_name;
 #[cfg(test)]
 mod redact_boundary_tests;
 
@@ -574,13 +575,6 @@ fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
         return code_mode::first_executable(command);
     };
     compact_long_shell(masked.lines().next()?.trim(), cwd).or_else(|| text_masked(&masked, 80))
-}
-
-pub fn background_command_name(raw: &str) -> Option<String> {
-    let simple = !raw.contains(['\n', '\r', ';', '&', '|', '=', ':', '$', '`']);
-    (raw.contains('/') && simple && !sensitive_shell(raw))
-        .then(|| code_mode::first_executable(raw.split_whitespace().next()?.rsplit('/').next()?))
-        .flatten()
 }
 
 fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<String> {
