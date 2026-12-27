@@ -733,7 +733,7 @@ impl CleanupRow {
         }
     }
 
-    pub(crate) fn read_base(row: &PgRow) -> Result<Self, sqlx::Error> {
+    fn read_base(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
             session_key: row.try_get("session_key")?,

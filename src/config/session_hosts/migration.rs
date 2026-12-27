@@ -6,7 +6,7 @@ use sqlx::{PgPool, Row};
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
 use super::{BootSessionHosts, ChannelEndpoint};
-use crate::db::dispatched_sessions::hosted_execution::{CleanupRow, HostedRecord, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
@@ -99,20 +99,30 @@ impl RowSource for PgRows<'_> {
         let pool = self.0.ok_or("postgres pool unavailable")?;
         let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
         let hosts: Vec<_> = moved.iter().map(|core| core.host.as_str()).collect();
-        let rows = sqlx::query("SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) OR COALESCE(hosted_execution#>>'{location,host}', hosted_execution#>>'{launch,host}') = ANY($2) ORDER BY id")
+        let rows = sqlx::query("SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) OR COALESCE(hosted_execution#>>'{location,host}', hosted_execution#>>'{launch,host}') = ANY($2) ORDER BY id")
             .bind(ids).bind(hosts).fetch_all(pool).await.map_err(|e| e.to_string())?;
         rows.into_iter()
             .map(|row| {
                 let channel: String = row.try_get("channel_id").map_err(|e| e.to_string())?;
-                let source = CleanupRow::read_base(&row).map_err(|e| e.to_string())?;
-                let record = match source.hosted_record() {
-                    Ok(record) => record,
-                    Err(_) => HostedRecord::Unknown(
-                        row.try_get("hosted_execution").map_err(|e| e.to_string())?,
-                    ),
-                };
+                let raw: Option<serde_json::Value> =
+                    row.try_get("hosted_execution").map_err(|e| e.to_string())?;
+                let mut record = HostedRecord::decode(raw.as_ref());
+                if let HostedRecord::Known(r) = &record {
+                    let text = |key: &str| {
+                        row.try_get::<Option<String>, _>(key)
+                            .map_err(|e| e.to_string())
+                    };
+                    let owner = &r.owner;
+                    if owner.channel_id != channel
+                        || text("provider")?.as_ref() != Some(&owner.provider)
+                        || text("identity_kind")?.as_deref() != Some("discord_channel")
+                        || text("discord_token_hash")?.as_ref() != Some(&owner.discord_token_hash)
+                    {
+                        record = HostedRecord::Unknown(raw.unwrap_or_default());
+                    }
+                }
                 Ok(MigrationRow {
-                    id: source.id,
+                    id: row.try_get("id").map_err(|e| e.to_string())?,
                     channel: channel.parse::<u64>().map_err(|e| e.to_string())?,
                     record,
                 })
@@ -227,19 +237,16 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
     rows: &R,
     read_only: bool,
 ) -> HostsBootSelection {
-    let loaded = store.load();
     let (approved, warning) =
-        match loaded {
+        match store.load() {
             Loaded::Missing => {
                 let selection = HostsBootSelection::new(candidate.clone(), &candidate);
-                if !read_only {
-                    if let Err(error) = store.save(&candidate) {
-                        return selection.diagnose(
-                            "approval_snapshot_not_durable",
-                            &BTreeSet::new(),
-                            vec![error],
-                        );
-                    }
+                if !read_only && let Err(error) = store.save(&candidate) {
+                    return selection.diagnose(
+                        "approval_snapshot_not_durable",
+                        &BTreeSet::new(),
+                        vec![error],
+                    );
                 }
                 return if rows.available() {
                     selection
