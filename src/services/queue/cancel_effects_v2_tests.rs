@@ -53,7 +53,6 @@ fn target(channel: ChannelId) -> TurnLifecycleTarget {
 
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_purges_owner_and_preserves_other_queues() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_904_001);
     let registry = Arc::new(HealthRegistry::new());
     runtime(&registry, ChannelId::new(7_904_002), "unrelated-token").await;
@@ -83,7 +82,6 @@ async fn sessionless_force_cancel_purges_owner_and_preserves_other_queues() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_without_initial_owner_measures_empty_legacy_queue_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_904_003);
@@ -113,7 +111,6 @@ async fn sessionless_force_cancel_without_initial_owner_measures_empty_legacy_qu
 
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_with_ambiguous_runtime_refuses_and_preserves_owner() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_904_004);
     let registry = Arc::new(HealthRegistry::new());
     runtime(&registry, channel, "owner-token").await;
@@ -136,7 +133,6 @@ async fn sessionless_force_cancel_with_ambiguous_runtime_refuses_and_preserves_o
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_key_force_cancel_keeps_its_namespace_despite_another_runtime() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_904_005);
     let registry = Arc::new(HealthRegistry::new());
     runtime(&registry, channel, "wrong-token").await;
@@ -161,7 +157,6 @@ async fn session_key_force_cancel_keeps_its_namespace_despite_another_runtime() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_refuses_owner_replaced_after_runtime_resolution() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_904_006);
     let registry = Arc::new(HealthRegistry::new());
     runtime(&registry, channel, "old-owner").await;
@@ -199,7 +194,6 @@ async fn sessionless_force_cancel_refuses_owner_replaced_after_runtime_resolutio
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_input_after_purge_capture_is_preserved_with_a_refusal_reason() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_904_007);
     let (handle, path) = owned_queue(channel, "owner-token").await;
     let arrival = handle.clone();
@@ -221,7 +215,6 @@ async fn an_input_after_purge_capture_is_preserved_with_a_refusal_reason() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_cancel_purges_the_v2_queue_and_nothing_reruns() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_272_562));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let persistence = QueuePersistenceContext::new(&provider, "", None);
@@ -253,7 +246,6 @@ async fn a_forced_cancel_purges_the_v2_queue_and_nothing_reruns() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_340_401));
@@ -353,7 +345,6 @@ async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg()
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (n, settle_first) in [true, false].into_iter().enumerate() {
         let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_795_201 + n as u64));
         let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -443,7 +434,6 @@ async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_v2_purge_answers_with_the_depth_the_owner_kept() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (n, queued) in [0u64, 2].into_iter().enumerate() {
         let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_001 + n as u64));
         let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -481,7 +471,6 @@ async fn a_refused_v2_purge_answers_with_the_depth_the_owner_kept() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_purge_whose_owner_left_after_the_capture_answers_no_depth() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_101));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let persistence = QueuePersistenceContext::new(&provider, "", None);
@@ -525,7 +514,6 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
     use crate::services::turn_cancel_queue_guard::{
         CancelRemovalWitness, capture_queue_before_cancel_on, record_queue_loss_after_cancel,
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_201));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let owned = QueuePersistenceContext::new(&provider, "owner-token", None);
@@ -590,7 +578,6 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_save_pending_since_the_capture_answers_no_depth() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_892_202));
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let owned = QueuePersistenceContext::new(&provider, "owner-token", None);
