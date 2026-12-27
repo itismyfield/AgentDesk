@@ -4,6 +4,7 @@ use serenity::MessageId;
 use std::sync::Arc;
 
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::admin_host_guard::{ManagedReset, host_decision_of};
 use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
@@ -124,7 +125,10 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         .endpoint()
         .is_some()
     {
+        let applied_now =
+            *provider != ProviderKind::Antigravity && uses_relay(provider, channel_id.get());
         if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
+            && !applied_now
             && let Err(error) = crate::services::discord::http::send_channel_message(
                 http,
                 channel_id,
@@ -270,7 +274,15 @@ async fn clear_channel_session_state_with_audit(
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(unix)]
-    let _order = crate::services::session_host::thread_host::order(channel_id.get()).await;
+    let _order = {
+        use super::super::queue_io::input_owner::restart_gate::held;
+        let changing = || held(shared, channel_id).is_some_and(|(_, mode)| mode);
+        let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
+        anyhow::ensure!(!changing(), refusal);
+        let order = crate::services::session_host::thread_host::order(channel_id.get()).await;
+        anyhow::ensure!(!changing(), refusal);
+        order
+    };
     #[cfg(unix)]
     if let Some(refusal) = super::super::external_adopt::external_refusal(shared, channel_id).await
     {
@@ -317,11 +329,13 @@ async fn clear_channel_session_state_with_audit(
         &shared.token_hash,
         channel_id.get(),
     );
+    let relayed = uses_relay(provider, channel_id.get());
     #[cfg(unix)]
-    if *provider == ProviderKind::Antigravity {
+    if relayed {
         let deadline =
             tokio::time::Instant::now() + adk_runtime::services::discord_http::REQUEST_LIMIT;
-        let settle = clear_teardown::settle_agy_before_clear(shared, channel_id, deadline);
+        let settle =
+            clear_teardown::settle_relay_before_clear(shared, provider, channel_id, deadline);
         let settled = tokio::time::timeout_at(deadline, settle).await;
         if !matches!(settled, Ok(Ok(()))) {
             report.fail("agy_delivery_clear", &format!("{settled:?}"));
@@ -409,7 +423,7 @@ async fn clear_channel_session_state_with_audit(
     ))
     .await;
 
-    if *provider == ProviderKind::Antigravity && report.confirmed() && report.conversation_reset {
+    if relayed && report.confirmed() && report.conversation_reset {
         shared.turn_view_reconciler.clear_busy_injected(
             shared.clone(),
             channel_id,

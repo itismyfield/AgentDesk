@@ -48,7 +48,7 @@ pub(super) struct Activity {
     repeating: bool,
     wakes_at: Option<Instant>,
     setup: Option<SetupDeadline>,
-    prompt_admitted: bool,
+    prompt_admitted: Option<u64>,
     unreadable: bool,
 }
 
@@ -66,7 +66,7 @@ impl Activity {
             repeating: false,
             wakes_at: None,
             setup: None,
-            prompt_admitted: false,
+            prompt_admitted: None,
             unreadable: false,
         }
     }
@@ -82,7 +82,6 @@ impl Activity {
             Record::Intent { .. } => {}
             Record::Accepted { action, epoch } => {
                 if action.key.starts_with("foreground-prompt:") {
-                    self.prompt_admitted = true;
                     self.setup = None;
                 } else if !self.has_open_prompt()
                     && action.direction == Direction::Request
@@ -94,11 +93,15 @@ impl Activity {
                     });
                 }
                 let setup = self.rpc(&action.raw, true, Some(action));
+                if self.has_open_prompt() {
+                    self.prompt_admitted.get_or_insert(start);
+                    self.setup = None;
+                }
                 self.writes.insert(start, setup);
             }
             Record::Inbound { raw, .. } => {
                 self.rpc(raw, false, None);
-                if self.prompt_admitted
+                if self.prompt_admitted.is_some()
                     && !self
                         .outgoing
                         .values()
@@ -110,9 +113,15 @@ impl Activity {
             Record::WriteResult {
                 accepted_start,
                 complete,
+                unsent,
             } => match self.writes.remove(accepted_start) {
                 None => self.unreadable = true,
                 Some(true) => self.setup_write_failed |= !complete,
+                Some(false) if *unsent && self.prompt_admitted == Some(*accepted_start) => {
+                    self.prompt_admitted = None;
+                    let sent = |kind: &Outgoing| !matches!(kind, Outgoing::Prompt(_));
+                    self.outgoing.retain(|_, kind| sent(kind));
+                }
                 Some(false) => self.unreadable |= !complete,
             },
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
@@ -138,10 +147,6 @@ impl Activity {
                 return false;
             }
             let request = frame["method"].is_string();
-            if outgoing && frame["method"] == "session/prompt" {
-                self.prompt_admitted = true;
-                self.setup = None;
-            }
             if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
                 self.unreadable = true;
                 return false;
@@ -307,6 +312,32 @@ pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io
     inactive(prefix, end, false, true, |_| {})
 }
 
+pub(in crate::services::agy_acp) fn ended(
+    relay: &Path,
+    mut prefix: Prefix,
+    end: u64,
+) -> io::Result<bool> {
+    let (mut sealed, mut accepted) = (false, false);
+    while let Some(entry) = prefix.next_until(end)? {
+        sealed = matches!(entry.record, Record::Seal);
+        accepted |= matches!(entry.record, Record::Accepted { .. });
+    }
+    if sealed {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    let _ = relay;
+    #[cfg(unix)]
+    match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        child => {
+            let mut owned: crate::services::process::tree::Owned = serde_json::from_reader(child?)?;
+            return owned.end();
+        }
+    }
+    Ok(!accepted)
+}
+
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, true, true, |_| {})
 }
@@ -350,9 +381,10 @@ pub(super) fn inactive(
                     || never_started
                     || exited
                         && activity.quiet_with_setup_debt(
-                            !activity.prompt_admitted || activity.setup.is_some(),
+                            activity.prompt_admitted.is_none() || activity.setup.is_some(),
                         ))
-                    && !(require_no_prompt && (activity.prompt_admitted || activity.unreadable))
+                    && !(require_no_prompt
+                        && (activity.prompt_admitted.is_some() || activity.unreadable))
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
             }
@@ -368,7 +400,7 @@ pub(super) fn inactive(
         }
     }
     Ok(!require_seal
-        && !activity.prompt_admitted
+        && activity.prompt_admitted.is_none()
         && !activity.unreadable
         && prefix.durable_end()? == end)
 }
@@ -437,6 +469,7 @@ mod tests {
             &Record::WriteResult {
                 accepted_start: 5,
                 complete: true,
+                unsent: false,
             },
             10,
             now,
@@ -503,6 +536,7 @@ mod tests {
         let written = Record::WriteResult {
             accepted_start: id,
             complete: true,
+            unsent: false,
         };
         idle.record(&written, id, now);
     }
@@ -658,6 +692,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: setup.start,
                         complete,
+                        unsent: false,
                     })
                     .unwrap();
             }
@@ -666,6 +701,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: setup.start - 1,
                         complete: false,
+                        unsent: false,
                     })
                     .unwrap();
             }
@@ -692,6 +728,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: admitted.start,
                         complete: true,
+                        unsent: false,
                     })
                     .unwrap();
                 state
