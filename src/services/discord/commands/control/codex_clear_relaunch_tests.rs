@@ -299,7 +299,7 @@ async fn native_codex_clear_commits_the_exact_old_source_end_once_pg() {
     let runtime = crate::config::runtime_root().unwrap();
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let namespace = format!("codex/{}", shared.token_hash);
-    let active = ActivationRoot::activate(&singleton, &root, &namespace, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(&singleton, &root, &namespace).unwrap();
     let owners = ChannelOwners::new(active).unwrap();
     let channel = serenity::ChannelId::new(CANARY_CHANNEL);
     let owner = owners.channel(channel.get()).await.unwrap();

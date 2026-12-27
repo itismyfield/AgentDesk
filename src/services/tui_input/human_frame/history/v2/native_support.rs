@@ -1,10 +1,12 @@
 use super::native::{
-    Disposition, Episode, EvidenceRegistration, Intent, Outcome, RestoredRecord, Settlement,
-    Shared, Ticket,
+    Disposition, Episode, EvidenceRegistration, Intent, Shared, Ticket,
     barrier::{Barrier, Supersession},
 };
 use super::*;
+use crate::domain::human_input::native_source::Execution;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 struct Row {
@@ -317,31 +319,6 @@ impl Settlement {
 }
 
 impl Registry {
-    pub fn native_boot_record(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-    ) -> Result<RestoredRecord, String> {
-        self.inspect(|snapshot| {
-            let row = located(snapshot, namespace, &ticket.key)?;
-            let (registration, entry) = (&row.registration, &row.entry);
-            let settlement = registration
-                .native_settlement
-                .clone()
-                .ok_or("native ticket missing")?;
-            settlement.validate_for_activation(registration)?;
-            if settlement.ticket != *ticket {
-                return Err("native boot record ticket changed".into());
-            }
-            Ok(RestoredRecord {
-                namespace: namespace.into(),
-                settlement,
-                registration: registration.clone(),
-                entry: entry.clone(),
-            })
-        })
-    }
-
     pub fn native_evidence_registrations_for_test(&self) -> Result<Vec<Shared>, String> {
         self.inspect(|state| {
             settlement_items(state)
@@ -644,7 +621,7 @@ impl Registry {
             if !saved.extra.is_true("any_key") || saved.not_sent() {
                 return Err("native fixture not keyed".into());
             }
-            let intent = native::control::Intent {
+            let intent = ControlIntent {
                 namespace: namespace.into(),
                 ticket: saved.ticket.clone(),
                 disposition: disposition.clone(),
@@ -754,5 +731,443 @@ impl Registry {
                     != Some(value))
             },
         )
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Event {
+    key: String,
+    row: Option<String>,
+    kind: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    id: String,
+    provider: String,
+    session: String,
+    path: PathBuf,
+    file: [u64; 2],
+    offset: u64,
+    author: String,
+    hash: String,
+    body_hash: String,
+    class_hash: String,
+    header: String,
+    #[serde(default)]
+    screen_prefix: String,
+    events: Vec<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    append: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Frame {
+    author: String,
+    hash: String,
+    body_hash: String,
+    class_hash: String,
+    header: String,
+    screen_prefix: String,
+}
+impl Frame {
+    fn bind(&self, key: &Key, source: &Source) -> Entry {
+        Entry {
+            id: key.nonce().unwrap_or_default().into(),
+            provider: source.provider.clone(),
+            session: source.target["owner"].as_str().unwrap_or_default().into(),
+            path: source.transcript.clone(),
+            file: source.file,
+            offset: source.offset,
+            author: self.author.clone(),
+            hash: self.hash.clone(),
+            body_hash: self.body_hash.clone(),
+            class_hash: self.class_hash.clone(),
+            header: self.header.clone(),
+            screen_prefix: self.screen_prefix.clone(),
+            events: vec![],
+            append: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Registration {
+    namespace: String,
+    key: Key,
+    frame: Frame,
+    #[serde(default)]
+    source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_settlement: Option<Settlement>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome {
+    pub disposition: Disposition,
+    pub range: Option<[u64; 2]>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settlement {
+    pub ticket: Ticket,
+    pub outcome: Option<Outcome>,
+    #[serde(default)]
+    pub withdrawal_notice: bool,
+    #[serde(default)]
+    pub cleanup_complete: bool,
+    #[serde(default)]
+    pub(crate) warned: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Outcome {
+    fn valid(&self) -> bool {
+        self.range.map_or_else(
+            || !self.disposition.ran() && self.disposition != Disposition::WithdrawnNotExecuted,
+            |range| range[0] < range[1],
+        )
+    }
+}
+
+impl Settlement {
+    pub fn not_sent(&self) -> bool {
+        self.extra.is_true("not_sent")
+    }
+}
+
+impl Barrier {
+    fn validate(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
+        let source = ticket.source.as_ref().ok_or("barrier source missing")?;
+        source.validate_stored_identity(&ticket.key)?;
+        if self.namespace != namespace
+            || self.ticket != *ticket
+            || self.membership_row.is_empty()
+            || self.foreign_row.is_empty()
+            || self.membership_row == self.foreign_row
+            || self.foreign_hashes.is_empty()
+            || self.membership_range[0] < source.offset
+            || self.membership_range[0] >= self.membership_range[1]
+            || self.membership_range[1] > self.foreign_range[0]
+            || self.foreign_range[0] >= self.foreign_range[1]
+            || self.foreign_range[1] > self.through
+            || self.registrations_fingerprint.is_empty()
+        {
+            return Err("foreign prompt barrier identity/range mismatch".into());
+        }
+        Ok(())
+    }
+}
+
+impl Settlement {
+    fn validate_for_activation(&self, registration: &Registration) -> Result<(), String> {
+        self.validate_registration(registration)?;
+        self.barrier(&registration.namespace).map(drop)
+    }
+
+    pub fn barrier(&self, namespace: &str) -> Result<Option<Barrier>, String> {
+        self.extra
+            .get("foreign_prompt_barrier")
+            .map(|v| {
+                let proof: Barrier = serde_json::from_value(v).map_err(|e| e.to_string())?;
+                proof.validate(namespace, &self.ticket)?;
+                if !self.extra.is_true("any_key") {
+                    return Err("barrier has no key receipt".into());
+                }
+                Ok(proof)
+            })
+            .transpose()
+    }
+}
+
+impl Settlement {
+    fn validate_registration(&self, registration: &Registration) -> Result<(), String> {
+        let ticket = &self.ticket;
+        if ticket.key != registration.key
+            || ticket.source != registration.source
+            || ticket.channel_id == 0
+            || ticket.owning_episode.as_ref().is_some_and(|episode| {
+                episode.user_message_id == 0
+                    || episode.turn_nonce.is_empty()
+                    || ticket.key.primary() != Some(episode.user_message_id)
+            })
+            || self
+                .outcome
+                .as_ref()
+                .is_some_and(|outcome| !outcome.valid())
+        {
+            return Err("native input ticket does not match registration".into());
+        }
+        #[cfg(unix)]
+        self.validate_closed_episode(&registration.namespace)?;
+        Ok(())
+    }
+}
+
+const PROOF: &str = "closed_episode_proof";
+const ACK: &str = "closed_episode_ack";
+
+impl Settlement {
+    pub fn closed_episode_proof(&self) -> Option<Value> {
+        self.extra.get(PROOF)
+    }
+
+    pub fn closed_episode_acked(&self) -> bool {
+        self.cleanup_complete
+            && self.outcome.is_none()
+            && self.closed_episode_proof().is_some_and(|proof| {
+                digest(&self.ticket, &proof)
+                    .ok()
+                    .is_some_and(|value| self.extra.get(ACK) == Some(value))
+            })
+    }
+
+    #[cfg(unix)]
+    fn validate_closed_episode(&self, namespace: &str) -> Result<(), String> {
+        let Some(proof) = self.closed_episode_proof() else {
+            return if self.extra.contains_key(ACK) {
+                Err("closed episode acknowledgement lacks proof".into())
+            } else {
+                Ok(())
+            };
+        };
+        let ticket = &self.ticket;
+        let episode = ticket
+            .owning_episode
+            .as_ref()
+            .ok_or("closed episode owner missing")?;
+        let source = ticket
+            .source
+            .as_ref()
+            .ok_or("closed episode source missing")?;
+        source.validate_stored_identity(&ticket.key)?;
+        let row = &proof["row"];
+        let start = proof["start"]
+            .as_u64()
+            .ok_or("closed episode start missing")?;
+        if !namespace
+            .strip_prefix("claude/")
+            .is_some_and(|token| !token.is_empty())
+            || source.provider != "claude"
+            || !matches!(source.execution(), Some(Execution::Hosted(_)))
+            || row["provider"] != "claude"
+            || row["channel_id"] != ticket.channel_id
+            || row["user_msg_id"] != episode.user_message_id
+            || row["born_generation"] != episode.generation
+            || row["turn_nonce"] != episode.turn_nonce
+            || row["session_id"] != source.session_id
+            || row["output_path"].as_str() != source.transcript.to_str()
+            || row["hosted_execution_nonce"] != source.target["execution_nonce"]
+            || row["started_at"].as_str().is_none_or(str::is_empty)
+            || proof["file"] != json!(source.file)
+            || start < source.offset
+            || proof["end"].as_u64().is_none_or(|end| end <= start)
+            || self.outcome.is_some()
+            || self.not_sent()
+            || !self.extra.is_true("any_key")
+            || self.extra.contains_key("foreign_prompt_barrier")
+            || self.extra.contains_key("control_intent")
+            || ((self.cleanup_complete || self.extra.contains_key(ACK))
+                && !self.closed_episode_acked())
+        {
+            return Err("closed episode proof does not own this settlement".into());
+        }
+        Ok(())
+    }
+}
+
+fn digest(ticket: &Ticket, proof: &Value) -> Result<Value, String> {
+    serde_json::to_vec(&(ticket, proof))
+        .map(|bytes| Value::String(blake3::hash(&bytes).to_hex().to_string()))
+        .map_err(|e| e.to_string())
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ControlIntent {
+    pub namespace: String,
+    pub ticket: Ticket,
+    pub disposition: Disposition,
+    pub row: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_bound_notice: Option<uuid::Uuid>,
+}
+
+impl ControlIntent {
+    pub fn owns_row(&self, row: &Value) -> bool {
+        let Some(source) = &self.ticket.source else {
+            return false;
+        };
+        let Some(episode) = &self.ticket.owning_episode else {
+            return false;
+        };
+        row["provider"] == "claude"
+            && row["channel_id"] == self.ticket.channel_id
+            && row["user_msg_id"] == episode.user_message_id
+            && row["born_generation"] == episode.generation
+            && row["turn_nonce"] == episode.turn_nonce
+            && row["session_id"] == source.session_id
+            && row["output_path"].as_str() == source.transcript.to_str()
+            && source
+                .execution()
+                .is_some_and(|execution| execution.matches_row(row))
+    }
+
+    pub fn validates(&self, namespace: &str, ticket: &Ticket, outcome: &Outcome) -> bool {
+        self.namespace == namespace
+            && self.ticket == *ticket
+            && ticket.source.as_ref().is_some_and(|source| {
+                source.provider == "claude"
+                    && !source.session_id.is_empty()
+                    && source.file != [0, 0]
+                    && ticket.key.targets(&source.target)
+            })
+            && ticket.owning_episode.is_some()
+            && self.row.as_ref().is_none_or(|row| self.owns_row(row))
+            && ticket.source.is_some()
+            && matches!(
+                self.disposition,
+                Disposition::Cancelled | Disposition::OperatorReleased
+            )
+            && (self.hold_bound_notice.is_none()
+                || self.disposition == Disposition::OperatorReleased)
+            && outcome.disposition == self.disposition
+            && outcome.range.is_none()
+            && outcome.extra.get("control_proof") == serde_json::to_value(self).ok()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod boot_record {
+    use super::*;
+
+    #[derive(Clone, Serialize, Deserialize)]
+    pub(in super::super) struct RestoredRecord {
+        pub namespace: String,
+        pub settlement: Settlement,
+        registration: Registration,
+        #[serde(default)]
+        entry: Option<Entry>,
+    }
+
+    impl RestoredRecord {
+        pub fn decode_for_activation(value: Value) -> Result<Self, String> {
+            let record: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            record
+                .settlement
+                .validate_for_activation(&record.registration)?;
+            record.validate_registration()?;
+            if !record
+                .namespace
+                .split_once('/')
+                .is_some_and(|(provider, token)| {
+                    !provider.is_empty()
+                        && !token.is_empty()
+                        && !token.contains('/')
+                        && record.settlement.ticket.key.provider() == Some(provider)
+                })
+            {
+                return Err("native activation ticket scope invalid".into());
+            }
+            if let Some(source) = &record.settlement.ticket.source {
+                source.validate_stored_identity(&record.settlement.ticket.key)?;
+            }
+            Ok(record)
+        }
+
+        fn validate_registration(&self) -> Result<(), String> {
+            if self.namespace.is_empty()
+                || self.namespace != self.registration.namespace
+                || self.registration.native_settlement.as_ref() != Some(&self.settlement)
+                || (self.settlement.cleanup_complete
+                    && self.settlement.outcome.is_none()
+                    && !self.settlement.closed_episode_acked())
+            {
+                return Err("native custody registration mismatch".into());
+            }
+            if let Some(entry) = &self.entry {
+                let source = self
+                    .registration
+                    .source
+                    .as_ref()
+                    .ok_or("native receipt source absent")?;
+                let expected = self.registration.frame.bind(&self.registration.key, source);
+                same_entry(&expected, entry)?;
+                validate_events(entry)?;
+            }
+            Ok(())
+        }
+    }
+
+    fn validate_events(entry: &Entry) -> Result<(), String> {
+        let mut seen = std::collections::HashMap::new();
+        for event in &entry.events {
+            if event.kind.is_empty()
+                || !event.key.starts_with(&format!("{}:", event.kind))
+                || event.row.as_ref().is_some_and(|row| {
+                    row.is_empty() || event.key != format!("{}:{row}", event.kind)
+                })
+            {
+                return Err("native receipt event malformed".into());
+            }
+            let identity = (&event.kind, &event.row);
+            if seen
+                .insert(&event.key, identity)
+                .is_some_and(|prior| prior != identity)
+            {
+                return Err("native receipt event conflicts".into());
+            }
+        }
+        Ok(())
+    }
+
+    impl Registry {
+        pub(in super::super) fn native_boot_record(
+            &self,
+            namespace: &str,
+            ticket: &Ticket,
+        ) -> Result<RestoredRecord, String> {
+            self.inspect(|snapshot| {
+                let row = located(snapshot, namespace, &ticket.key)?;
+                let (registration, entry) = (&row.registration, &row.entry);
+                let settlement = registration
+                    .native_settlement
+                    .clone()
+                    .ok_or("native ticket missing")?;
+                settlement.validate_for_activation(registration)?;
+                if settlement.ticket != *ticket {
+                    return Err("native boot record ticket changed".into());
+                }
+                Ok(RestoredRecord {
+                    namespace: namespace.into(),
+                    settlement,
+                    registration: registration.clone(),
+                    entry: entry.clone(),
+                })
+            })
+        }
+    }
+
+    fn same_entry(a: &Entry, b: &Entry) -> Result<(), String> {
+        let mut a = serde_json::to_value(a).map_err(|e| e.to_string())?;
+        let mut b = serde_json::to_value(b).map_err(|e| e.to_string())?;
+        let display = ["author", "body_hash", "header", "screen_prefix"];
+        let compact = [&a, &b]
+            .iter()
+            .any(|v| display.iter().all(|k| v[*k].as_str() == Some("")));
+        for v in [&mut a, &mut b] {
+            let object = v.as_object_mut().ok_or("native receipt object missing")?;
+            object.remove("events");
+            object.remove("append");
+            if compact {
+                for key in display {
+                    object.remove(key);
+                }
+            }
+        }
+        if a != b {
+            return Err("native receipt identity mismatch".into());
+        }
+        Ok(())
     }
 }
