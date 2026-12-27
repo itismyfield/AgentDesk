@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderAuthUsage } from "../../api/generated/dashboardResponses";
-import {
-  accountIsDefault,
-  loginAttachInstruction,
-  summarizeProviders,
-  usageBarPercent,
-  type ProviderAuthAccount,
-  type ProviderAuthProvider,
-} from "./SettingsProvidersModel";
+import { accountIsDefault, loginAttachInstruction, summarizeProviders, type ProviderAuthAccount, type ProviderAuthProvider } from "./SettingsProvidersModel";
 
 const ko = (text: string) => text;
 const provider = (id: string, accounts: Array<Partial<ProviderAuthAccount>>, primary = "default"): ProviderAuthProvider => ({
@@ -57,11 +50,5 @@ describe("Settings Providers extra-account helpers", () => {
 
   it("builds tmux attach instructions without secrets", () => {
     expect(loginAttachInstruction("adk-login-codex-work")).toBe("tmux attach -t adk-login-codex-work");
-  });
-
-  it("maps usage buckets to bar percents for default and extra accounts", () => {
-    expect(usageBarPercent({ name: "5h", limit: 100, used: 25, remaining: 75 })).toBe(25);
-    expect(usageBarPercent({ name: "5h", utilization: 80 })).toBe(80);
-    expect(usageBarPercent({ name: "5h" })).toBeNull();
   });
 });

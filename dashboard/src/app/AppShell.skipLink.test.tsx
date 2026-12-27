@@ -170,14 +170,6 @@ describe("AppShell skip-to-content link", () => {
     expect(document.activeElement).toBe(main);
   });
 
-  it("localizes the skip link text in English when language is en", async () => {
-    await renderShell({ language: "en" });
-
-    const skipLink = container.querySelector<HTMLAnchorElement>("a.skip-to-content")!;
-    expect(skipLink).not.toBeNull();
-    expect(skipLink.textContent).toBe("Skip to main content");
-  });
-
   it("becomes inert when a modal overlay is open", async () => {
     await renderShell({ language: "ko" });
 

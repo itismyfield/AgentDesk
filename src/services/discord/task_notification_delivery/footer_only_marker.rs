@@ -11,24 +11,8 @@ impl TaskCardEvent {
         let TaskCardPayload::Task(note) = &self.payload else {
             return "-# 📋 작업 알림".to_string();
         };
-        let status = super::clean_line(note.status.as_deref().unwrap_or(""));
-        let summary = card::decode_entities_once(note.summary.as_deref().unwrap_or(""));
-        let summary = summary
-            .lines()
-            .filter(|line| {
-                ![
-                    "<task-notification>",
-                    "<task-id>",
-                    "<tool-use-id>",
-                    "<output-file>",
-                ]
-                .iter()
-                .any(|anchor| line.contains(anchor))
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let summary = super::clean_line(&summary);
-        let (icon, detail) = card::notice_title(&status, &summary);
+        let (icon, detail) = card::note_title(note);
+        let detail = super::clean_line(&detail);
         prepend_inline_operational_alert_origin(&card::truncate_chars_ascii(
             &format!("-# {icon} {}", card::sanitize_oneline(&detail)),
             FOOTER_ONLY_MARKER_DETAIL_LIMIT,

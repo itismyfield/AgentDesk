@@ -1141,8 +1141,40 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 }
 
 #[tokio::test]
+async fn raised_work_line_admits_new_work_and_matches_rate_limits_pg() {
+    let mut world = World::open().await;
+    let repo = world.repository();
+    world.channels(json!({"codex": "4343"})).await;
+    let server = world.serve(SOON);
+    let mut config = (*world.site.config).clone();
+    for pct in [0, 101] {
+        config.runtime.work_line_pct = Some(pct);
+        let error = crate::config::validate_config(&config).unwrap_err();
+        assert!(error.to_string().contains("runtime.work_line_pct"));
+    }
+    config.runtime = serde_yaml::from_str("work_line_pct: 99").unwrap();
+    install(config);
+    let limits = world.site.get("/rate-limits").await;
+    assert_eq!(limits["work_line"], json!({"pct":99, "free_sec":10800}));
+    let tomorrow = Utc::now().timestamp() + 86_400;
+    codex_used(
+        &world,
+        json!([{"name":"7d","utilization":96,"reset":tomorrow}]),
+    )
+    .await;
+    world.shaped("code", thread(), thread_writers).await;
+    world.add("code", "fix", "초안").await;
+    assert_eq!(world.turn().await.provider, "codex");
+    codex_used(&world, json!([])).await;
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg() {
     let mut world = World::open().await;
+    let limits = world.site.get("/rate-limits").await;
+    assert_eq!(limits["work_line"], json!({"pct":95, "free_sec":10800}));
     let repo = world.repository();
     world.channels(json!({"codex": "4343"})).await;
     let tomorrow = Utc::now().timestamp() + 86_400;

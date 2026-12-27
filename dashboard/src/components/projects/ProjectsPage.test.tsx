@@ -62,6 +62,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
     });
     const item = { project_id: "p1", id: "fix", title: "[ui] 이름 고치기", status: "done", first_at: at(180), last_at: at(20), runs: [run(1, 180, 160), run(2, 40, 20)] };
     return [200, { items: [item, { ...item, id: "other", title: "동시 작업", status: "running", first_at: at(50), last_at: at(10), runs: [run(1, 50, 10)] },
+      { ...item, id: "asked", title: "물어본 일감", first_at: at(170), last_at: at(50), runs: [{ ...run(1, 170, 50), decision: true }] },
       { ...item, id: "quiet", title: "시작 전 일감", first_at: null, last_at: null, runs: [] }] }];
   }
   if (url === "/api/projects") return [200, { projects: [project()], next_cursor: null }];
@@ -469,8 +470,9 @@ it("opens the same period from workspace to retry and back, including a copied i
   await click(button("프로젝트 열기"));
   expect(container.textContent).toContain("이 기간에 안 움직인 일감 1개");
   expect(container.textContent).not.toContain("시작 전 일감");
+  expect(container.querySelector("details li")?.textContent).toBe("구현60분");
   await click(button("이름 고치기"));
-  expect(container.querySelector("ol")?.textContent).toContain("구현 기다림");
+  expect(button("이름 고치기").closest("li")?.textContent).toContain("구현 기다림");
   await click(button("일감 열기"));
   const copied = timelineSearch();
   expect(new URLSearchParams(copied).get("focus")).toBe("fix");

@@ -264,7 +264,7 @@ describe("HomePageView stale session cleanup", () => {
     const root = createRoot(container);
     await act(async () => root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>));
     const shown = () => [...container.querySelectorAll('[data-testid="home-usage"] li [aria-label]')].map((row) => row.getAttribute("aria-label"));
-    expect(shown()).toEqual(["Claude 기본 계정 5시간", "Claude 기본 계정 7일 Opus: 측정 안 됨", "Claude 2번 5시간"]);
+    await vi.waitFor(() => expect(shown()).toEqual(["Claude 기본 계정 5시간", "Claude 기본 계정 7일 Opus: 측정 안 됨", "Claude 2번 5시간"]));
     await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "안 쓴 한도 2개 보기")!.click());
     expect(shown()).toHaveLength(5);
     await act(async () => root.unmount());

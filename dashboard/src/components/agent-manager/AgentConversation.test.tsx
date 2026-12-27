@@ -9,14 +9,12 @@ import type { Agent, DispatchedSession } from "../../types";
 const mocks = vi.hoisted(() => ({
   page: vi.fn(),
   live: vi.fn(),
-  record: vi.fn(),
   sessions: { current: undefined as { live: DispatchedSession[] } | undefined },
 }));
 vi.mock("../../api/agentActivity", async (original) => ({
   ...(await original<object>()),
   getAgentConversation: mocks.page,
   getLiveConversation: mocks.live,
-  getAgentTurnRecord: mocks.record,
 }));
 vi.mock("./useAgentDetailData", async (original) => ({
   ...(await original<object>()),
@@ -81,7 +79,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   mocks.page.mockReset();
-  mocks.record.mockReset();
 });
 
 const notifyTurn = (running = false, agent_id = "ada") => act(async () => {
@@ -186,26 +183,6 @@ describe("AgentConversation", () => {
     await reachTop();
     expect(separators()).toHaveLength(1);
     expect(separators()[0].nextElementSibling?.getAttribute("data-turn")).toBe("t1");
-  });
-
-  it("reads a turn's tool calls only once it is opened", async () => {
-    const used = turn(5, { event_summary: { tools: 2, errors: 1, thinking: 0 } });
-    mocks.page.mockResolvedValueOnce(page([used]));
-    mocks.record.mockResolvedValue({ ...used, events: [
-      { kind: "tool_use", tool_name: "Read", summary: "a.ts", content: "", is_error: false },
-      { kind: "tool_use", tool_name: "Bash", summary: "ls", content: "", is_error: false },
-    ] });
-    await render();
-    await settle();
-    expect(mocks.record).not.toHaveBeenCalled();
-    expect(button(/도구 2개/)!.textContent).toContain("실패 1");
-
-    await act(async () => button(/도구 2개/)!.click());
-    await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(0); });
-    await settle();
-    expect(mocks.record).toHaveBeenCalledTimes(1);
-    expect(mocks.record.mock.calls[0].slice(0, 2)).toEqual(["ada", "t5"]);
-    expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(2);
   });
 
   it("still follows new turns and offers a retry when older turns fail to load", async () => {

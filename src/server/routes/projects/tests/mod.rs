@@ -99,6 +99,7 @@ impl Site {
         };
         let app = domains::admin::router(state.clone())
             .merge(domains::runtime::project_runs(state.clone()))
+            .merge(domains::analytics::router(state.clone()))
             .with_state(state.clone());
         Self {
             db,
