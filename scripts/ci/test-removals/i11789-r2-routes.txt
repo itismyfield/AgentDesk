@@ -86,18 +86,13 @@ agentdesk server::routes::projects::tests::board::holds_follow_the_referenced_re
 agentdesk server::routes::projects::tests::board::only_handed_over_campaign_nodes_join_the_project_board_pg | removed | #11789 보류와 난이도 변경, 동기화를 상황만 바꿔 되풀이한다. 실패한 쪽, 늦은 응답, 되살아난 세션, 중단 잠금은 남긴다.
 agentdesk server::routes::projects::tests::board::preparing_retry_keeps_the_failure_limit_until_resume_and_one_grant_pg | removed | #11789 보류와 난이도 변경, 동기화를 상황만 바꿔 되풀이한다. 실패한 쪽, 늦은 응답, 되살아난 세션, 중단 잠금은 남긴다.
 agentdesk server::routes::projects::tests::board::sub_issue_pages_beyond_one_hundred_all_become_items_pg | removed | #11789 보류와 난이도 변경, 동기화를 상황만 바꿔 되풀이한다. 실패한 쪽, 늦은 응답, 되살아난 세션, 중단 잠금은 남긴다.
-agentdesk server::routes::projects::tests::loops::a_moved_run_keeps_the_tools_of_the_workspace_it_began_in_pg | removed | #11789 재개와 다시 열기, 취소를 같은 루프로 되풀이한다. 재시작 뒤 한 번 시작과 닫힌 이슈, 한도 넘김은 남긴다.
 agentdesk server::routes::projects::tests::loops::an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg | removed | #11789 재개와 다시 열기, 취소를 같은 루프로 되풀이한다. 재시작 뒤 한 번 시작과 닫힌 이슈, 한도 넘김은 남긴다.
-agentdesk server::routes::projects::tests::loops::manual_repin_delivers_the_new_body_while_another_item_runs_pg | removed | #11789 재개와 다시 열기, 취소를 같은 루프로 되풀이한다. 재시작 뒤 한 번 시작과 닫힌 이슈, 한도 넘김은 남긴다.
 agentdesk server::routes::projects::tests::loops::raised_work_line_admits_new_work_and_matches_rate_limits_pg | removed | #11789 재개와 다시 열기, 취소를 같은 루프로 되풀이한다. 재시작 뒤 한 번 시작과 닫힌 이슈, 한도 넘김은 남긴다.
 agentdesk server::routes::projects::tests::loops::the_third_attempt_still_sees_why_the_first_one_failed_pg | removed | #11789 재개와 다시 열기, 취소를 같은 루프로 되풀이한다. 재시작 뒤 한 번 시작과 닫힌 이슈, 한도 넘김은 남긴다.
 agentdesk server::routes::projects::tests::registered_tools_receive_the_assigned_branch_and_close_policy_pg | removed | #11789 완료 알림과 착지 규칙, 저장 화면 선택지를 되풀이한다. 재시작 뒤 한 번 알림과 착지 측정, 파일 청소는 남긴다.
 agentdesk server::routes::projects::tests::rules::self_rule_asking_agent_can_close_with_the_submission_receipt_pg | removed | #11789 점검 제안의 저장과 답을 상황만 바꿔 되풀이한다. 기준 완화 거절, 재시작, 잠금 풀기는 남긴다.
-agentdesk server::routes::projects::tests::rules::self_rule_auto_save_asks_remaining_on_new_revision_pg | removed | #11789 점검 제안의 저장과 답을 상황만 바꿔 되풀이한다. 기준 완화 거절, 재시작, 잠금 풀기는 남긴다.
 agentdesk server::routes::projects::tests::rules::self_rule_overrules_and_questions_keep_scope_pg | removed | #11789 점검 제안의 저장과 답을 상황만 바꿔 되풀이한다. 기준 완화 거절, 재시작, 잠금 풀기는 남긴다.
-agentdesk server::routes::projects::tests::waits::a_person_decides_a_stage_the_coordinator_started_pg | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
 agentdesk server::routes::projects::tests::waits::an_agent_decides_about_a_stuck_run_only_after_its_evaluation_pg | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
-agentdesk server::routes::projects::tests::waits::an_issue_is_a_good_sample_only_after_a_quiet_week_pg | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
 agentdesk server::routes::projects::tests::waits::project_item_redo_sends_one_stage_back_with_its_reason_pg | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
 agentdesk server::routes::projects::tests::waits::project_item_wait_sends_the_agent_and_current_revision_pg | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
 agentdesk server::routes::projects::tests::waits::related_turns_but_not_management_or_historical_sessions_block_graph_edits_pg | removed | #11789 한도 질문과 표본, 명령줄 왕복을 되풀이한다. 한 번만 묻기, 기한 만료, 중단과 도구 유실은 남긴다.
