@@ -1,5 +1,4 @@
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
 
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {

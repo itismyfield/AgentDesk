@@ -215,10 +215,11 @@ mod retry {
             return false;
         }
         tokio::time::timeout(RECHECK, async {
-            if let Some(pool) = &shared.pg_pool
-                && sqlx::query("SELECT 1").execute(pool).await.is_err()
-            {
-                return false;
+            if let Some(pool) = &shared.pg_pool {
+                match super::super::external::detached(pool, &channel.to_string()).await {
+                    Ok(false) => {}
+                    read => return read.is_ok(),
+                }
             }
             intake_route::classify_input_placement(provider.as_str(), channel.get())
                 .await
