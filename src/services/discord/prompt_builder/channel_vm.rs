@@ -1,9 +1,12 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::runtime_guide::{Bindings, Rendered, render_section};
+use crate::domain::host_observation::HostKind;
 use crate::domain::provider::ProviderKind;
+use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
+use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelKind {
@@ -69,9 +72,25 @@ pub(super) struct ChannelVm<'a> {
     pub(super) docs: bool,
 }
 
+fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
+    if provider != Some(ProviderKind::Claude.as_str()) {
+        return false;
+    }
+    let PolicyHost::Hosted {
+        endpoint,
+        via_parent,
+    } = parent_policy(channel.get())
+    else {
+        return false;
+    };
+    matches!(endpoint.host, HostKind::HerdrCore | HostKind::Rex)
+        && channel_has_agent_binding(via_parent.map_or(channel, ChannelId::new), None)
+}
+
 impl ChannelVm<'_> {
     pub(super) fn render(&self) -> Option<Rendered> {
         let direct = self.context.kind == ChannelKind::Direct;
+        let choices = !direct && session_choices(self.context.provider.as_deref(), self.id);
         let values = Bindings::default()
             .value("legacy_context", self.context.literal.clone())
             .value("channel_id", Some(self.id.get().to_string()))
@@ -80,6 +99,7 @@ impl ChannelVm<'_> {
             .value("current_path", Some(self.current_path.to_owned()))
             .value("provider", self.context.provider.clone())
             .value("profile", Some(self.profile.to_owned()))
+            .flag("channel.session_choices", choices)
             .flag("dm", direct)
             .flag("workspace.docs", self.docs)
             .rows(
