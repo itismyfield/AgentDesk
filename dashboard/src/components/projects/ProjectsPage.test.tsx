@@ -24,14 +24,14 @@ const stages = () => [
     pass: [{ measure: "errors", op: "<=", value: 4 }], on_fail: "implement", timeout_min: 60 },
 ];
 const roles = { writer: [
-  { lane: "build", provider: "claude", model: "a", level: "top" },
-  { lane: "build", provider: "codex", model: "b", effort: "high" },
-  { lane: "build", provider: "agy", model: "c", level: "small" },
+  { agent: "build", provider: "claude", model: "a", level: "top" },
+  { agent: "build", provider: "codex", model: "b", effort: "high" },
+  { agent: "build", provider: "agy", model: "c", level: "small" },
 ] };
 const choice = (value: string, label: string) => ({ value, label, description: label + " 설명" });
-const models = [...roles.writer, { lane: "spare", provider: "codex", model: "d", effort: "low" }].map(({ lane, provider, model, effort }) => {
+const models = [...roles.writer, { agent: "spare", provider: "codex", model: "d", effort: "low" }].map(({ agent, provider, model, effort }) => {
   const name = { claude: "Claude", codex: "Codex" }[provider] ?? provider;
-  return { ...choice(["", lane, provider, model, effort].join("/"), `${name} · ${model}`), provider: name, by: { lane, provider, model, effort } };
+  return { ...choice([agent, provider, model, effort].join("/"), `${name} · ${model}`), provider: name, by: { agent, provider, model, effort } };
 });
 const options = () => ({
   actions: [choice("", "에이전트에게 맡기기"), { ...choice("verify", "결과 검사"), measures: [choice("errors", "오류 수"), choice("warnings", "경고 수")] },

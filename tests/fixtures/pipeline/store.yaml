@@ -13,7 +13,6 @@ workspaces:
       batch: {params: {urgent: [true]}, argv: [land.sh, --batch], resource: land, batch_max: 4}
       paint: {argv: [paint.sh], paid: {usd: 2.0}}
       merge: {argv: [merge.sh], fail_classes: [conflict]}
-      lane: {argv: [lane.sh], lane: [codex]}
 pipelines:
   video:
     pipeline: video
@@ -32,7 +31,7 @@ pipelines:
   reviewed:
     pipeline: reviewed
     roles:
-      judge: [{lane: lane, provider: codex}]
+      judge: [{agent: lab-agent, provider: claude}]
     stages:
       - {id: make, name: 만들기, run: {tool: write}, outputs: {doc: data}}
       - {id: review, name: 리뷰, judges: make, run: {agent: judge, brief: 읽는다}, criteria: acceptance}

@@ -1,6 +1,5 @@
 pub mod agent;
 pub mod decision;
-mod lane;
 pub mod planner;
 pub mod retention;
 pub mod rules;
@@ -43,7 +42,7 @@ fn working(run: &Run) -> bool {
 }
 
 fn threaded(run: &Run) -> bool {
-    run.agent().is_some_and(|by| by.lane.is_none())
+    run.agent().is_some()
 }
 
 async fn mark(
