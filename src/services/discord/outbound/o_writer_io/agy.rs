@@ -1,4 +1,3 @@
-#[cfg(unix)]
 pub mod recovery;
 use std::num::NonZeroU64;
 
@@ -256,34 +255,24 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
     }
 }
 
-#[cfg(any(unix, test, feature = "test-support"))]
 pub use projection::AgyProjection;
 
-#[cfg(any(unix, test, feature = "test-support"))]
 pub mod projection {
-    #[cfg(unix)]
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
     use std::time::Instant;
 
     use super::serenity::ChannelId;
-    #[cfg(unix)]
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-    #[cfg(unix)]
     use crate::services::agy_acp::{relay::output::RecordedPrompt, steering};
-    #[cfg(unix)]
     use crate::services::discord::runtime_store::channel_prefs::settle_move;
-    #[cfg(unix)]
     use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
     use crate::services::discord::{self, SharedData};
-    #[cfg(unix)]
     use crate::services::provider::ProviderKind;
-    #[cfg(unix)]
     use crate::services::tui_o::cutover::with_boot_channels;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
     };
-    #[cfg(unix)]
     use crate::services::tui_o::writer::agy_delivery::{
         Entry, EntryPlace, SteeredInputs, TranscriptMetadata, TranscriptSource,
     };
@@ -292,7 +281,6 @@ pub mod projection {
     pub struct AgyProjection(pub Arc<SharedData>);
 
     impl AgyProjection {
-        #[cfg(unix)]
         async fn landed(
             &self,
             prompt: &RecordedPrompt,
@@ -311,7 +299,6 @@ pub mod projection {
             read.await.ok()?
         }
 
-        #[cfg(unix)]
         async fn requeue(
             &self,
             channel: impl Into<ChannelId>,
@@ -345,7 +332,6 @@ pub mod projection {
             }
         }
 
-        #[cfg(unix)]
         async fn give_back(
             &self,
             pool: &sqlx::PgPool,
@@ -380,7 +366,6 @@ pub mod projection {
         }
     }
 
-    #[cfg(unix)]
     async fn completed_turn(
         pool: &sqlx::PgPool,
         (provider, token_hash): (&ProviderKind, &str),
@@ -420,7 +405,6 @@ pub mod projection {
             self.0.pg_pool.as_ref()
         }
 
-        #[cfg(unix)]
         async fn enter_conversation(
             &self,
             record: &HostedExecution,
@@ -443,7 +427,6 @@ pub mod projection {
             discord::official_range::enter(pool, at, conversation, place, entry).await
         }
 
-        #[cfg(unix)]
         async fn conversation_ready(&self, record: &HostedExecution) -> Result<(), String> {
             use crate::services::session_host::terminal_choice::{Mode, switch_mode};
             use crate::services::session_host::thread_host::switching;
@@ -463,7 +446,6 @@ pub mod projection {
             self.0.signal_recorded_prompt_ended(lease.key);
         }
 
-        #[cfg(unix)]
         async fn steering(&self, prompt: &RecordedPrompt) -> Result<SteeredInputs, String> {
             let ((key, execution), completed) = (prompt.ownership(), prompt.completed());
             let pool = self.0.pg_pool.as_ref();
@@ -509,7 +491,6 @@ pub mod projection {
             })
         }
 
-        #[cfg(unix)]
         async fn confirm_delivery(
             &self,
             lease: TurnLease,
@@ -531,7 +512,9 @@ pub mod projection {
             use crate::services::api_friction::{
                 ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
             };
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects, turn_role};
+            use crate::services::discord::turn_finalizer::terminal_handler::writer_completion::{
+                measure_completion, note_last_turn, record_completion, record_effects, turn_role,
+            };
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let provider = self.0.provider.as_str();
@@ -652,8 +635,10 @@ pub mod projection {
                 messages,
                 stopped,
             };
+            #[cfg(unix)]
             let owners = (self.0.restart.native_channel_owners.get())
                 .ok_or("native delivery owner missing")?;
+            #[cfg(unix)]
             let (owner, awaits_receipt) = owners.import_delivery(&self.0, &delivery).await?;
             for &message in &delivery.messages {
                 if message != id {
@@ -704,6 +689,21 @@ pub mod projection {
             if let Some(measured) = measured {
                 note_last_turn(&self.0, measured.finished_at);
             }
+            #[cfg(windows)]
+            let settled = {
+                use crate::services::discord::turn_view_reconciler::TurnViewState;
+                let state = match delivery.stopped {
+                    true => TurnViewState::Stopped,
+                    false => TurnViewState::Completed,
+                };
+                let view = &self.0.turn_view_reconciler;
+                for &message in &delivery.messages {
+                    let at = (ChannelId::new(channel), MessageId::new(message));
+                    view.native_marker(&self.0, at.0, at.1, state).await;
+                }
+                Ok(())
+            };
+            #[cfg(unix)]
             let settled = owner
                 .receipt_committed(&self.0, awaits_receipt.then_some(delivery))
                 .await;

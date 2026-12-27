@@ -1,19 +1,38 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
 use std::time::SystemTime;
 
 use super::observe::RestoreUnverified;
+use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartIdentity {
-    Darwin { seconds: u64, micros: u64 },
+    Darwin {
+        seconds: u64,
+        micros: u64,
+    },
     LinuxTicks(u64),
+    #[cfg(windows)]
+    WindowsFileTime(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessStart {
     pub identity: StartIdentity,
     pub wall_clock: SystemTime,
+}
+
+pub(super) fn start_text(start: StartIdentity) -> String {
+    match start {
+        StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
+        StartIdentity::LinuxTicks(ticks) => format!("linux-ticks:{ticks}"),
+        #[cfg(windows)]
+        StartIdentity::WindowsFileTime(ticks) => format!("windows-filetime:{ticks}"),
+    }
+}
+
+pub(crate) fn process_stamp(pid: u32) -> Result<ProcessStamp, RestoreUnverified> {
+    let start = start_text(process_start(pid)?.identity);
+    Ok(ProcessStamp { pid, start })
 }
 
 #[cfg(target_os = "macos")]
@@ -166,7 +185,66 @@ pub(crate) fn process_parent(pid: u32) -> Result<u32, RestoreUnverified> {
     linux_stat_parent(&stat).ok_or(RestoreUnverified::ProcessUnreadable)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+pub(crate) fn running_process(
+    pid: u32,
+) -> Result<Option<std::os::windows::io::OwnedHandle>, RestoreUnverified> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    if pid == 0 {
+        return Err(RestoreUnverified::ProcessUnreadable);
+    }
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: the call takes no pointers and requests a non-inheritable handle.
+    let raw = unsafe { OpenProcess(access, 0, pid) };
+    if raw.is_null() {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(code) if code as u32 == ERROR_INVALID_PARAMETER => Ok(None),
+            _ => Err(RestoreUnverified::ProcessUnreadable),
+        };
+    }
+    // SAFETY: OpenProcess returned a new handle that nothing else owns.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: the owned handle stays open for this zero-length wait.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+        WAIT_TIMEOUT => Ok(Some(process)),
+        WAIT_OBJECT_0 => Ok(None),
+        _ => Err(RestoreUnverified::ProcessUnreadable),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    let unreadable = RestoreUnverified::ProcessUnreadable;
+    let process = running_process(pid)?.ok_or(unreadable)?;
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the handle is open and every output points to a writable FILETIME.
+    let read = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    let ticks = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    let since = ticks.checked_sub(UNIX_EPOCH_TICKS).filter(|_| read != 0);
+    let since = Duration::from_micros(since.ok_or(unreadable)? / 10);
+    Ok(ProcessStart {
+        identity: StartIdentity::WindowsFileTime(ticks),
+        wall_clock: SystemTime::UNIX_EPOCH + since,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) fn process_start(_pid: u32) -> Result<ProcessStart, RestoreUnverified> {
     Err(RestoreUnverified::PlatformUnsupported)
 }

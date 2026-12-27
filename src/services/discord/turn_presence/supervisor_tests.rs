@@ -660,16 +660,18 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
         owner.runtime_root = root.path().display().to_string();
         let plan = RecordedStdio {
             logical_channel: parent,
-            endpoint: HostedLaunchEndpoint {
-                execution_node: owner.owner_node.clone(),
-                config_key: "fixture".into(),
-                socket_addr: root.path().join("absent").display().to_string(),
-                session_name: "fixture".into(),
-            },
+            core: Some(crate::services::agy_acp::plan::RelayCore {
+                endpoint: HostedLaunchEndpoint {
+                    execution_node: owner.owner_node.clone(),
+                    config_key: "fixture".into(),
+                    socket_addr: root.path().join("absent").display().to_string(),
+                    session_name: "fixture".into(),
+                },
+                witness: ServerWitness::for_test(1),
+            }),
             owner,
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: uuid::Uuid::new_v4(),
-            witness: ServerWitness::for_test(1),
         };
         let agent = crate::services::agy_acp::Launch {
             program: "python3".into(),

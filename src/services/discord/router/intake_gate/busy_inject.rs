@@ -180,7 +180,6 @@ fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
 }
 
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
-    #[cfg(unix)]
     if let Some(offer) = acp_steer::offer(data, live).await {
         settle(ctx, data, live, offer).await;
         return true;
@@ -272,5 +271,4 @@ mod tests {
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::router) mod payload_tests;
 
-#[cfg(unix)]
 pub(in crate::services::discord::router) mod acp_steer;

@@ -6,7 +6,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
-#[cfg(unix)]
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
@@ -17,7 +16,7 @@ use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
 use crate::services::session_host::surface_policy::{self, mode};
 use crate::services::session_host::terminal_choice::Mode;
-use crate::services::session_host::thread_host;
+use crate::services::session_host::thread_host::{self, RecordedSeat};
 pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
     HostedLaunchKind, ThreadLaunch, ThreadLaunchFacts,
@@ -235,9 +234,14 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     }
 }
 
-#[cfg(unix)]
-pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HostedLaunchEndpoint> {
-    thread_host::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
+pub use thread_host::recorded_seat;
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn recorded_endpoint_for_test(channel: u64, logical: u64) -> Option<HostedLaunchEndpoint> {
+    match recorded_seat(channel, logical)? {
+        RecordedSeat::Core(core) => Some(launch_endpoint(core)),
+        RecordedSeat::Direct => None,
+    }
 }
 
 pub async fn for_planned_turn(
@@ -249,13 +253,13 @@ pub async fn for_planned_turn(
 ) -> TurnHost {
     let host = match &plan.recorded {
         None => return for_turn(pool, provider, channel_id, session_key).await,
-        #[cfg(unix)]
         Some(recorded) => {
-            let plan = recorded_plan(pool, recorded, provider, channel_id, session_key).await;
-            configured_turn(plan)
+            match recorded_plan(pool, recorded, provider, channel_id, session_key).await {
+                Ok(Some(plan)) => configured_turn(Ok(plan)),
+                Ok(None) => TurnHost::NonTerminal,
+                Err(refusal) => TurnHost::Refused(refusal),
+            }
         }
-        #[cfg(not(unix))]
-        Some(_) => TurnHost::Refused(HostedRefusal::RecordedPlanHeld { detail: "endpoint" }),
     };
     thread_host::record_judged(channel_id, provider, None);
     host
@@ -558,25 +562,22 @@ async fn configured_plan(
     })
 }
 
-#[cfg(unix)]
 async fn recorded_plan(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-) -> Result<HostedTurnPlan, HostedRefusal> {
+) -> Result<Option<HostedTurnPlan>, HostedRefusal> {
     let held = |detail| Err(HostedRefusal::RecordedPlanHeld { detail });
-    let endpoint = thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel)
-        .filter(|_| surface_policy::uses_relay(provider, channel_id))
-        .ok_or(HostedRefusal::RecordedPlanHeld { detail: "endpoint" })?;
-    if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
-        let node = endpoint.execution_node;
-        return Err(HostedRefusal::EndpointNotLocal { node });
-    }
-    let host = endpoint.host;
-    let endpoint = launch_endpoint(endpoint);
-    if endpoint != plan.endpoint {
+    let seat = recorded_seat(channel_id, plan.logical_channel)
+        .filter(|_| surface_policy::uses_relay(provider, channel_id));
+    let at = match seat {
+        Some(RecordedSeat::Core(core)) => Some((core.host, launch_endpoint(core))),
+        Some(RecordedSeat::Direct) => None,
+        None => return held("endpoint"),
+    };
+    if at.as_ref().map(|(_, endpoint)| endpoint) != plan.endpoint() {
         return held("endpoint");
     }
     if plan.owner.channel_id != channel_id.to_string() || plan.owner.provider != provider.as_str() {
@@ -589,12 +590,12 @@ async fn recorded_plan(
         return held("owner");
     }
     hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
-    Ok(HostedTurnPlan {
+    Ok(at.map(|(host, endpoint)| HostedTurnPlan {
         host,
         endpoint,
         row,
         bootstrap: false,
-    })
+    }))
 }
 
 #[cfg(unix)]
@@ -699,7 +700,6 @@ fn runtime_owner_scope() -> Option<(String, std::path::PathBuf)> {
     Some((session_hosts::local_node()?, crate::config::runtime_root()?))
 }
 
-#[cfg(unix)]
 pub(crate) fn owns_recorded_runtime(owner: &HostedOwner) -> bool {
     runtime_owner_scope().is_some_and(|(node, root)| {
         owner.owner_node == node && std::path::Path::new(&owner.runtime_root) == root
