@@ -2,7 +2,6 @@ use serde_json::{Map, Value, json};
 
 use super::events;
 use super::helpers::{normalize_string, queued_quality_event};
-use super::metrics;
 use super::turn_lifecycle;
 use super::worker::store_turn_completion;
 use super::{
@@ -431,11 +430,6 @@ impl EventDraft {
                 .or_default()
                 .clone();
             bucket.apply(delta);
-            match delta {
-                CounterDelta::TurnSuccess => metrics::record_success(channel_id, provider),
-                CounterDelta::TurnFailure => metrics::record_fail(channel_id, provider),
-                CounterDelta::GuardFire => {}
-            }
         }
 
         events::record_simple(

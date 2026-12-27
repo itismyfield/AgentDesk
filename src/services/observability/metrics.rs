@@ -21,17 +21,8 @@ impl CounterKey {
 
 #[derive(Debug, Default)]
 pub struct AtomicCounters {
-    pub attempts: AtomicU64,
-    pub guard_fires: AtomicU64,
-    pub watcher_replacements: AtomicU64,
-    pub success: AtomicU64,
-    pub fail: AtomicU64,
     pub session_reused: AtomicU64,
     pub session_new: AtomicU64,
-    pub watcher_db_fallback_resolve_failed: AtomicU64,
-    pub relay_permanent_loss: AtomicU64,
-    pub relay_permanent_loss_drift_state_ttl_expired: AtomicU64,
-    pub relay_permanent_loss_dead_pane: AtomicU64,
     pub resume_critical_section_overrun: AtomicU64,
     pub session_identity_conflicts: AtomicU64,
     pub session_identity_conflict_ambiguous_canonical: AtomicU64,
@@ -44,23 +35,8 @@ pub struct AtomicCounters {
 impl AtomicCounters {
     fn snapshot(&self) -> AtomicCountersSnapshot {
         AtomicCountersSnapshot {
-            attempts: self.attempts.load(Ordering::Relaxed),
-            guard_fires: self.guard_fires.load(Ordering::Relaxed),
-            watcher_replacements: self.watcher_replacements.load(Ordering::Relaxed),
-            success: self.success.load(Ordering::Relaxed),
-            fail: self.fail.load(Ordering::Relaxed),
             session_reused: self.session_reused.load(Ordering::Relaxed),
             session_new: self.session_new.load(Ordering::Relaxed),
-            watcher_db_fallback_resolve_failed: self
-                .watcher_db_fallback_resolve_failed
-                .load(Ordering::Relaxed),
-            relay_permanent_loss: self.relay_permanent_loss.load(Ordering::Relaxed),
-            relay_permanent_loss_drift_state_ttl_expired: self
-                .relay_permanent_loss_drift_state_ttl_expired
-                .load(Ordering::Relaxed),
-            relay_permanent_loss_dead_pane: self
-                .relay_permanent_loss_dead_pane
-                .load(Ordering::Relaxed),
             resume_critical_section_overrun: self
                 .resume_critical_section_overrun
                 .load(Ordering::Relaxed),
@@ -86,17 +62,8 @@ impl AtomicCounters {
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct AtomicCountersSnapshot {
-    pub attempts: u64,
-    pub guard_fires: u64,
-    pub watcher_replacements: u64,
-    pub success: u64,
-    pub fail: u64,
     pub session_reused: u64,
     pub session_new: u64,
-    pub watcher_db_fallback_resolve_failed: u64,
-    pub relay_permanent_loss: u64,
-    pub relay_permanent_loss_drift_state_ttl_expired: u64,
-    pub relay_permanent_loss_dead_pane: u64,
     pub resume_critical_section_overrun: u64,
     pub session_identity_conflicts: u64,
     pub session_identity_conflict_ambiguous_canonical: u64,
@@ -110,19 +77,9 @@ pub struct AtomicCountersSnapshot {
 pub struct CounterSnapshotRow {
     pub channel_id: u64,
     pub provider: String,
-    pub attempts: u64,
-    pub guard_fires: u64,
-    pub watcher_replacements: u64,
-    pub success: u64,
-    pub fail: u64,
-    pub success_rate: f64,
     pub session_reused: u64,
     pub session_new: u64,
     pub session_reuse_rate: f64,
-    pub watcher_db_fallback_resolve_failed: u64,
-    pub relay_permanent_loss: u64,
-    pub relay_permanent_loss_drift_state_ttl_expired: u64,
-    pub relay_permanent_loss_dead_pane: u64,
     pub resume_critical_section_overrun: u64,
     pub session_identity_conflicts: u64,
     pub session_identity_conflict_ambiguous_canonical: u64,
@@ -154,24 +111,6 @@ impl ObservabilityCounters {
             .entry(key)
             .or_insert_with(|| fresh.clone())
             .clone()
-    }
-
-    pub fn record_attempt(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .attempts
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_success(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .success
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_fail(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .fail
-            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_resume_critical_section_overrun(&self, channel_id: u64, provider: &str) {
@@ -225,12 +164,6 @@ impl ObservabilityCounters {
             .map(|entry| {
                 let key = entry.key().clone();
                 let snap = entry.value().snapshot();
-                let denom = snap.success + snap.fail;
-                let rate = if denom == 0 {
-                    0.0
-                } else {
-                    snap.success as f64 / denom as f64
-                };
                 let session_denom = snap.session_reused + snap.session_new;
                 let session_reuse_rate = if session_denom == 0 {
                     0.0
@@ -240,20 +173,9 @@ impl ObservabilityCounters {
                 CounterSnapshotRow {
                     channel_id: key.channel_id,
                     provider: key.provider,
-                    attempts: snap.attempts,
-                    guard_fires: snap.guard_fires,
-                    watcher_replacements: snap.watcher_replacements,
-                    success: snap.success,
-                    fail: snap.fail,
-                    success_rate: rate,
                     session_reused: snap.session_reused,
                     session_new: snap.session_new,
                     session_reuse_rate,
-                    watcher_db_fallback_resolve_failed: snap.watcher_db_fallback_resolve_failed,
-                    relay_permanent_loss: snap.relay_permanent_loss,
-                    relay_permanent_loss_drift_state_ttl_expired: snap
-                        .relay_permanent_loss_drift_state_ttl_expired,
-                    relay_permanent_loss_dead_pane: snap.relay_permanent_loss_dead_pane,
                     resume_critical_section_overrun: snap.resume_critical_section_overrun,
                     session_identity_conflicts: snap.session_identity_conflicts,
                     session_identity_conflict_ambiguous_canonical: snap
@@ -270,9 +192,8 @@ impl ObservabilityCounters {
             })
             .collect();
         rows.sort_by(|a, b| {
-            b.attempts
-                .cmp(&a.attempts)
-                .then_with(|| a.provider.cmp(&b.provider))
+            a.provider
+                .cmp(&b.provider)
                 .then_with(|| a.channel_id.cmp(&b.channel_id))
         });
         rows
@@ -285,14 +206,6 @@ pub fn global() -> Arc<ObservabilityCounters> {
     GLOBAL_COUNTERS
         .get_or_init(|| Arc::new(ObservabilityCounters::new()))
         .clone()
-}
-
-pub fn record_success(channel_id: u64, provider: &str) {
-    global().record_success(channel_id, provider);
-}
-
-pub fn record_fail(channel_id: u64, provider: &str) {
-    global().record_fail(channel_id, provider);
 }
 
 pub fn record_session_entry(channel_id: u64, provider: &str, session_id_present: bool) {
@@ -309,10 +222,6 @@ pub fn record_session_identity_conflict(
 
 pub fn record_resume_critical_section_overrun(channel_id: u64, provider: &str) {
     global().record_resume_critical_section_overrun(channel_id, provider);
-}
-
-pub fn snapshot() -> Vec<CounterSnapshotRow> {
-    global().snapshot()
 }
 
 #[cfg(test)]
