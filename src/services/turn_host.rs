@@ -446,7 +446,7 @@ pub(crate) fn is_live_thread_endpoint(
         && record
             .location
             .as_ref()
-            .is_some_and(|at| at.is_at(endpoint))
+            .is_some_and(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
 }
 
 pub async fn refusal_before_turn<F>(
@@ -627,7 +627,10 @@ pub fn claude_missing_eligible(
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at) if at.is_at(endpoint) || record.ended_on_another_host(endpoint.host.as_str()) => {
+        Some(at)
+            if at.is_at(endpoint.location_fields(), &endpoint.session_name)
+                || record.ended_on_another_host(endpoint.host.as_str()) =>
+        {
             handoff::missing_writer_admits
         }
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,

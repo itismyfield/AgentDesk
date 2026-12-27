@@ -1,9 +1,9 @@
 use super::{
     AdvisoryLockLease, POSTGRES_MIGRATOR, close_test_pool, connect_test_pool_and_migrate_config,
     connect_test_pool_with_max_connections_and_migrate, create_test_database, health_check,
-    sync_agents_from_config_pg, with_startup_advisory_lock,
+    with_startup_advisory_lock,
 };
-use crate::services::settings::startup::startup_reseed;
+use crate::services::settings::startup::{startup_reseed, sync_agents_from_config_pg};
 use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Executor as _, PgConnection, PgPool, Row};

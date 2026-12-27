@@ -69,8 +69,12 @@ fn should_spill_without_retry(error: &sqlx::Error) -> bool {
     }
 }
 
-pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePostIntent> {
-    let layout = spool_layout(pool)?;
+pub async fn record_intent(
+    runtime_root: fn() -> Option<PathBuf>,
+    pool: &PgPool,
+    event: Event<'_>,
+) -> io::Result<PrePostIntent> {
+    let layout = spool_layout(runtime_root, pool)?;
     let record = make_spooled_event(&event);
     let line = serde_json::to_string(&record).map_err(io::Error::other)?;
     let dir = layout.dir;
@@ -83,7 +87,11 @@ pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePos
     })
 }
 
-pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, String> {
+pub async fn stage(
+    runtime_root: fn() -> Option<PathBuf>,
+    pool: &PgPool,
+    event: Event<'_>,
+) -> Result<StageOutcome, String> {
     let record = make_spooled_event(&event);
     let first_error = match stage_row(pool, &record, None).await {
         Ok(()) => return Ok(StageOutcome::Staged),
@@ -103,7 +111,7 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
         error = %final_error,
         "spilling Discord audit event to durable local spool"
     );
-    spool_event(pool, &record)
+    spool_event(runtime_root, pool, &record)
         .await
         .map(|()| StageOutcome::Spooled)
         .map_err(|io_error| format!("pg={final_error}; spool={io_error}"))
@@ -174,8 +182,12 @@ async fn stage_row(
     }
 }
 
-pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error> {
-    let Ok(layout) = spool_layout(pool) else {
+pub async fn publish_pending(
+    runtime_root: fn() -> Option<PathBuf>,
+    pool: &PgPool,
+    key: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let Ok(layout) = spool_layout(runtime_root, pool) else {
         return Ok(());
     };
     let detach = layout.clone();
@@ -212,8 +224,8 @@ struct SpoolLayout {
     drained_path: PathBuf,
 }
 
-fn spool_layout(pool: &PgPool) -> io::Result<SpoolLayout> {
-    let root = crate::config::runtime_root()
+fn spool_layout(runtime_root: fn() -> Option<PathBuf>, pool: &PgPool) -> io::Result<SpoolLayout> {
+    let root = runtime_root()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
     let hash = spool_db_hash(pool);
     let dir = root.join("runtime").join("discord_audit_spool");
@@ -269,8 +281,12 @@ fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<(Pa
     Ok((final_path, tmp))
 }
 
-async fn spool_event(pool: &PgPool, record: &SpooledEvent) -> io::Result<()> {
-    let layout = spool_layout(pool)?;
+async fn spool_event(
+    runtime_root: fn() -> Option<PathBuf>,
+    pool: &PgPool,
+    record: &SpooledEvent,
+) -> io::Result<()> {
+    let layout = spool_layout(runtime_root, pool)?;
     let line = serde_json::to_string(record).map_err(io::Error::other)?;
     let ts_ms = Utc::now().timestamp_millis().max(0) as u64;
     let seq = FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);

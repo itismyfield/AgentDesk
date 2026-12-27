@@ -696,7 +696,7 @@ async fn insert_db_agent(
     {
         return Err(format!("insert agent: '{}' already exists", agent.id));
     }
-    crate::db::postgres::upsert_agent_from_config_pg(&mut row, agent).await?;
+    crate::services::settings::startup::upsert_agent_from_config_pg(&mut row, agent).await?;
     row.commit().await.map_err(failed)
 }
 

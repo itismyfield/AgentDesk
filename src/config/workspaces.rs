@@ -4,7 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::pipeline::{Tool, digest};
+use crate::domain::pipeline::Tool;
+pub use crate::domain::pipeline::WorkspaceConfig;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -22,29 +23,6 @@ pub struct JudgeEval {
     pub min_samples: u32,
     pub min_agreement: f64,
     pub max_false_pass: f64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceConfig {
-    pub name: String,
-    pub decision_agent: String,
-    pub tools_dir: String,
-    #[serde(default)]
-    pub nodes: Vec<String>,
-    #[serde(default)]
-    pub tools: BTreeMap<String, Tool>,
-    #[serde(default)]
-    pub pause_safe_tools: BTreeSet<String>,
-    pub landing_rules: Option<LandingRules>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LandingRules {
-    pub tools: BTreeSet<String>,
-    pub verifier: String,
-    pub input: String,
 }
 
 impl Default for ProjectsConfig {
@@ -70,12 +48,6 @@ impl Default for JudgeEval {
 }
 
 impl WorkspaceConfig {
-    pub fn tool_hash(&self, name: &str) -> Option<String> {
-        let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
-        tool.as_object_mut()?.remove("params");
-        Some(digest(&(&self.tools_dir, tool)))
-    }
-
     pub fn executable(&self, tool: &Tool) -> Option<PathBuf> {
         let program = Path::new(tool.argv.first()?);
         let plain = |part| matches!(part, Component::Normal(_));
