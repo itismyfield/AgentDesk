@@ -142,7 +142,7 @@ impl Reader {
         self.age.as_ref().is_some_and(|seen| {
             seen.fingerprint == *fp
                 && matches!(&seen.age, AgeResult::Complete(ClaudeAge::Dialogue(last))
-                    if automatic_age::old_enough(Some(*last), now))
+                    if automatic_age::old_enough(*last, now))
         })
     }
 }
@@ -175,7 +175,7 @@ impl AgeResult {
             Self::Complete(ClaudeAge::NoDialogue) => Some(AgeUnknown),
             Self::Complete(ClaudeAge::Unverified) => Some(AgeUnverified),
             Self::Complete(ClaudeAge::Dialogue(last)) => {
-                automatic_age::old_enough(Some(*last), now).then_some(AgeEligible)
+                automatic_age::old_enough(*last, now).then_some(AgeEligible)
             }
         }
     }
@@ -209,11 +209,11 @@ fn retained_reason(
         let (send, worker) = mpsc::channel();
         let (cursor, fp) = (cursor.clone(), fp.clone());
         tokio::task::spawn_blocking(move || {
-            let _ = send.send(automatic_age::claude_age(&cursor, Some(&fp)));
+            let _ = send.send(automatic_age::claude_age(&cursor, &fp));
         });
         AgeResult::Pending(worker)
     } else {
-        AgeResult::Complete(automatic_age::claude_age(cursor, Some(&fp)))
+        AgeResult::Complete(automatic_age::claude_age(cursor, &fp))
     };
     let reason = age.reason(now);
     reader.age = Some(AgeObservation {

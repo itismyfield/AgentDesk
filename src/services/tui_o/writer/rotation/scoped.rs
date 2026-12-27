@@ -14,14 +14,7 @@ impl<B: BindingEvents> Sources<B> {
         self.validation.is_none()
             && self.refined.is_empty()
             && !self.dirty
-            && self.readers.iter().all(|reader| {
-                reader.pending.is_none()
-                    && reader.drain_to.is_none()
-                    && reader
-                        .capture
-                        .as_ref()
-                        .is_none_or(|capture| capture.read_through() == capture.captured_through())
-            })
+            && self.readers.iter().all(Reader::quiescent)
     }
 
     pub(crate) fn quiescent_for_stamp(&self) -> bool {
@@ -71,11 +64,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 continue;
             }
-            for parent in link
-                .parent
-                .iter()
-                .chain(link.hot_candidate.iter().map(|c| &c.parent))
-            {
+            for parent in link.spool_parents() {
                 self.guard_selected_reference(store, parent)?;
             }
         }
@@ -89,7 +78,7 @@ impl<B: BindingEvents> Sources<B> {
         let mut proved = Vec::new();
         for (key, next) in &mut self.rotation.successors {
             let made = next.seq.zip(next.tmux_session.as_deref());
-            let old = self.readers.iter().find(|r| source_key(&r.source) == *key);
+            let old = self.readers.iter().find(|r| r.key == *key);
             let left = old.is_some_and(|old| self.names.session(&old.source) != session);
             let ours =
                 made.is_some_and(|(seq, tmux)| seq <= event.seq && tmux == event.tmux_session);
