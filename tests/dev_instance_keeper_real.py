@@ -1,5 +1,6 @@
 """Explicit real-resource caller acceptance; only synthetic Gateway credentials."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import time
 import unittest
 import uuid
+from urllib.parse import unquote, urlsplit
 
 from scripts import release_source
 from scripts.dev_instance import keeper, lease
@@ -56,6 +58,22 @@ def queue_fixture(runtime, bindings=False):
                  pin=dict(pin, file=None), selected=None)]
     (token / "7.json").write_text(json.dumps(snapshot))
     (provider / "7.json").write_text(json.dumps(dict(empty, owed_drop_receipts=[owed])))
+
+
+def import_activation_fixture():
+    from scripts.dev_instance import state_copy
+    url = urlsplit(os.environ["FIXTURE_SOURCE"])
+    stage = Path(sys.argv[1])
+    source = dict(host=url.hostname, role=unquote(url.username), port=url.port,
+                  database=url.path.lstrip("/"), local_instance="gateway")
+    if url.password:
+        password = stage / "pass"
+        password.write_text("*:*:*:*:" + unquote(url.password) + "\n")
+        password.chmod(0o600)
+        source["passfile"] = str(password)
+    target = dict(host=str(stage), role="postgres", port=25432, database="postgres")
+    state_copy._copy_tables(source, target, str(stage / "data"), stage, contextlib.nullcontext, time.monotonic()+30, set())
+    print(json.dumps([[state_copy.channel_alias(channel), state_copy.alias("gateway")] for channel in ("7", "8")]))
 
 
 class RealKeeperTests(ResourceFixture):

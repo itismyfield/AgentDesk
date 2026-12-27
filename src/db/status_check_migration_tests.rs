@@ -1,26 +1,264 @@
 use crate::db::test_postgres_db::TestPostgresDb;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[tokio::test]
-async fn core_status_checks_are_validated_after_full_migration_pg() {
+const STATUS_CHECKS: &str = include_str!("../../migrations/postgres/0184_core_status_checks.sql");
+const INSERT_AUTO_QUEUE_RUN: &str =
+    "INSERT INTO auto_queue_runs (id, status) VALUES ($2, $1) RETURNING id";
+
+struct StatusTable {
+    name: &'static str,
+    allowed: Vec<&'static str>,
+    insert: Option<&'static str>,
+}
+
+fn status_tables() -> Vec<StatusTable> {
+    vec![
+        StatusTable {
+            name: "auto_queue_entries",
+            allowed: vec![
+                "pending",
+                "dispatched",
+                "done",
+                "skipped",
+                "failed",
+                "user_cancelled",
+                "cancelled",
+            ],
+            insert: Some(
+                "INSERT INTO auto_queue_entries (id, status) VALUES ($2, $1) RETURNING id",
+            ),
+        },
+        StatusTable {
+            name: "auto_queue_runs",
+            allowed: vec![
+                "generated",
+                "pending",
+                "active",
+                "paused",
+                "restoring",
+                "completed",
+                "cancelled",
+            ],
+            insert: Some(INSERT_AUTO_QUEUE_RUN),
+        },
+        StatusTable {
+            name: "message_outbox",
+            allowed: vec![
+                "pending",
+                "held",
+                "processing",
+                "sent",
+                "failed",
+                "cancelled",
+                "delivered",
+            ],
+            insert: None,
+        },
+        StatusTable {
+            name: "dispatch_outbox",
+            allowed: vec![
+                "pending",
+                "processing",
+                "done",
+                "failed",
+                "acknowledged",
+                "claimed",
+            ],
+            insert: Some(
+                "INSERT INTO dispatch_outbox (dispatch_id, action, status)
+                 VALUES ($2, 'status_reaction', $1) RETURNING id::TEXT",
+            ),
+        },
+        StatusTable {
+            name: "routines",
+            allowed: vec!["enabled", "paused", "detached"],
+            insert: Some(
+                "INSERT INTO routines (id, script_ref, name, status)
+                 VALUES ($2, 'routine.js', $2, $1) RETURNING id",
+            ),
+        },
+        StatusTable {
+            name: "routine_runs",
+            allowed: vec![
+                "running",
+                "succeeded",
+                "failed",
+                "skipped",
+                "paused",
+                "interrupted",
+                "error",
+            ],
+            insert: Some(
+                "INSERT INTO routine_runs (id, routine_id, status)
+                 VALUES ($2, 'status-check-routine', $1) RETURNING id",
+            ),
+        },
+    ]
+}
+
+async fn insert_row(
+    pool: &PgPool,
+    insert: &'static str,
+    status: &str,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(insert)
+        .bind(status)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .fetch_one(pool)
+        .await
+}
+
+async fn base_row(pool: &PgPool, table: &StatusTable) -> String {
+    if let Some(insert) = table.insert {
+        return insert_row(pool, insert, table.allowed[0]).await.unwrap();
+    }
+    let content = uuid::Uuid::new_v4().to_string();
+    let id = crate::services::message_outbox::enqueue_outbox_pg_returning_id(
+        pool,
+        crate::services::message_outbox::OutboxMessage {
+            target: "channel:1",
+            content: &content,
+            bot: "notify",
+            source: "routine-runtime",
+            reason_code: Some("routine.result"),
+            session_key: None,
+        },
+    )
+    .await
+    .unwrap()
+    .expect("enqueue a message_outbox row");
+    id.to_string()
+}
+
+async fn set_status(
+    pool: &PgPool,
+    table: &str,
+    id: &str,
+    status: &str,
+) -> Result<u64, sqlx::Error> {
+    let cancelled = if table == "message_outbox" {
+        ", cancelled_at = CASE WHEN $1 = 'cancelled' THEN NOW() ELSE cancelled_at END"
+    } else {
+        ""
+    };
+    sqlx::query(AssertSqlSafe(format!(
+        "UPDATE {table} SET status = $1{cancelled} WHERE id::TEXT = $2"
+    )))
+    .bind(status)
+    .bind(id)
+    .execute(pool)
+    .await
+    .map(|done| done.rows_affected())
+}
+
+fn assert_status_check_rejected(result: Result<impl std::fmt::Debug, sqlx::Error>, table: &str) {
+    let error = result.expect_err("bogus status must be rejected");
+    let db = error.as_database_error().expect("database error");
+    assert_eq!(db.code().as_deref(), Some("23514"), "{table}: {db}");
+    assert_eq!(
+        db.constraint(),
+        Some(format!("{table}_status_check").as_str())
+    );
+}
+
+fn add_statement(table: &str) -> &'static str {
+    let head = format!("ALTER TABLE {table}\n");
+    let start = STATUS_CHECKS
+        .find(&head)
+        .unwrap_or_else(|| panic!("0184 has no statement for {table}"));
+    let len = STATUS_CHECKS[start..].find(';').unwrap();
+    &STATUS_CHECKS[start..start + len]
+}
+
+async fn migrated_pool() -> (TestPostgresDb, PgPool) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let names = [
-        "auto_queue_entries_status_check",
-        "auto_queue_runs_status_check",
-        "message_outbox_status_check",
-        "dispatch_outbox_status_check",
-        "routines_status_check",
-        "routine_runs_status_check",
-    ];
+    sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('status-check-routine', 'routine.js', 'status-check-routine')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    (db, pool)
+}
+
+#[tokio::test]
+async fn core_status_checks_admit_every_writer_and_past_value_and_reject_others_pg() {
+    let (db, pool) = migrated_pool().await;
+    for table in status_tables() {
+        let row = base_row(&pool, &table).await;
+        for status in &table.allowed {
+            if let Some(insert) = table.insert {
+                insert_row(&pool, insert, status)
+                    .await
+                    .unwrap_or_else(|error| panic!("{} INSERT {status}: {error}", table.name));
+            }
+            let updated = set_status(&pool, table.name, &row, status)
+                .await
+                .unwrap_or_else(|error| panic!("{} UPDATE {status}: {error}", table.name));
+            assert_eq!(updated, 1, "{} UPDATE {status}", table.name);
+        }
+        if let Some(insert) = table.insert {
+            assert_status_check_rejected(insert_row(&pool, insert, "bogus").await, table.name);
+        }
+        assert_status_check_rejected(
+            set_status(&pool, table.name, &row, "bogus").await,
+            table.name,
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn core_status_checks_add_over_legacy_rows_and_let_them_move_into_the_set_pg() {
+    let (db, pool) = migrated_pool().await;
+    for table in status_tables() {
+        let row = base_row(&pool, &table).await;
+        let name = format!("{}_status_check", table.name);
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER TABLE {} DROP CONSTRAINT {name}",
+            table.name
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        set_status(&pool, table.name, &row, "legacy_unknown")
+            .await
+            .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(add_statement(table.name).to_string()))
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|error| panic!("0184 ADD over a legacy {} row: {error}", table.name));
+        let validated: bool =
+            sqlx::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname = $1")
+                .bind(&name)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(!validated, "{name} must stay NOT VALID");
+        let updated = set_status(&pool, table.name, &row, table.allowed[0])
+            .await
+            .unwrap();
+        assert_eq!(updated, 1, "{} legacy row moves into the set", table.name);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn core_status_checks_are_validated_after_full_migration_pg() {
+    let (db, pool) = migrated_pool().await;
+    let names: Vec<String> = status_tables()
+        .iter()
+        .map(|table| format!("{}_status_check", table.name))
+        .collect();
     let rows: Vec<(String, bool)> = sqlx::query_as(
         "SELECT conname::TEXT, convalidated FROM pg_constraint
          WHERE connamespace = 'public'::regnamespace AND conname = ANY($1)
          ORDER BY conname",
     )
-    .bind(names)
+    .bind(&names)
     .fetch_all(&pool)
     .await
     .unwrap();
@@ -345,4 +583,125 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[String]) 
             "{version:04} must leave the schema as {object}"
         );
     }
+}
+
+#[tokio::test]
+async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
+    use crate::db::{campaigns as legacy, postgres};
+    use sqlx::migrate::Migrator;
+
+    let fixture = TestPostgresDb::create().await;
+    let pool = postgres::connect_test_pool(&fixture.database_url, "server campaign upgrade")
+        .await
+        .unwrap();
+    let embedded = sqlx::migrate!("../../migrations/postgres");
+    let version = 161;
+    let main = Migrator::with_migrations(
+        embedded
+            .iter()
+            .filter(|m| m.version < version)
+            .cloned()
+            .collect(),
+    );
+    let main_max = main.iter().map(|m| m.version).max().unwrap();
+    assert_eq!(main_max, 156);
+    assert!(version > main_max);
+    main.run(&pool).await.unwrap();
+    let input = serde_json::from_value(serde_json::json!({
+        "title": "Legacy before upgrade", "status": "active", "round": 1,
+        "nodes": [{"id": "a", "title": "A", "status": "pending", "stage": "plan", "round": 1}]
+    }))
+    .unwrap();
+    let saved = legacy::create(&pool, "legacy-before-upgrade".into(), input)
+        .await
+        .unwrap();
+    let saved = serde_json::to_value(saved).unwrap();
+    type MigrationRow = (i64, Vec<u8>, bool, chrono::DateTime<chrono::Utc>, i64);
+    const RECORDS: &str = "SELECT version, checksum, success, installed_on, execution_time FROM _sqlx_migrations ORDER BY version";
+    const TABLES: &str = "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'server_campaign_%'";
+    let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before.last().unwrap().0, main_max);
+    assert!(before.iter().all(|row| row.2));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(TABLES)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let mut pending: Vec<i64> = embedded
+        .iter()
+        .map(|m| m.version)
+        .filter(|v| *v >= version)
+        .collect();
+    pending.dedup();
+    assert_eq!(
+        postgres::migration_status(&pool)
+            .await
+            .unwrap()
+            .pending_versions,
+        pending
+    );
+
+    postgres::migrate(&pool).await.unwrap();
+    let after = sqlx::query_as::<_, MigrationRow>(RECORDS)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        after
+            .iter()
+            .filter(|row| row.0 < version)
+            .cloned()
+            .collect::<Vec<_>>(),
+        before
+    );
+    let added = after.iter().find(|row| row.0 == version).unwrap();
+    let migration = embedded.iter().find(|m| m.version == version).unwrap();
+    assert!(added.2);
+    assert_eq!(added.1.as_slice(), migration.checksum.as_ref());
+    assert_eq!(after.len(), before.len() + pending.len());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(TABLES)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        11
+    );
+    assert_eq!(
+        serde_json::to_value(legacy::get(&pool, "legacy-before-upgrade").await.unwrap()).unwrap(),
+        saved
+    );
+    assert_eq!(
+        serde_json::to_value(
+            legacy::history(&pool, "legacy-before-upgrade")
+                .await
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::json!([saved])
+    );
+    let status = postgres::migration_status(&pool).await.unwrap();
+    assert!(status.pending_versions.is_empty());
+    assert!(status.missing_from_resolved.is_empty());
+    postgres::migrate(&pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, MigrationRow>(RECORDS)
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        after
+    );
+    assert!(
+        postgres::migration_status(&pool)
+            .await
+            .unwrap()
+            .pending_versions
+            .is_empty()
+    );
+    pool.close().await;
+    fixture.drop().await;
 }

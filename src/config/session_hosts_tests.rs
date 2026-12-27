@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::load_from_path;
+use crate::config::{is_default, load_from_path};
 
 const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}";
 
@@ -16,6 +16,66 @@ fn load(root: &std::path::Path, session_hosts: &str) -> Result<Config> {
     )?;
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     load_from_path(&path)
+}
+
+#[test]
+fn retired_host_settings_are_ignored_without_accepting_unknown_engines() {
+    let root = tempfile::tempdir().unwrap();
+    let config = load(root.path(), concat!(
+        "session_hosts: {herdr: {default_endpoint: gone, channels: {'41': gone}}, default_endpoint: gone}\n",
+        "runtime: {herdr_turn_enabled: true, herdr_codex_turn_enabled: true, ",
+        "herdr_cancel_enabled: true, herdr_terminate_enabled: true}"
+    )).unwrap();
+    assert!(is_default(&config.session_hosts));
+    assert!(is_default(&config.runtime));
+    assert!(onboarding_default(&config).is_none());
+    assert!(load(root.path(), "session_hosts: {unknown: {}}").is_err());
+    let vetoed = load(
+        root.path(),
+        "runtime: {herdr_cancel_enabled: false, herdr_terminate_enabled: false}",
+    )
+    .unwrap();
+    assert_eq!(vetoed.runtime.session_cancel_enabled, Some(false));
+    assert_eq!(vetoed.runtime.session_terminate_enabled, Some(false));
+    let active = load(
+        root.path(),
+        "runtime: {session_cancel_enabled: true, herdr_cancel_enabled: false, herdr_terminate_enabled: true, session_terminate_enabled: false}",
+    )
+    .unwrap();
+    assert_eq!(active.runtime.session_cancel_enabled, Some(true));
+    assert_eq!(active.runtime.session_terminate_enabled, Some(false));
+    let empty = load(root.path(), "").unwrap();
+    assert!(crate::config::is_default(&empty.session_hosts));
+    let serialized = serde_json::to_value(&empty).unwrap();
+    assert!(
+        serialized.get("session_hosts").is_none(),
+        "nothing is written for an empty section"
+    );
+    let changed = |old: &Config, new: &Config| {
+        crate::config_live_reload::restart_required_changes(
+            old,
+            new,
+            crate::services::tui_o::channel_policy::writer_boot,
+        )
+        .contains(&"session_hosts")
+    };
+    assert!(!changed(&empty, &empty.clone()));
+    assert!(!changed(&empty, &config));
+}
+
+#[test]
+fn tmux_session_assignments_reject_nonempty_legacy_config() {
+    for raw in ["{}", r#"{"tmux_channels":[]}"#] {
+        let hosts = serde_json::from_str::<SessionHostsConfig>(raw).unwrap();
+        assert!(configured_assignments(&hosts).is_ok());
+    }
+    let hosts = serde_json::from_str::<SessionHostsConfig>(r#"{"tmux_channels":["41"]}"#).unwrap();
+    let error = configured_assignments(&hosts).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("tmux session hosting has been retired")
+    );
 }
 
 #[test]

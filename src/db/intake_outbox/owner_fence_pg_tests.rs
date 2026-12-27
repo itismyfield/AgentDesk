@@ -501,6 +501,46 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
 }
 
 #[tokio::test]
+async fn owner_fence_replay_projection_pg() {
+    let pg = TestPostgresDb::create().await;
+    let pool = pg.connect_and_migrate().await;
+    let normal = seed(&pool, "normal-done", "spawned", true).await;
+    sqlx::query(
+        "UPDATE intake_outbox SET replay_disposition='started_unclassified',
+        replay_source_message_ids=ARRAY[user_msg_id], replay_episode_nonce='nonce',
+        replay_preserved=$2 WHERE id=$1",
+    )
+    .bind(normal)
+    .bind(json!({"projection":{"nonce":"nonce", "opaque":[1,2]}, "kept":true}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = snapshot(&pool, normal).await;
+    assert!(mark_done(&pool, normal, "token").await.unwrap());
+    let after = snapshot(&pool, normal).await;
+    for column in [
+        "replay_episode_nonce",
+        "replay_preserved",
+        "replay_disposition",
+        "replay_source_message_ids",
+    ] {
+        assert_eq!(after[column], before[column]);
+    }
+    for (channel, state, action) in [
+        ("fenced-done", "spawned", 3),
+        ("fenced-rearm", "claimed", 7),
+    ] {
+        let id = seed(&pool, channel, state, true).await;
+        move_owner(&pool, channel, "successor").await;
+        let before = snapshot(&pool, id).await;
+        assert!(!write(&pool, id, action).await.unwrap());
+        assert_eq!(snapshot(&pool, id).await, before);
+    }
+    pool.close().await;
+    pg.drop().await;
+}
+
+#[tokio::test]
 async fn owner_fence_lock_survives_replay_trigger_and_two_writers_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
@@ -662,6 +702,21 @@ async fn owner_fence_legacy_read_cannot_overwrite_new_stamp_pg() {
     }
     pool.close().await;
     pg.drop().await;
+}
+
+#[cfg(test)]
+pub(super) async fn order_rows(pool: &PgPool, oldest_first: &[i64]) {
+    let updated = sqlx::query(
+        "UPDATE intake_outbox AS row_to_order
+         SET created_at = TIMESTAMPTZ '2025-01-01 00:00:00+00' + fixture.position * INTERVAL '1 second'
+         FROM unnest($1::bigint[]) WITH ORDINALITY AS fixture(id, position)
+         WHERE row_to_order.id = fixture.id",
+    )
+    .bind(oldest_first)
+    .execute(pool)
+    .await
+    .expect("set fixture timestamps");
+    assert_eq!(updated.rows_affected(), oldest_first.len() as u64);
 }
 
 #[cfg(test)]

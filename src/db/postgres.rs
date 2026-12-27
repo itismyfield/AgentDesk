@@ -379,6 +379,13 @@ where
     }
 }
 
+#[cfg(test)]
+pub async fn health_check(pool: &PgPool) -> Result<(), String> {
+    run_health_check(pool)
+        .await
+        .map_err(|error| format!("postgres health check failed: {error}"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct AppliedMigrationInfo {
     pub version: i64,
@@ -503,10 +510,13 @@ pub async fn register_repo(pool: &PgPool, repo_id: &str) -> Result<(), String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn postgres_test_database_url_base() -> Option<String> {
-    let base = std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty());
+    let override_value = FIXTURE_BASE_OVERRIDE.with(|slot| slot.borrow().clone());
+    let base = override_value.unwrap_or_else(|| {
+        std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty())
+    });
     if base.is_none() && std::env::var(AGENTDESK_REQUIRE_PG_ENV).ok().as_deref() == Some("1") {
         panic!("PG required but POSTGRES_TEST_DATABASE_URL_BASE unset"); // agentdesk-audit: allow-unwrap — AGENTDESK_REQUIRE_PG=1 CI 계약: PG fixture base 누락을 soft-skip green으로 붕괴시키지 않는 의도적 hard-fail (#4979 S2)
     }
@@ -543,6 +553,9 @@ static POSTGRES_TEST_DATABASE_OWNERS: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    static FIXTURE_BASE_OVERRIDE: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+
     static PG_LIFECYCLE_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

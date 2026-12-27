@@ -49,3 +49,4 @@
 # selection intact while shrinking what it actually executes.
 # ---------------------------------------------------------------------------
 ignored | db::postgres::test_db_reclaim::tests::pg_reclaim_dry_run | lane=pg | #8463 | Manual database safety preflight from PR #6122: an operator reviews the configured fixture server's reclaim decisions with --ignored --nocapture before opting in; this dry run must never drop a database.
+ignored | db::postgres::test_db_reclaim::tests::pg_reclaim_fresh_process_child | lane=pg | #8463 | The own-cluster database reclaim tests from PR #6122 invoke this child with --ignored --exact and a private environment; without its parent there is no cluster or lease to probe.

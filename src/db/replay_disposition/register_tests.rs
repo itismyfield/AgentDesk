@@ -25,6 +25,47 @@ async fn rows(pool: &PgPool) -> i64 {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn register_compares_the_whole_request_identity_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(4).await;
+    let base = input("whole");
+    let id = write::register_or_reuse(&pool, &base, "node-a")
+        .await
+        .unwrap()
+        .id;
+    type Change = fn(&mut CanonicalInput);
+    let variants: [(&str, Change); 8] = [
+        ("provider", |i| i.provider = "codex".into()),
+        ("channel", |i| i.channel = "other".into()),
+        ("sources", |i| i.sources = vec!["s1".into()]),
+        ("owner", |i| i.owner_id = "someone".into()),
+        ("agent", |i| i.agent_id = "other-agent".into()),
+        ("attachments", |i| i.attachments = serde_json::json!([])),
+        ("reply", |i| i.reply_context = None),
+        ("text", |i| i.original_text = "another request".into()),
+    ];
+    for (field, change) in variants {
+        let mut other = input("whole");
+        change(&mut other);
+        let outcome = write::register_or_reuse(&pool, &other, "node-a").await;
+        assert!(
+            matches!(outcome, Err(WriteError::IdentityConflict(conflict)) if conflict == id),
+            "{field}: {outcome:?}"
+        );
+    }
+    let mut same = input("whole");
+    same.provider = " Claude ".into();
+    same.provenance = "reentry";
+    let reused = write::register_or_reuse(&pool, &same, "node-b")
+        .await
+        .unwrap();
+    assert_eq!(reused.id, id);
+    assert_eq!(rows(&pool).await, 1);
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn register_reports_a_lost_commit_as_unknown_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate_with_max_connections(4).await;

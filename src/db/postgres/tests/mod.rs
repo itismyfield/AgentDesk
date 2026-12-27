@@ -1,12 +1,12 @@
 use super::{
     AdvisoryLockLease, POSTGRES_MIGRATOR, close_test_pool, connect_test_pool_and_migrate_config,
-    connect_test_pool_with_max_connections_and_migrate, create_test_database,
+    connect_test_pool_with_max_connections_and_migrate, create_test_database, health_check,
     with_startup_advisory_lock,
 };
 use crate::services::settings::startup::{startup_reseed, sync_agents_from_config_pg};
-use crate::test_support::wait::join_within;
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{Executor as _, PgPool, Row};
+use sqlx::{Executor as _, PgConnection, PgPool, Row};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
@@ -156,6 +156,92 @@ async fn migrate_through_version(pool: &PgPool, max_version: i64) -> Result<(), 
         .await
         .map_err(|error| format!("run postgres migrations through {max_version}: {error}"))
 }
+
+async fn apply_deploy_gate_constraint<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<(), String> {
+    let migration = POSTGRES_MIGRATOR
+        .iter()
+        .find(|migration| migration.version == 100)
+        .expect("deploy-gate constraint migration"); // agentdesk-audit: allow-unwrap — embedded migration 0100 is required by this test
+    pool.execute(sqlx::AssertSqlSafe(migration.sql.as_ref()))
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("apply deploy-gate constraint migration: {error}"))
+}
+
+async fn commit_blocking_writer(pool: &PgPool, writer: &mut PgConnection) {
+    let mut migration = pool.acquire().await.expect("migration connection").detach();
+    let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .expect("writer PID");
+    let migration_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut migration)
+        .await
+        .expect("migration PID");
+    let context = format!("auto_queue_entries lock migration={migration_pid} writer={writer_pid}");
+    let waiting = poll_within(
+        async || {
+            let (locks, blockers): (Vec<String>, Vec<i32>) = sqlx::query_as(
+                "SELECT ARRAY(SELECT mode FROM pg_locks
+                WHERE pid=$1 AND locktype='relation' AND NOT granted
+                  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                  AND relation='auto_queue_entries'::regclass),
+                pg_blocking_pids($1)",
+            )
+            .bind(migration_pid)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !locks.is_empty() && blockers.contains(&writer_pid) {
+                Ok(())
+            } else {
+                Err(format!("waiting locks={locks:?} blockers={blockers:?}"))
+            }
+        },
+        WAIT_CAP,
+        &context,
+    );
+    let migration_result = apply_deploy_gate_constraint(&mut migration);
+    tokio::pin!(migration_result);
+    tokio::select! {
+        result = &mut migration_result => panic!("{context} completed before writer commit: {result:?}"),
+        observed = waiting => observed.expect("migration must wait for writer"),
+    }
+    await_within(sqlx::query("COMMIT").execute(writer), WAIT_CAP)
+        .await
+        .expect("commit safe legacy writer");
+    await_within(migration_result, WAIT_CAP)
+        .await
+        .expect("apply constraint after writer commit");
+}
+
+async fn seed_auto_queue_run(pool: &PgPool, run_id: &str) {
+    sqlx::query("INSERT INTO auto_queue_runs (id, status) VALUES ($1, 'generated')")
+        .bind(run_id)
+        .execute(pool)
+        .await
+        .expect("seed auto-queue run"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
+}
+
+async fn insert_phase_gate_kind(
+    pool: &PgPool,
+    entry_id: &str,
+    run_id: &str,
+    phase_gate_kind: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
+             VALUES ($1, $2, 'pending', $3)",
+    )
+    .bind(entry_id)
+    .bind(run_id)
+    .bind(phase_gate_kind)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
 pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.database.enabled = true;
@@ -234,6 +320,67 @@ async fn exhausted_notice_migration_asks_only_for_recent_failures_pg() {
         "an input nobody was asked to resend stays queued"
     );
 
+    pool.close().await;
+    test_db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
+    let test_db = TestDatabase::create().await;
+    let pool = super::connect_test_pool_with_max_connections(
+        &test_db.database_url,
+        "deploy-gate concurrent migration",
+        6,
+    )
+    .await
+    .expect("connect concurrent migration database");
+    migrate_through_version(&pool, 99)
+        .await
+        .expect("migrate concurrent database through 99");
+    seed_auto_queue_run(&pool, "run-concurrent").await;
+
+    let mut writer = pool
+        .acquire()
+        .await
+        .expect("acquire legacy writer")
+        .detach();
+    sqlx::query("BEGIN")
+        .execute(&mut writer)
+        .await
+        .expect("begin legacy writer");
+    insert_phase_gate_kind(
+        &pool,
+        "entry-safe-before-lock",
+        "run-concurrent",
+        Some("pr-confirm"),
+    )
+    .await
+    .expect("seed safe row before migration");
+    sqlx::query(
+        "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
+             VALUES ('entry-legacy-writer', 'run-concurrent', 'pending', 'pr-confirm')",
+    )
+    .execute(&mut writer)
+    .await
+    .expect("seed uncommitted legacy writer row");
+
+    commit_blocking_writer(&pool, &mut writer).await;
+
+    let error = sqlx::query(
+        "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
+             VALUES ('entry-after-constraint', 'run-concurrent', 'pending', 'deploy-gate')",
+    )
+    .execute(&mut writer)
+    .await
+    .expect_err("legacy writer cannot commit deploy-gate after constraint");
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|error| error.constraint()),
+        Some("auto_queue_entries_deploy_gate_unavailable_check")
+    );
+
+    drop(writer);
     pool.close().await;
     test_db.drop().await;
 }
@@ -656,6 +803,7 @@ async fn postgres_json_extract_0058_up_and_down_preserve_array_path_behavior() {
         .expect("close postgres pool");
     test_db.drop().await;
 }
+
 #[tokio::test]
 async fn postgres_startup_reseed_clears_session_fk_for_removed_agent() {
     let test_db = TestDatabase::create().await;
@@ -763,6 +911,36 @@ async fn a_failed_agent_sync_leaves_no_partial_roster() {
     );
 
     close_test_pool(pool, "db::postgres sync tx test pool")
+        .await
+        .expect("close postgres pool");
+    test_db.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_advisory_lock_lease_does_not_exhaust_shared_pool() {
+    let test_db = TestDatabase::create().await;
+    let mut config = postgres_test_config(&test_db);
+    config.database.pool_max = 1;
+
+    let pool = connect_test_pool_and_migrate_config(
+        &config,
+        "db::postgres advisory pool exhaustion test pool",
+    )
+    .await
+    .expect("connect and migrate postgres")
+    .expect("postgres pool");
+
+    let lease = AdvisoryLockLease::try_acquire(&pool, 91_003, "test advisory lock")
+        .await
+        .expect("acquire advisory lock")
+        .expect("advisory lock holder");
+
+    health_check(&pool)
+        .await
+        .expect("shared pool remains usable while advisory lock is held");
+
+    lease.unlock().await.expect("unlock advisory lock");
+    close_test_pool(pool, "db::postgres advisory pool exhaustion test")
         .await
         .expect("close postgres pool");
     test_db.drop().await;

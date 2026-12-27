@@ -333,3 +333,39 @@ fn run_health_rejects_credential_inode_content_and_symlink_drift() {
         );
     }
 }
+
+#[test]
+fn run_admission_rejects_a_path_retargeted_after_exec() {
+    let name = concat!(
+        module_path!(),
+        "::run_admission_rejects_a_path_retargeted_after_exec"
+    );
+    if child_mode().is_some() {
+        let _env = initialized_scope();
+        let mut expected: Value =
+            serde_json::from_str(&std::env::var("AGENTDESK_TEST_RUN").unwrap()).unwrap();
+        let path = std::env::current_exe().unwrap();
+        let original = path.with_extension("mapped");
+        std::fs::rename(&path, &original).unwrap();
+        std::fs::copy(&original, &path).unwrap();
+        let replacement = File::open(&path).unwrap();
+        let metadata = replacement.metadata().unwrap();
+        expected["binary"]["fd"] = json!(replacement.as_raw_fd());
+        expected["binary"]["device"] = json!(metadata.dev());
+        expected["binary"]["inode"] = json!(metadata.ino());
+        std::mem::forget(replacement);
+        unsafe {
+            std::env::set_var("AGENTDESK_TEST_RUN", expected.to_string());
+        }
+        assert!(
+            admit_dcserver().is_err(),
+            "a pathname replacement was mistaken for the loaded image"
+        );
+        return;
+    }
+    let fixture = RunFixture::new(true);
+    fixture::assert_single_test_passed(
+        &fixture.execute(name, "mapped-old", &fixture.run),
+        selector(name),
+    );
+}

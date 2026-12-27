@@ -172,6 +172,8 @@ pub use crate::services::cluster::pre_accept_sweep::{
 
 mod worker_status;
 pub(crate) use worker_status::claim_pending_for_worker;
+#[cfg(test)]
+use worker_status::confirm_claim;
 pub(crate) use worker_status::has_pending_worker_candidate;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker_status::{claim_pending_for_target, claim_pending_for_target_except};
@@ -196,6 +198,138 @@ pub async fn exhausted_notice_sent(
     .bind(provider)
     .fetch_one(pool)
     .await
+}
+
+#[cfg(test)]
+mod migration_pg_tests {
+    use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use sqlx::AssertSqlSafe;
+
+    const MIGRATION_0080: &str =
+        include_str!("../../migrations/postgres/0080_intake_outbox_provider.sql");
+
+    async fn replay_migration_0080(pool: &sqlx::PgPool) {
+        sqlx::raw_sql(MIGRATION_0080)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("replay 0080 failed: {e}")); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
+    }
+
+    async fn seed_legacy_row(
+        pool: &sqlx::PgPool,
+        channel: &str,
+        status: &str,
+        claim_owner: Option<&str>,
+    ) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO intake_outbox (
+                target_instance_id, forwarded_by_instance_id,
+                channel_id, user_msg_id, request_owner_id, user_text, turn_kind,
+                agent_id, provider, status, claim_owner
+             ) VALUES (
+                'worker-1', 'leader-1',
+                $1, $1, '100', 'hi', 'foreground',
+                'agent-paired', '', $2, $3
+             ) RETURNING id",
+        )
+        .bind(channel)
+        .bind(status)
+        .bind(claim_owner)
+        .fetch_one(pool)
+        .await
+        .expect("seed legacy row") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
+    }
+
+    async fn row_state(pool: &sqlx::PgPool, id: i64) -> (String, String) {
+        sqlx::query_as("SELECT provider, status FROM intake_outbox WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("read row state") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_0080_recovers_provider_from_claim_owner_and_fails_closed_by_accept_phase() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+             VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx-mig', 'ch-cc-mig')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed paired agent"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
+
+        let claimed = seed_legacy_row(&pool, "ch-a", "claimed", Some("worker-1:claude")).await;
+        let accepted = seed_legacy_row(&pool, "ch-b", "accepted", Some("worker-1:claude")).await;
+        let spawned = seed_legacy_row(&pool, "ch-c", "spawned", Some("worker-1:codex")).await;
+        let done = seed_legacy_row(&pool, "ch-d", "done", Some("worker-1:claude")).await;
+
+        let pending = seed_legacy_row(&pool, "ch-e", "pending", None).await;
+        let dead_terminal = seed_legacy_row(&pool, "ch-f", "failed_pre_accept", None).await;
+        let orphan_post = seed_legacy_row(&pool, "ch-g", "spawned", Some("malformed")).await;
+
+        replay_migration_0080(&pool).await;
+
+        assert_eq!(
+            row_state(&pool, claimed).await,
+            ("claude".to_string(), "claimed".to_string())
+        );
+        assert_eq!(
+            row_state(&pool, accepted).await,
+            ("claude".to_string(), "accepted".to_string())
+        );
+        assert_eq!(
+            row_state(&pool, spawned).await,
+            ("codex".to_string(), "spawned".to_string())
+        );
+        assert_eq!(
+            row_state(&pool, done).await,
+            ("claude".to_string(), "done".to_string())
+        );
+
+        assert_eq!(
+            row_state(&pool, pending).await,
+            ("".to_string(), "failed_pre_accept".to_string()),
+            "pending is pre-accept; failing it closed must stay retryable"
+        );
+
+        assert_eq!(
+            row_state(&pool, dead_terminal).await,
+            ("codex".to_string(), "failed_pre_accept".to_string())
+        );
+
+        let (orphan_provider, orphan_status) = row_state(&pool, orphan_post).await;
+        assert_eq!(orphan_provider, "");
+        assert_eq!(
+            orphan_status, "failed_post_accept",
+            "post-accept row must not be misclassified as retryable pre-accept"
+        );
+        let family: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = 'ch-g'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count family"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
+        assert_eq!(family, 1, "migration must not insert a retry attempt");
+        let unclaimable_sql = format!(
+            "SELECT COUNT(*)::BIGINT FROM intake_outbox
+             WHERE provider = '' AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
+        );
+        let unclaimable: i64 = sqlx::query_scalar(AssertSqlSafe(unclaimable_sql))
+            .fetch_one(&pool)
+            .await
+            .expect("count unclaimable open rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
+        assert_eq!(
+            unclaimable, 0,
+            "migration must leave no open row that a worker can never claim"
+        );
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
 }
 
 #[cfg(test)]

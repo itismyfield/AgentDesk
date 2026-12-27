@@ -212,6 +212,23 @@ async fn confirm_selected(
     Ok(None)
 }
 
+#[cfg(test)]
+pub(super) async fn confirm_claim(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    claim_owner: &str,
+) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
+    let row: Option<WorkerSnapshot> =
+        sqlx::query_as("SELECT * FROM intake_outbox WHERE id=$1 AND status='pending'")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match row {
+        Some(row) => confirm_selected(tx, &row, claim_owner).await,
+        None => Ok(None),
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub async fn claim_pending_for_target(
     pool: &PgPool,

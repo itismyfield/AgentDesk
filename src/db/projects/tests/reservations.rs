@@ -251,6 +251,38 @@ async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
 }
 
 #[tokio::test]
+async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    sqlx::query("UPDATE projects SET max_active_items=4 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.project("rush", "hurried").await;
+    let hurried = lab.add("rush", "z", &[]).await.unwrap().uid;
+    lab.plan(hurried).await;
+    let mut runs = Vec::new();
+    for id in ["a", "b", "c", "d", "e"] {
+        let uid = lab.add("code", id, &[]).await.unwrap().uid;
+        runs.extend(lab.plan(uid).await.1);
+    }
+    let batch = lab.take(runs[0].id).await.unwrap();
+    assert_eq!(batch.len(), 4);
+    assert!(batch.iter().all(|run| run.item_uid != hurried));
+    assert!(batch.iter().all(|run| run.batch_id == batch[0].batch_id));
+    let left = runs
+        .iter()
+        .find(|run| batch.iter().all(|by| by.id != run.id));
+    let left = left.unwrap().id;
+    for run in &batch {
+        assert!(lab.take(left).await.unwrap().is_empty());
+        lab.report(run, made(json!({"pr": 1}))).await;
+    }
+    assert_eq!(lab.take(left).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_begun_action_is_followed_while_stopping_without_new_work_in_its_batch_pg() {
     let lab = Lab::new().await;
     let mut runs = Vec::new();

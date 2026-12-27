@@ -2,7 +2,10 @@ use crate::config::test_instance::login_test_support::{
     bind_claude_login, claude_login_fixture, review_fixture,
 };
 use crate::config::test_instance::*;
-use crate::config::test_instance::{MARKER_FOR_TEST as MARKER, read_json_for_test as read_json};
+use crate::config::test_instance::{
+    MARKER_FOR_TEST as MARKER, load_instance_declaration_for_test as load_instance_declaration,
+    read_json_for_test as read_json,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -71,6 +74,65 @@ fn instance_startup_rejects_home_api_label_memento_and_old_declarations() {
         assert!(!result.status.success(), "accepted {relative}");
         std::fs::write(&path, bytes).unwrap();
     }
+}
+
+#[test]
+fn instance_backend_refuses_foreign_files_before_create_or_spawn() {
+    if tests::instance_child(
+        concat!(
+            module_path!(),
+            "::instance_backend_refuses_foreign_files_before_create_or_spawn"
+        ),
+        "I2B_BACKEND_CHILD",
+    ) {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        initialize().unwrap();
+        crate::TEST_PARSE_OUTCOME.with(|slot| {
+            *slot.borrow_mut() = Some(crate::cli::args::ParseOutcome::RunServer);
+        });
+        assert!(crate::run_from_args().is_err());
+        let _home = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "HOME",
+            std::ffi::OsStr::new("/synthetic/foreign-home"),
+        );
+        assert!(configure_tmux_command_for_test(&mut Command::new("/bin/false")).is_err());
+    }
+}
+
+#[test]
+fn instance_reentry_accepts_yaml_org_with_same_scope() {
+    const CHILD: &str = "I3_ORG_YAML_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        initialize().unwrap();
+        assert!(current().unwrap().is_some());
+        return;
+    }
+    let (_temp, root) = tests::fixture();
+    let path = root.join("config/org.yaml");
+    let org = read_json(&path).unwrap();
+    let mut child = tests::command(&root);
+    std::fs::write(&path, serde_yaml::to_string(&org).unwrap()).unwrap();
+    let result = child
+        .args(["--exact", "krx_config_unix_tests::environment_tests::instance_reentry_accepts_yaml_org_with_same_scope", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    tests::assert_single_test_passed(
+        &result,
+        "krx_config_unix_tests::environment_tests::instance_reentry_accepts_yaml_org_with_same_scope",
+    );
+    let mut changed = org;
+    changed["provider_auth_profiles"]["test-codex"]["home"] =
+        serde_json::json!("/synthetic/foreign");
+    std::fs::write(&path, serde_yaml::to_string(&changed).unwrap()).unwrap();
+    assert!(
+        load_instance_declaration(
+            &root.join("manifest.json"),
+            &root,
+            &root.join("config/agentdesk.yaml")
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -410,6 +472,50 @@ fn claude_login_contract_and_operating_golden() {
 }
 
 #[test]
+fn claude_login_rejects_slot_one_unknown_keys_and_receipt_drift() {
+    let selector = concat!(
+        module_path!(),
+        "::claude_login_rejects_slot_one_unknown_keys_and_receipt_drift"
+    );
+    let selector = selector.strip_prefix("agentdesk::").unwrap_or(selector);
+    if std::env::var_os("ADK_LOGIN_REJECT_CHILD").is_some() {
+        initialize().unwrap();
+        return;
+    }
+    for mutation in ["unknown", "slot", "receipt"] {
+        let (_temp, root, home) = claude_login_fixture(false);
+        bind_claude_login(&root, &home);
+        if mutation == "slot" {
+            let path = root.join("manifest.json");
+            let mut m = read_json(&path).unwrap();
+            m["claude_login"]["account_slot"] = serde_json::json!(1);
+            let config = read_json(&root.join("config/agentdesk.yaml")).unwrap();
+            assert!(environment::load_for_test(&root, &m, &config).is_err());
+            continue;
+        }
+        let mut child = tests::command(&root);
+        let path = root.join(if mutation == "receipt" {
+            "receipt.json"
+        } else {
+            "manifest.json"
+        });
+        let mut value = read_json(&path).unwrap();
+        if mutation == "unknown" {
+            value["unapproved_login"] = serde_json::json!(true);
+        } else {
+            value["claude_login"]["account_slot"] = serde_json::json!(2);
+        }
+        std::fs::write(path, value.to_string()).unwrap();
+        let out = child
+            .args(["--exact", selector])
+            .env("ADK_LOGIN_REJECT_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "accepted {mutation}");
+    }
+}
+
+#[test]
 fn review_codex_override_is_never_executed_in_opt_in() {
     let selector = "krx_config_unix_tests::environment_tests::review_codex_override_is_never_executed_in_opt_in";
     if std::env::var_os("ADK_TEST_COMBINED_SLOT_CHILD").is_some() {
@@ -485,6 +591,134 @@ fn review_codex_override_is_never_executed_in_opt_in() {
         .unwrap();
     tests::assert_single_test_passed(&out, selector);
     check_combined_codex_slot(selector);
+}
+
+#[test]
+fn review_builder_purposes_and_metadata_admission() {
+    const CHILD: &str = "ADK_REVIEW_BUILDER_CHILD";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let root = PathBuf::from(std::env::var("ADK_LOGIN_FIXTURE_ROOT").unwrap());
+        if mode != "operating" {
+            initialize().unwrap();
+        }
+        let home = root.ancestors().nth(4).unwrap();
+        environment::set_metadata_program_for_tests(home.join("metadata-probe"));
+        use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder as B};
+        let (binary, resolution) = ClaudeBinary::resolve().unwrap();
+        let constructors = [
+            B::for_simple_for_test(&binary, &resolution),
+            B::for_agents(&binary, &resolution),
+            B::for_resolved_version_probe_for_test(&binary, &resolution),
+        ];
+        for (i, mut builder) in constructors.into_iter().enumerate() {
+            builder
+                .command_mut()
+                .args(["--fixture", "unchanged"])
+                .env("FIXTURE", "same");
+            let mut baseline = Command::new(resolution.resolved_path.as_deref().unwrap());
+            crate::services::platform::apply_binary_resolution(&mut baseline, &resolution);
+            baseline
+                .args(["--fixture", "unchanged"])
+                .env("FIXTURE", "same");
+            let expected_program = baseline.get_program().to_owned();
+            let expected_args = baseline
+                .get_args()
+                .map(std::ffi::OsStr::to_owned)
+                .collect::<Vec<_>>();
+            let expected_env = baseline
+                .get_envs()
+                .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
+                .collect::<Vec<_>>();
+            let result = builder.into_command();
+            if mode.starts_with("opt-in") && i < 2 {
+                assert!(result.is_err(), "purpose {i} must refuse before spawn");
+            } else {
+                let command = result.unwrap();
+                assert_eq!(command.get_program(), expected_program);
+                assert_eq!(
+                    command.get_args().collect::<Vec<_>>(),
+                    expected_args
+                        .iter()
+                        .map(|x| x.as_os_str())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    command
+                        .get_envs()
+                        .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
+                        .collect::<Vec<_>>(),
+                    expected_env
+                );
+            }
+        }
+        if mode.starts_with("opt-in") {
+            use std::os::unix::fs::PermissionsExt;
+            for (body, present) in [
+                ("#!/bin/sh\nexit 0\n", true),
+                ("#!/bin/sh\nexit 1\n", false),
+                ("#!/usr/bin/python3\nimport time\ntime.sleep(5)\n", false),
+            ] {
+                std::fs::write(home.join("metadata-probe"), body).unwrap();
+                std::fs::set_permissions(
+                    home.join("metadata-probe"),
+                    std::fs::Permissions::from_mode(0o700),
+                )
+                .unwrap();
+                assert_eq!(environment::claude_login_presence(), Some(present));
+                assert_eq!(environment::claude_launch_admission().is_ok(), present);
+                let evidence = crate::services::cluster::readiness::collect_for_login_test();
+                assert_eq!(
+                    evidence.providers["claude"].credential_profiles["test-claude"],
+                    present
+                );
+            }
+            assert!(!root.join("runtime/provider-started").exists());
+        }
+        return;
+    }
+    for mode in ["operating", "legacy", "opt-in", "opt-in-cluster"] {
+        let (_temp, root, home) = review_fixture();
+        if !mode.starts_with("opt-in") {
+            for name in ["manifest.json", "receipt.json"] {
+                let path = root.join(name);
+                let mut value = read_json(&path).unwrap();
+                value.as_object_mut().unwrap().remove("claude_login");
+                std::fs::write(path, value.to_string()).unwrap();
+            }
+            let path = root.join("config/org.yaml");
+            let mut value = read_json(&path).unwrap();
+            value["provider_auth_profiles"]["test-claude"]["home"] =
+                serde_json::json!(root.join("home/.adk/profiles/claude/test-claude"));
+            std::fs::write(path, value.to_string()).unwrap();
+        }
+        if mode == "opt-in-cluster" {
+            let path = root.join("config/agentdesk.yaml");
+            let mut value = read_json(&path).unwrap();
+            value["cluster"]["enabled"] = serde_json::json!(true);
+            std::fs::write(path, value.to_string()).unwrap();
+        }
+        let selector = "krx_config_unix_tests::environment_tests::review_builder_purposes_and_metadata_admission";
+        let mut child = if mode == "operating" {
+            let mut c = Command::new(std::env::current_exe().unwrap());
+            c.env_clear()
+                .env("HOME", &home)
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", home.join(".local/bin").display()),
+                )
+                .env("TMPDIR", root.join("tmp"));
+            c
+        } else {
+            tests::command(&root)
+        };
+        let out = child
+            .args(["--exact", selector, "--nocapture"])
+            .env(CHILD, mode)
+            .env("ADK_LOGIN_FIXTURE_ROOT", &root)
+            .output()
+            .unwrap();
+        tests::assert_single_test_passed(&out, selector);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -774,6 +1008,47 @@ mod login_admission_tests {
         assert!(rig.world().calls.is_empty());
     }
     #[test]
+    fn slot_recheck_protects_created_existing_pending_first_input() {
+        const CASE: &str = "ADK_REVIEW_INPUT_CHILD";
+        let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::slot_recheck_protects_created_existing_pending_first_input";
+        if std::env::var_os(CASE).is_none() {
+            let (_temp, root, _) = environment::login_fixture_for_tests();
+            let out = tests::command(&root)
+                .args(["--exact", selector, "--nocapture"])
+                .env(CASE, "1")
+                .output()
+                .unwrap();
+            tests::assert_single_test_passed(&out, selector);
+            return;
+        }
+        crate::config::test_instance::initialize().unwrap();
+        let instance = crate::config::test_instance::current().unwrap().unwrap();
+        let root = &instance.root;
+        let home = root.ancestors().nth(4).unwrap();
+        environment::set_metadata_program_for_tests(home.join("metadata-probe"));
+        for lineage in [
+            crate::services::claude_tui::owner_input::Lineage::Created,
+            crate::services::claude_tui::owner_input::Lineage::Existing,
+            crate::services::claude_tui::owner_input::Lineage::Pending,
+        ] {
+            for slot in ["3", "2", "1", "unavailable"] {
+                std::fs::write(home.join("active-slot"), slot).unwrap();
+                let first_input = std::cell::Cell::new(0);
+                let result = with_input_admission_for_test(|| {
+                    first_input.set(first_input.get() + 1);
+                    Ok(())
+                });
+                assert_eq!(
+                    first_input.get(),
+                    usize::from(slot == "3"),
+                    "{lineage:?}: {slot}"
+                );
+                assert_eq!(result.is_ok(), slot == "3");
+            }
+        }
+    }
+
+    #[test]
     fn new_hosted_script_admits_only_the_still_active_declared_slot() {
         const CASE: &str = "ADK_REVIEW_HOSTED_SCRIPT_CHILD";
         let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::new_hosted_script_admits_only_the_still_active_declared_slot";
@@ -859,6 +1134,46 @@ fn keychain_case(selector: &str, check: impl FnOnce(&Path, &Path)) {
 }
 
 #[test]
+fn keychain_tui_pre_exec_separates_login_home_and_data() {
+    let name = "krx_config_unix_tests::environment_tests::keychain_tui_pre_exec_separates_login_home_and_data";
+    keychain_case(name, |root, home| {
+        let output = root.join("runtime/provider-context");
+        let cli = home.join(".local/bin/claude");
+        std::fs::write(&cli, format!("#!/bin/sh\nprintf '%s\\n%s\\n' \"$HOME\" \"$CLAUDE_CONFIG_DIR\" > {}\nmkdir -p \"$CLAUDE_CONFIG_DIR/projects/fixture\"\nprintf '{{}}\\n' > \"$CLAUDE_CONFIG_DIR/projects/fixture/fixture.jsonl\"\n", crate::services::process::shell_escape(&output.to_string_lossy()))).unwrap();
+        let (binary, _) = crate::services::claude_command::ClaudeBinary::resolve().unwrap();
+        let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
+            tmux_session_name: "keychain-context".into(),
+            working_dir: root.into(),
+            claude_bin: binary,
+            agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
+            hook_endpoint: "http://127.0.0.1:18791".into(),
+            session_id: "00000000-0000-4000-8000-000000000001".into(),
+            system_prompt: None,
+            model: None,
+            resume: false,
+        };
+        let files =
+            crate::services::claude_tui::session::prepare_claude_tui_launch(&config).unwrap();
+        let out = Command::new("/bin/bash")
+            .arg(&files.launch_script_path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let data = root.join("home/.adk/profiles/claude/test-claude");
+        assert_eq!(
+            std::fs::read_to_string(output).unwrap(),
+            format!("{}\n{}\n", home.display(), data.display())
+        );
+        assert!(data.join("projects/fixture/fixture.jsonl").is_file());
+        assert!(!home.join(".claude/projects").exists());
+        assert!(
+            environment::validate_path(&home.join(".claude/projects/fixture/fixture.jsonl"))
+                .is_err()
+        );
+    });
+}
+
+#[test]
 fn keychain_hosted_overlay_is_scoped_and_global_data_is_refused() {
     const BAD: &str = "ADK_KEYCHAIN_GLOBAL_DATA_CHILD";
     let name = "krx_config_unix_tests::environment_tests::keychain_hosted_overlay_is_scoped_and_global_data_is_refused";
@@ -909,6 +1224,106 @@ fn keychain_hosted_overlay_is_scoped_and_global_data_is_refused() {
             .output()
             .unwrap();
         tests::assert_single_test_passed(&out, name);
+    }
+}
+
+#[test]
+fn claude_login_requires_the_exact_declared_pool() {
+    let (_temp, root, home) = claude_login_fixture(false);
+    bind_claude_login(&root, &home);
+    let manifest = read_json(&root.join("manifest.json")).unwrap();
+    let config = read_json(&root.join("config/agentdesk.yaml")).unwrap();
+    assert!(environment::load_for_test(&root, &manifest, &config).is_ok());
+    let other = home
+        .join("other/pool/instances")
+        .join(root.file_name().unwrap());
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::rename(&root, &other).unwrap();
+    for name in [
+        "manifest.json",
+        "receipt.json",
+        "config/agentdesk.yaml",
+        "config/org.yaml",
+    ] {
+        let path = other.join(name);
+        let body = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(root.to_str().unwrap(), other.to_str().unwrap());
+        std::fs::write(path, body).unwrap();
+    }
+    let manifest = read_json(&other.join("manifest.json")).unwrap();
+    let config = read_json(&other.join("config/agentdesk.yaml")).unwrap();
+    assert!(environment::load_for_test(&other, &manifest, &config).is_err());
+}
+
+#[test]
+fn claude_login_username_comes_from_effective_user_only() {
+    const CASE: &str = "ADK_LOGIN_USERNAME_CHILD";
+    const NAME: &str = "krx_config_unix_tests::environment_tests::claude_login_username_comes_from_effective_user_only";
+    if let Ok(mode) = std::env::var(CASE) {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        if mode != "operating" {
+            initialize().unwrap();
+        }
+        let provider = if mode == "codex" { "codex" } else { "claude" };
+        let profile = format!("test-{provider}");
+        let overlay = environment::resolve_profile(provider, Some(&profile)).unwrap();
+        let mut command = std::process::Command::new("/usr/bin/true");
+        command.args(["unchanged", "arguments"]);
+        if let Some(overlay) = overlay {
+            command.envs(overlay.env);
+        }
+        environment::configure_child_command(&mut command).unwrap();
+        let values = command
+            .get_envs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        if mode == "claude" {
+            let actual = std::process::Command::new("/usr/bin/id")
+                .arg("-un")
+                .env_clear()
+                .output()
+                .unwrap();
+            assert!(actual.status.success());
+            let actual = String::from_utf8(actual.stdout).unwrap();
+            let user = std::ffi::OsStr::new(actual.trim());
+            assert_eq!(values.get(std::ffi::OsStr::new("USER")), Some(&Some(user)));
+            assert_eq!(
+                values.get(std::ffi::OsStr::new("LOGNAME")),
+                Some(&Some(user))
+            );
+            let exports = environment::claude_provider_exports().unwrap();
+            let quoted = crate::services::process::shell_escape(actual.trim());
+            assert!(exports.contains(&format!("export USER={quoted}\n")));
+            assert!(exports.contains(&format!("export LOGNAME={quoted}\n")));
+        } else {
+            assert!(!values.contains_key(std::ffi::OsStr::new("USER")));
+            assert!(!values.contains_key(std::ffi::OsStr::new("LOGNAME")));
+            if mode == "operating" {
+                assert!(values.is_empty(), "{values:?}");
+            }
+        }
+        assert_eq!(command.get_program(), std::ffi::OsStr::new("/usr/bin/true"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["unchanged", "arguments"]
+        );
+        return;
+    }
+    for mode in ["operating", "legacy", "codex", "claude"] {
+        let (_temp, root, home) = claude_login_fixture(false);
+        if matches!(mode, "codex" | "claude") {
+            bind_claude_login(&root, &home);
+        }
+        let mut child = tests::command(&root);
+        child
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CASE, mode)
+            .env("USER", "forged-parent-user")
+            .env("LOGNAME", "forged-parent-logname");
+        if mode == "operating" {
+            child.env_remove("AGENTDESK_TEST_MANIFEST");
+        }
+        tests::assert_single_test_passed(&child.output().unwrap(), NAME);
     }
 }
 

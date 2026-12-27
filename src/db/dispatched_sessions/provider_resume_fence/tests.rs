@@ -45,6 +45,28 @@ async fn selectors(pool: &PgPool, id: i64) -> (Option<String>, Option<String>) {
 }
 
 #[tokio::test]
+async fn migration_keeps_existing_rows_unfenced_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let owner = fixture("resume-fence-migration");
+    let (_, key) = seed(&pool, &owner, None).await;
+    sqlx::query("ALTER TABLE sessions DROP COLUMN provider_resume_fence")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../../migrations/postgres/0194_provider_resume_fence.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(load_by_resolved_key_pg(&pool, &key).await.unwrap(), None);
+    assert_eq!(load_for_owner_pg(&pool, &owner).await.unwrap(), None);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn channel_clear_fences_missing_legacy_and_unknown_rows_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

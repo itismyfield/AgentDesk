@@ -1147,6 +1147,8 @@ mod tests {
 #[allow(clippy::expect_used)]
 pub mod clear_fence_pg_tests {
     use super::*;
+    #[cfg(test)]
+    use std::sync::Arc;
 
     pub const CLEARED: RecentContextBoundary = RecentContextBoundary {
         kind: RecentContextBoundaryKind::Cleared,
@@ -1161,6 +1163,105 @@ pub mod clear_fence_pg_tests {
         .await;
         let pool = db.connect_and_migrate_with_max_connections(4).await;
         (db, pool)
+    }
+
+    #[tokio::test]
+    async fn sa2_failed_observation_survives_recovery_pg() {
+        let (db, pool) = create_pool().await;
+        #[derive(Clone)]
+        struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log lock").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = LogWriter(logs.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let captured = capture_channel_clear_fence(Some(&pool), "200").await;
+        assert!(
+            !persist_turn_db_with_clear_fence(
+                Some(&pool),
+                entry("cross", "201", 0),
+                Some(captured.clone())
+            )
+            .await
+            .expect("cross channel")
+        );
+        assert!(channel_pairs(&pool, "201").await.is_empty());
+        let mut missing = entry("missing", "200", 0);
+        missing.channel_id = None;
+        missing.session_key = None;
+        assert!(
+            !persist_turn_db_with_clear_fence(Some(&pool), missing, Some(captured.clone()))
+                .await
+                .expect("missing channel")
+        );
+        sqlx::query("ALTER TABLE channel_session_clear_boundaries RENAME TO hidden_boundary")
+            .execute(&pool)
+            .await
+            .expect("hide");
+        let failed = capture_channel_clear_fence(Some(&pool), "200").await;
+        assert!(
+            !persist_turn_db_with_clear_fence(
+                Some(&pool),
+                entry("unobservable", "200", 0),
+                Some(captured)
+            )
+            .await
+            .expect("closed")
+        );
+        assert!(
+            persist_turn_db(Some(&pool), entry("legacy", "200", 0))
+                .await
+                .expect("legacy fail open")
+        );
+        sqlx::query("ALTER TABLE hidden_boundary RENAME TO channel_session_clear_boundaries")
+            .execute(&pool)
+            .await
+            .expect("restore");
+        assert!(
+            !persist_turn_db_with_clear_fence(
+                Some(&pool),
+                entry("recovered", "200", 0),
+                Some(failed)
+            )
+            .await
+            .expect("permanent sentinel")
+        );
+        assert_eq!(channel_pairs(&pool, "200").await.len(), 1);
+        let output = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf8");
+        for reason in [
+            "missing_channel",
+            "channel_mismatch",
+            "observation_failed",
+            "generation_mismatch",
+        ] {
+            let line = output
+                .lines()
+                .find(|line| line.contains(reason))
+                .expect(reason);
+            assert!(
+                line.contains("WARN") && line.contains("channel_id="),
+                "{line}"
+            );
+            if reason == "observation_failed" {
+                assert!(line.contains("error="), "{line}");
+            }
+        }
+        pool.close().await;
+        db.drop().await;
     }
 
     pub fn entry<'a>(

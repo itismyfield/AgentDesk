@@ -11,7 +11,7 @@ use crate::services::dispatched_sessions::hosted_cleanup::delete_session_by_key_
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg;
 use crate::services::session_host::{self, SessionPresence};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 
 struct CanonicalIdentityPgDatabase {
     _lifecycle: crate::db::postgres::PostgresTestLifecycleGuard,
@@ -353,6 +353,82 @@ async fn canonical_identity_provider_token_thread_and_scheduled_dimensions_pg() 
     .await
     .expect("count explicit scheduled rows");
     assert_eq!(scheduled_count, 1);
+
+    test_db.drop().await;
+}
+
+#[tokio::test]
+async fn canonical_identity_migration_backfills_only_unique_legacy_tuple_pg() {
+    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
+        eprintln!("skipping canonical identity pg test: postgres unavailable");
+        return;
+    };
+    let pool = test_db.migrate().await;
+    let unique_id: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status, channel_id)
+         VALUES ('claude/discord_aaaaaaaaaaaaaaaa/host:AgentDesk-claude-unique',
+                 'claude', 'disconnected', '101') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed unique legacy row after migration");
+    let scheduled_id: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status, channel_id)
+         VALUES ('claude/discord_aaaaaaaaaaaaaaaa/host:AgentDesk-claude-scheduled-smsg_abc',
+                 'claude', 'disconnected', '303') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed scheduled snapshot legacy row after migration");
+    for host in ["host-a", "host-b"] {
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, channel_id)
+             VALUES ($1, 'claude', 'disconnected', '202')",
+        )
+        .bind(format!(
+            "claude/discord_bbbbbbbbbbbbbbbb/{host}:AgentDesk-claude-ambiguous"
+        ))
+        .execute(&pool)
+        .await
+        .expect("seed ambiguous legacy row after migration");
+    }
+
+    let migration =
+        include_str!("../../../migrations/postgres/0101_canonical_discord_session_identity.sql");
+    let backfill = migration
+        .split("WITH eligible AS (")
+        .nth(1)
+        .expect("0100 migration contains backfill");
+    sqlx::raw_sql(AssertSqlSafe(format!("WITH eligible AS ({backfill}")))
+        .execute(&pool)
+        .await
+        .expect("rerun idempotent migration backfill");
+
+    let unique: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT identity_kind, discord_token_hash FROM sessions WHERE id = $1")
+            .bind(unique_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load unique backfill row");
+    assert_eq!(unique.0.as_deref(), Some("discord_channel"));
+    assert_eq!(unique.1.as_deref(), Some("discord_aaaaaaaaaaaaaaaa"));
+
+    let scheduled: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT identity_kind, discord_token_hash FROM sessions WHERE id = $1")
+            .bind(scheduled_id)
+            .fetch_one(&pool)
+            .await
+            .expect("load scheduled snapshot legacy row");
+    assert_eq!(scheduled, (None, None));
+
+    let ambiguous_promoted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sessions
+         WHERE channel_id = '202' AND identity_kind IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count ambiguous promoted rows");
+    assert_eq!(ambiguous_promoted, 0);
 
     test_db.drop().await;
 }

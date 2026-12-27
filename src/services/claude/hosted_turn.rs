@@ -810,6 +810,13 @@ pub fn take_owner_bound_failure() -> bool {
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use super::tui_session_launch::prepare_hosted_for_login_test;
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_input_admission_for_test<T>(
+    send: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    with_input_admission(send)
+}
+
 pub(crate) fn with_input_admission<T>(
     send: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {

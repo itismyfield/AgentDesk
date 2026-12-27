@@ -161,6 +161,51 @@ async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
+    let (db, pool) = database("turn_receipt_scope").await;
+    let ids = origins(&["G-scoped"]);
+    let mut foreign = receipt("discord:9999:1", &ids, TerminalOutcome::Completed, now_us());
+    foreign.agent_id = Some("other-agent");
+    foreign.channel_id = "9999";
+    record_turn_receipt(&pool, &foreign).await.unwrap();
+    let lookup = |agent: &'static str, channels: Vec<String>| {
+        let pool = pool.clone();
+        async move {
+            find_agent_input_receipt(&pool, "G-scoped", agent, &channels)
+                .await
+                .unwrap()
+                .map(|found| found.turn_id)
+        }
+    };
+    assert_eq!(lookup("receipt-agent", vec!["7340".into()]).await, None);
+    assert_eq!(
+        lookup("other-agent", Vec::new()).await.as_deref(),
+        Some("discord:9999:1")
+    );
+    assert!(
+        find_origin_receipt(&pool, "G-scoped", "receipt-agent", &["9999".into()])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(lookup("receipt-agent", vec!["9999".into()]).await, None);
+    assert_eq!(lookup("other-agent", vec!["7340".into()]).await, None);
+    sqlx::query("UPDATE turns SET agent_id=NULL WHERE turn_id=$1")
+        .bind("discord:9999:1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup("receipt-agent", vec!["9999".into()])
+            .await
+            .as_deref(),
+        Some("discord:9999:1")
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive_pg() {
     let (db, pool) = database("turn_receipt_retention").await;
@@ -206,6 +251,75 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
         (found.turn_id.as_str(), found.terminal_outcome.as_str()),
         (turn, "failed")
     );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn receipt_instants_survive_non_utc_host_and_session_zones_pg() {
+    if std::env::var_os("AGENTDESK_TURN_RECEIPT_TZ_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "services::krx_db_unix_tests::turns_receipt::receipt_instants_survive_non_utc_host_and_session_zones_pg",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("TZ", "Asia/Seoul")
+            .env("AGENTDESK_TURN_RECEIPT_TZ_CHILD", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "receipt timezone subprocess failed: {stdout}\n{stderr}"
+        );
+        return;
+    }
+    assert_eq!(chrono::Local::now().offset().local_minus_utc(), 9 * 60 * 60);
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "turn_receipt_tz",
+        "turn receipt time zones",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
+    sqlx::query("SET TIME ZONE 'America/New_York'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let confirmed = DateTime::parse_from_rfc3339("2026-10-27T15:00:00.123456Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let ids = origins(&["G-tz"]);
+    let mut entry = receipt(
+        "discord:7340:9",
+        &ids,
+        TerminalOutcome::Completed,
+        confirmed,
+    );
+    entry.started_at = Some("2026-10-28 00:00:00");
+    record_turn_receipt(&pool, &entry).await.unwrap();
+    let (started, finished, terminal): (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) =
+        sqlx::query_as(
+            "SELECT started_at, finished_at, terminal_confirmed_at FROM turns WHERE turn_id = $1",
+        )
+        .bind("discord:7340:9")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let local_midnight = DateTime::parse_from_rfc3339("2026-10-27T15:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        (started, finished, terminal),
+        (local_midnight, confirmed, confirmed)
+    );
+    let found = find_origin_receipt(&pool, "G-tz", "receipt-agent", &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.terminal_confirmed_at, confirmed);
     pool.close().await;
     db.drop().await;
 }

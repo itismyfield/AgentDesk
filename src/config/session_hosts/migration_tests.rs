@@ -365,6 +365,28 @@ fn migration_file_store_round_trips_core_and_recognizes_newer_schema() {
     ));
 }
 
+#[tokio::test]
+async fn migration_refuses_unknown_engine_in_snapshot() {
+    let user = fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let file = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
+    let path = temp.path().join("current.json");
+    let mut persisted: serde_json::Value = serde_json::from_slice(&snapshot(1, &user)).unwrap();
+    persisted["projection"]["hosts"]["unknown"] = serde_json::json!({});
+    assert!(serde_json::from_value::<Projection>(persisted["projection"].clone()).is_err());
+    let bytes = serde_json::to_vec(&persisted).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let selected = select(user.clone(), &file, &Rows::new(vec![]), false)
+        .await
+        .into_hosts();
+    assert!(selected.admission_stopped());
+    assert_eq!(reason(&selected), Some("approval_snapshot_corrupt"));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_generation() {
@@ -474,6 +496,42 @@ async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
             assert_eq!(warning, None);
         }
     }
+}
+
+#[tokio::test]
+async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repair() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
+    let candidate = fixture();
+    std::fs::write(temp.path().join("current.json"), snapshot(1, &candidate)).unwrap();
+    std::fs::write(
+        temp.path().join("pending"),
+        br#"{"state":"pending","had_previous":true}"#,
+    )
+    .unwrap();
+    let counted = CountWrites {
+        inner: &store,
+        writes: Cell::new(0),
+    };
+    let rows = Rows::new(Vec::new());
+    let selected = select(candidate, &counted, &rows, false).await.into_hosts();
+    assert!(selected.admission_stopped());
+    assert_eq!(reason(&selected), Some("approval_snapshot_not_durable"));
+    assert_eq!(counted.writes.get(), 0);
+    assert!(rows.requested.borrow().is_empty());
+    let action = &selected.migration().unwrap().action;
+    assert!(
+        !action.contains("Restart to retry"),
+        "unavailable_pending_recovery_requires_repair_contract: {action}"
+    );
+    for name in ["previous.json", "current.json", "pending"] {
+        assert!(action.contains(&temp.path().join(name).display().to_string()));
+    }
+    assert!(action.contains("Restore") && action.contains("repair or remove"));
+    assert!(action.contains("restart"));
 }
 
 #[tokio::test]
