@@ -52,6 +52,10 @@ adk-runtime db::prompt_manifests::tests::* | removed | #11789 저장 시 크기 
 adk-runtime db::session_agent_resolution::tests::* | removed | #11789 세션 키 파싱 예시를 반복한다. 실제 스레드 바인딩 판정은 남긴다.
 adk-runtime db::session_transcripts::* | removed | #11789 시간 변환·정렬과 내부 경계값·인덱스만 본다. 재시작과 경합 뒤 읽기는 남긴다.
 adk-runtime db::turns::tests::* | removed | #11789 DB에서 빠진 토큰 계산 도우미의 입력값을 바꿔 비교한다.
+adk-runtime logging::intake_stage::tests::since_created_counts_from_snowflake_and_floors_future_at_zero | removed | #9307 로그 경과 시간의 내부 산술만 입력값을 바꿔 반복한다.
+adk-runtime logging::intake_timing::tests::unseen_stages_print_null_and_partial_coverage_and_no_layer_prints_nothing | removed | #9307 미관측 단계의 로그 문구와 출력 유무만 대조한다. 스레드 간 추적과 비밀값 차단 검증은 유지한다.
+adk-runtime logging::tests::trace_context_builder_fields_are_recorded_and_inherited_by_a_nested_child_event | removed | #9307 인위적인 중첩 span 로그에 붙는 채널과 세션 필드의 디버그 문자열을 고정한다.
+adk-runtime runtime_layout::warn_once_tests::once_should_fire_only_for_first_caller | removed | #9307 같은 경고를 한 번만 내는지 반복 호출한다. 동시 호출 시험이 같은 조건을 검증한다.
 adk-runtime services::codex_tui::rollout_tail::following_source::tests::completion_keeps_read_offset_ahead_of_accepted_records | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::codex_liveness_* | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::codex_temporary_eof_accepts_later_output_once | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
