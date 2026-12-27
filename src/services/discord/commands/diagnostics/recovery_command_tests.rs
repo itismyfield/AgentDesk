@@ -113,7 +113,11 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     };
     tmux.take_calls();
     let status = deferred_report(&api, &data, channel, false, false).await;
-    assert!(status.contains("- pane: `unsupported-host`"), "{status}");
+    assert!(
+        status.contains("- 실행 노드: `실행 중인 세션 없음`"),
+        "{status}"
+    );
+    assert!(!status.contains("unsupported-host"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
     let health = build_health_report(&data.shared, &data.provider, channel).await;
@@ -203,7 +207,11 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let (parent, thread) = (1_479_671_303_940_000_001, 1_479_671_303_940_000_002);
-    for provider in [ProviderKind::Claude, ProviderKind::Antigravity] {
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
         let mut keys = Vec::new();
         for (id, name, cwd) in [
             (parent, "status-home".to_owned(), "/stored/parent"),
@@ -214,7 +222,7 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
             let channel_id = id.to_string();
             let params = crate::db::dispatched_sessions::HookSessionUpsert {
                 session_key: &key,
-                instance_id: Some("test-node"),
+                instance_id: Some(if id == thread { "node-b" } else { "node-a" }),
                 agent_id: None,
                 provider: provider.as_str(),
                 status: "idle",
@@ -242,6 +250,12 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
         let channel = ChannelId::new(thread);
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
+        let parent_status = build_status_report(&shared, &provider, ChannelId::new(parent)).await;
+        assert!(
+            parent_status.contains("- 실행 노드: `node-a`"),
+            "{parent_status}"
+        );
+        assert!(status.contains("- 실행 노드: `node-b`"), "{status}");
         assert!(status.contains("- cwd: `/stored/thread`"), "{status}");
         for report in [status, health] {
             let key = crate::services::discord::formatting::truncate_str(&keys[1], 96);
@@ -251,7 +265,7 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
             );
             assert!(report.contains("- state: `idle`"), "{report}");
             assert!(!report.contains("/stored/parent"), "{report}");
-            let terminal = provider == ProviderKind::Claude;
+            let terminal = provider != ProviderKind::Antigravity;
             assert_eq!(report.contains("- pane: "), terminal, "{report}");
         }
     }

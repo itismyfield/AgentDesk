@@ -248,9 +248,7 @@ pub fn build_system_prompt_with_manifest(
     let view_model = runtime_guide::PromptViewModel::new(channel_id, role_id, token);
     let mut prompt_manifest_layers = Vec::new();
     let mut dedupe_tracker = section_dedupe::PromptSectionTracker::new();
-    let docs = layer_rendering::workspace_has_agentdesk_docs_with(current_path, |path| {
-        std::path::Path::new(path).exists()
-    });
+    let docs = layer_rendering::workspace_has_agentdesk_docs(current_path);
     let profile_name = manifest::prompt_manifest_profile(profile);
     let base = channel_vm::ChannelVm {
         context: discord_context.into(),
@@ -287,39 +285,30 @@ pub fn build_system_prompt_with_manifest(
         &mut prompt_manifest_layers,
     );
 
-    if profile == DispatchProfile::Full
-        && let Some(compression) = context_compression_guidance()
-    {
-        compression.append_to(
+    let rule = match profile {
+        DispatchProfile::Full => {
+            context_compression_guidance().map(|rule| (rule, "context_compression"))
+        }
+        DispatchProfile::ReviewLite if role_binding.is_some() => {
+            render_section(PromptSection::ReviewRules, view_model.bindings())
+                .map(|rule| (rule, "review_rules"))
+        }
+        DispatchProfile::Lite if role_binding.is_some() => {
+            render_section(PromptSection::LiteChannelRules, view_model.bindings())
+                .map(|rule| (rule, "lite_channel_rules"))
+        }
+        _ => None,
+    };
+    if let Some((rule, name)) = rule {
+        rule.append_to(
             &mut system_prompt_owned,
             &mut prompt_manifest_layers,
-            "context_compression",
+            name,
             None,
         );
     }
 
     if let Some(binding) = role_binding {
-        if profile == DispatchProfile::ReviewLite {
-            if let Some(rule) = render_section(PromptSection::ReviewRules, view_model.bindings()) {
-                rule.append_to(
-                    &mut system_prompt_owned,
-                    &mut prompt_manifest_layers,
-                    "review_rules",
-                    None,
-                );
-            }
-        } else if profile == DispatchProfile::Lite
-            && let Some(rule) =
-                render_section(PromptSection::LiteChannelRules, view_model.bindings())
-        {
-            rule.append_to(
-                &mut system_prompt_owned,
-                &mut prompt_manifest_layers,
-                "lite_channel_rules",
-                None,
-            );
-        }
-
         if profile != DispatchProfile::Lite {
             let shared_profile = shared_prompt_profile.as_str();
             if let Some(shared_prompt) =
@@ -369,8 +358,7 @@ pub fn build_system_prompt_with_manifest(
             } {
                 Some(loaded) => {
                     let role_prompt = view_model.render(&loaded.text);
-                    let mut layer =
-                        role_prompt_manifest_layer(binding, true, Some(role_prompt.clone()));
+                    let mut layer = role_prompt_manifest_layer(binding, Some(&role_prompt));
                     layer.is_truncated = loaded.truncated;
                     prompt_manifest_layers.push(layer);
                     if let Some(rule) =
@@ -392,7 +380,7 @@ pub fn build_system_prompt_with_manifest(
                     );
                 }
                 None => {
-                    prompt_manifest_layers.push(role_prompt_manifest_layer(binding, false, None));
+                    prompt_manifest_layers.push(role_prompt_manifest_layer(binding, None));
                     tracing::warn!(
                         "  [role-map] Failed to load prompt file '{}' for role '{}' (channel {})",
                         binding.prompt_file,
@@ -402,53 +390,11 @@ pub fn build_system_prompt_with_manifest(
                 }
             }
         } else {
-            prompt_manifest_layers.push(role_prompt_manifest_layer(binding, false, None));
+            prompt_manifest_layers.push(role_prompt_manifest_layer(binding, None));
         }
+    }
 
-        if profile == DispatchProfile::Full {
-            if let Some(sak) = shared_knowledge
-                && dedupe_tracker.record("shared_knowledge", sak)
-            {
-                system_prompt_owned.push_str("\n\n");
-                system_prompt_owned.push_str(sak);
-                prompt_manifest_layers.push(prompt_manifest_layer(
-                    "shared_knowledge",
-                    "memory.shared_knowledge",
-                    None,
-                    PromptContentVisibility::AdkProvided,
-                    sak,
-                ));
-            }
-        }
-
-        if profile == DispatchProfile::Full {
-            if let Some(catalog) = longterm_catalog
-                && dedupe_tracker.record("longterm_catalog", catalog)
-            {
-                if let Some(rule) =
-                    render_section(PromptSection::LongtermMemory, view_model.bindings())
-                {
-                    rule.append_to(
-                        &mut system_prompt_owned,
-                        &mut prompt_manifest_layers,
-                        "longterm_memory_contract",
-                        None,
-                    );
-                    system_prompt_owned.push('\n');
-                } else {
-                    system_prompt_owned.push_str("\n\n");
-                }
-                system_prompt_owned.push_str(catalog);
-                prompt_manifest_layers.push(prompt_manifest_layer(
-                    "longterm_catalog",
-                    "memory.longterm_catalog",
-                    None,
-                    PromptContentVisibility::AdkProvided,
-                    catalog,
-                ));
-            }
-        }
-    } else if profile == DispatchProfile::Full {
+    if profile == DispatchProfile::Full {
         if let Some(sak) = shared_knowledge
             && dedupe_tracker.record("shared_knowledge", sak)
         {
@@ -457,9 +403,34 @@ pub fn build_system_prompt_with_manifest(
             prompt_manifest_layers.push(prompt_manifest_layer(
                 "shared_knowledge",
                 "memory.shared_knowledge",
-                Some("unbound_channel".to_string()),
+                role_binding.is_none().then(|| "unbound_channel".to_owned()),
                 PromptContentVisibility::AdkProvided,
                 sak,
+            ));
+        }
+        if role_binding.is_some()
+            && let Some(catalog) = longterm_catalog
+            && dedupe_tracker.record("longterm_catalog", catalog)
+        {
+            if let Some(rule) = render_section(PromptSection::LongtermMemory, view_model.bindings())
+            {
+                rule.append_to(
+                    &mut system_prompt_owned,
+                    &mut prompt_manifest_layers,
+                    "longterm_memory_contract",
+                    None,
+                );
+                system_prompt_owned.push('\n');
+            } else {
+                system_prompt_owned.push_str("\n\n");
+            }
+            system_prompt_owned.push_str(catalog);
+            prompt_manifest_layers.push(prompt_manifest_layer(
+                "longterm_catalog",
+                "memory.longterm_catalog",
+                None,
+                PromptContentVisibility::AdkProvided,
+                catalog,
             ));
         }
     }
@@ -479,25 +450,21 @@ pub fn build_system_prompt_with_manifest(
         );
     }
     if profile == DispatchProfile::Full && may_delegate {
-        let reason = role_id.map(|id| format!("agent_id={id}"));
-        if let Some((scope, config)) = secretary.zip(config.as_deref()) {
-            if let Some(section) = render_secretary_delegation(config, scope, channel_id, role_id) {
-                section.append_to(
-                    &mut system_prompt_owned,
-                    &mut prompt_manifest_layers,
-                    "secretary_delegation",
-                    reason,
-                );
-            }
-        } else if let Some(directory) = role_binding
-            .filter(|binding| binding.peer_agents_enabled)
-            .and_then(|binding| binding.peer_directory(inspection))
-        {
-            directory.append_to(
+        let delegation = if let Some((scope, config)) = secretary.zip(config.as_deref()) {
+            render_secretary_delegation(config, scope, channel_id, role_id)
+                .map(|section| (section, "secretary_delegation"))
+        } else {
+            role_binding
+                .filter(|binding| binding.peer_agents_enabled)
+                .and_then(|binding| binding.peer_directory(inspection))
+                .map(|section| (section, "peer_agent_directory"))
+        };
+        if let Some((section, name)) = delegation {
+            section.append_to(
                 &mut system_prompt_owned,
                 &mut prompt_manifest_layers,
-                "peer_agent_directory",
-                reason,
+                name,
+                role_id.map(|id| format!("agent_id={id}")),
             );
         }
     }
@@ -526,9 +493,9 @@ pub fn build_system_prompt_with_manifest(
             None,
         );
     }
-    prompt_manifest_layers.push(channel_recent_context_manifest_layer(
-        channel_recent_context,
-    ));
+    let recent = channel_recent_context_manifest_layer(channel_recent_context);
+    let external_context_bytes = recent.original_bytes;
+    prompt_manifest_layers.push(recent);
 
     if profile != DispatchProfile::Full {
         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -548,22 +515,12 @@ pub fn build_system_prompt_with_manifest(
         "prompt build complete"
     );
 
-    let mut manifest = build_prompt_manifest(turn_id, channel_id, profile, prompt_manifest_layers);
+    let mut manifest =
+        build_prompt_manifest(turn_id, channel_id, profile_name, prompt_manifest_layers);
     if let Some(prompt_manifest) = manifest.as_mut() {
-        let external_context_bytes = prompt_manifest
-            .layers
-            .iter()
-            .filter(|layer| {
-                layer.enabled && layer.layer_name == manifest::CHANNEL_RECENT_CONTEXT_LAYER_NAME
-            })
-            .fold(0_i64, |sum, layer| {
-                sum.saturating_add(layer.original_bytes.max(0))
-            });
         prompt_manifest.total_input_bytes = i64::try_from(system_prompt_owned.len())
             .unwrap_or(i64::MAX)
             .saturating_add(external_context_bytes);
-    }
-    if let Some(prompt_manifest) = manifest.as_ref() {
         let layer_hashes = prompt_manifest_layer_hashes(prompt_manifest);
         tracing::info!(
             target: "agentdesk.prompt_manifest",

@@ -4,7 +4,7 @@ use anyhow::Result;
 use chrono::Duration;
 use serde_json::json;
 
-use super::{Engine, end, mark, threaded};
+use super::{Engine, end, mark};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
 use crate::domain::pipeline::{Executor, Kind, Outcome, Plan, Run, State};
@@ -23,7 +23,7 @@ impl Engine {
         resting: bool,
     ) -> Result<bool> {
         let now = open.case.now;
-        if !threaded(run) && self.retag(config, run).await? {
+        if run.agent().is_none() && self.retag(config, run).await? {
             return Ok(true);
         }
         if run.state == State::Reserved {
