@@ -5,7 +5,7 @@ from collections import Counter
 from hashlib import sha256
 import json
 
-from ..rust_accessor_scan import (Token, boot_bindings, call_arguments, exports_for,
+from ..rust_accessor_scan import (Token, call_arguments, exports_for,
                                 imports, pairs, production_walk, receiver_start, resolve,
                                 scopes, tokens)
 from .. import common
@@ -13,21 +13,20 @@ from ..common import Finding
 from . import CheckSpec
 
 CONFIG = ("src/config/session_hosts.rs", "src/config/session_hosts/")
-INVENTORY = (*CONFIG, "src/services/session_host/herdr_registry.rs",
-             "src/services/session_host/herdr/managed_config/maintenance.rs",
-             "src/services/session_host/herdr/policy/diagnostics.rs")
+INVENTORY = (*CONFIG, "src/services/session_host/registry.rs")
 HOST_POLICY_OWNED = ("src/services/session_host.rs", "src/services/session_host/", "src/config/",
                      "src/domain/")
 RULES = {
     "HostKind": {"accessor": "HostKind", "owned_paths": HOST_POLICY_OWNED},
     "is_hosted": {"accessor": "is_hosted", "owned_paths": HOST_POLICY_OWNED},
-    "herdr_endpoints": {"accessor": "herdr_endpoints", "owned_paths": INVENTORY},
-    "herdr_endpoint": {"accessor": "herdr_endpoint", "owned_paths": INVENTORY},
-    "herdr_configured_for_tui_launch": {"accessor": "herdr_configured_for_tui_launch",
-        "owned_paths": ("src/services/herdr_launch.rs", "src/services/herdr_launch/")},
+    "core_endpoints": {"accessor": "core_endpoints", "owned_paths": INVENTORY},
+    "core_endpoint": {"accessor": "core_endpoint", "owned_paths": INVENTORY},
+    "local_cores": {"accessor": "local_cores", "owned_paths": INVENTORY},
+    "hosted_canary": {"accessor": "hosted_canary",
+        "owned_paths": ("src/services/hosted_launch.rs", "src/services/hosted_launch/")},
     "configured_channel_ids": {"accessor": "configured_channel_ids", "owned_paths": CONFIG},
-    "with_boot": {"accessor": "with_boot", "owned_paths": INVENTORY},
-    "boot_channels": {"accessor": "channels", "owned_paths": INVENTORY},
+    "with_boot": {"accessor": "with_boot", "owned_paths": CONFIG},
+    "channel_endpoints": {"accessor": "channel_endpoints", "owned_paths": INVENTORY},
 }
 
 
@@ -67,7 +66,6 @@ def _sites(path, text, production, *, module=(), exports=None):
     metadata, declarations = scopes(ts, matched)
     aliases, excluded = imports(ts, production, metadata)
     values, rows = [t.value for t in ts], {}
-    bindings = boot_bindings(ts, metadata, aliases, matched, module=module, exports=exports)
     for i, token in enumerate(ts):
         if (i in excluded or i in declarations or token.kind != "code" or token.start not in production
                 or not (token.value[0].isalpha() or token.value[0] == "_")):
@@ -81,25 +79,18 @@ def _sites(path, text, production, *, module=(), exports=None):
         scope, function = metadata[i]
         names = resolve(names, scope, aliases, module=module, exports=exports)
         accessor = names[-1]
-        rule = accessor if accessor in RULES and accessor != "boot_channels" else None
+        rule = accessor if accessor in RULES else None
         if names[-2:-1] == ["HostKind"]:
             rule = "HostKind"
-        if rule is None and accessor != "channels":
-            continue
-        method = values[max(0, start - 1):start] == ["."]
-        if accessor == "channels" and names[-2:-1] == ["BootSessionHosts"]:
-            rule = "boot_channels"
-        receiver = receiver_start(values, start, matched) if method else start
-        if accessor == "channels" and method:
-            kinds = [kind for name, kind, fn, where, lo, hi in bindings
-                     if name == values[receiver] and (fn == function or fn == "<module>")
-                     and scope[:len(where)] == where and lo <= i <= hi]
-            if kinds[-1:] == ["BootSessionHosts"]:
-                rule = "boot_channels"
         if rule is None or owned(path, RULES[rule]["owned_paths"]):
             continue
-        # A reference passed as a function value is a site too; imports/definitions are not.
+        method = values[max(0, start - 1):start] == ["."]
         opening = call_arguments(values, i)
+        if (accessor in {"channel_endpoints", "core_endpoints"} and not method
+                and len(names) == 1 and opening is None):
+            continue
+        receiver = receiver_start(values, start, matched) if method else start
+        # A reference passed as a function value is a site too; imports/definitions are not.
         end = matched[opening] + 1 if opening is not None else i + 1
         normalized = [("accessor", rule)]
         if names[-2:-1] == ["HostKind"]:
@@ -143,7 +134,7 @@ def scan(repo):
         module = min(inventory.modules[path])
         exports.update(exports_for(ts, metadata, aliases, module))
         views[path] = (ts, aliases, module)
-    names = {config["accessor"] for config in RULES.values()}
+    names = set(RULES)
     for key, target in exports.items():
         if resolve(target, (), {}, exports=exports)[-1] in names:
             names.add(key[-1])

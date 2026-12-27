@@ -47,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, known_gap, lease, run_marker_evidence, source_compare  # noqa: E402
 from tui_relay import channel_reset, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout
 from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
-from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
+from tui_relay.scenario_schema import normal_intake_steps, validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
     _as_nonnegative_int,
     _mailbox_busy_reasons,
@@ -2363,6 +2363,12 @@ def run_scenario(
         result["failure_attribution"] = _failure_attribution("config", str(error))
         return result
 
+    if scenario.get("e36_normal_intake") and not args.dry_run:
+        if args.reset_before_each or args.phase_deadline_s != 3540:
+            result.update(status="fail", reason="E-36 requires a reset-free 3540s phase")
+            return result
+        scenario = normal_intake_steps(scenario)
+
     durable_probe = bool(scenario.get("durable_delivery_probe"))
     if durable_probe and not args.dry_run:
         safety = durable_probe_safety_gate(
@@ -2455,6 +2461,9 @@ def run_scenario(
             )
         else:
             result["status"] = "dry_run" if args.dry_run else "pass"
+            if scenario.get("e36_normal_intake") and not args.dry_run:
+                result.update(status="not_applicable", e36_acceptance={
+                    "discord_markers": "pass", "native_intake_queue_join": "not_applicable"})
     except HarnessEvidenceError as error:
         partial = partial_record_holder.get("record")
         if isinstance(partial, dict):
@@ -2685,12 +2694,6 @@ def run_one_cell(
             dry_run=dry_run,
         )
 
-    observation_context = None
-    if any({"autonomous_background_turn", "run_marker_counts"} & set(spec) for spec in scenario.get("assertions") or []):
-        observation_context = ObservationContext(
-            api_base=client.base_url, channel_id=channel_id, provider=cell_provider(cell),
-            transcript_root=getattr(args, "transcript_root", None),
-        )
     setup_marker = f"### E2E SETUP {scenario_id} cell={cell} run={run_id}"
     marker_targets = [
         str(marker).replace("{run_id}", run_id)
@@ -2739,6 +2742,12 @@ def run_one_cell(
         print(f"[dry-run] {scenario_id} ({cell}): would send setup → steps → teardown")
         return record
 
+    observation_context = None
+    if any({"autonomous_background_turn", "run_marker_counts"} & set(spec) for spec in scenario.get("assertions") or []):
+        observation_context = ObservationContext(
+            api_base=client.base_url, channel_id=channel_id, provider=cell_provider(cell),
+            transcript_root=getattr(args, "transcript_root", None),
+        )
     try:
         enabled_features = (scenario["_enabled_features"] if "_enabled_features" in scenario
                             else feature_accounting.scenario_features(scenario))
@@ -3010,6 +3019,8 @@ def run_one_cell(
                     f"diagnostic={_payload_summary(diagnostic, max_chars=1400)}",
                     record=record,
                 )
+            if "absent_until_followup" in step:
+                assertions.marker_absent(window, marker=step["absent_until_followup"], surface="relay")
             surface_assertions.after_answer(record, _read_api_json)
             if scenario.get("durable_delivery_probe"):
                 response_id = str(found.get("id") or "")

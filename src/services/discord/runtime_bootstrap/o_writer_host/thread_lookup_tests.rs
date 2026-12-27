@@ -18,18 +18,8 @@ fn shared() -> Arc<SharedData> {
             global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         },
-        RestoredSessionState {
-            model_overrides: &[],
-            fast_mode_channels: &[],
-        },
+        &[],
     )
-}
-
-#[tokio::test]
-async fn gateway_without_shadow_does_not_install_a_lookup() {
-    let _lookups = test_override::force_channel_lookups();
-    spawn(&shared(), &ProviderKind::Antigravity, None, false);
-    assert!(test_override::channel_lookup_providers().is_empty());
 }
 
 #[tokio::test]

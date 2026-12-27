@@ -420,3 +420,6 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
     };
     execution_nonce
 }
+
+#[path = "http_force_forward_tests.rs"]
+mod forward;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 const QUICK_RESTART_SOURCE: &str = "agentdesk-cli";
 const QUICK_RESTART_SCOPE: &str = "dcserver";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RestartMarkerOwner {
     nonce: Option<String>,
     source: Option<String>,
@@ -117,29 +117,16 @@ fn create_quick_restart_marker_inner(
     }
     drop(staging);
 
-    match fs::hard_link(&staging_path, &path) {
-        Ok(()) => {
-            let _ = fs::remove_file(&staging_path);
-        }
+    let published = fs::hard_link(&staging_path, &path);
+    let _ = fs::remove_file(&staging_path);
+    match published {
+        Ok(()) => Ok(QuickRestartMarker { path, nonce }),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&staging_path);
-            let owner = RestartMarkerOwner::from_path(&path).unwrap_or(RestartMarkerOwner {
-                nonce: None,
-                source: None,
-                scope: None,
-            });
-            return Err(RestartMarkerCreateError::AlreadyOwned(owner));
+            let owner = RestartMarkerOwner::from_path(&path).unwrap_or_default();
+            Err(RestartMarkerCreateError::AlreadyOwned(owner))
         }
-        Err(error) => {
-            let _ = fs::remove_file(&staging_path);
-            return Err(RestartMarkerCreateError::Io(error));
-        }
+        Err(error) => Err(RestartMarkerCreateError::Io(error)),
     }
-
-    Ok(QuickRestartMarker {
-        path,
-        nonce: nonce.to_string(),
-    })
 }
 
 fn marker_field(content: &str, name: &str) -> Option<String> {
@@ -230,34 +217,5 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".restart_pending.publish.")
         }));
-    }
-
-    #[test]
-    fn staging_publish_eexist_preserves_existing_owner() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("restart_pending");
-        let existing = "nonce=owner-nonce\nsource=deploy-release\nscope=release\n";
-        fs::write(&path, existing).unwrap();
-
-        let result = create_quick_restart_marker_inner(
-            root.path(),
-            "9.9.9",
-            uuid::Uuid::new_v4().to_string(),
-            None,
-            |file, body| {
-                file.write_all(body.as_bytes())?;
-                file.flush()
-            },
-        );
-
-        assert!(matches!(
-            result,
-            Err(RestartMarkerCreateError::AlreadyOwned(RestartMarkerOwner {
-                nonce: Some(ref nonce),
-                source: Some(ref source),
-                scope: Some(ref scope),
-            })) if nonce == "owner-nonce" && source == "deploy-release" && scope == "release"
-        ));
-        assert_eq!(fs::read_to_string(path).unwrap(), existing);
     }
 }

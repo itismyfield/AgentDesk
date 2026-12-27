@@ -30,5 +30,5 @@ mod supervisor_tests;
 mod live_review_tests;
 
 #[cfg(unix)]
-#[path = "turn_presence/activity/unbound/hosted_bound_tests.rs"]
+#[path = "turn_presence/activity/unbound/herdr_bound_tests.rs"]
 mod hosted_bound_tests;

@@ -362,7 +362,7 @@ impl HostIo for TestHost {
     ) -> Result<FencedFacts, String> {
         let facts = self.activation_facts(channel, provider).await?;
         Ok(FencedFacts {
-            hold: crate::db::o_channel_activation::IntakeFence::empty_for_test(),
+            hold: crate::db::o_channel_activation::IntakeFence::unheld(),
             facts,
             queued_bodies: 0,
         })

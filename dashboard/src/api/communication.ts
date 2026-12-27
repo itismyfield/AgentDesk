@@ -1,8 +1,9 @@
 import type { SkillCatalogEntry } from "../types";
 import {
-request,
-readCachedSnapshot, type CachedApiSnapshot,
-type RequestOptions
+  request,
+  readCachedGet,
+  type CachedGetEntry,
+  type RequestOptions,
 } from "./httpClient";
 
 const SKILL_CATALOG_TIMEOUT_MS = 60_000;
@@ -22,8 +23,8 @@ export async function getSkillCatalog(
   return data.catalog;
 }
 
-export function getCachedSkillCatalog(): CachedApiSnapshot<SkillCatalogEntry[]> | null {
-  const cached = readCachedSnapshot<import("./generated/dashboardResponses").SkillCatalogResponse>(
+export function getCachedSkillCatalog(): CachedGetEntry<SkillCatalogEntry[]> | null {
+  const cached = readCachedGet<import("./generated/dashboardResponses").SkillCatalogResponse>(
     "/api/skills/catalog",
   );
   return cached

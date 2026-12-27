@@ -608,6 +608,8 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     &uuid::Uuid::new_v4().simple().to_string(),
                     HostedState::Bound,
                 );
+                row.location.as_mut().unwrap().named_session =
+                    crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
                 row.expected.as_mut().unwrap().binding_provider = provider.as_str().into();
                 row.location.as_mut().unwrap().named_session =
                     crate::domain::provider::naming::build_hosted_session_name(CHANNEL);

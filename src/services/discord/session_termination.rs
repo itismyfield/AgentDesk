@@ -538,18 +538,7 @@ async fn terminate_with_scope(
     if never_started.is_some_and(|asked| !asked.admits(record)) {
         return Err(Refused("execution is not a never-started pending".into()));
     }
-    let Some(provider) = ProviderKind::from_str(&record.owner.provider) else {
-        return Err(Refused("unknown provider".into()));
-    };
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|c| *c != 0);
-    let Some(channel) = channel.map(ChannelId::new) else {
-        return Err(Refused("unknown channel".into()));
-    };
+    let (provider, channel) = row_runtime(&row)?;
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
@@ -1497,7 +1486,7 @@ pub mod test_turn {
 pub mod route_tests;
 
 #[cfg(test)]
-#[path = "session_termination_tests.rs"]
+#[path = "herdr_terminate_tests.rs"]
 mod tests;
 
 #[cfg(test)]

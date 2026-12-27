@@ -243,7 +243,6 @@ impl ActivationRoot {
         if let Some(index) = find_address(&addresses, source, device, &binding.session)? {
             let current = &mut addresses[index];
             if current.namespace != binding.namespace
-                || current.session != binding.session
                 || serial < current.serial
                 || (serial == current.serial && current.channel != binding.channel)
             {
@@ -288,7 +287,7 @@ impl ActivationRoot {
             return Ok(None);
         };
         let address = &addresses[index];
-        if address.namespace != self.namespace() || address.session != session {
+        if address.namespace != self.namespace() {
             return Err(StoreError::Corrupt(
                 "native source is owned by another namespace or session".into(),
             ));
@@ -305,9 +304,7 @@ impl ActivationRoot {
                 (device, session),
             )?;
             if stored.as_ref().is_some_and(|(_, route)| {
-                route.binding.channel != channel
-                    || route.binding.namespace != self.namespace()
-                    || route.binding.session != session
+                route.binding.channel != channel || route.binding.namespace != self.namespace()
             }) {
                 return Err(StoreError::Corrupt(
                     "native source owner scope mismatch".into(),
@@ -356,13 +353,13 @@ impl ActivationRoot {
             return Err(StoreError::InvalidNamespace);
         }
         let previous = read_channel_stamp(&self.directory, self.namespace(), channel)?;
-        let (store, digest) = store::ChannelStore::open_activated(
+        let (store, digest) = ChannelStore::open_inner(
             &self.root,
             &self.runtime,
             self.namespace(),
             channel,
-            self.active.lineage,
-            previous.as_ref(),
+            super::Budget::default(),
+            Some((self.active.lineage, previous.as_ref())),
         )?;
         if previous.is_none() {
             self.stamp(store.settlement(), digest)?;

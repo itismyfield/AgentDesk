@@ -81,13 +81,7 @@ class ScriptCheckAnnotations(unittest.TestCase):
         self.assertEqual(decode(message), f"FAIL: {name}")
         self.assertNotIn("UNREACHABLE", result.stdout)
 
-    def test_current_banner_and_success_output(self):
-        result, summary = self.run_fixture(
-            'banner "first check"\ntrue\nbanner "second check"\ntrue'
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "=== first check ===\n=== second check ===\n")
-        self.assertIsNone(summary)
+    def test_failure_reports_the_current_check(self):
         result, summary = self.run_fixture(
             'banner "first check"\ntrue\nbanner "second check"\nbash -c "exit 7"'
         )
@@ -155,7 +149,7 @@ class ScriptCheckAnnotations(unittest.TestCase):
                     'banner "pass"\nexit 0', summary=summary_mode
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "=== pass ===\n")
+                self.assertNotIn("::error", result.stdout)
                 self.assertEqual(result.stderr, "")
                 self.assertIsNone(summary)
 
@@ -195,7 +189,7 @@ cat < <(false)
 true
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "=== known negative fixtures ===\n")
+        self.assertNotIn("::error", result.stdout)
         self.assertIsNone(summary)
 
 

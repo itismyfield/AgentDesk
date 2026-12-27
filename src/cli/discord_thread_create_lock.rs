@@ -110,7 +110,7 @@ fn verify_locked_path_identity(path: &Path, file: &fs::File) -> Result<(), Strin
 }
 
 #[cfg(unix)]
-fn acquire_unix(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
+pub(crate) fn acquire(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
     let path = lock_path(lock_name)?;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -128,20 +128,12 @@ fn acquire_unix(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
     Ok(ThreadCreateFileLock { file })
 }
 
-pub(crate) fn acquire(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
-    #[cfg(unix)]
-    {
-        acquire_unix(lock_name)
-    }
-    #[cfg(windows)]
-    {
-        windows::acquire(lock_name)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = lock_name;
-        Err("thread-create cross-process locking is unsupported on this platform".into())
-    }
+#[cfg(windows)]
+pub(crate) use windows::acquire;
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn acquire(_lock_name: &str) -> Result<ThreadCreateFileLock, String> {
+    Err("thread-create cross-process locking is unsupported on this platform".into())
 }
 
 #[cfg(all(test, unix))]
@@ -284,39 +276,22 @@ pub(crate) mod windows {
     pub(super) struct MutexOwner {
         release_request: mpsc::Sender<()>,
         release_result: mpsc::Receiver<Result<(), String>>,
-        join: Option<thread::JoinHandle<()>>,
+        join: thread::JoinHandle<()>,
     }
 
     impl MutexOwner {
-        pub(super) fn release(mut self) -> Result<(), String> {
-            let request_error = self
-                .release_request
-                .send(())
-                .err()
-                .map(|err| format!("signal mutex owner thread: {err}"));
-            let release_result = self
+        pub(super) fn release(self) -> Result<(), String> {
+            let requested = self.release_request.send(());
+            let released = self
                 .release_result
                 .recv_timeout(RELEASE_ACK_TIMEOUT)
-                .map_err(|err| format!("await mutex owner release acknowledgement: {err}"));
-
-            let join_result = self
-                .join
-                .take()
-                .map(join_owner_thread_bounded)
-                .transpose()
-                .map(|_| ());
-            if let Some(error) = request_error {
-                return Err(error);
-            }
-            match (release_result, join_result) {
-                (Ok(Ok(())), Ok(())) => Ok(()),
-                (Ok(Err(release_error)), Ok(())) => Err(release_error),
-                (Err(ack_error), Ok(())) => Err(ack_error),
-                (Ok(Ok(())), Err(join_error)) => Err(join_error),
-                (Ok(Err(release_error)), Err(join_error)) => {
-                    Err(format!("{release_error}; {join_error}"))
-                }
-                (Err(ack_error), Err(join_error)) => Err(format!("{ack_error}; {join_error}")),
+                .map_err(|err| format!("await mutex owner release acknowledgement: {err}"))
+                .and_then(|result| result);
+            let joined = join_owner_thread_bounded(self.join);
+            requested.map_err(|err| format!("signal mutex owner thread: {err}"))?;
+            match (released, joined) {
+                (Err(release), Err(join)) => Err(format!("{release}; {join}")),
+                (result, Ok(())) | (Ok(()), result) => result,
             }
         }
     }
@@ -478,28 +453,6 @@ pub(crate) mod windows {
         Ok(())
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum MutexWaitAcquisition {
-        Normal,
-        Abandoned,
-    }
-
-    fn classify_wait_status(
-        status: Dword,
-        last_error: Dword,
-    ) -> Result<MutexWaitAcquisition, String> {
-        match status {
-            WAIT_OBJECT_0 => Ok(MutexWaitAcquisition::Normal),
-            WAIT_ABANDONED => Ok(MutexWaitAcquisition::Abandoned),
-            WAIT_FAILED => Err(format!(
-                "wait for thread-create mutex: Windows error {last_error}"
-            )),
-            status => Err(format!(
-                "wait for thread-create mutex returned unexpected status 0x{status:08x}"
-            )),
-        }
-    }
-
     fn acquire_on_owner_thread(lock_name: &str) -> Result<Handle, String> {
         let mut sid = current_user_sid()?;
         let descriptor = owner_only_security_descriptor(&sid.text)?;
@@ -521,13 +474,15 @@ pub(crate) mod windows {
                 format!("write thread-create mutex wait-started test marker: {err}")
             })?;
         }
-        let wait_status = unsafe { WaitForSingleObject(handle, INFINITE) };
-        let last_error = if wait_status == WAIT_FAILED {
-            unsafe { GetLastError() }
-        } else {
-            0
-        };
-        let _acquisition = classify_wait_status(wait_status, last_error)?;
+        match unsafe { WaitForSingleObject(handle, INFINITE) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => {}
+            WAIT_FAILED => return Err(win32_error("wait for thread-create mutex")),
+            status => {
+                return Err(format!(
+                    "wait for thread-create mutex returned unexpected status 0x{status:08x}"
+                ));
+            }
+        }
         std::mem::forget(owned_handle);
         Ok(handle)
     }
@@ -555,7 +510,7 @@ pub(crate) mod windows {
         }
     }
 
-    pub(super) fn acquire(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
+    pub(crate) fn acquire(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
         let lock_name = lock_name.to_string();
         let (acquired_tx, acquired_rx) = mpsc::sync_channel(1);
         let (release_request, release_requests) = mpsc::channel();
@@ -588,7 +543,7 @@ pub(crate) mod windows {
                 owner: Some(MutexOwner {
                     release_request,
                     release_result,
-                    join: Some(join),
+                    join,
                 }),
             }),
             Ok(Err(error)) => {
@@ -606,31 +561,6 @@ pub(crate) mod windows {
                     ),
                 })
             }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{
-            MutexWaitAcquisition, WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0, classify_wait_status,
-        };
-
-        #[test]
-        fn wait_status_accepts_normal_and_abandoned_but_reports_errors() {
-            assert_eq!(
-                classify_wait_status(WAIT_OBJECT_0, 0).unwrap(),
-                MutexWaitAcquisition::Normal
-            );
-            assert_eq!(
-                classify_wait_status(WAIT_ABANDONED, 0).unwrap(),
-                MutexWaitAcquisition::Abandoned
-            );
-            assert!(
-                classify_wait_status(WAIT_FAILED, 6)
-                    .unwrap_err()
-                    .contains("error 6")
-            );
-            assert!(classify_wait_status(0x102, 0).is_err());
         }
     }
 }

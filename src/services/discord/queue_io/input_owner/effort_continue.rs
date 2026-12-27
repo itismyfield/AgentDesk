@@ -1,10 +1,6 @@
 use super::admission::AdmissionTicket;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
-pub(crate) fn is_continuation(context: Option<&serde_json::Value>) -> bool {
-    ChannelMailboxHandle::effort_input(context)
-}
-
 pub(crate) async fn original(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
@@ -29,6 +25,6 @@ pub(crate) async fn original(
         .continuation
         .as_ref()
         .ok_or("no interrupted episode")?;
-    *context = intent.context();
+    *context = expected;
     Ok((c.original.clone(), AdmissionTicket::stored(&c.ticket)))
 }

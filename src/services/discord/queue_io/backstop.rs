@@ -12,10 +12,6 @@ pub struct BackstopSlot {
 }
 
 impl BackstopSlot {
-    pub(in crate::services) fn new() -> Self {
-        Self::default()
-    }
-
     fn request(&self, _channel: ChannelId) {
         #[cfg(any(test, feature = "test-support"))]
         let _registration = {
@@ -92,7 +88,7 @@ impl DeferredHookBacklogGuard {
                 return None;
             }
             dashmap::mapref::entry::Entry::Vacant(entry) => {
-                let slot = Arc::new(BackstopSlot::new());
+                let slot = Arc::new(BackstopSlot::default());
                 entry.insert(slot.clone());
                 slot
             }
@@ -126,23 +122,7 @@ impl DeferredHookBacklogGuard {
     }
 }
 
-pub fn schedule_deferred_idle_queue_kickoff(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason);
-}
-
-pub fn schedule_deferred_idle_queue_kickoff_immediate(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason);
-}
+pub use self::schedule_deferred_idle_queue_kickoff as schedule_deferred_idle_queue_kickoff_immediate;
 
 pub struct QueueReleaseWatch {
     shared: std::sync::Weak<SharedData>,
@@ -300,7 +280,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
     });
 }
 
-fn schedule_deferred_idle_queue_kickoff_inner(
+pub fn schedule_deferred_idle_queue_kickoff(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,

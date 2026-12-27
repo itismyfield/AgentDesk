@@ -1,0 +1,2 @@
+adk-discord services::discord::adk_session::session_key_basis_tests::antigravity_channel_suffix_is_trimmed_from_the_task_label | removed | #11789 6범주 밖. agy 채널 접미사와 작업 표시 문구만 대조한다.
+adk-discord services::discord::discord_io::tests::user_authorization_matches_owner_policy_matrix | removed | #11789 같은 12개 권한 조합을 내부 함수에서 반복한다. 실시간 수신과 누락 복구 양쪽에서 각 기대값을 검증하는 #6251 회귀 시험을 유지한다.

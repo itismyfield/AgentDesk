@@ -1,7 +1,5 @@
 import type { UiLanguage } from "../i18n";
 
-export type { UiLanguage };
-
 export type AgentStatus = "idle" | "working" | "break" | "offline";
 export type CliProvider =
   | "claude"
@@ -45,114 +43,7 @@ export interface Agent {
   created_at: number;
 }
 
-export type TaskStatus =
-  | "inbox"
-  | "planned"
-  | "collaborating"
-  | "in_progress"
-  | "review"
-  | "done"
-  | "pending"
-  | "cancelled";
-export type TaskType =
-  | "general"
-  | "development"
-  | "design"
-  | "analysis"
-  | "presentation"
-  | "documentation";
-export const WORKFLOW_PACK_KEYS = [
-  "development",
-  "novel",
-  "report",
-  "video_preprod",
-  "web_research_report",
-  "roleplay",
-  "cookingheart",
-] as const;
-export type WorkflowPackKey =
-  | (typeof WORKFLOW_PACK_KEYS)[number]
-  | (string & {});
-
-export interface Task {
-  id: string;
-  title: string;
-  description: string | null;
-  assigned_agent_id: string | null;
-  assigned_agent?: Agent;
-  agent_name?: string | null;
-  agent_name_ko?: string | null;
-  agent_avatar?: string | null;
-  project_id?: string | null;
-  status: TaskStatus;
-  priority: number;
-  task_type: TaskType;
-  workflow_pack_key?: WorkflowPackKey;
-  workflow_meta_json?: string | null;
-  output_format?: string | null;
-  project_path: string | null;
-  result: string | null;
-  started_at: number | null;
-  completed_at: number | null;
-  created_at: number;
-  updated_at: number;
-  source_task_id?: string | null;
-  subtask_total?: number;
-  subtask_done?: number;
-  hidden?: number;
-}
-
-export type AssignmentMode = "auto" | "manual";
-
-export interface Project {
-  id: string;
-  name: string;
-  project_path: string;
-  core_goal: string;
-  default_pack_key?: WorkflowPackKey;
-  assignment_mode: AssignmentMode;
-  assigned_agent_ids?: string[];
-  last_used_at: number | null;
-  created_at: number;
-  updated_at: number;
-  github_repo?: string | null;
-}
-
-export interface TaskLog {
-  id: number;
-  task_id: string;
-  kind: string;
-  message: string;
-  created_at: number;
-}
-
 export type { AuditLogView as AuditLogEntry } from "../api/generated/dashboardResponses";
-
-export interface CliToolStatus {
-  installed: boolean;
-  version: string | null;
-  authenticated: boolean;
-  authHint: string;
-}
-
-export type CliStatusMap = Record<CliProvider, CliToolStatus>;
-
-export type SubTaskStatus = "pending" | "in_progress" | "done" | "blocked";
-
-export interface SubTask {
-  id: string;
-  task_id: string;
-  title: string;
-  description: string | null;
-  status: SubTaskStatus;
-  assigned_agent_id: string | null;
-  blocked_reason: string | null;
-  cli_tool_use_id: string | null;
-  delegated_task_id?: string | null;
-  created_at: number;
-  completed_at: number | null;
-}
-
 
 export type { SkillCatalogEntry } from "../api/generated/dashboardResponses";
 
@@ -180,70 +71,11 @@ export interface DashboardChangedPayload {
     | null;
 }
 
-export interface DashboardResyncPayload {
-  reason: "client_lagged" | "history_gap" | "server_restarted" | "listener_reconnected";
-}
-
 export interface WSEvent {
   type: WSEventType;
   payload: unknown;
   ts?: number;
 }
-
-export interface ReasoningLevelOption {
-  effort: string;
-  description: string;
-}
-
-export interface CliModelInfo {
-  slug: string;
-  displayName?: string;
-  description?: string;
-  reasoningLevels?: ReasoningLevelOption[];
-  defaultReasoningLevel?: string;
-}
-
-export type CliModelsResponse = Record<string, CliModelInfo[]>;
-
-export interface ProviderModelConfig {
-  model: string;
-  subModel?: string;
-  reasoningLevel?: string;
-  subModelReasoningLevel?: string;
-}
-
-export const MESSENGER_CHANNELS = [
-  "telegram",
-  "whatsapp",
-  "discord",
-  "googlechat",
-  "slack",
-  "signal",
-  "imessage",
-] as const;
-
-export type MessengerChannelType = (typeof MESSENGER_CHANNELS)[number];
-
-export interface MessengerSessionConfig {
-  id: string;
-  name: string;
-  targetId: string;
-  enabled: boolean;
-  token?: string;
-  agentId?: string;
-  workflowPackKey?: WorkflowPackKey;
-}
-
-export interface MessengerChannelConfig {
-  token: string;
-  sessions: MessengerSessionConfig[];
-  receiveEnabled?: boolean;
-}
-
-export type MessengerChannelsConfig = Record<
-  MessengerChannelType,
-  MessengerChannelConfig
->;
 
 export interface CompanySettings {
   companyName: string;

@@ -3,7 +3,7 @@ pub(crate) use super::outbound::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
     RestartReportState,
 };
-use super::runtime_store::record_lock::DeliveryRecordLock;
+use super::runtime_store::record_lock::lock_record_path as lock_restart_report_path;
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
@@ -48,9 +48,6 @@ pub(crate) fn restart_report_context_from_env() -> Option<RestartReportContext> 
         channel_name: None,
     })
 }
-fn restart_reports_root() -> Option<PathBuf> {
-    discord_restart_reports_root()
-}
 fn restart_provider_dir(root: &Path, provider: &ProviderKind) -> PathBuf {
     root.join(provider.as_str())
 }
@@ -72,9 +69,6 @@ pub(super) fn restart_attempt_report_path(
         context.channel_id,
         attempt.as_str()
     ))
-}
-fn lock_restart_report_path(path: &Path) -> Result<DeliveryRecordLock, String> {
-    super::runtime_store::record_lock::lock_record_path(path)
 }
 fn save_report(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
     let json = serde_json::to_string_pretty(report).map_err(|error| error.to_string())?;
@@ -232,7 +226,7 @@ fn settle_restart_path(
     Ok(SettleOutcome::Settled)
 }
 fn bound_path(provider: &ProviderKind, channel: u64, attempt: &str) -> Option<PathBuf> {
-    let dir = restart_provider_dir(&restart_reports_root()?, provider);
+    let dir = restart_provider_dir(&discord_restart_reports_root()?, provider);
     crate::cli::restart_terminal_proof::request_artifact_path(&dir, &channel.to_string(), attempt)
         .map(|path| path.with_added_extension("json"))
 }
@@ -242,7 +236,7 @@ pub(crate) fn load_restart_report(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> Option<RestartCompletionReport> {
-    let root = restart_reports_root()?;
+    let root = discord_restart_reports_root()?;
     let path = restart_report_path(&root, provider, channel_id);
     let _lock = lock_restart_report_path(&path).ok()?;
     load_report(&path)
@@ -261,12 +255,8 @@ pub(super) fn compare_delete(
     if report.attempt != *attempt {
         return Ok(SettleOutcome::Stale);
     }
-    remove_report_file(path)?;
+    fs::remove_file(path).map_err(|error| error.to_string())?;
     Ok(SettleOutcome::Settled)
-}
-
-fn remove_report_file(path: &Path) -> Result<(), RestartReportError> {
-    fs::remove_file(path).map_err(|error| error.to_string())
 }
 
 pub(super) fn load_restart_reports_in_root(
@@ -293,7 +283,7 @@ pub(super) fn load_restart_reports_in_root(
         .collect()
 }
 fn load_restart_reports(provider: &ProviderKind) -> Vec<(PathBuf, RestartCompletionReport)> {
-    restart_reports_root()
+    discord_restart_reports_root()
         .map(|root| load_restart_reports_in_root(&root, provider))
         .unwrap_or_default()
 }

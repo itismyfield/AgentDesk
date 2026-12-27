@@ -86,14 +86,15 @@ pub(super) async fn activate<I: HostIo>(
             until_owned(gate).await;
             let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
             let parts = ((store, log), candidate, gate);
-            if let Some(done) = super::unbound(io, (channel, takeover.provider), parts).await {
-                return done;
-            }
+            let refusal = match super::unbound(io, (channel, takeover.provider), parts).await {
+                Ok(done) => return done,
+                Err(reason) => reason,
+            };
             let outcome = match sampled {
                 Ok(after) => {
                     baseline = Some(after);
                     match eof::take(&takeover, after).await {
-                        Ok(false) => takeover.attempt(after).await,
+                        Ok(false) => takeover.attempt(after, &refusal).await,
                         Ok(true) => {
                             tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
                             return true;
@@ -126,6 +127,8 @@ pub(super) async fn activate<I: HostIo>(
                     continue;
                 }
                 Err(Taken::Retry(detail)) => {
+                    let reason = super::claude::safe_reason(&detail, "Codex takeover waits");
+                    candidate.observe_late_adoption_reason(reason);
                     if logged.as_ref() != Some(&detail) {
                         tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
                         logged = Some(detail);
@@ -157,13 +160,14 @@ impl<I: HostIo> Takeover<'_, I> {
         Ok(())
     }
 
-    async fn attempt(&self, after: u64) -> Result<(), Taken> {
+    async fn attempt(&self, after: u64, refusal: &str) -> Result<(), Taken> {
         if !self.candidate.first_ready() {
             return Err(Taken::Retry("a clear is in progress".into()));
         }
         let events = self.events()?;
         let Some(bound) = bound_after(&events, after) else {
-            return Err(Taken::Retry("no rollout bound since the baseline".into()));
+            let reason = super::claude::safe_reason(refusal, "no rollout bound since the baseline");
+            return Err(Taken::Retry(reason.into()));
         };
         match (self.judge)(&bound.0) {
             Verdict::Eligible(prefix) if prefix.prompt_end.is_none() => Err(Taken::Retry(
