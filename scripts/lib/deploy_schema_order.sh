@@ -109,21 +109,21 @@ _pin_cluster_target_to_built_source() {
     echo "▸ [schema-order] peers pinned to the built source ${DEPLOY_BUILT_SOURCE_SHA}"
 }
 
-_run_schema_peers_first() {
-    local peers before after verdict
+_run_peers_first() {
+    local peers before="" after verdict
     peers="$(_schema_order_peers)"
-    [ -n "$peers" ] || return 0
-    before="$(_doctor_migration_snapshot "$STAGED_BINARY")" || before=""
-    if ! _migration_floor_may_advance && [[ "$before" == *" pending=[] "* ]]; then
-        if [ "$DEPLOY_ALL_NODES" = 1 ] && [[ "$peers" != *$'\n'* && "$before" == *" missing=[] unsuccessful=[]" ]]; then
-            exec 7</dev/null
-            PARALLEL_PEER="$peers"
-            echo "═══ Cluster Deploy → Peers ═══"
-            exec 7< <(
-                if _deploy_to_one_peer "$peers" "$@" 3>&1 >&2; then
-                    printf 'verified\n%s' "${CAMPAIGN_LEDGER_PEER_ROWS:-}"
-                fi
-            )
+    [ -z "$peers" ] || before="$(_doctor_migration_snapshot "$STAGED_BINARY")" || before=""
+    if [ -z "$peers" ] || { ! _migration_floor_may_advance && [[ "$before" == *" pending=[] "* ]]; }; then
+        [ "$DEPLOY_ALL_NODES:$DEPLOY_PEER_INVOCATION" = 1:0 ] || return 0
+        [ -n "$peers" ] || SCHEMA_PEERS_FIRST_STATE=running
+        if ! _deploy_to_all_peers "$@"; then
+            SCHEMA_PEERS_FIRST_STATE=failed
+            SCHEMA_PEERS_FIRST_FAILED=1
+            echo "⚠ Cluster deploy: the peer leg failed; finishing this node on the new binary"
+        elif [ -n "$(_resolve_deploy_peers)" ]; then
+            SCHEMA_PEERS_FIRST_STATE=completed
+        else
+            SCHEMA_PEERS_FIRST_STATE=""
         fi
         return 0
     fi
@@ -163,29 +163,17 @@ _run_schema_peers_first() {
 }
 
 _finish_cluster_stage() {
-    if [ -n "${PARALLEL_PEER:-}" ]; then
-        local verdict=""
-        IFS= read -r verdict <&7 || true
-        CAMPAIGN_LEDGER_PEER_ROWS="$(cat <&7)"
-        [ -z "$CAMPAIGN_LEDGER_PEER_ROWS" ] || CAMPAIGN_LEDGER_PEER_ROWS+=$'\n'
-        PARALLEL_PEER=""
-        exec 7<&-
-        if [ "$verdict" != verified ]; then echo "✗ Cluster deploy: 1 peer(s) failed"; return 1; fi
-    elif [ "$SCHEMA_PEERS_FIRST_STATE" != completed ]; then
-        if [ "$SCHEMA_PEERS_FIRST_FAILED" = "1" ]; then
-            echo "✗ [schema-order] this node finished on the new binary, but the peer leg failed after the shared schema advanced"
-            return 1
-        fi
-        [ "$DEPLOY_ALL_NODES" = "1" ] && [ -z "$SCHEMA_PEERS_FIRST_STATE" ] || return 0
-        _deploy_to_all_peers "$@" || return 1
-        return 0
+    if [ "$SCHEMA_PEERS_FIRST_FAILED" = 1 ]; then
+        echo "✗ Cluster deploy: this node finished on the new binary, but the peer leg failed"
+        return 1
     fi
+    [ "$SCHEMA_PEERS_FIRST_STATE" = completed ] || return 0
     echo "═══ Cluster Deploy Complete (all peer verdicts verified) ═══"
 }
 
 _prepare_release_migrations() {
     _pin_cluster_target_to_built_source || return 1
-    _run_schema_peers_first "$@"
+    _run_peers_first "$@"
 }
 
 _doctor_postgres_preflight() {
