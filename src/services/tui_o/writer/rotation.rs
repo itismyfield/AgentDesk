@@ -389,6 +389,9 @@ impl<B: BindingEvents> Sources<B> {
                     return Ok(());
                 }
             }
+            if self.pending_alarmed.take().is_some() {
+                writer.clear_alarm("binding_pending");
+            }
             self.clear_due |= matches!(event.record, BindingRecord::Bound { .. });
         }
         self.settle_ends(writer)
@@ -398,6 +401,9 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) -> Result<(), WriterAlarm> {
+        if !self.log_alarmed {
+            writer.clear_alarm("binding_log_unavailable");
+        }
         self.settle_cleared(writer)?;
         #[cfg(unix)]
         self.settle_codex_ends(writer)?;
@@ -464,6 +470,7 @@ impl<B: BindingEvents> Sources<B> {
         writer: &ChannelWriter<P, L, A>,
         event: &BindingEvent,
     ) {
+        writer.clear_alarm("binding_log_unavailable");
         let waited = Utc::now() - event.committed_at;
         let limit = TimeDelta::seconds(PENDING_BIND_ALARM_SECS);
         if waited > limit && self.pending_alarmed != Some(event.seq) {

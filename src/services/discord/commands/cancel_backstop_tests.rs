@@ -291,6 +291,67 @@ pub(super) async fn invoke_real_slash_action_with_options(
     has_sent_initial_response.load(Ordering::SeqCst)
 }
 
+#[tokio::test]
+async fn unauthorized_slash_actions_leave_interactions_unanswered_and_fast_mode_unchanged() {
+    let mock = discord_mock::DiscordMockState::new();
+    let parent = discord_mock::CHANNEL_ID;
+    let thread = parent + 100;
+    mock.add_thread(thread, parent);
+    let transport = ActionTransport::new(mock).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared.settings.write().await.owner_user_id = Some(42);
+    let author = serenity::UserId::new(43);
+    let fast_modes = shared.settings.read().await.channel_fast_modes.clone();
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        let data = Data {
+            shared: shared.clone(),
+            token: "test-token".into(),
+            provider,
+        };
+        for channel in [parent, thread].map(serenity::ChannelId::new) {
+            for command in [
+                super::cmd_health(),
+                super::cmd_status(),
+                super::cmd_queue(),
+                super::cmd_fast(),
+                super::cmd_node(),
+                super::cmd_usage(),
+                super::cmd_sidecar(),
+                super::cmd_compact(),
+                super::cmd_usage_footer(),
+                super::cmd_terminal(),
+            ] {
+                let name = command.name.clone();
+                let options = if name == "terminal" {
+                    json!([{"name":"engine", "type":4, "value":0}])
+                } else {
+                    json!([])
+                };
+                let answered = invoke_real_slash_action_with_options(
+                    &transport.ctx,
+                    &data,
+                    channel,
+                    author,
+                    command,
+                    &name,
+                    options,
+                )
+                .await;
+                assert!(
+                    !answered && transport.replies.lock().unwrap().is_empty(),
+                    "/{name} answered an unauthorized user on {:?}",
+                    data.provider
+                );
+                assert_eq!(shared.settings.read().await.channel_fast_modes, fast_modes);
+            }
+        }
+    }
+}
+
 fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
     Intervention {
         author_id: author,

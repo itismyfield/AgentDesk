@@ -262,3 +262,39 @@ fn install_reports_the_scripts_own_reason() {
         Err("no network\n".into())
     );
 }
+
+#[test]
+fn hc_install_keeps_staging_in_the_isolated_tmpdir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let tmp = root.path().join("isolated tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let mktemp = root.path().join("mktemp");
+    std::fs::write(
+        &mktemp,
+        r#"#!/bin/sh
+case "$2" in "$TMPDIR"/*) exec /usr/bin/mktemp "$@" ;; *) exit 1 ;; esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(mktemp, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (_, EngineInstall::Run(script)) =
+        registered(HostKind::HerdrCore).unwrap().onboarding.unwrap()
+    else {
+        panic!("hc needs an installer")
+    };
+    let status = Command::new("/bin/sh")
+        .env("TMPDIR", &tmp)
+        .env(
+            "PATH",
+            std::env::join_paths([root.path(), Path::new("/bin")]).unwrap(),
+        )
+        .args([
+            "-c",
+            &format!("curl() {{ echo 'mktemp -d >/dev/null'; }}; {script}"),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success() && tmp.read_dir().unwrap().next().is_some());
+}
