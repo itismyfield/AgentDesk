@@ -200,7 +200,7 @@ pub fn capture_evidence(
     ))
 }
 
-pub(in crate::services::discord) async fn pin_classifier_view(
+pub async fn pin_classifier_view(
     shared: &SharedData,
     capture: &mut EffectCapture,
 ) -> Result<(), String> {

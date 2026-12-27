@@ -552,7 +552,7 @@ mod tests;
 pub use hook_test_support::BindingRoot;
 
 impl ChannelOwners {
-    pub(in crate::services::discord) async fn bind_source(
+    pub async fn bind_source(
         &self,
         channel: u64,
         attempt: &AttemptId,
