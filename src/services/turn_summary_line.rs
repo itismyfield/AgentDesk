@@ -3,12 +3,13 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 mod provider_error_presentation;
-pub(crate) use provider_error_presentation::{codex_terminal_notice, failure_notice, reset_notice};
+pub use provider_error_presentation::failure_notice;
+pub(crate) use provider_error_presentation::{codex_terminal_notice, reset_notice};
 pub mod quota;
 pub mod recovery;
 
-pub(crate) const CANCELLED_MARK: &str = "-# ⏹ 중단";
-pub(crate) const FAILED_MARK: &str = "-# ⚠️ 오류";
+pub const CANCELLED_MARK: &str = "-# ⏹ 중단";
+pub const FAILED_MARK: &str = "-# ⚠️ 오류";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {

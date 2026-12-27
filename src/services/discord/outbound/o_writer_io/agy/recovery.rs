@@ -1,9 +1,9 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::cancel_recovered};
 use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::tui_o::{
-    cutover::{intake_route::relay_gate, with_boot_channels},
-    writer::agy_delivery::{LatePort, autonomous, boot_recovery},
+use crate::services::{
+    discord::agy_delivery::{LatePort, autonomous, boot_recovery},
+    tui_o::cutover::{intake_route::relay_gate, with_boot_channels},
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
 use futures::{Future, FutureExt};
@@ -211,7 +211,7 @@ pub async fn observe_turn(
     shared: &SharedData,
     channel: u64,
 ) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
-    use crate::services::tui_o::writer::agy_delivery::unfinished;
+    use crate::services::discord::agy_delivery::unfinished;
     use uuid::Uuid;
 
     let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;

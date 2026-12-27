@@ -106,7 +106,7 @@ impl UnplacedLease {
         }
     }
 
-    pub(crate) fn covers(
+    pub fn covers(
         &self,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     ) -> bool {

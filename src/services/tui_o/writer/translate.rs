@@ -19,7 +19,7 @@ static CLIENT: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
 
 static WARN: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
 
-pub(super) fn warn_failure(provider: &'static str, reason: &'static str) {
+pub fn warn_failure(provider: &'static str, reason: &'static str) {
     let mut warning = WARN.lock().unwrap_or_else(|err| err.into_inner());
     if let Some((last, count)) = warning.as_mut()
         && last.elapsed() < Duration::from_secs(300)
@@ -49,7 +49,7 @@ pub(super) struct Thoughts {
     )>,
 }
 
-pub(super) fn configured_endpoint(raw: Option<String>) -> Option<Url> {
+pub fn configured_endpoint(raw: Option<String>) -> Option<Url> {
     completion_url(raw.as_deref()?)
 }
 
@@ -123,7 +123,7 @@ fn hanja(c: char) -> bool {
     matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{323AF}')
 }
 
-pub(super) fn needs_translation(source: &str) -> bool {
+pub fn needs_translation(source: &str) -> bool {
     let (_, body) = split_label(source);
     let (hangul, latin) = language_counts(body);
     latin >= 12 && hangul * 100 < (hangul + latin) * 20
@@ -202,7 +202,7 @@ async fn complete(endpoint: Url, source: &str) -> Result<Completion, &'static st
     serde_json::from_slice(&bytes).map_err(|_| "invalid response")
 }
 
-pub(super) async fn translate_thought(
+pub async fn translate_thought(
     provider: &'static str,
     endpoint: Url,
     source: &str,
@@ -223,11 +223,11 @@ pub(super) async fn translate_thought(
     validate_translation(source, text)
 }
 
-#[cfg(test)]
-pub(super) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use axum::Router;
 
-    pub(crate) async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    pub async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();

@@ -1779,8 +1779,8 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
     use crate::services::agy_acp::relay::{
         Action, Controller, Direction, Relay, launch::RelayLaunch,
     };
+    use crate::services::discord::agy_delivery;
     use crate::services::session_resume::{ResumePreviousOptions, perform_resume_rebind};
-    use crate::services::tui_o::writer::agy_delivery;
     let Some((rig, runtime)) = rig_child(test) else {
         return;
     };

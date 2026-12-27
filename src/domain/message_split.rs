@@ -56,7 +56,7 @@ pub fn split_message_with_limit(text: &str, max_units: usize) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn split_with_source_ranges(text: &str) -> Vec<(String, Range<usize>)> {
+pub fn split_with_source_ranges(text: &str) -> Vec<(String, Range<usize>)> {
     split(text, true, PLAIN_MESSAGE_SPLIT_LIMIT, None)
 }
 
