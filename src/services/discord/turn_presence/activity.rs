@@ -103,7 +103,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    fn facts(&self) -> Option<&InputFacts> {
+    pub fn facts(&self) -> Option<&InputFacts> {
         match &self.outcome {
             Outcome::Source { facts, .. } => Some(facts),
             Outcome::Tail(reader) => Some(&reader.facts),

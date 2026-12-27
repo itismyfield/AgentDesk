@@ -115,7 +115,12 @@ pub(super) async fn notice(
         Ok(approved) => approved,
         Err(reason) => return format!("{name}를 전달하지 않았어요. {reason}"),
     };
-    match approved.send(shared, channel).await {
+    super::super::super::turn_presence::supervisor::expect_compact_end(channel.get(), true);
+    let sent = approved.send(shared, channel).await;
+    if sent != Outcome::Sent {
+        super::super::super::turn_presence::supervisor::expect_compact_end(channel.get(), false);
+    }
+    match sent {
         Outcome::Sent => "압축을 시작했어요.".into(),
         Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
         Outcome::Cancelled => {
