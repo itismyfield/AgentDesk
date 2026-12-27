@@ -111,7 +111,7 @@ impl HostedRegistry {
             return false;
         }
         #[cfg(test)]
-        HOSTED_HOLD_LOOKUPS.set(HOSTED_HOLD_LOOKUPS.get() + 1);
+        HERDR_HOLD_LOOKUPS.set(HERDR_HOLD_LOOKUPS.get() + 1);
         self.lock()
             .get(logical)
             .is_some_and(|(_, admitted)| !admitted)
@@ -159,7 +159,7 @@ fn change_hold(logical: &str, change: impl FnOnce(&mut HostedExecutions)) {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     #[cfg(test)]
-    pub(crate) static HOSTED_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static HERDR_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static HOLD_CONTENDED: std::cell::RefCell<Option<std::sync::mpsc::Sender<&'static str>>> =
         const { std::cell::RefCell::new(None) };
     pub static ADMISSION_PAUSE: std::cell::RefCell<
