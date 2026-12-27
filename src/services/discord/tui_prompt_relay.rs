@@ -1,4 +1,3 @@
-use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -39,14 +38,12 @@ pub(super) fn install_observer_publication() {
     );
 }
 
-mod idle_transcript_scan;
-
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;
 
-#[cfg(unix)]
-pub(in crate::services::discord) mod hosted_source;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
+mod hosted_source;
+#[cfg(all(test, unix))]
 mod launch_script;
 
 #[cfg(unix)]
@@ -58,13 +55,12 @@ mod synthetic_start_wiring;
 
 #[cfg(unix)]
 mod claude_idle_runtime;
+#[cfg(unix)]
 mod session_rotation_settle;
 #[cfg(unix)]
 mod source_tick;
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::spawn_claude_idle_transcript_relay;
-#[cfg(unix)]
-pub(in crate::services::discord) use self::session_rotation_settle::follow_pending_rotation_selector;
 #[cfg(unix)]
 use self::session_rotation_settle::settle_claude_session_rotations;
 

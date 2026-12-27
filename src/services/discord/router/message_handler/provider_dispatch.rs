@@ -205,13 +205,13 @@ mod herdr {
     };
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
     use crate::services::codex::hosted_turn::{CodexHostedPorts, CodexHostedTurn};
-    use crate::services::discord::official_range;
     use crate::services::discord::queue_io::resume_intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
-    use crate::services::discord::session_transition::UnplacedLease;
-    use crate::services::discord::tui_prompt_relay::hosted_source::{
+    use crate::services::discord::recovery_engine::hosted_attach::{
         HostedSourceAttach, attach_launched_codex_hosted_source, attach_launched_hosted_source,
     };
+    use crate::services::discord::session_transition::UnplacedLease;
+    use crate::services::discord::{model_catalog, official_range};
     use crate::services::hosted_launch::OwnerPort;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
@@ -481,7 +481,7 @@ mod herdr {
 
         fn observe_model(&self, selector: &str, answer: &serde_json::Value) {
             if let Some(shared) = self.shared {
-                crate::services::discord::model_catalog::record_current_claude_model_answer(
+                model_catalog::record_current_claude_model_answer(
                     &shared.overrides.model_overrides,
                     crate::services::discord::ChannelId::new(self.channel_id),
                     selector,

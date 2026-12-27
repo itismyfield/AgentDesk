@@ -1,9 +1,9 @@
 use super::*;
+#[cfg(test)]
+use crate::services::discord::recovery_engine::codex_marker;
 use crate::services::session_host::with_tmux_source_authority;
 #[cfg(test)]
 use std::collections::HashMap;
-pub(in crate::services::discord) mod codex_marker;
-use codex_marker::codex_rollout_session_id;
 
 #[cfg(unix)]
 pub(crate) fn observer_binding_published(
@@ -176,29 +176,6 @@ fn observer_busy_seen_for_tests(channel: u64) {
 pub(in crate::services::discord) static OBSERVER_PUBLICATION_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<HashMap<String, ObserverKickoff>>,
 > = std::sync::LazyLock::new(Default::default);
-
-#[cfg(unix)]
-pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_path(
-    tmux_session_name: &str,
-    rollout_path: &Path,
-    session_id: Option<String>,
-) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
-    use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
-    if !rollout_path.exists()
-        || crate::services::codex_tui::rollout_index::rollout_is_subagent(rollout_path)
-    {
-        return None;
-    }
-    let relay = codex_marker::relay_checkpoint(tmux_session_name, rollout_path);
-    let session_id = session_id.or_else(|| codex_rollout_session_id(rollout_path));
-    let input_start = codex_marker::bootstrap(tmux_session_name, rollout_path, session_id.clone())?;
-    Some(TuiRuntimeBinding::codex(
-        rollout_path,
-        session_id,
-        input_start,
-        relay,
-    ))
-}
 
 #[cfg(all(test, unix))]
 #[path = "rehydration/idempotency_tests.rs"]

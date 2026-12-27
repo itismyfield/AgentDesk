@@ -47,7 +47,7 @@ pub(super) async fn turn_binding(
             .await;
     }
     let reject = matches.contains(&Some(false))
-        && crate::services::discord::e2e_control::is_e2e_channel(channel);
+        && crate::services::discord::e2e_channels::is_e2e_channel(channel);
     let refusal = if reject {
         format!("queued dispatch route conflicts with E2E channel {channel}")
     } else {

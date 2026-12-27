@@ -1,14 +1,197 @@
-use super::*;
+#[cfg(unix)]
+use super::super::config::provider_settings::feature_settings_parent;
+use crate::services::discord::{
+    DiscordBotSettings, SharedData, adk_session,
+    admin_host_guard::{ManagedReset, host_decision_of},
+    session_runtime,
+    session_transition::SessionTransitionLease,
+    settings::save_bot_settings,
+};
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::turn_orchestrator::ResetStart;
+use poise::serenity_prelude::{self as serenity, ChannelId};
+use std::sync::Arc;
+
+const SETTINGS_CHANGE: &str = "세션 설정 변경";
+
+pub(super) async fn resolve_session_key_for_clear(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    provider: &ProviderKind,
+) -> Option<String> {
+    if let Some(key) = adk_session::build_adk_session_key(shared, channel_id, provider, None).await
+    {
+        return Some(key);
+    }
+
+    for attempt in 0..2 {
+        if let Some(channel_name) = session_runtime::fallback_channel_name(http, channel_id).await {
+            return Some(build_fallback_session_key_for_clear(
+                &shared.token_hash,
+                provider,
+                &channel_name,
+            ));
+        }
+        if attempt == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    None
+}
+
+pub(super) fn build_fallback_session_key_for_clear(
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel_name: &str,
+) -> String {
+    let tmux_name = provider.build_tmux_session_name(channel_name);
+    adk_session::build_namespaced_session_key(token_hash, provider, &tmux_name)
+}
+
+pub(in crate::services::discord) async fn reset_provider_session_if_pending(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    fast_mode_channel_id: ChannelId,
+    start: Option<ResetStart<'_>>,
+) -> Option<ManagedReset> {
+    let (fast, relaunch) = {
+        let settings = shared.settings.read().await;
+        (
+            settings.fast_reset_pending(fast_mode_channel_id, Some(provider)),
+            *provider == ProviderKind::Claude
+                && settings
+                    .channel_relaunch_pending
+                    .contains(&channel_id.to_string()),
+        )
+    };
+    let pending_models = &shared.overrides.model_session_reset_pending;
+    let model = pending_models.contains(&channel_id);
+    if !fast && !model && !relaunch {
+        return None;
+    }
+    if host_decision_of(shared, provider, channel_id.get())
+        .await
+        .endpoint()
+        .is_some()
+    {
+        let applied_now =
+            *provider != ProviderKind::Antigravity && uses_relay(provider, channel_id.get());
+        if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
+            && !applied_now
+            && let Err(error) = crate::services::discord::http::send_channel_message(
+                http,
+                channel_id,
+                "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.",
+            )
+            .await
+        {
+            tracing::warn!(channel_id = channel_id.get(), %error, "settings notice failed");
+        }
+        return None;
+    }
+    let reset = reset_channel_provider_state(http, shared, provider, channel_id, true, start).await;
+    if reset.report(http, channel_id, SETTINGS_CHANGE).await {
+        return Some(reset);
+    }
+    if model {
+        pending_models.remove(&channel_id);
+    }
+    if fast || relaunch {
+        let mut settings = shared.settings.write().await;
+        consume_saved_settings(
+            shared,
+            &mut settings,
+            fast.then_some(fast_mode_channel_id),
+            Some(provider),
+            relaunch.then_some(channel_id),
+        );
+    }
+    Some(reset)
+}
+
+async fn defer_session_settings(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    feature_channel_id: ChannelId,
+) -> bool {
+    let mut settings = shared.settings.write().await;
+    let model = shared
+        .overrides
+        .model_session_reset_pending
+        .remove(&channel_id)
+        .is_some();
+    let relaunch = (*provider == ProviderKind::Claude).then_some(channel_id);
+    consume_saved_settings(
+        shared,
+        &mut settings,
+        Some(feature_channel_id),
+        Some(provider),
+        relaunch,
+    ) || model
+}
+
+pub(super) fn consume_saved_settings(
+    shared: &SharedData,
+    settings: &mut DiscordBotSettings,
+    fast_channel: Option<ChannelId>,
+    provider: Option<&ProviderKind>,
+    relaunch_channel: Option<ChannelId>,
+) -> bool {
+    let fast = fast_channel.is_some_and(|id| settings.clear_fast_reset(id, provider));
+    let relaunch = relaunch_channel
+        .is_some_and(|id| settings.channel_relaunch_pending.remove(&id.to_string()));
+    if (fast || relaunch)
+        && let Some(token) = shared.http.cached_bot_token.get()
+    {
+        save_bot_settings(token, settings);
+    }
+    fast || relaunch
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord::commands) async fn consume_reflected(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) {
+    let mut settings = shared.settings.write().await;
+    let own = settings
+        .channel_fast_modes
+        .contains_key(&channel_id.to_string());
+    let fast_channel = feature_settings_parent(channel_id)
+        .filter(|_| !own)
+        .unwrap_or(channel_id);
+    shared
+        .overrides
+        .model_session_reset_pending
+        .remove(&channel_id);
+    consume_saved_settings(
+        shared,
+        &mut settings,
+        Some(fast_channel),
+        Some(provider),
+        Some(channel_id),
+    );
+}
 
 pub(in crate::services::discord) async fn reset_channel_provider_state(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
+    channel_id: ChannelId,
     reset_provider_state: bool,
     start: Option<ResetStart<'_>>,
 ) -> ManagedReset {
-    let Some(_transition) = provider_reset_transition(shared, channel_id, start) else {
+    let transition = match start {
+        Some((guard, _)) => SessionTransitionLease::borrow(shared.as_ref(), channel_id, guard),
+        None => SessionTransitionLease::try_acquire(shared.as_ref(), channel_id),
+    };
+    let Ok(_transition) = transition else {
         return ManagedReset::Refused("세션 전환 중이라 초기화하지 않았어요".into());
     };
     let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;

@@ -228,7 +228,7 @@ fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     use crate::services::discord::recovery_engine::hosted_attach::HostedSourceAttach;
-    use crate::services::discord::tui_prompt_relay::hosted_source::attach_restarted_hosted_source;
+    use crate::services::discord::recovery_engine::hosted_attach::attach_restarted_hosted_source;
     let channel = 75832308;
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
     rig.answers();

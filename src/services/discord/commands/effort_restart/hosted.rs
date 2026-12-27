@@ -256,19 +256,3 @@ async fn restart(
     };
     (restart, Some(saved))
 }
-
-pub(super) async fn ended(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    nonce: &str,
-) -> Option<bool> {
-    use super::super::restart::hosted::{Selected, select};
-    match select(shared, provider, channel).await {
-        Selected::Target(target) => Some(
-            target.record.execution_nonce == nonce && target.record.state == HostedState::Retired,
-        ),
-        Selected::Vacant => Some(false),
-        Selected::External | Selected::Refused(_) | Selected::Unread => None,
-    }
-}

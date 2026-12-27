@@ -1,10 +1,14 @@
-use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
+use crate::domain::provider::ProviderKind;
+use crate::services::discord::SharedData;
+use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
+use poise::serenity_prelude::ChannelId;
+use std::sync::Arc;
 
 enum CacheStep {
     New,
@@ -15,7 +19,7 @@ enum CacheStep {
 async fn follow_cached_selector(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
-    rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
+    rotation: &ClaudeSessionRotation,
 ) -> CacheStep {
     let (left, new) = (&rotation.left_session_ids, &rotation.new_session_id);
     let mut data = shared.core.lock().await;
@@ -68,7 +72,7 @@ async fn channel_row(
 async fn follow_channel_selector(
     runtime: &Arc<SharedData>,
     channel_id: ChannelId,
-    rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
+    rotation: &ClaudeSessionRotation,
     admitted: &str,
 ) -> bool {
     let Ok(_transition) = runtime
@@ -127,17 +131,17 @@ async fn channel_runtime(
     }
 }
 
-pub(super) async fn follow_hosted_rotation_selector(
+pub async fn follow_hosted_rotation_selector(
     shared: &Arc<SharedData>,
-    rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
+    rotation: &ClaudeSessionRotation,
 ) {
     let tmux = rotation.tmux_session_name.as_str();
-    let dedupe = crate::services::tui_prompt_dedupe::hosted_listing;
-    let (false, Some((nonce, true))) = (rotation.selector_followed, dedupe(tmux)) else {
+
+    let (false, Some((nonce, true))) = (rotation.selector_followed, dedupe::hosted_listing(tmux))
+    else {
         return;
     };
-    let Some(channel) = crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux)
-    else {
+    let Some(channel) = dedupe::owner_channel_for_tmux_session(tmux) else {
         return;
     };
     let channel_id = ChannelId::new(channel);
@@ -145,18 +149,16 @@ pub(super) async fn follow_hosted_rotation_selector(
         return;
     };
     if follow_channel_selector(&runtime, channel_id, rotation, &nonce).await {
-        let mark = crate::services::tui_prompt_dedupe::mark_claude_rotation_selector_followed;
-        mark(tmux, &rotation.new_session_id);
+        dedupe::mark_claude_rotation_selector_followed(tmux, &rotation.new_session_id);
     }
 }
 
-pub(in crate::services::discord) async fn follow_pending_rotation_selector(
+pub async fn follow_pending_rotation_selector(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     tmux_session_name: &str,
 ) -> Option<String> {
-    let rotation =
-        crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux(tmux_session_name)?;
+    let rotation = dedupe::claude_session_rotation_for_tmux(tmux_session_name)?;
     let step = follow_cached_selector(shared, channel_id, &rotation).await;
     matches!(step, CacheStep::New).then_some(rotation.new_session_id)
 }
