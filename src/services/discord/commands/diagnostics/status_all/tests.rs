@@ -108,7 +108,7 @@ async fn node<const N: usize>(
     presence: Value,
     sessions: [Value; N],
 ) -> crate::config::ClusterConfig {
-    use crate::services::dispatched_sessions::hook_session_with_query;
+    use crate::services::dispatched_sessions::{HookSessionBody, hook_session_with_query};
     use axum::{
         Json,
         extract::{Query, State},
@@ -132,8 +132,13 @@ async fn node<const N: usize>(
         cluster_instance_id: config.cluster.instance_id.clone(),
     };
     for body in sessions {
-        let body = Json(serde_json::from_value(body).unwrap());
-        hook_session_with_query(State(state.clone()), Query(Default::default()), body)
+        let mut body: HookSessionBody = serde_json::from_value(body).unwrap();
+        let provider = body.provider.as_deref().unwrap();
+        let hash = crate::utils::discord::discord_token_hash(provider);
+        body.session_key = format!("{provider}/{hash}/{id}:{}", body.session_key);
+        body.identity_kind = Some("discord_channel".into());
+        body.discord_token_hash = Some(hash);
+        hook_session_with_query(State(state.clone()), Query(Default::default()), Json(body))
             .await
             .unwrap();
     }

@@ -268,7 +268,7 @@ pub fn make_shared_data_for_tests_with_ports(
             cached_serenity_ctx: tokio::sync::OnceCell::new(),
             cached_bot_token: tokio::sync::OnceCell::new(),
         },
-        token_hash: "test-token-hash".to_string(),
+        token_hash: crate::utils::discord::discord_token_hash("test-token"),
         health_registry: WeakRuntimeHealth::default(),
         known_slash_commands: tokio::sync::OnceCell::new(),
         recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,

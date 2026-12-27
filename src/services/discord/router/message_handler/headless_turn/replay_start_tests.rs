@@ -125,7 +125,6 @@ impl Host {
             inner.provider = provider.clone();
             inner.settings.get_mut().provider = provider.clone();
             inner.api_port = port;
-            inner.token_hash = crate::utils::discord::discord_token_hash("test-token");
             inner.health_registry = (&registry).into();
         }
         shared
