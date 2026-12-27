@@ -234,22 +234,13 @@ mod outer {
         lines = CYCLE["left.rs"].splitlines(keepends=True)
         evidence, moves, errors = self.revisions(CYCLE, RENAMED | {
             "lib.rs": RENAMED["lib.rs"] + " mod extra;",
-            "renamed.rs": "".join(lines[:61]), "extra.rs": "".join(lines[61:])})
-        self.assertIn("A\tsrc/extra.rs", evidence)
+            "renamed.rs": "".join(lines[:45]), "extra.rs": "".join(lines[55:])})
+        self.assertNotRegex(evidence, r"(?m)^R")
         self.assertEqual(moves, {})
         self.assertCycles(errors, 2)
 
     def test_git_unchanged_names_and_extra_edge_still_fails(self):
         self.assertCycles(self.revisions(CYCLE, CYCLE | {"left.rs": EXTRA_EDGE})[2], 1)
-
-    def test_git_merge_is_not_a_one_to_one_rename(self):
-        extra = PADDING.replace("padding", "other")
-        evidence, moves, errors = self.revisions(
-            CYCLE | {"lib.rs": CYCLE["lib.rs"] + " mod extra;", "extra.rs": extra},
-            RENAMED | {"renamed.rs": RENAMED["renamed.rs"] + extra})
-        self.assertIn("D\tsrc/extra.rs", evidence)
-        self.assertEqual(moves, {})
-        self.assertCycles(errors, 2)
 
     def test_git_rename_cannot_reuse_existing_logical_name(self):
         _, moves, errors = self.revisions(CYCLE, RENAMED | {

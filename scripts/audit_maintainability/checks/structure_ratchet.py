@@ -151,52 +151,34 @@ def giant_files(files):
 
 
 def renamed_modules(repo, base_sha, head_sha, base, head):
-    fields = subprocess.check_output(["git", "-C", str(repo), "diff", "-M", "--diff-filter=RADM",
-                                     "--name-status", "-z", base_sha, head_sha, "--", "*.rs"]).decode().split("\0")
-    if fields.pop(): raise ValueError("incomplete Rust rename diff")
-    entries, moves, added, removed, modified = iter(fields), {}, set(), set(), set()
-    for status in entries:
-        path = next(entries, None)
-        if status.startswith("R") and path:
-            target = next(entries, None)
-            if not target or path in moves: raise ValueError("invalid Rust rename diff")
-            moves[path] = target, status == "R100"
-        elif status in ("A", "D", "M") and path:
-            {"A": added, "D": removed, "M": modified}[status].add(path)
-        else:
-            raise ValueError("invalid Rust rename diff")
-    if not moves or len(moves) != len({target for target, _ in moves.values()}):
-        return {}
+    fields = subprocess.check_output(["git", "-C", str(repo), "diff", "-M", "--diff-filter=R", "--name-status",
+                                     "-z", base_sha, head_sha, "--", "*.rs"]).decode().split("\0")[:-1]
+    moves = dict(zip(fields[1::3], fields[2::3], strict=True))
+    origins = {target: path for path, target in moves.items()}
     old, new = base["module_files"], head["module_files"]
+    old_paths, new_paths = (set().union(*modules.values()) for modules in (old, new))
     owners = lambda modules, path: {node for node, files in modules.items() if path in files}
-    lost = {node for node, files in old.items() if removed.intersection(files)}
-    gained = {node for node, files in new.items() if added.intersection(files)}
     within = lambda node, prefix: node == prefix or node.startswith(prefix + "::")
-    near = lambda node, names: any(within(name, node.rsplit("::", 1)[0]) for name in names)
-    ambiguous = lambda a, b: near(a, lost) or near(b, gained)
     def match(left, right, a, b):
         return len(left) == len(right) and {b + n[len(a):] for n in left if within(n, a)} == right
-    verified, prefixes = {}, set()
-    for path, (target, exact) in moves.items():
+    prefixes = set()
+    for path, target in moves.items():
         left, right = owners(old, path), owners(new, target)
         if not left or not right: continue
         a, b = min(left, key=len), min(right, key=len)
-        if (not match(left, right, a, b) or a != b and (a in new or b in old) or not exact and ambiguous(a, b)
-                or any(old[n] != [path] for n in left) or any(new[n] != [target] for n in right)):
-            continue
-        verified[path] = target
-        prefixes.add((a, b))
+        if (match(left, right, a, b) and a not in new and b not in old
+                and all(old[n] == [path] for n in left) and all(new[n] == [target] for n in right)):
+            prefixes.add((a, b))
     candidates = defaultdict(set)
     for a, b in prefixes:
         for node, files in old.items():
-            if node in new or len(files) != 1 or not within(node, a):
+            target = b + node[len(a):]
+            if not within(node, a) or node in new or target in old or len(files) != 1 or len(new.get(target, ())) != 1:
                 continue
-            target, path = b + node[len(a):], files[0]
-            destination = verified.get(path, path)
-            root = node.partition("::crate")[0]
-            if (target in old or new.get(target) != [destination]
-                    or verified.get(root, root) != target.partition("::crate")[0]
-                    or path in modified and ambiguous(node, target)
+            path, destination, root = files[0], new[target][0], node.partition("::crate")[0]
+            if (moves.get(path, destination) != destination or origins.get(destination, path) != path
+                    or path != destination and (path in new_paths or destination in old_paths)
+                    or moves.get(root, root) != target.partition("::crate")[0]
                     or not match(owners(old, path), owners(new, destination), a, b)):
                 continue
             candidates[node].add(target)
