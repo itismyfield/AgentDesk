@@ -239,10 +239,6 @@ impl HostedExecution {
         }
     }
 
-    pub fn is_recorded(&self) -> bool {
-        self.external().is_none() && self.source_ref.initial_source.is_some()
-    }
-
     pub fn is_consistent(&self) -> bool {
         let owner = &self.owner;
         let source = &self.source_ref;

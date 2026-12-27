@@ -67,45 +67,7 @@ _stage_release_prompts() {
     fi
 }
 
-_stage_release_acp_agents() {
-    local source="$REPO/sidecars/acp-agents" sets="$ADK_REL/acp-agents/sets" staged
-    ACP_AGENTS_SET="$sets/$(_sha256_file "$source/package-lock.json")"
-    [ ! -d "$ACP_AGENTS_SET" ] || return 0
-    if [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" = 1 ]; then
-        echo "⚠ Offline/emergency deploy keeps the linked ACP adapters"
-        ACP_AGENTS_SET=""
-        return 0
-    fi
-    echo "▸ Installing pinned ACP adapters..."
-    mkdir -p "$sets"
-    staged="$(mktemp -d "$sets/new.XXXXXX")"
-    cp "$source/package.json" "$source/package-lock.json" "$source/.npmrc" "$staged/"
-    if ! (cd "$staged" && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund) ||
-        ! node "$source/verify.mjs" "$staged"; then
-        rm -rf "$staged"
-        echo "✗ ACP adapters did not initialize; the linked adapters are unchanged" >&2
-        return 1
-    fi
-    mv "$staged" "$ACP_AGENTS_SET"
-}
-
-_link_release_acp_agents() {
-    local link="$ADK_REL/acp-agents/node_modules" previous old
-    [ -n "${ACP_AGENTS_SET:-}" ] || return 0
-    previous="$(readlink "$link" || true)"
-    [ "$previous" != "$ACP_AGENTS_SET/node_modules" ] || return 0
-    ln -sfn "$ACP_AGENTS_SET/node_modules" "$link"
-    for old in "$ADK_REL/acp-agents/sets"/*; do
-        case "$old/node_modules" in
-            "$ACP_AGENTS_SET/node_modules"|"$previous") ;;
-            *) rm -rf "$old" ;;
-        esac
-    done
-}
-
 _stage_release_assets() {
-    _stage_release_acp_agents
-
     echo "▸ Staging managed skills..."
     SKILLS_STAGED="$ADK_REL/skills.new"
     rm -rf "$SKILLS_STAGED"
@@ -150,8 +112,6 @@ _install_release_skills() {
 }
 
 _install_release_assets() {
-    _link_release_acp_agents
-
     if [ -n "${ROUTINES_STAGED:-}" ] && [ -d "$ROUTINES_STAGED" ]; then
         rm -rf "$ADK_REL/routines.old"
         [ -d "$ADK_REL/routines" ] && mv "$ADK_REL/routines" "$ADK_REL/routines.old"

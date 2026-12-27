@@ -1,9 +1,5 @@
 use super::channel_policy::{self, BootChannels, Candidate, Site};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host::{
-    surface_policy::{mode, relayed},
-    terminal_choice::Mode,
-};
 use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 
 mod channel_gate;
@@ -65,14 +61,6 @@ pub fn owns_output(channel: u64) -> bool {
 }
 
 fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
-    managed_kind(channel).filter(|_| !relayed(channel))
-}
-
-pub(crate) fn manages_output(channel: u64) -> bool {
-    managed_kind(channel).is_some()
-}
-
-fn managed_kind(channel: u64) -> Option<RuntimeHandoffKind> {
     test_override::with_channels(|snapshot| owned_in(snapshot?, channel))
 }
 
@@ -82,8 +70,7 @@ fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind>
     if snapshot.execution(channel).is_some() {
         return kind;
     }
-    let kept = relayed(channel)
-        || matches!(&child, Some(Ok(_)))
+    let kept = matches!(&child, Some(Ok(_)))
         || snapshot
             .output_candidate(channel)
             .is_some_and(|candidate| candidate.peek().owned());

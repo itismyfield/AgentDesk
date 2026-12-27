@@ -308,15 +308,17 @@ async fn restarted_stop(
     use super::codex_stop_delivery::{HostedStop, RestartedStop, stop_restarted};
     use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
-    if expected.is_none() {
-        match shared.cancel_restarted_agy(channel.get()).await {
-            Ok(None) => {}
-            Ok(Some(sent)) => return Some(CommandStop::Observed(sent)),
+    if *provider == ProviderKind::Antigravity {
+        if expected.is_some() {
+            return None;
+        }
+        return match shared.cancel_restarted_agy(channel.get()).await {
+            Ok(sent) => sent.map(CommandStop::Observed),
             Err(error) => {
                 tracing::warn!(channel_id = channel.get(), %error, "agy recorded command stop held");
-                return Some(CommandStop::HostRefused);
+                Some(CommandStop::HostRefused)
             }
-        }
+        };
     }
     let pool = shared.pg_pool.as_ref();
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {

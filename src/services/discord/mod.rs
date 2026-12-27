@@ -43,8 +43,6 @@ mod model_picker_interaction;
 pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
 pub(crate) mod org_writer;
-#[cfg(unix)]
-use adk_discord::services::discord::official_range;
 pub(crate) use adk_discord::services::discord::outbound;
 mod picker_components;
 pub(crate) use adk_discord::services::discord::prompt_builder;

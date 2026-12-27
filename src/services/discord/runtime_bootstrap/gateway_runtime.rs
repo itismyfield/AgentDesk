@@ -452,10 +452,7 @@ impl CommandBot {
             "status" => args
                 .iter()
                 .any(|arg| matches!(arg.value, serenity::ResolvedValue::Boolean(true))),
-            "compact" => crate::services::session_host::surface_policy::uses_relay(
-                &data.provider,
-                c.channel_id.get(),
-            ),
+            "compact" => data.provider == ProviderKind::Antigravity,
             _ => false,
         };
         let ack =

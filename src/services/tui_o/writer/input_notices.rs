@@ -20,7 +20,8 @@ use crate::services::tui_prompt_dedupe::{self, claude_notice_input as native_inp
 pub(super) type NoticePending = HashMap<RecordId, (String, Option<tokio::time::Instant>)>;
 
 pub(crate) fn writer_owns(channel: u64, provider: ShadowProvider) -> bool {
-    provider == ShadowProvider::Claude && crate::services::tui_o::turn_mode::confirmed(channel)
+    provider == ShadowProvider::Claude
+        && crate::services::tui_o::turn_mode::transcript_turns(channel)
 }
 
 pub fn writer_posts(channel: u64, provider: ShadowProvider) -> bool {

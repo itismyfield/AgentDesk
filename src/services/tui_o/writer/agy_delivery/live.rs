@@ -10,18 +10,18 @@ use uuid::Uuid;
 
 use super::super::translate::warn_failure;
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
-use super::plan::{DONE_SPLIT_VERSION, STEERING_NOTICE, UNCONFIRMED_NOTICE, UNREAD_NOTICE};
+use super::plan::{DONE_SPLIT_VERSION, STEERING_NOTICE};
 use super::translate::{ThoughtPiece, Translations};
 use super::{
-    Error, Evidence, Piece, Plan, Post, Progress, Replay, SteeredInputs, Transport, confirm_piece,
-    guarded, hash, hash_echo, history_floor,
+    Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
+    hash_echo, history_floor,
 };
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, Card, CardImage, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal,
@@ -525,7 +525,7 @@ impl<'a> LiveReplay<'a> {
         &mut self,
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
-        steering: SteeredInputs,
+        members: &[String],
         quota: Option<Quota>,
     ) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
@@ -537,8 +537,12 @@ impl<'a> LiveReplay<'a> {
         let Some((last_seq, terminal)) = &prompt.terminal else {
             return Err(Error::Unconfirmed("agy prompt is not terminal".into()));
         };
+        let refused = members.iter().any(|message| {
+            message
+                .parse::<u64>()
+                .map_or(true, |message| !prompt.steered.contains(&message))
+        });
         let dialect = prompt.output.dialect;
-        let unconfirmed = dialect.streams() && prompt.unconfirmed;
         let with_notice = |mut footer: String, done: bool| {
             let lost = prompt.context_lost.then(|| {
                 format!(
@@ -555,16 +559,9 @@ impl<'a> LiveReplay<'a> {
                 footer.push_str(mark);
                 footer.push_str(&notice);
             }
-            for notice in [
-                unconfirmed.then_some(UNCONFIRMED_NOTICE),
-                steering.refused.then_some(STEERING_NOTICE),
-                steering.unread.then_some(UNREAD_NOTICE),
-            ]
-            .into_iter()
-            .flatten()
-            {
+            if refused {
                 footer.push_str("\n-# ");
-                footer.push_str(notice);
+                footer.push_str(STEERING_NOTICE);
             }
             footer
         };
@@ -681,6 +678,11 @@ impl<'a> LiveReplay<'a> {
         } else {
             Terminal::Failed
         };
+        let registered = members
+            .iter()
+            .filter_map(|id| id.parse::<u64>().ok())
+            .collect::<std::collections::BTreeSet<_>>();
+        let steered = prompt.steered.intersection(&registered).copied().collect();
         let done = matches!(&terminal, Terminal::Done { .. });
         self.save_seal(
             *last_seq,
@@ -690,7 +692,7 @@ impl<'a> LiveReplay<'a> {
             } else {
                 with_notice(footer, done)
             },
-            steering.joined.iter().copied().collect(),
+            steered,
             Some(&prompt.output),
         )
     }
@@ -704,11 +706,6 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
-        let provider = crate::services::provider::ProviderKind::Antigravity;
-        self.seal_refused(&failure_notice(&provider, cause, None))
-    }
-
-    pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             let plan = self.journal.state().restore_plan()?;
             if plan.last_seq != 0 {
@@ -719,7 +716,12 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        let footer = format!("{}\n{notice}", render(Outcome::Failed, Footer::default()));
+        let provider = crate::services::provider::ProviderKind::Antigravity;
+        let footer = format!(
+            "{}\n{}",
+            render(Outcome::Failed, Footer::default()),
+            failure_notice(&provider, cause, None)
+        );
         self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
     }
 
@@ -1217,9 +1219,7 @@ pub(super) fn visible_cards(
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
             != Level::Off
     };
-    let tools = visible(Display::Tool);
-    let summarized = output.dialect.provider() == ProviderKind::Codex;
-    let thoughts = !summarized && visible(Display::Thinking);
+    let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
     let join = |first, next| {
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
             || (tools

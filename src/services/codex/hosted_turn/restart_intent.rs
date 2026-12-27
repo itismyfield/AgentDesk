@@ -115,57 +115,6 @@ pub(super) fn resume_of(
     ))
 }
 
-pub(super) fn after_stream(
-    channel: u64,
-    native: Option<String>,
-    sessions: &Path,
-) -> Result<StartIntent, String> {
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
-    use crate::services::codex_tui::session::source_observation::{
-        CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource,
-        verify_codex_hook_source,
-    };
-    use crate::services::session_host::terminal_choice::streamed_until;
-    let Some(native) = native else {
-        return Ok(StartIntent::Fresh);
-    };
-    let claim = CodexHookSourceClaim {
-        session_id: &native,
-        transcript_path: None,
-        expected_source: CodexRolloutSource::Cli,
-    };
-    let found = match verify_codex_hook_source(sessions, &claim) {
-        Err(CodexHookSourceRejection::NoCandidate) => return Ok(StartIntent::Fresh),
-        found => found.map_err(|why| format!("codex resume: official conversation: {why:?}"))?,
-    };
-    let SourceFileIdentity::Unix { dev, ino } = found.identity else {
-        return Err("codex resume: official conversation has no file identity".into());
-    };
-    let source = SourceId {
-        session_id: found.session_id,
-        path: found.rollout_path,
-        dev,
-        ino,
-    };
-    let length = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
-    let length = length.len();
-    let runtime = crate::config::runtime_root().ok_or("no runtime root")?;
-    let store = OStore::existing(&runtime).ok_or("no O store")?;
-    let operation = format!("stream:{native}");
-    Ok(
-        match ResumeStart::capture(operation, channel, &source, &store) {
-            Ok(start) => StartIntent::Resume(native, start),
-            Err(why) if streamed_until(channel, &native, &source.path) == Some(length) => {
-                return Err(why);
-            }
-            Err(why) => {
-                tracing::warn!(channel, why, "official conversation is not resumable");
-                StartIntent::Fresh
-            }
-        },
-    )
-}
-
 fn unused_start(turn: &CodexHostedTurn<'_>) -> Option<(BindingContext, ResumeStart)> {
     let nonce = &retired_predecessor(turn).ok()?.execution_nonce;
     if super::hook_logged(turn.channel_id, &turn.owner.logical_key, nonce).unwrap_or(true) {

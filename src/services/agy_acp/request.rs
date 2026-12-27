@@ -29,8 +29,6 @@ impl ToolPolicy {
     }
 }
 
-pub type CodeMode = fn(&ProviderTurnRequest, u64, Option<&str>) -> Result<Option<bool>, String>;
-
 #[derive(Clone)]
 pub struct ProviderTurnRequest {
     pub provider: ProviderKind,
@@ -39,10 +37,7 @@ pub struct ProviderTurnRequest {
     pub tool_policy: ToolPolicy,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub fast: Option<bool>,
     pub compact_percent: Option<u64>,
-    pub env: Vec<(String, String)>,
-    pub code_mode: Option<CodeMode>,
     pub working_directory: PathBuf,
     pub timeout: Duration,
     pub auth_overlay: ProviderAuthOverlay,
@@ -66,10 +61,7 @@ mod tests {
             tool_policy: ToolPolicy::default(),
             model: None,
             effort: None,
-            fast: None,
             compact_percent: None,
-            env: Vec::new(),
-            code_mode: None,
             working_directory: PathBuf::from("/tmp"),
             timeout: Duration::from_secs(120),
             auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(

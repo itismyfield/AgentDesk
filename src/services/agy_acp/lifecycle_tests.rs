@@ -121,7 +121,6 @@ mod recorded_relay {
         let child = Command::new("/bin/sh")
             .args(["-c", script])
             .current_dir(dir)
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -141,10 +140,7 @@ mod recorded_relay {
             tool_policy: Default::default(),
             model: None,
             effort: None,
-            fast: None,
             compact_percent: None,
-            env: Vec::new(),
-            code_mode: None,
             working_directory: root.join("tmp"),
             timeout: std::time::Duration::from_secs(10),
             auth_overlay,
@@ -174,11 +170,7 @@ mod recorded_relay {
             .env("HOME", root.join("home"))
             .env("PATH", "/usr/bin:/bin")
             .env("AGENTDESK_ROOT_DIR", &root)
-            .envs(
-                ["AGY", "CLAUDE", "CODEX"]
-                    .map(|cli| format!("AGENTDESK_{cli}_PATH"))
-                    .map(|name| (name, &cli)),
-            )
+            .env("AGENTDESK_AGY_PATH", &cli)
             .envs(ambient.iter().map(|key| (key, "fixture")))
             .args(["--exact", name, "--nocapture"])
             .output()
@@ -186,52 +178,20 @@ mod recorded_relay {
         crate::config::test_instance::test_support::assert_single_test_passed(&output, name);
     }
 
-    fn relay_launch(
-        root: &Path,
-        provider: &str,
-        launch: &super::Launch,
-    ) -> crate::services::agy_acp::relay::launch::RelayLaunch {
-        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
-        use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
-        use crate::services::hosted_launch::HostedLaunchEndpoint;
-
-        let plan = crate::services::agy_acp::plan::RecordedStdio {
-            logical_channel: 41,
-            endpoint: HostedLaunchEndpoint {
-                execution_node: "node".into(),
-                config_key: "host".into(),
-                socket_addr: root.join("hosted.sock").display().to_string(),
-                session_name: "session".into(),
-            },
-            owner: HostedOwner {
-                provider: provider.into(),
-                runtime_root: root.display().to_string(),
-                owner_node: "node".into(),
-                ..owner("41")
-            },
-            identity: SessionIdentityKind::DiscordChannel,
-            execution_nonce: Uuid::new_v4(),
-            witness: crate::services::session_host::ServerWitness::for_test(1),
-        };
-        crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
-            &root.join("ar"),
-            plan,
-            launch,
-            "host".into(),
-            Path::new("/usr/bin/env"),
-        )
-        .unwrap()
-    }
-
     #[test]
     fn recorded_acp_spawn_keeps_operating_keys_out_of_agy() {
         use crate::config::test_instance::read_json_for_test;
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
         use crate::services::agy_acp::{
             installed,
-            relay::launch::{RELAY_ENV, serve},
+            plan::RecordedStdio,
+            relay::launch::{RELAY_ENV, RelayLaunch, serve},
         };
+        use crate::services::hosted_launch::HostedLaunchEndpoint;
         use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        use crate::services::session_host::ServerWitness;
         use crate::test_support::wait::await_within;
         use std::collections::BTreeMap;
 
@@ -270,7 +230,32 @@ mod recorded_relay {
             if missing {
                 launch.program = root.join("missing-agy");
             }
-            let relay = relay_launch(&root, "antigravity", &launch);
+            let plan = RecordedStdio {
+                logical_channel: destination,
+                endpoint: HostedLaunchEndpoint {
+                    execution_node: "node".into(),
+                    config_key: "host".into(),
+                    socket_addr: root.join("hosted.sock").display().to_string(),
+                    session_name: "session".into(),
+                },
+                owner: HostedOwner {
+                    provider: "antigravity".into(),
+                    runtime_root: root.display().to_string(),
+                    owner_node: "node".into(),
+                    ..owner(&destination.to_string())
+                },
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            };
+            let relay = RelayLaunch::prepare(
+                &root.join("ar"),
+                plan,
+                &launch,
+                "host".into(),
+                Path::new("/usr/bin/env"),
+            )
+            .unwrap();
             let spec = relay.dir().parent().unwrap().join("spec.json");
             let document = read_json_for_test(&spec).unwrap();
             let unset_env = document["unset_env"].as_array().unwrap();
@@ -406,92 +391,54 @@ mod recorded_relay {
     }
 
     #[test]
-    fn official_child_uses_only_selected_profile() {
-        use crate::services::agy_acp::{
-            CLAUDE_CLI, dialect::Dialect, installed, relay::launch::serve,
-        };
+    fn claude_and_codex_launch_their_adapter_with_the_installed_cli() {
+        use crate::config::TestEnvVarGuard;
+        use crate::services::agy_acp::{CLAUDE_CLI, installed};
         use crate::services::claude_command::ClaudeBinary;
+        use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::test_support::wait::await_within;
 
-        const CHILD: &str = "ADK_OFFICIAL_ADAPTER_ENV_CHILD";
-        const AMBIENT: [&str; 6] = [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "OPENAI_API_KEY",
-            "CLAUDECODE",
-            "AGENTDESK_BINDING_CONTEXT",
-            "HC_SOCKET",
-        ];
-        let name = concat!(
-            module_path!(),
-            "::official_child_uses_only_selected_profile"
-        )
-        .split_once("::")
-        .unwrap()
-        .1;
-        if std::env::var_os(CHILD).is_none() {
-            run_with_fake_agy(name, CHILD, &AMBIENT);
-            return;
-        }
-
-        let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let cli = root.join("cli");
+        std::fs::write(&cli, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _root = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &root);
+        let _clis = ["AGENTDESK_CLAUDE_PATH", "AGENTDESK_CODEX_PATH"]
+            .map(|name| TestEnvVarGuard::set_path_after_shared_test_env_lock(name, &cli));
         CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
         let bin = root.join("acp-agents/node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        for (dialect, entry, cli, key, too_old) in [
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        for (provider, entry, variable) in [
             (
-                Dialect::Claude,
+                ProviderKind::Claude,
                 "claude-agent-acp",
                 "CLAUDE_CODE_EXECUTABLE",
-                "ANTHROPIC_API_KEY",
-                true,
             ),
-            (
-                Dialect::Codex,
-                "codex-acp",
-                "CODEX_PATH",
-                "OPENAI_API_KEY",
-                false,
-            ),
+            (ProviderKind::Codex, "codex-acp", "CODEX_PATH"),
         ] {
-            let mut overlay = ProviderAuthOverlay::default_for(dialect.provider());
-            let mut request = acp_request(&root, overlay.clone());
-            request.provider = dialect.provider();
-            let missing = installed(&request, 41).err().unwrap();
-            assert_eq!(missing, "공식 통신 프로그램이 설치되어 있지 않아요.");
-            let seen = root.join(entry);
-            let script = format!("#!/bin/sh\n/usr/bin/env > '{}'\n", seen.display());
-            std::fs::write(bin.join(entry), script).unwrap();
-            std::fs::set_permissions(bin.join(entry), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
-            for account in [None, Some("account")] {
-                overlay
-                    .env
-                    .extend(account.map(|value| (key.to_owned(), value.to_owned())));
-                request.auth_overlay = overlay.clone();
-                let launch = installed(&request, 41).unwrap();
-                assert_eq!(launch.supported(dialect).is_err(), too_old);
-                let relay = relay_launch(&root, dialect.id(), &launch);
-                let spec = relay.dir().parent().unwrap().join("spec.json");
-                runtime
-                    .block_on(await_within(serve(&spec, |_, _| {}), WAIT_CAP))
-                    .unwrap();
-                let seen = std::fs::read_to_string(&seen).unwrap();
-                let value = |name: &str| {
-                    seen.lines()
-                        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
-                };
-                assert_eq!(value(cli), root.join("agy").to_str());
-                for name in AMBIENT {
-                    let selected = account.filter(|_| name == key);
-                    assert_eq!(value(name), selected, "{entry} received {name}");
-                }
-            }
+            let mut overlay = ProviderAuthOverlay::default_for(provider.clone());
+            overlay.env.insert("ACCOUNT_HOME".into(), "account".into());
+            overlay.unset.insert("ACCOUNT_KEY".into());
+            let mut request = acp_request(&root, overlay);
+            request.provider = provider;
+            std::os::unix::fs::symlink(root.join(entry), bin.join(entry)).unwrap();
+            let refused = installed(&request, 41).err().unwrap();
+            assert!(refused.ends_with("ACP adapter not found"), "{refused}");
+            std::fs::write(root.join(entry), "").unwrap();
+            let launch = installed(&request, 41).unwrap();
+            assert_eq!(launch.program, bin.join(entry));
+            assert!(launch.args.is_empty(), "{:?}", launch.args);
+            assert_eq!(
+                launch.env,
+                [
+                    pair("ACCOUNT_HOME", "account"),
+                    pair(variable, cli.to_str().unwrap())
+                ]
+            );
+            assert_eq!(launch.unset_env, ["ACCOUNT_KEY"]);
+            assert_eq!(launch.cwd, request.working_directory);
         }
     }
 
@@ -529,7 +476,7 @@ mod recorded_relay {
             server.await.unwrap().unwrap();
             let end = std::fs::metadata(dir.join(LOG)).unwrap().len();
             assert!(rows(&dir, &id, end).iter().any(|row| matches!(row.record,
-                Record::WriteResult { accepted_start, complete: true, .. } if accepted_start == accepted.start)));
+                Record::WriteResult { accepted_start, complete: true } if accepted_start == accepted.start)));
             assert_eq!(std::fs::read(dir.join("received")).unwrap(), raw);
         }).await.unwrap();
     }
@@ -693,45 +640,6 @@ os._exit(0)"#;
         }).await.unwrap();
     }
 
-    #[test]
-    fn host_hangup_ends_recorded_tools_before_the_seal() {
-        const CHILD: &str = "ADK_RECORDED_HANGUP_CHILD";
-        let name = concat!(
-            module_path!(),
-            "::host_hangup_ends_recorded_tools_before_the_seal"
-        )
-        .split_once("::")
-        .unwrap()
-        .1;
-        if std::env::var_os(CHILD).is_none() {
-            run_with_fake_agy(name, CHILD, &[]);
-            return;
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let tmp = tempfile::tempdir_in("/tmp").unwrap();
-            let (dir, id) = (tmp.path().join("episode"), header());
-            let script = "sleep 600 >/dev/null & echo $! > tool; while read -r line; do :; done";
-            let relay = start(&dir, &id, script);
-            let client = Controller::attach(&dir, &id).await.unwrap();
-            let tool = super::pid_file(&dir, "tool");
-            assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
-            tokio::time::timeout(WAIT_CAP, relay)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            drop(client);
-            assert!(!super::alive(tool));
-            let end = Prefix::open(&dir, &id).unwrap().durable_end().unwrap();
-            let last = rows(&dir, &id, end).pop().unwrap();
-            assert!(matches!(last.record, Record::Seal));
-        });
-    }
-
     #[tokio::test]
     async fn complete_stdout_bytes_without_sync_never_enter_the_frontier() {
         tokio::time::timeout(WAIT_CAP, async {
@@ -784,7 +692,7 @@ os._exit(0)"#;
             loop {
                 let prefix = rows(&dir, &id, client.frontier().await.unwrap());
                 assert!(!prefix.iter().any(|e| matches!(e.record, Record::Exit { .. })));
-                if prefix.iter().any(|e| matches!(e.record, Record::WriteResult { accepted_start, complete: false, .. } if accepted_start == accepted.start)) {
+                if prefix.iter().any(|e| matches!(e.record, Record::WriteResult { accepted_start, complete: false } if accepted_start == accepted.start)) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;

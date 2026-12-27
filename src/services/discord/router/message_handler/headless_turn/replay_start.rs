@@ -98,9 +98,9 @@ impl Request<'_> {
     }
 
     pub(super) async fn enqueue(&self) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-        use crate::services::discord::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
+        use crate::services::discord::mailbox_enqueue_intervention;
         self.check_delivery_options()?;
-        let entry = soft_input(
+        let entry = turn_deliver::soft_input(
             self.reservation.user_msg_id(),
             self.owner,
             decision_drain::turn_input(self.text),
@@ -284,10 +284,8 @@ impl HeadlessTurnReservation {
             return Some(ExternalHold::Busy);
         }
         #[cfg(unix)]
-        if crate::services::session_host::surface_policy::uses_relay(
-            &shared.provider,
-            channel.get(),
-        ) && !crate::services::discord::session_idle_cleanup::agy_delivery_idle(shared, channel)
+        if shared.provider == ProviderKind::Antigravity
+            && !crate::services::discord::session_idle_cleanup::agy_delivery_idle(shared, channel)
         {
             return Some(ExternalHold::Busy);
         }

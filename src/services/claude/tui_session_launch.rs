@@ -52,20 +52,6 @@ fn launch_code_mode(
 }
 
 #[cfg(unix)]
-pub fn official_code_mode(
-    channel: u64,
-    (cwd, home): (&std::path::Path, Option<&std::path::Path>),
-    resume: Option<&str>,
-) -> Result<Option<bool>, String> {
-    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
-    let transcript = resume
-        .map(|session| claude_transcript_path(cwd, session, home))
-        .transpose()?;
-    let conversation = (resume.unwrap_or_default(), transcript.as_deref());
-    launch_code_mode(Some(channel), resume.is_some(), conversation, None)
-}
-
-#[cfg(unix)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn prepare_hosted_for_login_test(
     prepared: &PreparedIncarnation,

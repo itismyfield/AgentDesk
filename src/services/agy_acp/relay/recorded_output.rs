@@ -15,7 +15,6 @@ use crate::services::agy_acp::relay::{
     steering::{Steered, steered},
 };
 use crate::services::agy_acp::{
-    dialect::Dialect,
     rpc::{self, Inbound},
     turn_outcome::{INLINE_MEDIA, PromptBaseline, TurnFailure, prompt_failure},
     wire::{self, SessionUpdate},
@@ -60,13 +59,6 @@ pub(in crate::services::agy_acp::relay) fn system_intent(
     (*body == expected).then_some((key, hash))
 }
 
-pub(crate) const UNSENT: &str = "prompt_unsent";
-
-fn prompt_text(params: &Value) -> String {
-    let text = params["prompt"][0]["text"].as_str();
-    text.unwrap_or_default().to_owned()
-}
-
 pub fn prompt_action(key: TurnKey) -> String {
     format!("foreground-prompt:{}", key.nonce)
 }
@@ -91,12 +83,7 @@ pub struct RecordedPrompt {
     pub terminal: Option<(u64, RecordedTerminal)>,
     pub(crate) terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     pub output: TurnOutput,
-    pub text: String,
-    pub steered: BTreeSet<u64>,
-    pub unproven: BTreeMap<u64, String>,
-    pub declined: BTreeMap<u64, String>,
-    pub accepted_ms: Option<i64>,
-    pub(crate) unconfirmed: bool,
+    pub(crate) steered: BTreeSet<u64>,
     pub(crate) context_lost: bool,
     pub(crate) recovery_pairs: usize,
     key: TurnKey,
@@ -122,12 +109,7 @@ impl RecordedPrompt {
             terminal: None,
             terminal_at: None,
             output: TurnOutput::default(),
-            text: String::new(),
             steered: BTreeSet::new(),
-            unproven: BTreeMap::new(),
-            declined: BTreeMap::new(),
-            accepted_ms: None,
-            unconfirmed: false,
             context_lost: false,
             recovery_pairs: 0,
             key,
@@ -164,12 +146,8 @@ impl RecordedPrompt {
         Some(self.media_intent(stopped))
     }
 
-    pub fn ownership(&self) -> (TurnKey, Uuid) {
+    pub(crate) fn ownership(&self) -> (TurnKey, Uuid) {
         (self.key, self.execution_nonce)
-    }
-
-    pub fn completed(&self) -> bool {
-        matches!(&self.terminal, Some((_, RecordedTerminal::Stop(stop))) if stop.completed())
     }
 
     pub(crate) fn read_for_recovery(
@@ -383,8 +361,6 @@ impl PromptReader {
                         ..Fold::default()
                     };
                     let mut prompt = RecordedPrompt {
-                        text: prompt_text(&params),
-                        accepted_ms: entry.observed_ms,
                         compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
                         context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
                         recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
@@ -415,12 +391,10 @@ impl PromptReader {
                         && fold.parkable(&fold.session.turn)
                     {
                         if parent == key {
-                            use Steered::{Declined, Refused};
                             prompt.steered.extend(
                                 fold.members
                                     .values()
-                                    .filter(|s| s.written == Some(true))
-                                    .filter(|s| !matches!(s.result, Some(Declined | Refused)))
+                                    .filter(|s| s.written == Some(true) && s.result != Some(false))
                                     .map(|s| s.message),
                             );
                             fold.finish(entry.span.end);
@@ -455,14 +429,10 @@ impl PromptReader {
             };
             reader.ready = prompt.key == key
                 && match (&prompt.terminal, fold.written) {
-                    _ if fold.unsent && !relay_ended => return Err(invalid(UNSENT)),
                     (Some((_, RecordedTerminal::Exited)), _) | (_, Some(true)) => true,
                     (_, Some(false)) => return Err(invalid("agy prompt write not confirmed")),
                     (_, None) => false,
                 };
-            prompt.unconfirmed = matches!(prompt.terminal, Some((_, RecordedTerminal::Exited)))
-                && fold.written != Some(true)
-                && !fold.unsent;
             prompt.eligible = !prompt.followup
                 && !fold.effects
                 && fold.covered.is_empty()
@@ -547,7 +517,6 @@ impl PromptReader {
 struct Fold {
     session: SessionOutput<'static>,
     written: Option<bool>,
-    unsent: bool,
     foreground: Option<(u64, RecordedTerminal)>,
     exited: bool,
     ended: Option<u64>,
@@ -626,17 +595,14 @@ impl Fold {
             Record::WriteResult {
                 accepted_start,
                 complete,
-                unsent,
             } if *accepted_start == start => {
                 if self.written.replace(*complete).is_some() {
                     return Err(invalid("duplicate agy prompt write result"));
                 }
-                self.unsent = *unsent;
             }
             Record::WriteResult {
                 accepted_start,
                 complete,
-                ..
             } => {
                 if *complete {
                     self.replies.remove(accepted_start);
@@ -649,7 +615,7 @@ impl Fold {
                     if member.written.replace(*complete).is_some() {
                         return Err(invalid("duplicate agy steering write result"));
                     }
-                    member.confirm(prompt, self.session.turn.dialect);
+                    member.confirm(&mut prompt.steered);
                 }
             }
             Record::Accepted { epoch, action } if entry.span.start != start => {
@@ -705,7 +671,6 @@ impl Fold {
                                 start: entry.span.start,
                                 written: None,
                                 result: None,
-                                text: prompt_text(&params),
                             },
                         );
                     }
@@ -764,18 +729,15 @@ impl Fold {
                         {
                             *stop = StopReason::Cancelled;
                         }
-                        let dialect = self.session.turn.dialect;
-                        let answer = match &outcome {
-                            _ if dialect.streams() => steered(&outcome),
-                            Ok(reply) if wire::parse_stop_reason(reply).completed() => {
-                                Steered::Started
-                            }
-                            _ => Steered::Refused,
+                        let ok = if self.session.turn.dialect.streams() {
+                            steered(&outcome) == Steered::Joined
+                        } else {
+                            outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed())
                         };
-                        if member.result.replace(answer).is_some() {
+                        if member.result.replace(ok).is_some() {
                             return Err(invalid("duplicate agy steering response"));
                         }
-                        member.confirm(prompt, dialect);
+                        member.confirm(&mut prompt.steered);
                     }
                 }
             }
@@ -796,23 +758,14 @@ struct Steering {
     message: u64,
     start: u64,
     written: Option<bool>,
-    result: Option<Steered>,
-    text: String,
+    result: Option<bool>,
 }
 
 impl Steering {
-    fn confirm(&self, prompt: &mut RecordedPrompt, dialect: Dialect) {
-        let answer = self.result.filter(|_| self.written == Some(true));
-        let texts = match answer {
-            Some(Steered::Joined) if dialect == Dialect::Codex => &mut prompt.unproven,
-            Some(Steered::Declined) => &mut prompt.declined,
-            Some(Steered::Joined | Steered::Started) => {
-                prompt.steered.insert(self.message);
-                return;
-            }
-            _ => return,
-        };
-        texts.insert(self.message, self.text.clone());
+    fn confirm(&self, steered: &mut BTreeSet<u64>) {
+        if self.written == Some(true) && self.result == Some(true) {
+            steered.insert(self.message);
+        }
     }
 
     fn open(&self) -> bool {

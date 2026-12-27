@@ -169,11 +169,6 @@ fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    replace_private(path, &serde_json::to_vec(value)?)
-}
-
 pub(super) fn open_private(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     let file = windows::open(path)?;
@@ -249,8 +244,6 @@ pub enum Record {
     WriteResult {
         accepted_start: u64,
         complete: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        unsent: bool,
     },
     Barrier {
         frozen_epoch: u64,

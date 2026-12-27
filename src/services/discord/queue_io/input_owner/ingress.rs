@@ -433,12 +433,11 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel as select,
     };
-    use crate::services::session_host::surface_policy;
-    if surface_policy::uses_relay(provider, channel) {
-        return super::origin::Execution::Acp;
-    }
     match select(provider, true, Some(channel)).driver {
         ProviderSessionDriver::TuiHosting => super::origin::Execution::LocalTui,
+        ProviderSessionDriver::LegacyPrompt if *provider == ProviderKind::Antigravity => {
+            super::origin::Execution::Acp
+        }
         ProviderSessionDriver::LegacyPrompt => super::origin::Execution::NonTuiProvider,
     }
 }

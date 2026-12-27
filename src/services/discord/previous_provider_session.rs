@@ -40,7 +40,6 @@ use crate::db::session_transcripts::{
 };
 use crate::services::agy_acp::session_files;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 #[cfg(unix)]
 use adk_engine::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
@@ -273,9 +272,7 @@ async fn capture(
             .and_then(|ids| ids.cwd.as_deref().and_then(nonempty).map(Path::new))
             .or(fallback_cwd.as_deref());
         let path = match &observed {
-            _ if uses_relay(&provider, channel.get()) => {
-                channel_transcript(&provider, channel.get(), id, cwd)
-            }
+            _ if provider == ProviderKind::Antigravity => find_transcript(&provider, id, cwd),
             Ok(Some(_)) => pinned
                 .as_ref()
                 .and_then(|binding| matching_transcript(&provider, id, &binding.source.path, root)),
@@ -284,7 +281,7 @@ async fn capture(
                     .as_deref()
                     .is_none_or(|name| default_account(&provider, name, id)) =>
             {
-                find_transcript(&provider, id, cwd, None)
+                find_transcript(&provider, id, cwd)
             }
             _ => None,
         };
@@ -347,43 +344,19 @@ fn execution_context(
     })
 }
 
-pub fn channel_transcript(
-    provider: &ProviderKind,
-    channel: u64,
-    id: &str,
-    cwd: Option<&Path>,
-) -> Option<PathBuf> {
-    let homes = super::org_schema::launch_homes(provider.clone(), Some(channel), "");
-    let homes = homes.unwrap_or_else(|_| vec![None]);
-    let mut homes = homes.iter().map(Option::as_deref);
-    homes.find_map(|home| find_transcript(provider, id, cwd, home))
-}
-
-fn find_transcript(
-    provider: &ProviderKind,
-    id: &str,
-    cwd: Option<&Path>,
-    home: Option<&Path>,
-) -> Option<PathBuf> {
-    use crate::services::codex_tui::rollout_tail;
+fn find_transcript(provider: &ProviderKind, id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     uuid::Uuid::parse_str(id).ok()?;
-    let (path, folder) = match provider.session_feature(|f| f.transcript).ok()? {
+    let path = match provider.session_feature(|f| f.transcript).ok()? {
         SessionFile::Projects => {
-            use crate::services::claude_tui::transcript_tail::claude_transcript_path;
-            (claude_transcript_path(cwd?, id, home).ok()?, "projects")
+            crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd?, id, None)
+                .ok()?
         }
         SessionFile::Rollouts => {
-            let home = home.map(Path::to_owned);
-            let root = home
-                .or_else(rollout_tail::default_codex_home)?
-                .join("sessions");
-            let path = rollout_tail::find_rollout_by_session_id_under(&root, id)?;
-            (path, "sessions")
+            crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?
         }
-        SessionFile::Conversations => (session_files::transcript_path(&agy_profile()?, id)?, ""),
+        SessionFile::Conversations => session_files::transcript_path(&agy_profile()?, id)?,
     };
-    let root = home.map(|home| home.join(folder));
-    matching_transcript(provider, id, &path, root.as_deref())
+    matching_transcript(provider, id, &path, None)
 }
 
 fn matching_transcript(
@@ -458,10 +431,10 @@ pub async fn expire_before_resume(
         &mut &'static str,
     ),
 ) -> Result<bool, &'static str> {
-    let relayed = uses_relay(provider, channel.get());
+    let agy = *provider == ProviderKind::Antigravity;
     let recorded_logical = target
         .key
-        .filter(|_| relayed)
+        .filter(|_| agy)
         .and_then(super::session_identity::tmux_name_from_session_key);
     let Some(logical) = target.logical.or(recorded_logical.as_deref()) else {
         return Ok(false);
@@ -486,7 +459,7 @@ pub async fn expire_before_resume(
         .as_ref()
         .and_then(|ids| selected_provider_session(Some(provider.as_str()), ids, None));
     let cached_id = session_id.as_deref();
-    let selected = if relayed {
+    let selected = if agy {
         stored_id.or(cached_id)
     } else {
         cached_id.or(stored_id)
@@ -565,8 +538,8 @@ pub async fn expire_before_resume(
     {
         use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
         use crate::services::turn_host::TurnHost;
-        let host = if relayed { None } else { Some(host.await) };
-        let recorded = match pool.filter(|_| relayed) {
+        let host = if agy { None } else { Some(host.await) };
+        let recorded = match pool.filter(|_| agy) {
             Some(pool) => {
                 match canonical_lookup(pool, &shared.token_hash, provider, channel).await {
                     HostedLookup::Found(row) => Some(row),
@@ -580,7 +553,7 @@ pub async fn expire_before_resume(
             None => (
                 turn.vacate_hosted(
                     recorded.as_ref(),
-                    recorded_relay_endpoint(channel).as_ref(),
+                    recorded_agy_endpoint(channel).as_ref(),
                     target.transition,
                 )
                 .await,
@@ -708,7 +681,7 @@ impl ExpiryTurn {
     }
 
     fn owns_cached(&self, cached: Option<&str>) -> bool {
-        uses_relay(&self.provider, self.channel.get()) || cached.is_none_or(|id| id == self.id)
+        self.provider == ProviderKind::Antigravity || cached.is_none_or(|id| id == self.id)
     }
 
     async fn quiet(&self) -> bool {
@@ -847,7 +820,7 @@ impl ExpiryTurn {
         {
             return Err("expired_hosted_row_changed");
         }
-        if record.is_recorded()
+        if self.provider == ProviderKind::Antigravity
             && record.state == HostedState::Bound
             && !super::session_idle_cleanup::agy_custody_settled(record, false).await
         {
@@ -957,7 +930,7 @@ impl ExpiryTurn {
     ) -> Result<(), &'static str> {
         use crate::services::discord::session_termination;
 
-        if record.is_recorded() {
+        if self.provider == ProviderKind::Antigravity {
             use super::session_idle_cleanup::{agy_delivery_idle, end_agy_relay};
             use crate::services::agy_acp::IdleRelay;
             if !self.unoccupied(pool, row).await
@@ -966,7 +939,7 @@ impl ExpiryTurn {
             {
                 return Err("expired_hosted_not_closed");
             }
-            match end_agy_relay(record, false).await {
+            match end_agy_relay(self.channel, record, false).await {
                 Ok(IdleRelay::Sealed) => {}
                 Ok(IdleRelay::Retiring) => return Err("expired_hosted_close_unfinished"),
                 Ok(IdleRelay::Pending) | Err(_) => return Err("expired_hosted_not_closed"),
@@ -1000,10 +973,10 @@ impl ExpiryTurn {
 }
 
 #[cfg(unix)]
-fn recorded_relay_endpoint(
+fn recorded_agy_endpoint(
     channel: ChannelId,
 ) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint> {
-    let target = crate::services::tui_o::cutover::boot_snapshot()?.relay_target(channel.get())?;
+    let target = crate::services::tui_o::cutover::boot_snapshot()?.agy_target(channel.get())?;
     crate::services::turn_host::recorded_endpoint(channel.get(), target.logical_channel())
 }
 

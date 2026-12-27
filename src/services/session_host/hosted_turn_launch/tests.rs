@@ -46,9 +46,7 @@ use crate::services::session_host::registry::session_core_rig_tests::{
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
-use crate::services::session_host::thread_host::{
-    begin_switch, end_switch, note_live, registration,
-};
+use crate::services::session_host::thread_host::{begin_switch, note_live, registration};
 use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;

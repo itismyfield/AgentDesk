@@ -15,11 +15,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         ).await
     }),
     #[cfg(unix)]
-    open_conversation: |ctx, shared, token, channel, author| Box::pin(super::start_reserved_headless_turn_with_owner(
-        ctx, channel, "", &author.name, author.id, shared, token, None, None, None, None,
-        super::HeadlessTurnReservation::opening(),
-    )),
-    #[cfg(unix)]
     owner_wake: super::message_handler::owner_wake,
     promote_readiness_blocked,
     owned_original: super::input_payload::owned_original,

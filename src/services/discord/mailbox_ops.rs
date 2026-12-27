@@ -6,7 +6,7 @@ use super::{
     apply_queue_exit_feedback, queue_io, queue_persistence_context,
 };
 use crate::services::turn_orchestrator::{
-    InterventionMode, SourceMessageQueuedGeneration, pending_queue_item_to_intervention,
+    pending_queue_item_to_intervention,
     queued_head::{OriginalGroup, v2::sources::identity, v2_types::InputAttempt},
     read_channel_queue,
 };
@@ -100,39 +100,6 @@ pub async fn mailbox_try_start_turn(
 }
 
 pub use queue_io::mailbox_try_start_turn_kinded_with_feedback as mailbox_try_start_turn_kinded;
-
-pub fn soft_input(
-    message_id: MessageId,
-    author_id: UserId,
-    text: String,
-    metadata: Option<&serde_json::Value>,
-    origin: Option<&str>,
-    reply_context: Option<String>,
-) -> Intervention {
-    let generation = super::runtime_store::process_generation();
-    let mut source = SourceMessageQueuedGeneration::user_instruction(message_id, generation);
-    source.origin_id = metadata
-        .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    source.origin = origin.map(str::to_owned);
-    Intervention {
-        author_id,
-        author_is_bot: false,
-        message_id,
-        queued_generation: generation,
-        source_message_ids: vec![message_id],
-        source_message_queued_generations: vec![source],
-        source_text_segments: Vec::new(),
-        text,
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
 
 pub async fn mailbox_enqueue_intervention(
     shared: &Arc<SharedData>,

@@ -16,8 +16,7 @@ mod producer;
 #[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
-    official_ready, open_recorded, prepare_recorded, produce_recorded, recorded_conversation,
-    recorded_resume_selector, replace_quiet,
+    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
 };
 
 #[cfg(unix)]
@@ -234,55 +233,19 @@ impl<'a> TranscriptMetadata<'a> {
     }
 }
 
-#[derive(Default)]
-pub struct SteeredInputs {
-    pub joined: std::collections::BTreeSet<u64>,
-    pub refused: bool,
-    pub unread: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Entry {
-    Resuming,
-    Resumed,
-    Fresh,
-}
-
-#[cfg(unix)]
-pub type EntryPlace<'a> = (&'a std::path::Path, Option<&'a std::path::Path>);
-
 pub trait Projection {
-    #[cfg(unix)]
-    fn enter_conversation(
-        &self,
-        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: &str,
-        _: EntryPlace<'_>,
-        _: Entry,
-    ) -> impl Future<Output = Result<(), String>> + Send {
-        std::future::ready(Ok(()))
-    }
-
-    #[cfg(unix)]
-    fn conversation_ready(
-        &self,
-        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    ) -> impl Future<Output = Result<(), String>> + Send {
-        std::future::ready(Ok(()))
-    }
-
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }
 
     fn recorded_prompt_ended(&self, _: TurnLease) {}
 
-    #[cfg(unix)]
-    fn steering(
+    fn steering_members(
         &self,
-        _: &crate::services::agy_acp::relay::output::RecordedPrompt,
-    ) -> impl Future<Output = Result<SteeredInputs, String>> + Send {
-        std::future::ready(Ok(SteeredInputs::default()))
+        _: TurnKey,
+        _: uuid::Uuid,
+    ) -> impl Future<Output = Result<Vec<String>, String>> + Send {
+        std::future::ready(Ok(Vec::new()))
     }
 
     fn confirm_delivery(
@@ -929,10 +892,7 @@ pub(crate) mod recovery_tests {
             LiveReplay::reserve_recorded(root, &gate, epoch, lease, source, None).unwrap();
         live.capture(root, &prompt.output, prompt.terminal.as_ref())
             .unwrap();
-        let outcome = live
-            .seal(prompt, None, Default::default(), None)
-            .unwrap()
-            .outcome();
+        let outcome = live.seal(prompt, None, &[], None).unwrap().outcome();
         drop(live);
         let states =
             crate::services::tui_o::store::agy_delivery::survey(root, key.destination.get());
@@ -961,7 +921,7 @@ pub(crate) mod recovery_tests {
         let mut live =
             LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
                 .unwrap();
-        let plan = live.seal(prompt, None, Default::default(), None).unwrap();
+        let plan = live.seal(prompt, None, &[], None).unwrap();
         drop(live);
         let port = Wire::default();
         let effects = Effects::default();
@@ -1026,11 +986,7 @@ pub(crate) mod recovery_tests {
 
             async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
                 if prompt.terminal.is_some() {
-                    self.plan = Some(
-                        self.live
-                            .seal(prompt, None, Default::default(), None)
-                            .unwrap(),
-                    );
+                    self.plan = Some(self.live.seal(prompt, None, &[], None).unwrap());
                 }
                 Ok(())
             }

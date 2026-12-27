@@ -352,7 +352,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
         if !ended {
             return Ok(true);
         }
-        let plan = live.seal(segment, None, Default::default(), None)?;
+        let plan = live.seal(segment, None, &[], None)?;
         let (port, delivery) = (&self.port, &self.delivery);
         let settle = finish_live_recorded(live, &plan, port, delivery, &self.projection);
         Ok(settle.await?)

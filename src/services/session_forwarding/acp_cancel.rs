@@ -36,14 +36,7 @@ fn db_error(error: sqlx::Error) -> ServiceError {
     ServiceError::internal(format!("select recorded ACP cancel: {error}"))
 }
 
-type CandidateRow = (
-    String,
-    String,
-    Option<String>,
-    String,
-    Value,
-    Option<String>,
-);
+type CandidateRow = (String, Option<String>, String, Value, Option<String>);
 
 struct Target {
     key: String,
@@ -59,11 +52,10 @@ async fn locked_target(
     token_hash: Option<&str>,
 ) -> ServiceResult<Option<Target>> {
     let rows: Vec<CandidateRow> = sqlx::query_as(
-        "SELECT session_key, provider, instance_id, discord_token_hash, hosted_execution,
-                active_turn_nonce
+        "SELECT session_key, instance_id, discord_token_hash, hosted_execution, active_turn_nonce
            FROM sessions
           WHERE status IN ('disconnected', 'turn_active')
-            AND identity_kind = 'discord_channel' AND hosted_execution->'ownership' IS NULL
+            AND provider = 'antigravity' AND identity_kind = 'discord_channel'
             AND COALESCE(thread_channel_id, channel_id) = $1
             AND discord_token_hash IS NOT NULL AND ($2::text IS NULL OR discord_token_hash = $2)
             AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
@@ -74,7 +66,7 @@ async fn locked_target(
     .fetch_all(&mut **tx)
     .await
     .map_err(db_error)?;
-    let [(key, provider, Some(owner), token, raw, turn)] = rows.as_slice() else {
+    let [(key, Some(owner), token, raw, turn)] = rows.as_slice() else {
         return if rows.is_empty() {
             Ok(None)
         } else {
@@ -91,13 +83,12 @@ async fn locked_target(
         !same_source
             || row.match_rank != 0
             || row.session_key != *key
-            || row.provider_name.as_ref() != Some(provider)
+            || row.provider_name.as_deref() != Some("antigravity")
             || row.owner_instance_id.as_ref() != Some(owner)
     }) {
         return Ok(None);
     }
-    let identity =
-        [provider.as_str(), "discord_channel", token, channel].map(|s| Some(s.to_owned()));
+    let identity = ["antigravity", "discord_channel", token, channel].map(|s| Some(s.to_owned()));
     let record = placed_execution(Some(raw), &identity)
         .filter(|record| record.state == HostedState::Bound && record.owner.owner_node == *owner)
         .ok_or_else(missed)?;

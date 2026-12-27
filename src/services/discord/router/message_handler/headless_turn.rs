@@ -44,7 +44,7 @@ async fn start_reserved_headless_turn_admitted(
     } else {
         prompt.trim()
     };
-    if prompt.trim().is_empty() && !reservation.opening {
+    if prompt.is_empty() || (reservation.preserve_prompt_whitespace && prompt.trim().is_empty()) {
         return Err(HeadlessTurnStartError::Internal(
             "prompt is required".to_string(),
         ));
@@ -181,7 +181,7 @@ async fn start_reserved_headless_turn_admitted(
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
-    if reservation.agy_compact && !recorded_ready {
+    if reservation.agy_compact && (!recorded_ready || provider != ProviderKind::Antigravity) {
         return Err(HeadlessTurnStartError::InvalidTarget(
             "agy recorded writer unavailable".into(),
         ));
@@ -256,7 +256,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     #[cfg(unix)]
     if owner.is_none()
-        && !reservation.inputless()
+        && !reservation.agy_compact
         && let Some(outcome) = owner_start(
             (shared, channel_id, &reservation),
             prompt,
@@ -291,7 +291,7 @@ async fn start_reserved_headless_turn_admitted(
     {
         return Ok(outcome);
     }
-    if owner.is_none() && !reservation.opening && !(recorded_ready && reservation.agy_compact) {
+    if owner.is_none() && !(recorded_ready && reservation.agy_compact) {
         return Err(HeadlessTurnStartError::InvalidTarget(
             crate::services::turn_host::HostedRefusal::HostUnconfigured.to_string(),
         ));
@@ -318,9 +318,7 @@ async fn start_reserved_headless_turn_admitted(
             return Err(busy.into());
         }
     };
-    if !reservation.opening {
-        crate::services::discord::increment_global_active(shared, "headless_turn_start");
-    }
+    crate::services::discord::increment_global_active(shared, "headless_turn_start");
     let state = {
         let mut data = shared.core.lock().await;
         if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
@@ -389,7 +387,7 @@ async fn start_reserved_headless_turn_admitted(
             .get_mut(&channel_id)
             .map(|session| {
                 let was_cleared = session.cleared;
-                if reservation.inputless() {
+                if reservation.agy_compact {
                     return (Vec::new(), was_cleared);
                 }
                 session.cleared = false;
@@ -398,15 +396,15 @@ async fn start_reserved_headless_turn_admitted(
             .unwrap_or_default()
     };
 
-    let continues = reservation.opening
-        || source == Some(crate::services::turn_orchestrator::effort_intent::SOURCE);
+    let effort_continuation =
+        source == Some(crate::services::turn_orchestrator::effort_intent::SOURCE);
     let mut session = Selection::settle(
         (&http, shared, &provider),
         (channel_id, early_thread_parent.as_ref()),
         project,
         state,
         reason,
-        (!continues).then_some((&session_transition_guard, Some(&cancel_token))),
+        (!effort_continuation).then_some((&session_transition_guard, Some(&cancel_token))),
     )
     .await;
     session.cleared = session_was_cleared;
@@ -490,7 +488,6 @@ async fn start_reserved_headless_turn_admitted(
         recorded: recorded_candidate,
         headless: true,
         compact: reservation.agy_compact,
-        opening: reservation.opening,
     };
     let prepared = match start.prepare(context, turn, None).await {
         Ok(prepared) => prepared,
@@ -548,8 +545,6 @@ async fn start_reserved_headless_turn_admitted(
         Running::Recorded(turn) => {
             super::agy_recorded::Start::headless(|entry| turn.run(entry)).await?;
         }
-        #[cfg(unix)]
-        Running::Opened => {}
         Running::Streaming(completion) => drop(completion),
     }
     Ok(HeadlessTurnStartOutcome::started(turn_id, receipt))

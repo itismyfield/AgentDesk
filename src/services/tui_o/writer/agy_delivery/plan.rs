@@ -29,9 +29,6 @@ const STOPPED_FOOTER: &str = "-# 중단했습니다";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
-pub(super) const UNREAD_NOTICE: &str =
-    "답변 중에 넣은 글이 읽혔는지 확인되지 않았어요. 필요하면 다시 보내 주세요.";
-pub(super) const UNCONFIRMED_NOTICE: &str = "전달됐는지 확인하지 못했어요.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {

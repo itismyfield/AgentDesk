@@ -747,9 +747,6 @@ pub fn during_grant<T>(reader: Option<&GrantFence>, f: impl FnOnce() -> T) -> Op
 }
 
 async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)> {
-    use crate::services::session_host::surface_policy::uses_relay;
-    use ProviderKind::{Antigravity, Claude, Codex};
-
     if shutting_down(drive.shutdown.as_ref()) {
         return None;
     }
@@ -757,7 +754,6 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     let recheck = pass == Pass::Recheck;
     let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let shutdown = drive.shutdown.clone();
-    let channel = drive.channel;
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
@@ -769,9 +765,7 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }
-            let acp = [Antigravity, Claude, Codex]
-                .iter()
-                .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
+            let acp = owner.is_for(&ProviderKind::Antigravity);
             if running
                 && let Some(waiting) =
                     (front.as_ref()).filter(|_| acp || owner.front_waits_for_turn())

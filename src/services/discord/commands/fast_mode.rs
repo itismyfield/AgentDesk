@@ -1,6 +1,5 @@
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
-use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::{Context, Error};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
@@ -93,9 +92,8 @@ pub(in crate::services::discord) async fn fast_save_notice(
     let method = effective_provider
         .session_feature(|f| f.fast)
         .map_err(std::io::Error::other)?;
-    let relayed = uses_relay(effective_provider, channel_id.get());
     let command = match method {
-        crate::domain::provider::TuiSetting::LiveTui if !relayed => {
+        crate::domain::provider::TuiSetting::LiveTui => {
             Some(hosted_settings::Command::begin(shared, channel_id).await)
         }
         _ => None,
@@ -159,11 +157,6 @@ pub(in crate::services::discord) async fn fast_save_notice(
     )
     .await?;
 
-    if relayed {
-        return Ok(format!(
-            "fast mode를 `{next_enabled}`로 저장했습니다. 다음 글부터 적용됩니다."
-        ));
-    }
     if endpoint.is_some() {
         let shared_with_parent = runtime_channel_id != channel_id;
         return Ok(build_fast_relaunch_notice(

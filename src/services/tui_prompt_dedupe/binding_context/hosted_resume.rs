@@ -87,11 +87,6 @@ impl ResumeStart {
                 return Err("codex hosted resume: incomplete transcript at EOF".into());
             }
         }
-        use crate::services::session_host::terminal_choice::streamed_until;
-        if streamed_until(channel, &source.session_id, &source.path) == Some(start.offset) {
-            start.validate(source)?;
-            return Ok(start);
-        }
         let cursors = store.peek_cursors(channel).map_err(|e| format!("{e:?}"))?;
         let mut same = cursors.iter().filter(|cursor| cursor.source == *source);
         let cursor = same

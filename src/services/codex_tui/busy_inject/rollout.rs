@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -23,7 +22,6 @@ pub struct TurnRead {
     pub turn: Option<String>,
     pub started_at: Option<String>,
     pub activity_at: Option<String>,
-    pub inputs: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +46,6 @@ struct Open {
     invalid: bool,
     started_at: Option<String>,
     activity_at: Option<String>,
-    inputs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,28 +88,6 @@ pub fn read_native_end(path: &Path) -> NativeEnd {
 
 pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
     latest_snapshot(path)?.1
-}
-
-pub fn landed(
-    path: &Path,
-    (accepted_ms, opening): (i64, &str),
-    sent: &BTreeMap<u64, String>,
-) -> Option<BTreeSet<u64>> {
-    let read = read_latest_turn(path).filter(|read| read.end == NativeEnd::Ended)?;
-    let started = read.started_at?.parse::<chrono::DateTime<chrono::Utc>>();
-    if started.ok()?.timestamp_millis() < accepted_ms {
-        return None;
-    }
-    let mut inputs = read.inputs;
-    let mut take = |text: &str| {
-        let found = inputs
-            .iter()
-            .position(|input| input.trim() == text.trim())?;
-        Some(inputs.swap_remove(found))
-    };
-    take(opening)?;
-    let landed = sent.iter().filter(|(_, text)| take(text).is_some());
-    Some(landed.map(|(message, _)| *message).collect())
 }
 
 pub(crate) fn latest_snapshot(path: &Path) -> Option<(std::fs::Metadata, Option<TurnRead>)> {
@@ -161,7 +136,6 @@ fn scan(
         turn: None,
         started_at: None,
         activity_at: None,
-        inputs: Vec::new(),
     };
     while at > floor {
         let begin = at.saturating_sub(SCAN_BLOCK_BYTES).max(floor);
@@ -236,7 +210,6 @@ fn scan(
             turn: None,
             started_at: None,
             activity_at: None,
-            inputs: Vec::new(),
         });
     };
     drop(fragments);
@@ -315,7 +288,6 @@ fn scan(
         turn: (!open.turn.is_empty()).then_some(open.turn),
         started_at: open.started_at,
         activity_at: open.activity_at,
-        inputs: open.inputs,
     })
 }
 
@@ -454,7 +426,6 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
             };
             if item == Some("UserMessage") && text(payload, "type") == Some("item_completed") {
                 open.user = true;
-                open.inputs.extend(user_input(record).map(|(text, _)| text));
             }
             if item == Some("ContextCompaction") {
                 open.compaction = true;

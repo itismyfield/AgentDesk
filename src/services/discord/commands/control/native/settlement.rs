@@ -5,7 +5,6 @@ use std::sync::Arc;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
-use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -48,9 +47,7 @@ pub(in super::super) async fn route_clear(
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
-    let relayed = uses_relay(provider, channel.get());
     let hosted = !existing_only
-        && !relayed
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
         && host_decision_of(shared, provider, channel.get())
@@ -79,7 +76,7 @@ pub(in super::super) async fn route_clear(
         settlement
             .clear_fence()
             .is_some_and(|clear| !clear.confirmed())
-            || !(existing_only || relayed)
+            || !existing_only
                 && (hosted
                     || settlement.attempts().any(|(_, attempt)| {
                         attempt.attribution.is_some() && attempt.phase.awaits_native_clear()

@@ -147,7 +147,7 @@ pub(crate) fn execute_on<T: CodexSeat>(
     ports: &dyn CodexHostedPorts,
     sender: Sender<StreamMessage>,
     (launcher, pending): (Launcher<'_>, LookPending<'_>),
-    settle: impl FnOnce(bool),
+    settle: impl FnOnce(),
     host_args: &'static [&'static str],
 ) -> Result<(), String> {
     check_child(
@@ -209,9 +209,6 @@ pub(crate) fn execute_on<T: CodexSeat>(
                 }
             };
             attempt.finish_spawn();
-            if turn.prompt.is_empty() {
-                return Ok(());
-            }
             first_prompt::<T>(&turn, &runtime, ports, &nonce, lineage, sender)
         },
         settle,
@@ -390,17 +387,7 @@ fn fresh_launch<T: CodexSeat>(
     }
     let root = home.join("sessions");
     let moved = <T as Seat>::moved(turn.channel_id);
-    let streamed = retired
-        .as_ref()
-        .filter(|row| matches!(&row.record, HostedRecord::Known(record) if record.is_recorded()));
-    let start = match streamed {
-        Some(row) => {
-            let ids = runtime.block_on(row.provider_session_ids(turn.pool))?;
-            let native = ids.and_then(|ids| ids.raw_provider_session_id);
-            restart_intent::after_stream(turn.channel_id, native, &root)?
-        }
-        None => restart_intent::resume_of(turn, moved, || ports.effort_resume(), &root)?,
-    };
+    let start = restart_intent::resume_of(turn, moved, || ports.effort_resume(), &root)?;
     let (mut launch, fallback) = launch_of(turn, Some(root), start);
     launch.child = child;
     let prepare = Box::new(

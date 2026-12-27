@@ -172,7 +172,7 @@ impl TestRuntimeRootGuard {
 pub struct PinnedRuntimeHost {
     pub root: tempfile::TempDir,
     pub claude_home: tempfile::TempDir,
-    pub codex_home: tempfile::TempDir,
+    pub(crate) codex_home: tempfile::TempDir,
     _guards: Option<[TestEnvVarGuard; 3]>,
     _env_lock: super::test_env_lock::SharedTestEnvLockGuard,
 }

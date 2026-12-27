@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError, TryLockResult, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError, TryLockResult};
 
 use std::time::Instant;
 use tokio::sync::watch;
@@ -81,7 +81,6 @@ struct GateState {
 pub struct OwnershipGate {
     state: Mutex<GateState>,
     tx: watch::Sender<GatewayObservation>,
-    handle: Weak<Self>,
 }
 
 impl Default for OwnershipGate {
@@ -97,7 +96,6 @@ impl Default for OwnershipGate {
         Self {
             state,
             tx: watch::Sender::new(observed),
-            handle: Weak::new(),
         }
     }
 }
@@ -109,17 +107,6 @@ impl OwnershipGate {
         gate.acquired();
         gate
     }
-    fn shared(self) -> Arc<Self> {
-        Arc::new_cyclic(|own| Self {
-            handle: own.clone(),
-            ..self
-        })
-    }
-
-    pub(crate) fn handle(&self) -> Option<Arc<Self>> {
-        self.handle.upgrade()
-    }
-
     fn locked(&self) -> MutexGuard<'_, GateState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -316,8 +303,11 @@ static GATES: LazyLock<Mutex<HashMap<String, Arc<OwnershipGate>>>> = LazyLock::n
 
 pub fn gate(provider: &str) -> Arc<OwnershipGate> {
     let mut gates = GATES.lock().unwrap_or_else(PoisonError::into_inner);
-    let gate = gates.entry(provider.to_string());
-    Arc::clone(gate.or_insert_with(|| OwnershipGate::default().shared()))
+    Arc::clone(gates.entry(provider.to_string()).or_default())
+}
+
+pub fn try_registered_gate(provider: &str) -> Option<Arc<OwnershipGate>> {
+    GATES.try_lock().ok()?.get(provider).cloned()
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -6,7 +6,7 @@ pub(super) use recorded::{
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
-pub(crate) use recorded::{Segments, UNSENT, pending_timer};
+pub(crate) use recorded::{Segments, pending_timer};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};

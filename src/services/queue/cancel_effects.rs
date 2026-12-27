@@ -478,17 +478,16 @@ async fn commit_drop(
     receipt: &crate::db::turns::TurnReceipt<'_>,
     retained_reason: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    use adk_runtime::services::agy_acp::steering;
     let mut tx = pool.begin().await?;
-    steering::input_fence(&mut tx, receipt.channel_id).await?;
-    let steered = receipt.provider == "antigravity"
-        || steering::steered_channel(&mut tx, receipt.channel_id).await?;
+    if receipt.provider == "antigravity" {
+        adk_runtime::services::agy_acp::steering::input_fence(&mut tx, receipt.channel_id).await?;
+    }
     let sql = "INSERT INTO turns (turn_id, channel_id, provider, started_at, finished_at,
                    consumed_origin_ids, terminal_outcome, terminal_confirmed_at, retained_reason)
                SELECT $1, $2, $3, $4, $4, kept.origins, $6, $4, $7
                FROM (SELECT ARRAY(
                    SELECT DISTINCT source FROM unnest($5::TEXT[]) AS source
-                    WHERE NOT $8 OR (NOT EXISTS (
+                    WHERE $3 <> 'antigravity' OR (NOT EXISTS (
                        SELECT 1 FROM agy_acp_steering s
                         WHERE s.channel_id=$2 AND source='discord:' || $2 || ':' || s.message_id
                     ) AND NOT EXISTS (
@@ -499,7 +498,7 @@ async fn commit_drop(
                         AND t.consumed_origin_ids @> ARRAY['dlg:' || source || '#delivered']::TEXT[]
                     ))
                ) AS origins) kept
-               WHERE cardinality(kept.origins)>0 AND (NOT $8 OR (
+               WHERE cardinality(kept.origins)>0 AND ($3 <> 'antigravity' OR (
                    NOT EXISTS (
                        SELECT 1 FROM agy_acp_steering s
                         WHERE s.channel_id=$2 AND $1='discord:' || $2 || ':' || s.message_id
@@ -537,7 +536,6 @@ async fn commit_drop(
         .bind(receipt.consumed_origin_ids)
         .bind(receipt.outcome.as_str())
         .bind(retained_reason)
-        .bind(steered)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

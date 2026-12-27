@@ -733,7 +733,6 @@ for line in sys.stdin:
             system: None,
             model: None,
             effort: None,
-            fast: None,
             resume: None,
             cancel: Some(token),
             budget: WAIT_CAP,

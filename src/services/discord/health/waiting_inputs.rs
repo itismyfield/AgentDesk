@@ -75,7 +75,7 @@ const SERVER_AUTHOR: u64 = 1;
 #[cfg(unix)]
 fn journal_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
     use crate::services::tui_o::store::agy_delivery::running_origins;
-    if crate::services::agy_acp::dialect::Dialect::named(provider).is_none() {
+    if provider != ProviderKind::Antigravity.as_str() {
         return Ok(Vec::new());
     }
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;

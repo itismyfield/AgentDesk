@@ -13,13 +13,6 @@ pub async fn input_fence(tx: &mut PgConnection, channel_id: &str) -> Result<(), 
     Ok(())
 }
 
-pub async fn steered_channel(tx: &mut PgConnection, channel_id: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agy_acp_steering WHERE channel_id=$1)")
-        .bind(channel_id)
-        .fetch_one(tx)
-        .await
-}
-
 mod recorded {
     use super::*;
     use crate::services::agy_acp::relay::Header;
@@ -102,10 +95,10 @@ mod recorded {
         Ok(joined)
     }
 
-    pub async fn retract(
+    pub(crate) async fn retract(
         pool: &PgPool,
         key: TurnKey,
-        execution: Uuid,
+        header: &Header,
         message: u64,
     ) -> Result<bool, sqlx::Error> {
         let channel = key.destination.to_string();
@@ -113,13 +106,14 @@ mod recorded {
         input_fence(&mut tx, &channel).await?;
         let removed = sqlx::query(
             "DELETE FROM agy_acp_steering WHERE channel_id=$1 AND message_id=$2
-              AND turn_id=$3 AND turn_nonce=$4 AND execution_nonce=$5",
+              AND turn_id=$3 AND turn_nonce=$4 AND execution_nonce=$5 AND relay_log=$6",
         )
         .bind(channel)
         .bind(message.to_string())
         .bind(key.id.to_string())
         .bind(key.nonce)
-        .bind(execution)
+        .bind(header.execution_nonce)
+        .bind(header.log_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -204,5 +198,5 @@ mod recorded {
     }
 }
 
-pub(crate) use recorded::{Joined, join};
-pub use recorded::{delivered, members, owns_message, retract};
+pub(crate) use recorded::{Joined, join, retract};
+pub use recorded::{delivered, members, owns_message};

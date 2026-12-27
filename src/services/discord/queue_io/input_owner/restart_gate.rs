@@ -6,8 +6,8 @@ use crate::services::discord::{ChannelId, SharedData};
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 type Key = (String, u64);
-type Held = (std::time::Instant, bool);
-static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<Held>>>> = LazyLock::new(Default::default);
+static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<std::time::Instant>>>> =
+    LazyLock::new(Default::default);
 use super::drive::WARN_AFTER as SLOW;
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
@@ -88,7 +88,7 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub fn begin(shared: &Arc<SharedData>, channel: ChannelId, mode: bool) -> Result<Self, String> {
+    pub fn begin(shared: &Arc<SharedData>, channel: ChannelId) -> Result<Self, String> {
         let key = (
             format!("{}/{}", shared.provider.as_str(), shared.token_hash),
             channel.get(),
@@ -97,7 +97,7 @@ impl Gate {
             let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
             match active.entry(key.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Arc::new((std::time::Instant::now(), mode)));
+                    entry.insert(Arc::new(std::time::Instant::now()));
                 }
                 std::collections::hash_map::Entry::Occupied(_) => return Err("restart_busy".into()),
             }
@@ -110,14 +110,13 @@ impl Gate {
     }
 }
 
-pub fn held(shared: &SharedData, channel: ChannelId) -> Option<(std::time::Duration, bool)> {
+pub fn held(shared: &SharedData, channel: ChannelId) -> Option<std::time::Duration> {
     let key = (
         format!("{}/{}", shared.provider.as_str(), shared.token_hash),
         channel.get(),
     );
     let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (since, mode) = **active.get(&key)?;
-    let held = since.elapsed();
+    let held = active.get(&key)?.elapsed();
     if held > SLOW {
         tracing::warn!(
             channel_id = channel.get(),
@@ -125,7 +124,7 @@ pub fn held(shared: &SharedData, channel: ChannelId) -> Option<(std::time::Durat
             "restart gate held long"
         );
     }
-    Some((held, mode))
+    Some(held)
 }
 
 impl Drop for Gate {
@@ -135,7 +134,7 @@ impl Drop for Gate {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.key);
         if let Some(held) = began
-            .map(|began| began.0.elapsed())
+            .map(|began| began.elapsed())
             .filter(|held| *held > SLOW)
         {
             let (channel_id, held_secs) = (self.channel.get(), held.as_secs());

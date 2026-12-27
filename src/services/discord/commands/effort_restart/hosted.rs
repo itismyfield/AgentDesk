@@ -146,7 +146,7 @@ async fn restart(
     (target, save): (Target, Save),
     idle_only: bool,
 ) -> (Restart, Option<Result<(), String>>) {
-    let Ok(gate) = Gate::begin(shared, channel, false) else {
+    let Ok(gate) = Gate::begin(shared, channel) else {
         return (
             Restart::Kept("다른 재시작 요청을 처리하고 있습니다".into()),
             None,

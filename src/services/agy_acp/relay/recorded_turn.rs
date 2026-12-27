@@ -19,7 +19,7 @@ use crate::services::agy_acp::{
     protocol,
     recorded_steering::{SteeringSeat, active},
     relay::{
-        idle::{self, Activity, OPENED},
+        idle::{self, Activity},
         journal::LOG,
         transport,
     },
@@ -37,7 +37,6 @@ pub struct RecordedRequest<'a> {
     pub system: Option<&'a str>,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
-    pub fast: Option<bool>,
     pub resume: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub budget: Duration,
@@ -75,9 +74,6 @@ pub trait RecordedObserver: Send {
 
     fn discard(&mut self, selector: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
-    fn ready(&mut self) -> impl Future<Output = Result<(), String>> + Send {
-        std::future::ready(Ok(()))
-    }
     fn observed(
         &mut self,
         prompt: &output::RecordedPrompt,
@@ -88,7 +84,6 @@ pub trait RecordedObserver: Send {
 pub enum PromptFailure {
     TimerWoken,
     Unsent(String),
-    Refused(String),
     Held(String),
 }
 
@@ -99,7 +94,7 @@ impl PromptFailure {
             _ => reason,
         };
         match self {
-            Self::TimerWoken | Self::Refused(_) => self,
+            Self::TimerWoken => Self::TimerWoken,
             Self::Unsent(reason) => Self::Unsent(name(reason)),
             Self::Held(reason) => Self::Held(name(reason)),
         }
@@ -159,9 +154,7 @@ pub async fn prompt_recorded(
         }
     };
     match result {
-        Err(PromptFailure::Unsent(reason)) if handed_off && reason != output::UNSENT => {
-            Err(PromptFailure::Held(reason))
-        }
+        Err(PromptFailure::Unsent(reason)) if handed_off => Err(PromptFailure::Held(reason)),
         other => other,
     }
     .map_err(|failure| failure.naming(dialect))
@@ -232,8 +225,10 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
 
 impl output::RecordedPrompt {
     pub(crate) fn recover_display(&self, dir: &Path, header: &Header, authority: Authority<'_>) {
-        begin_display((dir, header, self.ownership().0), authority, false);
-        self.display(authority.1);
+        if !self.output.dialect.streams() {
+            begin_display((dir, header, self.ownership().0), authority, false);
+            self.display(authority.1);
+        }
     }
 
     fn display(&self, epoch: u64) {
@@ -337,8 +332,7 @@ async fn drive(
 ) -> Result<(), PromptFailure> {
     let steering = observer.steering_enabled() && request.prompt != "/compact";
     let relay = (launch.dir(), launch.header(), request.key);
-    let opening = request.prompt.is_empty();
-    if !opening {
+    if dialect == Dialect::Agy {
         begin_display(relay, authority, true);
     }
     let controller = launch
@@ -412,9 +406,6 @@ async fn drive(
                     }
                     Err(error) if protocol::resume_rejected(dialect, &error, selector) => {
                         observer.discard(selector).await?;
-                        if opening {
-                            return driver.opened(observer).await;
-                        }
                         fallback = request.cancel.and_then(|token| {
                             token.fallback_instructions_with_pairs(
                                 dialect.provider(),
@@ -471,30 +462,26 @@ async fn drive(
         };
         if let Some(params) = selection {
             let model = params["value"].clone();
-            let selected = driver.configure(params).await?;
+            let selected = driver.call("session/set_config_option", params).await?;
             if !models.update(&selected)
                 || !(dialect.streams() || model.as_str().is_some_and(|model| models.applied(model)))
             {
                 return Err("agy did not confirm the recorded model".into());
             }
         }
-        for (config, wanted) in dialect.settings(request.model, request.effort, request.fast) {
-            let Some(params) = models.setting(&id, config, wanted) else {
-                continue;
-            };
-            let value = params["value"].clone();
-            let selected = driver.configure(params).await?;
-            if !models.update(&selected) || !(dialect.streams() || models.runs(config, &value)) {
+        let effort = models
+            .effort_selection(&id, request.model, request.effort)
+            .filter(|_| !dialect.streams());
+        if let Some(params) = effort {
+            let level = params["value"].clone();
+            let selected = driver.call("session/set_config_option", params).await?;
+            if !models.update(&selected) || !models.runs_effort(&level) {
                 return Err("agy did not confirm the recorded effort".into());
             }
         }
         if cancel_requested(request.cancel) {
             return Err("agy prompt was cancelled before admission".into());
         }
-        if opening {
-            return driver.opened(observer).await;
-        }
-        observer.ready().await?;
 
         let recovery_pairs = context_lost.then(|| fallback.as_ref().map_or(0, |(_, pairs)| *pairs));
         let restored_pairs = recovery_pairs.or_else(|| {
@@ -560,6 +547,7 @@ async fn drive(
             }
             if let Some(setup_done) = setup_done.take() {
                 let _ = setup_done.send(());
+                observer.on_handed_off();
             }
             let seat = driver.seat(relay, observer.steering_cancel());
             let heartbeat_interval = observer.heartbeat_interval();
@@ -600,11 +588,10 @@ async fn drive(
                     .as_mut()
                     .ok_or("agy foreground receipt changed")?;
                 let retry = reader.classify(baseline.as_ref());
-                if reader.write_confirmed() {
-                    observer.on_handed_off();
-                    if let Some(token) = recovery_capture.take() {
-                        token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
-                    }
+                if reader.write_confirmed()
+                    && let Some(token) = recovery_capture.take()
+                {
+                    token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
                 }
                 advanced |= progress > seen;
                 seen = progress;
@@ -633,11 +620,7 @@ async fn drive(
                 }
             }
         };
-        let again = drive_with_cancel(relay, &control, request.cancel, authority, forward).await;
-        if *handed_off && !matches!(&again, Err(reason) if reason == output::UNSENT) {
-            observer.on_handed_off();
-        }
-        if !again? {
+        if !drive_with_cancel(relay, &control, request.cancel, authority, forward).await? {
             return Ok(());
         }
     }
@@ -750,13 +733,19 @@ async fn reattach_prompt(
     }
     let (pending, cancelling) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
+    let registered = Dialect::ALL
+        .into_iter()
+        .map(|d| (d, crate::services::tui_o::ownership::gate(d.id())))
+        .find(|(_, gate)| std::ptr::eq(gate.as_ref(), authority.0));
     let mut driver = Driver {
         controller,
         prompt_reader: Some(reader),
         prefix: Prefix::open(dir, header).map_err(error)?,
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
-        dialect: prompt.output.dialect,
+        dialect: registered
+            .as_ref()
+            .map_or(Dialect::Agy, |(dialect, _)| *dialect),
         cancelling,
         cancel: cancel.map(Arc::as_ref),
         authority,
@@ -764,7 +753,7 @@ async fn reattach_prompt(
     let stop = cancel
         .cloned()
         .unwrap_or_else(|| Arc::new(CancelToken::new()));
-    if let Some(gate) = authority.0.handle()
+    if let Some((_, gate)) = registered
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
         driver.reply_pending(pending).await?;
@@ -1213,7 +1202,7 @@ impl Driver<'_> {
             source.1,
             source.2,
             self.controller.steering_epoch()?,
-            (self.dialect, self.authority.0.handle(), self.authority.1),
+            (self.dialect, self.authority.1),
             cancel,
         ))
     }
@@ -1321,28 +1310,6 @@ impl Driver<'_> {
         self.call_reply(method, params)
             .await?
             .map_err(|error| self.refusal(&error, method))
-    }
-
-    async fn configure(&mut self, params: Value) -> Result<Value, PromptFailure> {
-        let method = "session/set_config_option";
-        let setting = format!("{}: {}", params["configId"], params["value"]);
-        let reply = self.call_reply(method, params).await?;
-        reply.map_err(|error| {
-            if !self.dialect.streams() {
-                return self.refusal(&error, method).into();
-            }
-            PromptFailure::Refused(format!(
-                "{}가 설정을 받지 않아 메시지를 보내지 않았어요. ({setting}) {}",
-                self.dialect.label(),
-                error.message
-            ))
-        })
-    }
-
-    async fn opened(&mut self, observer: &mut impl RecordedObserver) -> Result<(), PromptFailure> {
-        let done = self.controller.intent(json!({"kind": OPENED}));
-        done.await.map_err(error)?;
-        Ok(observer.ready().await?)
     }
 
     async fn call_reply(
@@ -2763,7 +2730,6 @@ done
                     system: Some("launch policy"),
                     model: None,
                     effort: None,
-                    fast: None,
                     resume: None,
                     cancel: Some(&first_token),
                     budget: WAIT_CAP,
@@ -2982,7 +2948,6 @@ for line in sys.stdin:
                 },
                 model,
                 effort,
-                fast: None,
                 resume: bound.as_deref(),
                 ..relay.request(None)
             };

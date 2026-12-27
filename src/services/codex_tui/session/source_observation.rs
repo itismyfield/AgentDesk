@@ -248,13 +248,8 @@ fn verify_rollout(
         return Err(Reject::SessionMetaIdMismatch);
     }
     let source = meta.source.as_ref().and_then(Value::as_str);
-    let official = || {
-        use crate::services::session_host::terminal_choice::started_streaming;
-        !meta.is_subagent() && started_streaming(&id.hyphenated().to_string(), &canonical)
-    };
-    let source_matches = (source == Some(expected.as_str())
-        && (expected == CodexRolloutSource::Exec || meta.is_tui_compatible()))
-        || (expected == CodexRolloutSource::Cli && official());
+    let source_matches = source == Some(expected.as_str())
+        && (expected == CodexRolloutSource::Exec || meta.is_tui_compatible());
     if !source_matches {
         return Err(Reject::SourceMismatch {
             found: source.map(ToString::to_string),

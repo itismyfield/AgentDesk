@@ -151,11 +151,6 @@ enum Waited {
 }
 
 impl FirstInput<'_> {
-    pub fn opened(&self) -> bool {
-        let first = self.wait(&mut self.events(), FIRST_STATUS_WAIT, |_| true, &|| false);
-        matches!(first, Waited::Reported(_) | Waited::Silent)
-    }
-
     pub fn submit(&self, send: impl Fn() -> Result<SubmitAck, HostError>) -> FirstSubmitOutcome {
         self.submit_within(
             FirstInputWaits {

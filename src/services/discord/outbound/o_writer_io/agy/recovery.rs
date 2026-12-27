@@ -2,7 +2,7 @@ use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::
 use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::{
-    cutover::{intake_route::relay_gate, with_boot_channels},
+    ownership,
     writer::agy_delivery::{LatePort, autonomous, boot_recovery},
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
@@ -41,18 +41,31 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     };
     let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str()).shared();
     for relay in recover_channels(shared, only, connect.clone()).await {
-        let channel = relay.1.destination;
-        let gate = with_boot_channels(|boot| relay_gate(boot?, provider.as_str(), channel));
-        let Some(gate) = gate.filter(|_| !autonomous::watched(channel, relay.1.execution_nonce))
-        else {
+        if autonomous::watched(relay.1.destination, relay.1.execution_nonce) {
             continue;
-        };
+        }
         let Some(port) = connect.clone().await else {
             return;
         };
         let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
         let projection = o_writer_io::agy::AgyProjection(shared.clone());
+        let gate = ownership::gate(provider.as_str());
         autonomous::watch(root.clone(), relay, gate, (port, lease, projection));
+    }
+}
+
+pub fn resume_adopted_turns(http: &Arc<Http>, shared: &Arc<SharedData>, adopted: Vec<u64>) {
+    use crate::services::discord::{outbound::o_writer_io::GatewayPort, task_supervisor};
+
+    for channel in adopted {
+        let (http, shared) = (http.clone(), shared.clone());
+        task_supervisor::spawn_observed("agy_resume_adopted_turn", async move {
+            let Some(pool) = shared.pg_pool.as_ref() else {
+                return;
+            };
+            let connect = GatewayPort::for_agy_boot(&http, pool, shared.provider.as_str());
+            recover_channels(&shared, Some(channel), connect).await;
+        });
     }
 }
 
@@ -87,17 +100,13 @@ pub async fn recover_channels<P: LatePort>(
     .await
 }
 
-pub async fn adopt_restarted_turns(
-    shared: &Arc<SharedData>,
-    resume: Option<&Arc<Http>>,
-) -> Vec<u64> {
+pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) -> Vec<u64> {
     use crate::services::discord::{
         bot_runtime::increment_global_active, mailbox_clear_recovery_marker, serenity,
-        task_supervisor,
     };
     use serenity::{ChannelId, UserId};
 
-    if Dialect::named(shared.provider.as_str()).is_none() {
+    if shared.provider != ProviderKind::Antigravity {
         return Vec::new();
     }
     let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
@@ -142,20 +151,6 @@ pub async fn adopt_restarted_turns(
             mailbox_clear_recovery_marker(shared, channel).await;
             adopted.push(channel.get());
         }
-    }
-    let Some(http) = resume else {
-        return adopted;
-    };
-    for channel in adopted.iter().copied() {
-        let (http, shared) = (http.clone(), shared.clone());
-        task_supervisor::spawn_observed("agy_resume_adopted_turn", async move {
-            let Some(pool) = shared.pg_pool.as_ref() else {
-                return;
-            };
-            let provider = shared.provider.as_str();
-            let connect = o_writer_io::GatewayPort::for_agy_boot(&http, pool, provider);
-            recover_channels(&shared, Some(channel), connect).await;
-        });
     }
     adopted
 }

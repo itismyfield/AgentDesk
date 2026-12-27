@@ -1,1 +1,0 @@
-adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::claude_and_codex_launch_their_adapter_with_the_installed_cli | removed | #8834 official_child_uses_only_selected_profile가 두 어댑터를 실제로 띄워 설치된 CLI와 프로필 환경을 함께 본다.

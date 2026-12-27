@@ -1,7 +1,9 @@
+#[cfg(unix)]
+use crate::domain::provider::ProviderCompactionAdapter;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{SettingError, surface_policy::uses_relay};
+use crate::services::session_host::SettingError;
 
 #[cfg(unix)]
 mod compact;
@@ -48,7 +50,6 @@ async fn save_effort(
         );
     }
     let method = match provider.session_feature(|f| f.effort) {
-        Ok(_) if uses_relay(provider, channel_id.get()) => AcpOption,
         Ok(method) => method,
         Err(reason) => return (Refused, reason.into()),
     };
@@ -221,9 +222,9 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     }
 
     #[cfg(unix)]
-    if uses_relay(&effective_provider, ctx.channel_id().get()) {
+    if effective_provider.compaction_adapter() == Some(ProviderCompactionAdapter::AgyRecorded) {
         ctx.defer_ephemeral().await?;
-        text_reply::say(ctx, compact::relay_notice(ctx).await).await?;
+        text_reply::say(ctx, compact::agy_notice(ctx).await).await?;
         return Ok(());
     }
     let Some(channel_name) = channel_name else {

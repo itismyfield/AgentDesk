@@ -17,7 +17,8 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         #[cfg(unix)]
         {
             use crate::services::discord::outbound::o_writer_io::agy::recovery;
-            recovery::adopt_restarted_turns(&shared_for_tmux2, Some(&http_for_tmux)).await;
+            let adopted = recovery::adopt_restarted_turns(&shared_for_tmux2).await;
+            recovery::resume_adopted_turns(&http_for_tmux, &shared_for_tmux2, adopted);
             crate::services::discord::turn_finalizer::active_supply::drain_agy_at_boot(
                 &shared_for_tmux2,
             );

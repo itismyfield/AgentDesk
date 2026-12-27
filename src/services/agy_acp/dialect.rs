@@ -4,7 +4,6 @@ use chrono::{DateTime, Datelike, Days, Local};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::model::{EFFORT_CONFIG, requested_effort};
 use crate::domain::provider::ProviderKind;
 
 const HALF_HOUR: Duration = Duration::from_secs(30 * 60);
@@ -74,10 +73,6 @@ impl Dialect {
         self != Self::Agy
     }
 
-    pub(super) fn exit_grace(self) -> Duration {
-        Duration::from_millis(if self.streams() { 1_000 } else { 200 })
-    }
-
     pub(super) const fn adapter(self) -> Option<Adapter> {
         match self {
             Self::Agy => None,
@@ -89,56 +84,6 @@ impl Dialect {
                 entry: "codex-acp",
                 cli_env: "CODEX_PATH",
             }),
-        }
-    }
-
-    pub(super) const fn minimum_cli(self) -> Option<[u64; 3]> {
-        match self {
-            Self::Agy => None,
-            Self::Claude => Some([2, 1, 327]),
-            Self::Codex => Some([0, 166, 0]),
-        }
-    }
-
-    pub(super) fn withheld_env(self) -> impl Iterator<Item = String> {
-        let shared: &[&str] = match self {
-            Self::Agy => &[],
-            Self::Claude | Self::Codex => &[
-                "ANTHROPIC_API_KEY",
-                "ANTHROPIC_AUTH_TOKEN",
-                "OPENAI_API_KEY",
-                "CLAUDECODE",
-            ],
-        };
-        let own: &[&str] = match self {
-            Self::Claude => &[
-                "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-                "CLAUDE_CODE_EFFORT_LEVEL",
-            ],
-            Self::Agy | Self::Codex => &[],
-        };
-        shared.iter().chain(own).map(|key| (*key).to_owned())
-    }
-
-    pub(super) fn settings<'a>(
-        self,
-        model: Option<&'a str>,
-        effort: Option<&'a str>,
-        fast: Option<bool>,
-    ) -> Vec<(&'static str, Option<&'a str>)> {
-        let switch = |on: bool| if on { "on" } else { "off" };
-        let ultra = effort == Some("ultra");
-        match self {
-            Self::Agy => vec![(EFFORT_CONFIG, requested_effort(model, effort))],
-            Self::Claude => vec![
-                ("effort", effort.filter(|_| !ultra)),
-                ("ultracode", effort.map(|_| switch(ultra))),
-                ("fast", Some(switch(fast == Some(true)))),
-            ],
-            Self::Codex => vec![
-                ("reasoning_effort", effort),
-                ("fast-mode", fast.map(|on| if on { "fast" } else { "off" })),
-            ],
         }
     }
 
@@ -212,7 +157,7 @@ impl Dialect {
         "_session/steering"
     }
 
-    pub const fn idle_limit(self) -> Duration {
+    pub(super) const fn idle_limit(self) -> Duration {
         match self {
             Self::Agy => LONG_IDLE,
             Self::Claude | Self::Codex => HALF_HOUR,

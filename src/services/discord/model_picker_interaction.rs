@@ -111,9 +111,8 @@ async fn save_model(
         .await
         .channel_relaunch_pending
         .contains(&key);
-    let relayed = crate::services::session_host::surface_policy::uses_relay;
     let mut notice = model_picker_change_notice(
-        (provider, relayed(provider, channel.get())),
+        provider,
         saved,
         relaunch,
         shared
@@ -135,12 +134,12 @@ async fn save_model(
 }
 
 fn model_picker_change_notice(
-    (provider, relayed): (&crate::services::provider::ProviderKind, bool),
+    provider: &crate::services::provider::ProviderKind,
     saved: Option<&str>,
     relaunch: bool,
     reset_pending: bool,
 ) -> String {
-    if relayed && !reset_pending {
+    if *provider == ProviderKind::Antigravity && !reset_pending {
         return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
     }
     let mut notice = if relaunch {

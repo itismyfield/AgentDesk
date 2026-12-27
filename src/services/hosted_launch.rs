@@ -37,8 +37,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
-#[cfg(unix)]
-use crate::services::agy_acp::relay::launch::{RelayLaunch, Spec};
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
 use crate::services::session_host;
 use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
@@ -56,7 +54,7 @@ pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or en
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;
 
 #[cfg(unix)]
-pub type RecordedRelay = Option<Arc<RelayLaunch>>;
+pub type RecordedRelay = Option<Arc<crate::services::agy_acp::relay::launch::RelayLaunch>>;
 #[cfg(not(unix))]
 pub type RecordedRelay = Option<std::convert::Infallible>;
 
@@ -583,35 +581,15 @@ pub async fn retire_own_pending(
 }
 
 #[cfg(unix)]
-pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
-    let owner = &record.owner;
-    let identity = (
-        owner.runtime_root.as_str(),
-        record.execution_nonce.as_str(),
-        owner.owner_node.as_str(),
-    );
-    let source = record.source_ref.initial_source.as_deref();
-    RelayLaunch::owned_spec(identity, source, &owner.channel_id)
-        .ok()
-        .flatten()
-}
-
-#[cfg(unix)]
 pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
     let owner = &record.owner;
-    RelayLaunch::inactive(
+    crate::services::agy_acp::relay::launch::RelayLaunch::inactive(
         &owner.runtime_root,
         &record.execution_nonce,
         &owner.channel_id,
         &owner.owner_node,
         record.source_ref.initial_source.as_deref(),
     )
-}
-
-pub fn note_ended(owner: &HostedOwner) {
-    if let Ok(channel) = owner.channel_id.parse() {
-        session_host::terminal_choice::note_live(channel, None);
-    }
 }
 
 async fn retire_own_pending_as(
@@ -630,11 +608,9 @@ async fn retire_own_pending_as(
                 && record.location.as_ref() == placed
                 && record.expected.is_none() =>
         {
-            let retired = retire_pg(pool, &current, owner, nonce).await;
-            if retired == Ok(HostedCasOutcome::Written) {
-                note_ended(owner);
-            }
-            retired.map_err(|e| format!("{e:?}"))
+            retire_pg(pool, &current, owner, nonce)
+                .await
+                .map_err(|e| format!("{e:?}"))
         }
         _ => Err("the row is no longer this launch's Pending".into()),
     }

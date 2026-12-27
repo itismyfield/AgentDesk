@@ -131,7 +131,8 @@ impl UnownedIdleRuntime for UnownedIdle {
                 .runtimes
                 .iter()
                 .all(|shared| shared.mailbox_peek(self.channel).is_none())
-            && !crate::services::tui_o::writer::agy_delivery::custody_open(self.channel.get())
+            && !(self.provider == ProviderKind::Antigravity
+                && crate::services::tui_o::writer::agy_delivery::custody_open(self.channel.get()))
     }
 }
 

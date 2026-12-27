@@ -110,8 +110,9 @@ impl TurnViewReconciler {
                 self.persist_target(target, &applied, shared, source);
             } else {
                 self.finalize_target_locked(target, &applied, source, &lock);
-                let relayed = crate::services::session_host::surface_policy::uses_relay;
-                if state.terminal() && relayed(&shared.provider, target.channel_id.get()) {
+                if state.terminal()
+                    && shared.provider == crate::services::provider::ProviderKind::Antigravity
+                {
                     self.injected.forget(target);
                 }
             }

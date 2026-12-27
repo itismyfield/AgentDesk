@@ -18,23 +18,19 @@ use super::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
-use crate::services::discord::official_range;
-pub(super) use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
 use crate::services::discord::outbound::o_writer_io::{
-    ChannelLeases, GatewayPort, agy::execution_of,
+    ChannelLeases, GatewayPort, agy::AgyProjection,
 };
-use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::{surface_policy::uses_relay, terminal_choice::switch_resume};
 use crate::services::tui_o::{
-    cutover::{self, intake_route::relay_gate},
-    ownership::{GatewayOwnership, OwnershipGate},
+    cutover,
+    ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
-        TranscriptSource, TurnLease, finish_live_recorded, idle_scan_complete, open_recorded,
-        prepare_recorded, produce_recorded, settled_input, unfinished,
+        TranscriptSource, TurnLease, finish_live_recorded, idle_scan_complete, prepare_recorded,
+        produce_recorded, settled_input, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -44,7 +40,7 @@ pub(super) fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, channel) && recorded_endpoint(channel.get(), logical.get()).is_some()
+    selected(provider) && recorded_endpoint(channel.get(), logical.get()).is_some()
 }
 
 pub(super) fn admission(
@@ -101,19 +97,20 @@ pub(super) struct Candidate {
     message: MessageId,
 }
 
-fn selected(provider: &ProviderKind, channel: ChannelId) -> bool {
-    let enabled = &crate::services::agy_acp::ENABLED;
-    (*provider != ProviderKind::Antigravity || enabled.load(Ordering::Relaxed))
-        && uses_relay(provider, channel.get())
+fn selected(provider: &ProviderKind) -> bool {
+    crate::services::agy_acp::plan::allows_input(
+        crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+        provider,
+    )
 }
 
 fn ready_channel(
     shared: &SharedData,
     provider: &ProviderKind,
     destination: ChannelId,
-    observe: impl FnOnce(&OwnershipGate) -> Option<GatewayOwnership>,
+    observed_gate: impl FnOnce(&str) -> Option<(Arc<OwnershipGate>, ownership::GatewayOwnership)>,
 ) -> Result<ReadyChannel, &'static str> {
-    if !selected(provider, destination) || shared.provider != *provider {
+    if !selected(provider) || shared.provider != *provider {
         return Err("ACP recorded input is not selected");
     }
     if shared.pg_pool.is_none() {
@@ -126,21 +123,18 @@ fn ready_channel(
     {
         return Err("ACP restart reconciliation is pending");
     }
-    let channel = destination.get();
-    let (target, gate) = cutover::with_boot_channels(|boot| {
-        let gate = relay_gate(boot?, provider.as_str(), channel);
-        Some((boot?.relay_target(channel)?, gate))
-    })
-    .ok_or("ACP writer target is unavailable")?;
+    let target = cutover::with_boot_channels(|boot| boot?.agy_target(destination.get()))
+        .ok_or("ACP writer target is unavailable")?;
     recorded_endpoint(destination.get(), target.logical_channel())
         .ok_or("ACP recorded endpoint is unavailable")?;
     let root = crate::config::runtime_root().ok_or("ACP runtime root is unavailable")?;
     if !idle_scan_complete(&root) {
         return Err("ACP initial custody scan is pending");
     }
-    let gate = gate.ok_or("ACP writer ownership is unconfirmed")?;
-    let epoch = observe(&gate)
-        .and_then(GatewayOwnership::epoch)
+    let (gate, observed) =
+        observed_gate(provider.as_str()).ok_or("ACP writer ownership is unconfirmed")?;
+    let epoch = observed
+        .epoch()
         .and_then(NonZeroU64::new)
         .ok_or("ACP writer ownership is unconfirmed")?;
     Ok(ReadyChannel {
@@ -155,8 +149,12 @@ pub(in crate::services::discord) fn agy_recorded_input_readiness(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(), &'static str> {
-    let observe = |gate: &OwnershipGate| gate.try_current().ok();
-    ready_channel(shared, &ProviderKind::Antigravity, channel, observe).map(drop)
+    ready_channel(shared, &ProviderKind::Antigravity, channel, |provider| {
+        let gate = ownership::try_registered_gate(provider)?;
+        let observed = gate.try_current().ok()?;
+        Some((gate, observed))
+    })
+    .map(drop)
 }
 
 fn ready_candidate(
@@ -164,7 +162,12 @@ fn ready_candidate(
     provider: &ProviderKind,
     destination: ChannelId,
 ) -> Option<ReadyChannel> {
-    ready_channel(shared, provider, destination, |gate| Some(gate.current())).ok()
+    ready_channel(shared, provider, destination, |provider| {
+        let gate = ownership::gate(provider);
+        let observed = gate.current();
+        Some((gate, observed))
+    })
+    .ok()
 }
 
 pub(super) fn candidate(
@@ -188,8 +191,6 @@ pub(super) struct Input<'a> {
     pub(super) system: &'a str,
     pub(super) model: Option<&'a str>,
     pub(super) effort: Option<&'a str>,
-    pub(super) fast: Option<bool>,
-    pub(super) compact_token_limit: Option<u64>,
     pub(super) cwd: &'a str,
     pub(super) allowed_tools: &'a [String],
     pub(super) cancel: &'a Arc<CancelToken>,
@@ -210,52 +211,18 @@ pub(super) struct Handoff {
     transcript: TranscriptSource,
 }
 
-fn add_official_settings(
-    request: &mut ProviderTurnRequest,
-    channel: u64,
-    compact_token_limit: Option<u64>,
-) -> Result<(), String> {
-    use crate::services::{claude, claude_tui, codex};
-    use adk_runtime::services::claude_compact_context;
-
-    match request.provider {
-        ProviderKind::Claude => {
-            let window = claude_compact_context::official_env();
-            request.env = claude_tui::session::official_env().chain(window).collect();
-            request.code_mode = Some(|request, channel, resume| {
-                let home = request.auth_overlay.home.as_deref();
-                let place = (request.working_directory.as_path(), home);
-                claude::tui_session_launch::official_code_mode(channel, place, resume)
-            });
-        }
-        ProviderKind::Codex => {
-            let overlay = &request.auth_overlay;
-            request.env =
-                codex::tui_session_launch::official_env(overlay, channel, compact_token_limit)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 impl Candidate {
     pub(super) async fn prompt_selector(
         &mut self,
         shared: &SharedData,
         session_key: Option<&str>,
-        known: bool,
     ) -> Option<String> {
-        let selector = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
+        let id = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
             shared.pg_pool.as_ref()?,
-            &shared.provider,
             (&self.channel.root, &shared.token_hash),
             (self.destination.get(), session_key),
-        );
-        let moved = switch_resume(self.destination.get()).is_some();
-        if !known && !moved && shared.provider != ProviderKind::Antigravity {
-            return None;
-        }
-        let id = selector.await;
+        )
+        .await;
         self.planned_resume = Some(id.is_some());
         id
     }
@@ -274,7 +241,7 @@ impl Candidate {
         state: &ExecutionContext,
         input: Input<'_>,
     ) -> Result<(Handoff, TurnHost), SetupError> {
-        let provider = shared.provider.clone();
+        let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
         if let Some(claim) = crate::services::imsg_reply::agy_input::claimed()
             && (!super::agy_claim::matches(state, &claim)
@@ -349,26 +316,22 @@ impl Candidate {
             (
                 input.model.map(str::to_owned),
                 input.effort.map(str::to_owned),
-                input.fast,
                 compact_percent,
             ),
             input.cwd.to_owned(),
             ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
         );
-        let (kind, compact_token_limit) = (provider.clone(), input.compact_token_limit);
         let request = tokio::task::spawn_blocking(move || {
             crate::services::platform::with_provider_execution_context(context, || {
-                let mut request = ProviderTurnRequest::for_discord_turn(
-                    (kind, Some(channel)),
+                ProviderTurnRequest::for_discord_turn(
                     prompt,
                     system,
                     tools,
                     launch_options,
                     cwd.into(),
                     Duration::from_secs(300),
-                )?;
-                add_official_settings(&mut request, channel, compact_token_limit)?;
-                Ok::<_, String>(request)
+                    Some(channel),
+                )
             })
         })
         .await
@@ -376,7 +339,7 @@ impl Candidate {
         let scope = Scope {
             pool: pool.clone(),
             provider: provider.as_str().to_owned(),
-            execution: execution_of(channel),
+            execution: None,
         };
         let origin = output::source_origin(
             Some(pool),
@@ -386,10 +349,7 @@ impl Candidate {
             state.intake_outbox_id,
         )
         .await?;
-        let artifact = match &origin {
-            Some(origin) => Some(origin.seal("")),
-            None => scope.stamp(),
-        };
+        let artifact = origin.as_ref().map(|origin| origin.seal(""));
         drop(
             output::acquire(Some(&scope), &channel.to_string(), "", artifact.as_ref())
                 .await
@@ -415,7 +375,7 @@ impl Candidate {
             pool,
             (channel, self.channel.target.logical_channel()),
             (session, &shared.token_hash),
-            (&request, self.planned_resume),
+            &request,
             launch_context,
             (&transition, gateway),
         )
@@ -533,30 +493,11 @@ impl Start {
 fn recorded_failure(failure: ProduceFailure) -> SetupError {
     match failure {
         ProduceFailure::TimerWoken => SetupError::TimerWoken,
-        ProduceFailure::Unsent(reason)
-        | ProduceFailure::Refused(reason)
-        | ProduceFailure::Held(reason) => SetupError::Failed(reason),
+        ProduceFailure::Unsent(reason) | ProduceFailure::Held(reason) => SetupError::Failed(reason),
     }
 }
 
 impl Handoff {
-    pub(super) async fn open(self, projection: AgyProjection) -> Result<(), SetupError> {
-        let ready = &self.candidate.channel;
-        let pool = projection.usage_pool();
-        let opened = open_recorded(
-            &self.placement,
-            &self.request,
-            (
-                pool.ok_or("agy recorded pool missing")?,
-                &ready.gate,
-                ready.epoch,
-            ),
-            (self.lease.key, self.cancel.as_ref()),
-            &projection,
-        );
-        opened.await.map_err(recorded_failure)
-    }
-
     pub(super) async fn run<O: OwnedInput>(
         self,
         shared: Arc<SharedData>,
@@ -602,13 +543,6 @@ impl Handoff {
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
             }
-            if !matches!(error, SetupError::PreviousTurnOpen | SetupError::TimerWoken) {
-                let (provider, channel) = (&shared.provider, self.candidate.destination);
-                if let Some(pool) = shared.pg_pool.as_ref() {
-                    let selected = select(&shared, provider, channel).await;
-                    official_range::abandon(pool, selected, channel.get()).await;
-                }
-            }
             let (http, state, cancel) = (&self.http, &self.state, &self.cancel);
             let outcome = match owned() {
                 Some(owner) => {
@@ -642,7 +576,6 @@ impl Handoff {
             },
             &self.port,
             &leases,
-            &projection,
         )
         .await;
         let (plan, live) = match plan {
@@ -675,11 +608,6 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::services::discord::router::offer_seat;
-    use crate::services::session_host::{
-        HostKind,
-        registry::session_core_rig_tests::{FakeCore, boot_config},
-    };
-    use crate::services::tui_o::ownership;
     use crate::services::tui_o::writer::agy_delivery::{custody_open, finish_recorded};
     use std::sync::atomic::Ordering;
 
@@ -1321,6 +1249,10 @@ mod tests {
         };
         let channel_name = channel.to_string();
         let logical = restart_live.unwrap_or(channel.get());
+        use crate::services::session_host::{
+            HostKind,
+            registry::session_core_rig_tests::{FakeCore, boot_config},
+        };
         let core = FakeCore::start(HostKind::HerdrCore);
         let hosted = boot_config(
             ("agy-fixture", &logical.to_string(), &provider),
@@ -1607,7 +1539,7 @@ mod tests {
             |key: TurnKey| std::iter::from_fn(|| typing.try_recv().ok()).any(|ended| ended == key);
         let projection = AgyProjection(shared.clone());
         let recover = || {
-            Box::pin(boot_recovery::recover_pending(
+            boot_recovery::recover_pending(
                 RecoveryScope {
                     root: root.path(),
                     pool: &pool,
@@ -1635,7 +1567,7 @@ mod tests {
                         .unwrap();
                     Ok(Some(transition))
                 },
-            ))
+            )
         };
         if source.is_some() {
             sqlx::raw_sql(
@@ -1654,7 +1586,7 @@ mod tests {
         }
         if completion_key.is_some() && !restart {
             assert!(
-                Box::pin(recover_custody(
+                recover_custody(
                     root.path(),
                     channel.get(),
                     (&relay_dir, &header, None, Some(&cancel)),
@@ -1662,7 +1594,7 @@ mod tests {
                     &sink,
                     &leases,
                     &projection,
-                ))
+                )
                 .await
                 .unwrap()
             );
@@ -1672,15 +1604,10 @@ mod tests {
                 .restart
                 .reconcile_done
                 .store(false, Ordering::Release);
-            let adopted = recovery::adopt_restarted_turns(&shared, None).await;
+            let adopted = recovery::adopt_restarted_turns(&shared).await;
             assert_eq!(adopted, [channel.get()]);
             let connect = std::future::ready(Some(sink.clone()));
-            Box::pin(recovery::recover_channels(
-                &shared,
-                Some(channel.get()),
-                connect,
-            ))
-            .await;
+            recovery::recover_channels(&shared, Some(channel.get()), connect).await;
             assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
             assert!(
                 sink.0
@@ -1713,7 +1640,7 @@ mod tests {
             let mut queued = owned_inputs(&shared, channel).await;
             queued.sort_unstable();
             assert_eq!(queued, stopped_inputs);
-            Box::pin(resume_join_inputs(&shared, channel, root.path())).await;
+            resume_join_inputs(&shared, channel, root.path()).await;
             stopped_server.take().unwrap().abort();
             gate.close();
             pool.close().await;
@@ -2235,8 +2162,6 @@ mod tests {
                             system: "",
                             model: None,
                             effort: None,
-                            fast: None,
-                            compact_token_limit: None,
                             cwd: ".",
                             allowed_tools: &[],
                             cancel,
@@ -2355,18 +2280,6 @@ mod tests {
         expected: MessageId,
         fail: impl AsyncFnOnce(&mut ExecutionContext, &Arc<CancelToken>) -> SetupError,
     ) {
-        attempt_setup(shared, channel, expected, async |state, cancel| {
-            Err(fail(state, cancel).await)
-        })
-        .await;
-    }
-
-    async fn attempt_setup(
-        shared: &Arc<SharedData>,
-        channel: ChannelId,
-        expected: MessageId,
-        setup: impl AsyncFnOnce(&mut ExecutionContext, &Arc<CancelToken>) -> Result<(), SetupError>,
-    ) {
         use super::super::OwnerTurn;
         use crate::services::discord::{
             increment_global_active, queue_io::mailbox_try_start_turn_behind_queue as start_front,
@@ -2379,221 +2292,15 @@ mod tests {
         assert!(start_front(shared, channel, cancel.clone(), user, expected, front).await);
         increment_global_active(shared, "agy owned input");
         let mut state = ExecutionContext::new(
-            shared.provider.clone(),
+            ProviderKind::Antigravity,
             channel.get(),
             7,
             expected.get(),
             "waiting".into(),
         );
         state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
-        match setup(&mut state, &cancel).await {
-            Ok(()) => owner.settle(OwnedEnd::HandOff).await,
-            Err(error) => {
-                settle_owner_setup(&offline_http(), shared, &state, &cancel, owner, error).await
-            }
-        }
-    }
-
-    fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) {
-        use crate::services::discord::runtime_store::channel_prefs::change_surface;
-        use crate::services::session_host::{
-            terminal_choice::Mode, terminal_switch::restore_choices,
-        };
-        use crate::services::tui_o::{
-            channel_policy::BootChannels, writer::agy_delivery::record_custody_scan,
-        };
-
-        for (id, provider) in [
-            (8_834_601, ProviderKind::Claude),
-            (8_834_602, ProviderKind::Codex),
-        ] {
-            let host = crate::config::pin_runtime_host_for_test();
-            let core = FakeCore::start(HostKind::HerdrCore);
-            let name = id.to_string();
-            let mut config = boot_config(("test-node", &name, &provider), core.kind(), &[&core]);
-            let writer = serde_json::json!({"writer": {"channels": [id]}});
-            config.tui_o = Some(serde_json::from_value(writer).unwrap());
-            let selection = BootChannels::validate(&config).unwrap();
-            let _selection = cutover::test_override::force_boot(selection);
-            let force = move || crate::config::session_hosts::force_config_for_test(&config);
-            let _hosts = force();
-            ownership::gate(provider.as_str()).acquired();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .on_thread_start(move || std::mem::forget(force()))
-                .build()
-                .unwrap();
-            runtime.block_on(async {
-                let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-                let pool = db.connect_and_migrate().await;
-                let chosen = change_surface(&pool, id, |saved| saved.mode = Some(Mode::Stream));
-                chosen.await.unwrap();
-                restore_choices(&pool).await.unwrap();
-                record_custody_scan(host.root.path(), [id]);
-                let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
-                    Some(pool.clone()),
-                );
-                Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-                shared.restart.reconcile_done.store(true, Ordering::Release);
-                run(&shared, ChannelId::new(id), &core).await;
-                pool.close().await;
-                db.drop().await;
-            });
-        }
-    }
-
-    #[test]
-    fn official_first_input_after_boot_has_no_tui_effect_pg() {
-        use crate::services::discord::{
-            mailbox_finish::mailbox_finish_turn,
-            mailbox_try_start_turn,
-            queue_io::input_owner::{drive, ingress, origin::Execution},
-            router::message_handler::owner_drive_for_test,
-        };
-
-        official_channels(async |shared, channel, core| {
-            let provider = shared.provider.clone();
-            let place = (provider.clone(), channel.get());
-            assert_eq!(ingress::execution(&place.0, place.1), Execution::Acp);
-            let [running, first] = [1, 2].map(|n| MessageId::new(100_000_008_834_600 + n));
-            let (token, user) = (Arc::new(CancelToken::new()), serenity::UserId::new(7));
-            assert!(mailbox_try_start_turn(shared, channel, token, user, running).await);
-            admit_fixture(shared, channel, first, "first input").await;
-            let started: Arc<std::sync::Mutex<Vec<u64>>> = Arc::default();
-            let heard = started.clone();
-            let idle: drive::Handoff = Arc::new(move |front| {
-                heard.lock().unwrap().push(front.1.message_id);
-                Box::pin(async { Ok(()) })
-            });
-            let mailbox = shared.mailbox(channel);
-            let queue = (mailbox.clone(), shared.pg_pool.clone());
-            let drive = owner_drive_for_test(queue, place, idle, Some(shared.clone()));
-            let hand = async || {
-                let front = mailbox.v2_request(|slot| {
-                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    let front = owner.front().ok_or("no front")?;
-                    owner.grant_front(&front)?;
-                    Ok(front)
-                });
-                (drive.handoff)(front.await.unwrap()).await
-            };
-            let held = hand().await.map_err(String::from);
-            assert_eq!(held, Err(r#"NotSent("acp_turn_running")"#.into()));
-            assert!(started.lock().unwrap().is_empty());
-            assert_eq!(owned_inputs(shared, channel).await, [first.get()]);
-            mailbox_finish_turn(shared, &provider, channel).await;
-            assert_eq!(hand().await.map_err(String::from), Ok(()));
-            assert_eq!(*started.lock().unwrap(), [first.get()]);
-            assert!(core.world().sessions.is_empty());
-        });
-    }
-
-    #[test]
-    fn official_setup_retry_preserves_the_same_front_pg() {
-        use crate::config::TestEnvVarGuard;
-        use crate::services::agy_acp::CLAUDE_CLI;
-        use crate::services::claude_command::ClaudeBinary;
-        use crate::services::discord::{
-            adk_session::build_adk_session_key, host_defer_gate::tests::map_channel,
-            test_fixtures::discord_http::MockDiscord,
-        };
-        use std::os::unix::fs::PermissionsExt;
-
-        official_channels(async |shared, channel, core| {
-            let provider = shared.provider.clone();
-            let root = crate::config::runtime_root().unwrap();
-            let program = |path: &str| {
-                let path = root.join(path);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, "#!/bin/sh\necho 9.9.9\n").unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-                path
-            };
-            let (cli, adapter) = match provider {
-                ProviderKind::Claude => ("AGENTDESK_CLAUDE_PATH", "claude-agent-acp"),
-                _ => ("AGENTDESK_CODEX_PATH", "codex-acp"),
-            };
-            let _cli =
-                TestEnvVarGuard::set_path_after_shared_test_env_lock(cli, &program("bin/cli"));
-            CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
-            map_channel(shared, channel, "official-setup").await;
-            let key = build_adk_session_key(shared, channel, &provider, None).await;
-            let key = key.unwrap();
-            sqlx::query(
-                "INSERT INTO sessions (session_key, provider, status, identity_kind,
-                     discord_token_hash, channel_id, instance_id)
-                 VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, 'test-node')",
-            )
-            .bind(&key)
-            .bind(provider.as_str())
-            .bind(&shared.token_hash)
-            .bind(channel.to_string())
-            .execute(shared.pg_pool.as_ref().unwrap())
-            .await
-            .unwrap();
-            let me = serde_json::json!({
-                "id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true
-            });
-            let mock = MockDiscord::start_with(Arc::new(move |_, path| {
-                path.ends_with("/users/@me").then(|| (200, me.clone()))
-            }))
-            .await;
-            let [front, behind] = [3, 4].map(|n| MessageId::new(100_000_008_834_600 + n));
-            admit_fixture(shared, channel, front, "first input").await;
-            admit_fixture(shared, channel, behind, "next input").await;
-            let setup = async |state: &mut ExecutionContext, cancel: &Arc<CancelToken>| {
-                let mut candidate = candidate(shared, &provider, (channel, front)).unwrap();
-                state.session_key = Some(key.clone());
-                candidate.stamp_target(state);
-                candidate.prompt_selector(shared, Some(&key), false).await;
-                let input = Input {
-                    prompt: "first input",
-                    system: "",
-                    model: None,
-                    effort: None,
-                    fast: None,
-                    compact_token_limit: None,
-                    cwd: ".",
-                    allowed_tools: &[],
-                    cancel,
-                    context: &ProviderExecutionContext::default(),
-                };
-                let prepared = candidate.prepare(&mock.http, shared, state, input).await;
-                prepared.map(drop)
-            };
-            let repairs: [&dyn Fn(); 2] = [&|| core.reachable(true), &|| {
-                program(&format!("acp-agents/node_modules/.bin/{adapter}"));
-            }];
-            core.reachable(false);
-            for repair in repairs {
-                attempt_setup(shared, channel, front, async |state, cancel| {
-                    let failed = setup(state, cancel).await;
-                    assert!(matches!(failed, Err(SetupError::Failed(_))));
-                    failed
-                })
-                .await;
-                let (_, wait) = shared.restart.queue_release_waits.remove(&channel).unwrap();
-                wait.abort();
-                assert_eq!(
-                    owned_inputs(shared, channel).await,
-                    [front.get(), behind.get()]
-                );
-                repair();
-                let mailbox = shared.mailbox(channel);
-                let due = mailbox.v2_request(|slot| {
-                    let owner = slot.as_mut().unwrap();
-                    owner.tick(owner.deadline_due().ok_or("retry due missing")?)
-                });
-                due.await.unwrap();
-            }
-            attempt_setup(shared, channel, front, async |state, cancel| {
-                let ready = setup(state, cancel).await;
-                assert!(ready.is_ok());
-                ready
-            })
-            .await;
-            assert_eq!(owned_inputs(shared, channel).await, [behind.get()]);
-        });
+        let error = fail(&mut state, &cancel).await;
+        settle_owner_setup(&offline_http(), shared, &state, &cancel, owner, error).await;
     }
 
     async fn check_owned_waiting_inputs() {
@@ -3141,7 +2848,7 @@ mod tests {
             PendingQueueItem, queued_head::v2::source_admission::Admitted,
         };
         let mailbox = shared.mailbox(channel);
-        let context = shared.queue_persistence_context(&shared.provider);
+        let context = shared.queue_persistence_context(&ProviderKind::Antigravity);
         mailbox.v2_ensure_channel(&context, channel).await.unwrap();
         let original: PendingQueueItem =
             queue_item(channel.get(), message.get(), 7, 5, text.to_string());
@@ -3267,8 +2974,6 @@ mod tests {
             system: "",
             model: None,
             effort: None,
-            fast: None,
-            compact_token_limit: None,
             cwd: ".",
             allowed_tools: &[],
             cancel,
@@ -3479,7 +3184,6 @@ mod tests {
             let resume = || {
                 recorded_resume_selector(
                     &pool,
-                    &ProviderKind::Antigravity,
                     (root.path(), &shared.token_hash),
                     (channel.get(), Some(key.as_str())),
                 )
@@ -4045,10 +3749,11 @@ mod tests {
         .unwrap();
         assert_channel_free(shared, channel, &[]).await;
         assert!(unfinished(root, channel.get()).unwrap().is_empty());
-        let row = (channel.get(), Some(key));
-        let place = (root, shared.token_hash.as_str());
-        let selector = recorded_resume_selector(pool, &shared.provider, place, row);
-        assert_eq!(selector.await, None);
+        assert_eq!(
+            recorded_resume_selector(pool, (root, &shared.token_hash), (channel.get(), Some(key)))
+                .await,
+            None
+        );
         let next = MessageId::new(joined.get() + 1);
         let (state, next_token) = start_queued(shared, channel, &[next]).await;
         let next = TurnKey {
@@ -4183,7 +3888,6 @@ mod tests {
         let (state, token) = start_queued(shared, channel, &[next]).await;
         let selector = recorded_resume_selector(
             shared.pg_pool.as_ref().unwrap(),
-            &shared.provider,
             (root, &shared.token_hash),
             (channel.get(), Some(key)),
         )
@@ -4477,13 +4181,13 @@ mod tests {
         )
         .unwrap();
         let request = ProviderTurnRequest::for_discord_turn(
-            (ProviderKind::Antigravity, Some(channel.get())),
             state.user_text.clone(),
             None,
             ToolPolicy::default(),
-            Default::default(),
+            (None, None, None),
             root.into(),
             Duration::from_secs(1),
+            Some(channel.get()),
         )
         .unwrap();
         let handoff = Handoff {

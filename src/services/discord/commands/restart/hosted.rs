@@ -11,7 +11,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
-use crate::domain::host_observation::EffortResume;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
@@ -36,8 +35,10 @@ use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
-const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
-const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
+const UNMOVED: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
+const UNSAVED: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 
 pub(in crate::services::discord::commands) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
@@ -56,19 +57,18 @@ where
 {
     let operation = match Operation::new(provider.as_str(), &shared.token_hash, channel.get(), id) {
         Ok(operation) => operation,
-        Err(_) => return say(refused(subject(&switch), REFUSED.into())).await,
+        Err(_) => return say(refused(switch.is_some(), REFUSED.into())).await,
     };
     if let Some(response) = restart_gate::completed(&operation) {
         return say(response).await;
     }
-    let changes_mode = switch.as_ref().is_some_and(|it| it.outcome.mode.is_some());
-    let gate = match Gate::begin(&shared, channel, changes_mode) {
+    let gate = match Gate::begin(&shared, channel) {
         Ok(gate) => gate,
         Err(_) => {
             drop(switch);
             let held = restart_gate::held(&shared, channel);
             let waited = restart_gate::wait_completed(&operation).await;
-            return say(waited.unwrap_or_else(|| busy(held.map(|held| held.0)))).await;
+            return say(waited.unwrap_or_else(|| busy(held))).await;
         }
     };
     if let Some(response) = restart_gate::completed(&operation) {
@@ -92,7 +92,7 @@ where
     let target = match settled {
         Ok(target) => target,
         Err(response) => {
-            let response = refused(subject(&switch), response);
+            let response = refused(switch.is_some(), response);
             restart_gate::remember(&operation, response.clone());
             report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
@@ -110,7 +110,7 @@ where
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
-    let switching = subject(&switch);
+    let switching = outcome.is_some();
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -195,7 +195,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
-    let switching = subject(&switch);
+    let switching = switch.is_some();
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
             let expect = session_termination::restart_recovery::expected_for_restart;
@@ -207,8 +207,8 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         None => None,
     };
     let mut seed = match switching {
-        Some(_) => Err("a switch needs no greeting".into()),
-        None => Seed::of(&mailbox, &operation).await,
+        true => Err("a terminal switch needs no greeting".into()),
+        false => Seed::of(&mailbox, &operation).await,
     };
     let owned = expected
         .as_ref()
@@ -236,7 +236,12 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         }
     };
     let moved = match (&switch, &target) {
-        (Some(_), Some(target)) => carried(target, operation.seed_identity().1).await,
+        (Some(_), Some(target)) => {
+            let (record, id) = (target.record.clone(), operation.seed_identity().1);
+            tokio::task::spawn_blocking(move || moved_conversation(&record, id))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+        }
         _ => Ok(None),
     };
     let moving = match (moved, switch) {
@@ -252,11 +257,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         Ok(moving) => moving,
         Err((said, why)) => {
             tracing::warn!(%why, channel_id = channel.get(), "terminal switch refused");
-            let said = format!(
-                "{} 바꾸지 않았습니다. {said}",
-                switching.unwrap_or_default()
-            );
-            return (said, seed.filter(|_| own));
+            return (said.into(), seed.filter(|_| own));
         }
     };
     let ended = match target {
@@ -310,7 +311,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             }
             (Applied::Cleared.response().into(), None)
         }
-        Ok(applied) if switching.is_some() => (applied.response().into(), None),
+        Ok(applied) if switching => (applied.response().into(), None),
         Ok(applied) => {
             let greeting = match (status, absent) {
                 (Some(status), _) => greeting(status),
@@ -383,8 +384,7 @@ async fn resume_inner(
 ) -> Result<HostedResumeResult, HostedResumeError> {
     let channel = request.channel;
     let provider = &request.provider;
-    let gate =
-        Gate::begin(&shared, channel, false).map_err(|_| HostedResumeError::TransitionBusy)?;
+    let gate = Gate::begin(&shared, channel).map_err(|_| HostedResumeError::TransitionBusy)?;
     let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
@@ -1011,39 +1011,15 @@ pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: Disconne
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
 
-fn subject(switch: &Option<Switch>) -> Option<&'static str> {
-    switch.as_ref().map(|switch| switch.outcome.subject())
-}
-
-async fn carried(target: &Target, operation: String) -> Result<Option<EffortResume>, String> {
-    let record = target.record.clone();
-    if !record.is_recorded() {
-        return tokio::task::spawn_blocking(move || moved_conversation(&record, operation))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
-    }
-    let ids = target.row.provider_session_ids(&target.pool).await?;
-    let native = ids.ok_or("the recorded session changed")?;
-    Ok(native
-        .raw_provider_session_id
-        .map(|native_session| EffortResume {
-            original: None,
-            operation,
-            native_session,
-            retired_nonce: record.execution_nonce,
-            required: true,
-        }))
-}
-
-fn refused(switching: Option<&str>, response: String) -> String {
-    let Some(subject) = switching else {
+fn refused(switching: bool, response: String) -> String {
+    if !switching {
         return response;
-    };
+    }
     let mut said = response.replace("인사말 turn은 시작하지 못했습니다.", "");
     if !said.starts_with(Applied::Ended.response()) {
         said.insert_str(0, "지금 세션이 이어집니다.\n");
     }
-    format!("{subject} 바꾸지 않았습니다.\n{}", said.trim_end())
+    format!("터미널 엔진을 바꾸지 않았습니다.\n{}", said.trim_end())
 }
 
 fn failure(result: TerminationResult) -> String {
