@@ -4,7 +4,7 @@ use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Engine, end, excused, mark, work, working};
+use super::{Engine, end, mark, work};
 use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
@@ -131,7 +131,7 @@ impl Engine {
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
         }
-        if excused(run) || (run.state == State::Reserved && *slots == 0) {
+        if run.excused() || (run.state == State::Reserved && *slots == 0) {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
@@ -184,7 +184,7 @@ impl Engine {
         } else {
             ("결과를 받지 못했습니다. 지금 결과를 내세요.", true)
         };
-        let fresh = !working(run);
+        let fresh = !run.occupies_item_seat();
         if fresh && *slots == 0 {
             return Ok(());
         }

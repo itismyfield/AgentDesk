@@ -63,17 +63,12 @@ pub struct CaptureResult {
 }
 
 pub trait MemoryBackend: Send + Sync {
-    fn capture<'a>(&'a self, request: CaptureRequest) -> MemoryFuture<'a, CaptureResult> {
-        let _ = request;
-        skipped_capture()
+    fn capture<'a>(&'a self, _request: CaptureRequest) -> MemoryFuture<'a, CaptureResult> {
+        Box::pin(std::future::ready(CaptureResult {
+            skipped: true,
+            ..CaptureResult::default()
+        }))
     }
-}
-
-fn skipped_capture<'a>() -> MemoryFuture<'a, CaptureResult> {
-    Box::pin(std::future::ready(CaptureResult {
-        skipped: true,
-        ..CaptureResult::default()
-    }))
 }
 
 pub fn build_resolved_memory_backend(
@@ -90,9 +85,7 @@ pub fn resolve_memory_role_id(role_id: Option<&str>) -> String {
 
 fn parse_token_count(value: &Value) -> Option<u64> {
     match value {
-        Value::Number(number) => number
-            .as_u64()
-            .or_else(|| number.as_i64().and_then(|value| u64::try_from(value).ok())),
+        Value::Number(number) => number.as_u64(),
         Value::String(text) => text.trim().parse::<u64>().ok(),
         _ => None,
     }
@@ -145,21 +138,11 @@ pub(crate) fn extract_token_usage(value: &Value) -> Option<TokenUsage> {
                 });
             }
 
-            for key in PREFERRED_CHILD_KEYS {
-                if let Some(child) = map.get(*key) {
-                    if let Some(usage) = extract_token_usage(child) {
-                        return Some(usage);
-                    }
-                }
-            }
-
-            for child in map.values() {
-                if let Some(usage) = extract_token_usage(child) {
-                    return Some(usage);
-                }
-            }
-
-            None
+            let preferred = PREFERRED_CHILD_KEYS.iter().filter_map(|key| map.get(*key));
+            let others = map.iter().filter_map(|(key, child)| {
+                (!PREFERRED_CHILD_KEYS.contains(&key.as_str())).then_some(child)
+            });
+            preferred.chain(others).find_map(extract_token_usage)
         }
         Value::Array(items) => items.iter().find_map(extract_token_usage),
         _ => None,

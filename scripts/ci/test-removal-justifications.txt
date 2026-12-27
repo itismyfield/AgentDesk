@@ -87,6 +87,7 @@ adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::rea
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_prompt_dedupe::* | removed | #11789 읽기·복사 횟수와 시험용 잠금 관측 도구를 고정하고 같은 관측 함수의 값만 바꾼다. 재전송과 중복 장애 시험은 남긴다.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
+adk-runtime services::turn_summary_line::quota::* | removed | #9307 #11789 푸터 문구와 시각 배치만 대조하는 세 시험을 지운다. 세션별 사용량 전달, 계정 분리, 만료와 재시작 검증은 남긴다.
 adk-runtime utils::wip_detect::tests::* | removed | #9307 Git 상태별 시험 3개에서 반복한 파일 분류를 기존 혼합 상태 시험에서 각 목록의 파일명까지 확인한다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_heads_never_promote_plan_less_custody_pg | removed | #9307 계획 없는 보관 행을 직접 만들던 시험을 계획 저장 실패 시 롤백과 같은 글의 단일 재배정을 검증하는 시험으로 교체했다.
 agentdesk krx_tui_o_unix_tests::store_thread_children::* | removed | #11789 스레드 저장 전환 때 쓰던 빌드 표지와 초기화 성공 여부만 대조한다.
