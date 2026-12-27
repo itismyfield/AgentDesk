@@ -11,14 +11,12 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code)]
 pub enum ErrorCode {
-    AutoQueue,
     Config,
     Conflict,
     Database,
     Dispatch,
     Discord,
     Internal,
-    Kanban,
     NotFound,
     Policy,
     Queue,
