@@ -318,11 +318,10 @@ async fn evaluate_with_fetch(
         }
         _ => bail!("unknown builtin watch"),
     };
-    RoutineAction::validate(if let Some(detail) = matched {
-        json!({"action":"agent","prompt":format!("{name}\n{detail}")})
-    } else {
-        json!({"action":"skip","reason":"check_not_met"})
-    })
+    match matched {
+        Some(detail) => Ok(RoutineAction::wake(format!("{name}\n{detail}"), &detail)),
+        None => RoutineAction::validate(json!({"action":"skip","reason":"check_not_met"})),
+    }
 }
 
 #[cfg(test)]
@@ -339,11 +338,15 @@ mod tests {
         let action = evaluate_with_fetch(WEB, "요약해 알리기", state, fetch)
             .await
             .unwrap();
-        let RoutineAction::Agent { prompt, .. } = action else {
+        let RoutineAction::Agent {
+            prompt, detection, ..
+        } = action
+        else {
             panic!("expected a matching watch to wake the agent");
         };
         let (task, detail) = prompt.split_once('\n').unwrap();
         assert_eq!(task, "요약해 알리기");
+        assert_eq!(detection.as_deref(), Some(detail));
         assert!(detail.contains("https://example.org") && detail.contains("HTTP 200"));
         assert!(detail.contains("text found"));
         assert!(!detail.contains("private"));
