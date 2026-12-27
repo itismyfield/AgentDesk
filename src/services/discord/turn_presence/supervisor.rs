@@ -159,11 +159,10 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
-pub fn expect_compact_end(channel: u64, expected: bool) {
+pub fn expect_compact_end(channel: u64, sent_at: DateTime<Utc>) {
     let presence = lock(&PRESENCE).get(&channel).cloned();
-    if let Some(mut presence) = presence.as_deref().map(lock) {
-        let source = presence.source.clone().filter(|_| expected);
-        presence.compact = source.and_then(|s| Some((std::fs::metadata(&s).ok()?.len(), s)));
+    if let Some(presence) = presence {
+        lock(&presence).compact.push(sent_at);
     }
 }
 
@@ -243,7 +242,7 @@ pub struct Presence {
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
     mismatch: Option<(String, String)>,
-    compact: Option<(u64, String)>,
+    compact: Vec<DateTime<Utc>>,
 }
 
 impl Presence {
@@ -492,17 +491,26 @@ impl<E: Effects> Supervisor<E> {
         let quiet = None;
         let reading = self.effects.read(channel, quiet).await;
         let waiting = self.effects.mailbox(channel).await;
+        let ends = reading.watch.as_ref().map(|w| lock(w).compact_ends());
         let published = reading
             .publish_if_current(|| {
                 let mut presence = lock(presence);
-                let actions = apply(
+                let mut actions = Vec::new();
+                for (at, end) in ends.into_iter().flatten() {
+                    let asked = presence.compact.len();
+                    presence.compact.retain(|sent_at| *sent_at > at);
+                    if presence.compact.len() < asked {
+                        actions.push(Action::Notice(end.into()));
+                    }
+                }
+                actions.extend(apply(
                     &mut presence,
                     channel,
                     now,
                     &reading,
                     waiting,
                     self.effects.agent_id(channel),
-                );
+                ));
                 if reading.observed.activity == Activity::Idle {
                     self.effects.idle(
                         channel,
@@ -514,19 +522,10 @@ impl<E: Effects> Supervisor<E> {
                 actions
             })
             .await;
-        let Some(mut actions) = published else {
+        let Some(actions) = published else {
             tracing::debug!(channel, "[turn_presence] superseded reading not published");
             return;
         };
-        let compact = lock(presence).compact.clone();
-        if reading.observed.activity == Activity::Idle
-            && let Some((from, _)) = compact.filter(|kept| reading.source() == Some(&*kept.1))
-            && let Some(watch) = &reading.watch
-            && let Some(end) = lock(watch).compact_end(from)
-            && lock(presence).compact.take().is_some()
-        {
-            actions.insert(0, Action::Notice(end.into()));
-        }
         self.watch_target(channel, presence, &reading).await;
         for action in actions {
             self.act(channel, presence, action).await;

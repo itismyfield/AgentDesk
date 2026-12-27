@@ -28,11 +28,26 @@ async fn settle() {
     }
 }
 
+fn ask(channel: u64) {
+    expect_compact_end(channel, Utc::now());
+}
+
+fn write_now(path: &std::path::Path, rows: &[Value]) {
+    let mut rows = rows.to_vec();
+    for row in &mut rows {
+        row["timestamp"] = json!(Utc::now());
+    }
+    write(path, &rows);
+}
+
+fn end() -> Value {
+    json!({"type":"system","subtype":"turn_duration"})
+}
+
 async fn posted(
     channel: u64,
     (probe, path): (Probe, std::path::PathBuf),
-    asked: bool,
-    rows: &[Value],
+    steps: &[(bool, Vec<Value>)],
 ) -> Vec<String> {
     let _confirmed = TestConfirmation::new(channel);
     probe.settle();
@@ -43,19 +58,66 @@ async fn posted(
     let mut supervisor = Supervisor::new(fake.clone());
     supervisor.presence(channel);
     supervisor.tick(Instant::now()).await;
-    if asked {
-        expect_compact_end(channel, true);
+    for (asked, rows) in steps {
+        if *asked {
+            ask(channel);
+        }
+        write_now(&path, rows);
     }
-    supervisor.tick(Instant::now()).await;
-    settle().await;
-    assert!(fake.notices().is_empty());
-    write(&path, rows);
     for _ in 0..3 {
         supervisor.tick(Instant::now()).await;
         settle().await;
     }
     lock(&PRESENCE).remove(&channel);
     fake.notices().into_iter().map(|(_, text)| text).collect()
+}
+
+#[tokio::test]
+async fn overlapping_requests_and_turns_keep_each_compact_end() {
+    let root = tempfile::tempdir().unwrap();
+    let failed = || rejected("Not enough messages to compact.");
+    let turn = || vec![prompt("b"), end()];
+    for (index, steps, expected) in [
+        (
+            0,
+            vec![(true, failed()), (true, finished())],
+            vec!["압축하지 못했어요.", "압축을 마쳤어요."],
+        ),
+        (1, vec![(true, turn())], vec![]),
+        (
+            2,
+            vec![(true, turn()), (false, finished())],
+            vec!["압축을 마쳤어요."],
+        ),
+    ] {
+        let probe = claude(&root.path().join(index.to_string()), &[prompt("a"), end()]);
+        let told = posted(6_270_030 + index, probe, &steps).await;
+        assert_eq!(told, expected, "claude {index}");
+    }
+    let said = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"b","item":{"type":"UserMessage"}}});
+    let rows = vec![
+        codex("task_started", "b"),
+        said,
+        codex("task_complete", "b"),
+    ];
+    let before = [codex("task_started", "a"), codex("task_complete", "a")];
+    let probe = codex_probe(root.path(), &before);
+    let told = posted(6_270_033, probe, &[(true, rows)]).await;
+    assert!(told.is_empty(), "codex: {told:?}");
+}
+
+#[tokio::test]
+async fn the_next_turn_does_not_hide_a_compact_end() {
+    let root = tempfile::tempdir().unwrap();
+    for (index, rows, expected) in [
+        (0, finished(), "압축을 마쳤어요."),
+        (1, rejected("Compaction canceled."), "압축이 취소됐어요."),
+    ] {
+        let probe = claude(&root.path().join(index.to_string()), &[prompt("a"), end()]);
+        let steps = [(true, rows), (false, vec![prompt("b")])];
+        let told = posted(6_270_040 + index, probe, &steps).await;
+        assert_eq!(told, [expected], "claude {index}");
+    }
 }
 
 #[tokio::test]
@@ -68,7 +130,6 @@ async fn each_requested_compact_reports_its_recorded_end_once() {
     let root = tempfile::tempdir().unwrap();
     let mut auto = finished();
     auto[0]["compactMetadata"]["trigger"] = json!("auto");
-    let end = json!({"type":"system","subtype":"turn_duration"});
     for (index, asked, rows, expected) in [
         (0, true, finished(), vec![done]),
         (
@@ -81,11 +142,8 @@ async fn each_requested_compact_reports_its_recorded_end_once() {
         (3, false, finished(), vec![]),
         (4, true, auto[..2].to_vec(), vec![]),
     ] {
-        let probe = claude(
-            &root.path().join(index.to_string()),
-            &[prompt("a"), end.clone()],
-        );
-        let told = posted(6_270_000 + index, probe, asked, &rows).await;
+        let probe = claude(&root.path().join(index.to_string()), &[prompt("a"), end()]);
+        let told = posted(6_270_000 + index, probe, &[(asked, rows)]).await;
         assert_eq!(told, expected, "claude {index}");
     }
     let compacted = json!({"type":"compacted","payload":{"turn_id":"c"}});
@@ -99,7 +157,7 @@ async fn each_requested_compact_reports_its_recorded_end_once() {
         let before = [codex("task_started", "a"), codex("task_complete", "a")];
         let probe = codex_probe(&dir, &before);
         rows.insert(0, codex("task_started", "c"));
-        let told = posted(6_270_010 + index, probe, true, &rows).await;
+        let told = posted(6_270_010 + index, probe, &[(true, rows)]).await;
         assert_eq!(told, [expected], "codex {index}");
     }
 }
@@ -110,7 +168,7 @@ async fn the_compact_end_is_posted_after_the_last_typing() {
     let _confirmed = TestConfirmation::new(channel);
     let root = tempfile::tempdir().unwrap();
     let (probe, path) = claude(root.path(), &[prompt("a")]);
-    write(&path, &[json!({"type":"system","subtype":"turn_duration"})]);
+    write(&path, &[end()]);
     probe.settle();
     let probe = Arc::new(probe);
     let fake = Fake::new(&[channel], BUSY);
@@ -118,14 +176,14 @@ async fn the_compact_end_is_posted_after_the_last_typing() {
     *lock(&fake.reader) = Some(Arc::new(move |_| strict_reading(&read)));
     let run = supervise(&fake);
     wait(1).await;
-    expect_compact_end(channel, true);
+    ask(channel);
     let mut rows = finished();
     let output = rows.split_off(4);
-    write(&path, &rows);
+    write_now(&path, &rows);
     wait(TYPING_EVERY.as_secs() * 2).await;
     assert!(fake.typed_secs(channel).len() > 1);
     assert!(fake.notices().is_empty());
-    write(&path, &output);
+    write_now(&path, &output);
     wait(60).await;
     run.abort();
     let notices = fake.notices();

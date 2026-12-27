@@ -6,6 +6,7 @@ use super::{COMPACT, ProviderKind, SharedData, hosted_settings};
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
+use crate::services::discord::turn_presence::supervisor::expect_compact_end;
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::session_host::hosted_run;
 
@@ -83,7 +84,9 @@ impl Approved {
             };
             let logical = self.record.owner.logical_key.clone();
             let original = std::cell::RefCell::new(self);
-            run.compact(claude, &logical, &|| {
+            let sent_at = std::cell::Cell::new(chrono::Utc::now());
+            let sent = run.compact(claude, &logical, &|| {
+                sent_at.set(chrono::Utc::now());
                 let mut pinned = original.borrow_mut();
                 let now = runtime
                     .block_on(prepare(&shared, &pinned.provider, channel, &logical))
@@ -96,7 +99,11 @@ impl Approved {
                 }
                 (*pinned == now)
                     .then_some(now.record.state == HostedState::Bound && now.native.is_some())
-            })
+            });
+            if sent == Outcome::Sent {
+                expect_compact_end(channel.get(), sent_at.get());
+            }
+            sent
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))
@@ -115,12 +122,7 @@ pub(super) async fn notice(
         Ok(approved) => approved,
         Err(reason) => return format!("{name}를 전달하지 않았어요. {reason}"),
     };
-    super::super::super::turn_presence::supervisor::expect_compact_end(channel.get(), true);
-    let sent = approved.send(shared, channel).await;
-    if sent != Outcome::Sent {
-        super::super::super::turn_presence::supervisor::expect_compact_end(channel.get(), false);
-    }
-    match sent {
+    match approved.send(shared, channel).await {
         Outcome::Sent => "압축을 시작했어요.".into(),
         Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
         Outcome::Cancelled => {
