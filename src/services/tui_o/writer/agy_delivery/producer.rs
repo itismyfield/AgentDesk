@@ -374,8 +374,7 @@ pub async fn prepare_recorded(
         let core = registry::core_host(target.host, &target.socket_path)?
             .ok_or("no local session core")?;
         core.answers().map_err(problem)?;
-        crate::services::session_host::hosted::transport::socket_witness(&target.socket_path)
-            .map_err(problem)
+        core.server_witness().map_err(problem)
     })
     .await
     .map_err(problem)??;
