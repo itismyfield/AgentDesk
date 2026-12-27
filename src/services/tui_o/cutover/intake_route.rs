@@ -7,8 +7,8 @@ use crate::services::tui_o::writer::host::{self, WriterState};
 
 mod input;
 pub use input::{
-    accepts_queued_input, check_hold, classify_input_placement, for_claimed_input,
-    for_input_placement, held_input_channels, observe_input_placement, transient_placement,
+    check_hold, classify_input_placement, for_claimed_input, for_input_placement,
+    held_input_channels, observe_input_placement, transient_placement,
 };
 pub(crate) use input::{classify_text_input_placement, selected_codex_input};
 
