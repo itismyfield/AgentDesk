@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::intent::{Intent, Step, cancel_pending, record, stored};
+use super::intent::{Step, cancel_pending};
+use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use super::{notice, witness};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;

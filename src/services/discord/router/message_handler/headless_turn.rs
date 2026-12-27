@@ -415,12 +415,7 @@ async fn start_reserved_headless_turn_admitted(
         )
         .await;
     if let Err(reason) = resumed {
-        crate::services::discord::admin_host_guard::return_intake_input(
-            shared,
-            channel_id,
-            (pending_uploads, None),
-        )
-        .await;
+        shared.return_intake_input(channel_id, (pending_uploads, None)).await;
         drop(session_transition_guard);
         unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
         #[cfg(unix)]

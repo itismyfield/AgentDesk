@@ -4,8 +4,7 @@ use crate::services::discord::turn_presence::activity::unbound::dormancy_hook_te
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::{
-    health::turn_deliver::external_turn_hold,
-    turn_presence::{activity, supervisor},
+    turn_presence::{activity::{self, external_turn_hold}, supervisor},
 };
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;

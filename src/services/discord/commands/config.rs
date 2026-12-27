@@ -145,21 +145,6 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     channel_target(&data.shared, channel, &data.provider, name).await
 }
 
-pub(in crate::services::discord) async fn channel_fast_mode_setting(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> Option<bool> {
-    let settings = shared.settings.read().await;
-    settings
-        .channel_fast_modes
-        .get(&channel_id.get().to_string())
-        .or_else(|| {
-            provider_settings::feature_settings_parent(channel_id)
-                .and_then(|parent| settings.channel_fast_modes.get(&parent.get().to_string()))
-        })
-        .copied()
-}
-
 pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -660,7 +645,7 @@ mod session_override_cluster_characterization_tests {
             channel,
         ));
         assert!(result.is_err());
-        let current = channel_fast_mode_setting(&shared, channel);
+        let current = shared.channel_fast_mode_setting(channel);
         assert!(rt.block_on(current).is_none());
         let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert!(saved.channel_fast_modes.is_empty());

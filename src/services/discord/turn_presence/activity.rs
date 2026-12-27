@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude::ChannelId;
 use tracing::Instrument as _;
 
+use crate::domain::human_input::ExternalHold;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -175,6 +176,21 @@ pub async fn activity_now(
 ) -> Observed {
     let _effect = effect_reads::begin(channel.get());
     reading_now(shared, provider, channel).await.observed
+}
+
+pub async fn external_turn_hold(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> Option<ExternalHold> {
+    if !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
+        return None;
+    }
+    match activity_now(shared, provider, channel_id).await.activity {
+        Activity::Idle => None,
+        Activity::Busy => Some(ExternalHold::Busy),
+        Activity::Unknown => Some(ExternalHold::Unknown),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

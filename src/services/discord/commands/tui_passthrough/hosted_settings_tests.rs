@@ -303,7 +303,7 @@ impl SettingsFixture {
 #[test]
 fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
     use super::super::{
-        channel_fast_mode_setting, config::update_channel_fast_mode, fast_save_notice,
+        config::update_channel_fast_mode, fast_save_notice,
     };
     use crate::services::discord::settings::load_bot_settings;
 
@@ -333,7 +333,7 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         let error = await_within(live, WAIT_CAP).await.unwrap_err();
         assert_eq!(core.world().sessions[0].typed, ["/fast on"]);
         assert!(error.to_string().contains("채널 설정 저장 실패"), "{error}");
-        let current = channel_fast_mode_setting(shared, channel).await;
+        let current = shared.channel_fast_mode_setting(channel).await;
         assert_eq!(current, Some(false));
         assert!(!save_off().await.unwrap());
         let saved = load_bot_settings(token);

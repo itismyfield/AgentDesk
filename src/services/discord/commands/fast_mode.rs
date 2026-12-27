@@ -5,7 +5,7 @@ use crate::services::session_host::surface_policy::uses_relay;
 use super::super::{Context, Error};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
 use super::config::{
-    channel_fast_mode_setting, feature_target, resolve_model_for_turn, session_toggle_reset_line,
+    feature_target, resolve_model_for_turn, session_toggle_reset_line,
     update_channel_fast_mode,
 };
 
@@ -134,7 +134,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
             return Ok(format!("fast mode를 `{enabled}`로 적용했습니다.{note}"));
         }
         drop(command);
-        let next = !channel_fast_mode_setting(shared, store)
+        let next = !shared.channel_fast_mode_setting(store)
             .await
             .unwrap_or(false);
         let (provider, runtime) = (effective_provider, channel_id);
@@ -145,7 +145,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
     }
     let runtime_channel_id = channel_id;
     let channel_id = settings_channel.await;
-    let currently_enabled = channel_fast_mode_setting(shared, channel_id)
+    let currently_enabled = shared.channel_fast_mode_setting(channel_id)
         .await
         .unwrap_or(false);
     let next_enabled = !currently_enabled;

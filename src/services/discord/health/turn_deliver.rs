@@ -29,6 +29,7 @@ use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputErr
 use crate::domain::provider::ProviderKind;
 pub use crate::services::discord::queue_io::human_input::HumanInputRequest;
 use crate::services::discord::{SharedData, mailbox_ops::soft_input, router};
+use crate::services::discord::turn_presence::activity::external_turn_hold;
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
 use crate::services::turn_orchestrator::Intervention;
@@ -122,22 +123,6 @@ enum MailboxHolder {
     Nothing,
     Turn,
     BackgroundTurn,
-}
-
-pub(in crate::services::discord) async fn external_turn_hold(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<ExternalHold> {
-    use crate::services::discord::turn_presence::activity::{Activity, activity_now};
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
-        return None;
-    }
-    match activity_now(shared, provider, channel_id).await.activity {
-        Activity::Idle => None,
-        Activity::Busy => Some(ExternalHold::Busy),
-        Activity::Unknown => Some(ExternalHold::Unknown),
-    }
 }
 
 trait DeliveryPorts: Send + Sync {

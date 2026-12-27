@@ -1,6 +1,11 @@
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
+pub type ResetStart<'a> = (
+    &'a tokio::sync::OwnedMutexGuard<()>,
+    Option<&'a Arc<crate::services::provider::CancelToken>>,
+);
+
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);
 
