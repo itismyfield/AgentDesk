@@ -4,18 +4,12 @@ use poise::CreateReply;
 use super::super::sidecar_interaction::{
     build_sidecar_components, list_sidecar_devices_on, remember_sidecar_pending, sidecar_local_mac,
 };
-use super::super::{Context, Error, check_auth};
+use super::super::{Context, Error};
 
 /// /sidecar — iPad Sidecar 연결/해제 (호스트 Mac·기기를 드롭다운으로 선택)
 #[poise::command(slash_command, rename = "sidecar")]
 pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/sidecar");
+    authorize_command!(ctx, "/sidecar");
 
     let local_mac = sidecar_local_mac();
     let devices = match local_mac {
