@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, verify_codex_hook_source,

@@ -4,7 +4,6 @@ use uuid::Uuid;
 use super::output::{RenderedActivity, SessionOutput, StopReason, TurnOutput};
 use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
-use crate::services::tui_o::writer::agy_delivery::hash;
 
 impl TurnOutput {
     fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {

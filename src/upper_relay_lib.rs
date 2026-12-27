@@ -5,7 +5,7 @@
 
 #[cfg(test)]
 mod services {
-    pub(crate) use adk_runtime::services::{agent_protocol, codex_tui, session_backend};
+    pub(crate) use adk_runtime::services::{agent_protocol, codex_tui};
 
     pub(crate) mod discord {
 
@@ -15,11 +15,6 @@ mod services {
             }
         }
     }
-}
-
-#[cfg(test)]
-mod runtime_layout {
-    pub(crate) use adk_runtime::runtime_layout::REPO_ROOT;
 }
 
 #[cfg(test)]

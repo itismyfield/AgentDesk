@@ -398,7 +398,6 @@ fn lex_template(
 #[cfg(test)]
 mod tests {
     use super::super::{RoutineScriptLoader, discover_routine_script_refs, recover_poisoned_lock};
-    use super::candidate_failure_key;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 
