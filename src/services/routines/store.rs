@@ -6,7 +6,7 @@ macro_rules! display_join {
 
 macro_rules! display_name {
     () => {
-        "COALESCE(d.value::jsonb->>'name', r.name) AS name"
+        "COALESCE(d.value::jsonb->>'name', r.name)"
     };
 }
 
@@ -14,7 +14,7 @@ macro_rules! routine_select {
     () => {
         concat!(
             "SELECT id, agent_id, script_ref, ", display_name!(),
-            ", d.value::jsonb->>'description' AS description,
+            " AS name, d.value::jsonb->>'description' AS description,
              COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
              status, execution_strategy, schedule, next_due_at,
              last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
@@ -24,12 +24,14 @@ macro_rules! routine_select {
         )
     };
 }
-macro_rules! claim_columns {
-    () => {
-        "'' AS run_id, id AS routine_id, agent_id, fallback_agent_id, max_retries,
-         COALESCE(script_ref, '') AS script_ref, name, execution_strategy, checkpoint,
-         discord_thread_id, timeout_secs, NOW() AS lease_expires_at,
-         NULL::bigint AS screen_generation"
+macro_rules! claim_select {
+    ($($extra:literal)?) => {
+        concat!(
+            "SELECT '' AS run_id, id AS routine_id, agent_id, fallback_agent_id, max_retries,
+             COALESCE(script_ref, '') AS script_ref, r.name, ", display_name!(), " AS display_name,
+             execution_strategy, checkpoint, discord_thread_id, timeout_secs, NOW() AS lease_expires_at,
+             NULL::bigint AS screen_generation", $($extra,)? " FROM routines r", display_join!()
+        )
     };
 }
 
@@ -120,6 +122,7 @@ pub struct ClaimedRoutineRun {
     pub max_retries: i32,
     pub script_ref: String,
     pub name: String,
+    pub display_name: String,
     pub execution_strategy: String,
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
@@ -275,17 +278,15 @@ impl RoutineStore {
     ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<ClaimedRoutineRun> = sqlx::query_as(concat!(
-            "SELECT ",
-            claim_columns!(),
+            claim_select!(),
             r#"
-            FROM routines
             WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
               AND provider IS NOT DISTINCT FROM $4
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
               AND NOT wake_on_check
-              AND (expires_at IS NULL OR expires_at > clock_timestamp())
-            FOR UPDATE SKIP LOCKED
+              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+            FOR UPDATE OF r SKIP LOCKED
             "#
         ))
         .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode).bind(&placement.choice.provider)

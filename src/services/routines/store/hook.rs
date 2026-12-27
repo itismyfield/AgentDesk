@@ -53,9 +53,9 @@ impl RoutineStore {
     ) -> Result<HookClaim> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(concat!(
-            "SELECT ", claim_columns!(), ", runner, in_flight_run_id
-             FROM routines WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3 AND provider IS NOT DISTINCT FROM $4 AND status = 'enabled' AND NOT wake_on_check
-             AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE"
+            claim_select!(", runner, in_flight_run_id"),
+            "WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3 AND provider IS NOT DISTINCT FROM $4 AND status = 'enabled' AND NOT wake_on_check
+             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) FOR UPDATE OF r"
         ))
         .bind(id).bind(&placement.agent_id).bind(&placement.execution_mode).bind(&placement.choice.provider).fetch_optional(&mut *tx).await?;
         let Some(row) = row else {

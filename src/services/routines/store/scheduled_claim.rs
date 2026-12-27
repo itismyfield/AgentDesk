@@ -70,22 +70,20 @@ impl RoutineStore {
         }
         let mut tx = self.pool.begin().await?;
         let candidates: Vec<ClaimedRoutineRun> = sqlx::query_as(concat!(
-            "SELECT ",
-            claim_columns!(),
+            claim_select!(),
             r#"
-            FROM routines
             WHERE status = 'enabled'
               AND next_due_at IS NOT NULL
               AND next_due_at <= NOW()
               AND in_flight_run_id IS NULL
-              AND (expires_at IS NULL OR expires_at > clock_timestamp())
+              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
               AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS placed(rid, agent, mode, chosen_provider)
-                          WHERE rid = routines.id AND agent IS NOT DISTINCT FROM routines.agent_id
-                            AND mode IS NOT DISTINCT FROM routines.execution_mode
-                            AND chosen_provider IS NOT DISTINCT FROM routines.provider)
+                          WHERE rid = r.id AND agent IS NOT DISTINCT FROM r.agent_id
+                            AND mode IS NOT DISTINCT FROM r.execution_mode
+                            AND chosen_provider IS NOT DISTINCT FROM r.provider)
             ORDER BY next_due_at ASC, created_at ASC, id ASC
             LIMIT $1
-            FOR UPDATE SKIP LOCKED
+            FOR UPDATE OF r SKIP LOCKED
             "#
         ))
         .bind(i64::from(limit))
