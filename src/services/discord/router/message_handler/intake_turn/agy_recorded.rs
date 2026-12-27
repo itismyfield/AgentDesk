@@ -215,10 +215,12 @@ fn add_official_settings(
     compact_token_limit: Option<u64>,
 ) -> Result<(), String> {
     use crate::services::{claude, claude_tui, codex};
+    use adk_runtime::services::claude_compact_context;
 
     match request.provider {
         ProviderKind::Claude => {
-            request.env = claude_tui::session::official_env();
+            let window = claude_compact_context::official_env();
+            request.env = claude_tui::session::official_env().chain(window).collect();
             request.code_mode = Some(|request, channel, resume| {
                 let home = request.auth_overlay.home.as_deref();
                 let place = (request.working_directory.as_path(), home);
