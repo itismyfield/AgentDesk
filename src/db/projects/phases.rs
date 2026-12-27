@@ -55,6 +55,7 @@ macro_rules! listed {
                              WHEN 'provider_paused' THEN '멈춰 둔 AI 서비스가 켜지기를 기다려요'
                              WHEN 'paused_build_nodes' THEN '멈춰 둔 컴퓨터가 켜지기를 기다려요'
                              WHEN 'no_node' THEN '일을 맡을 컴퓨터를 기다려요'
+                             WHEN 'repo_unmapped' THEN run.repo_error
                              WHEN 'workspace_missing' THEN '작업 공간 설정을 기다려요'
                              WHEN 'budget' THEN '예산이 정해지기를 기다려요'
                              WHEN 'no_candidate' THEN '맡을 에이전트를 기다려요'
@@ -75,7 +76,7 @@ macro_rules! listed {
                        AND r.revoked_at IS NULL
                      ORDER BY r.settled_at DESC LIMIT 1) f ON true
                  LEFT JOIN LATERAL (
-                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why,
+                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, r.evidence->>'error' AS repo_error,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -107,6 +108,9 @@ macro_rules! listed {
                                   || '|(waiting for|awaiting) (a )?(reply|response|input) from (the )?user')
                              THEN 'user_reply'
                          WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
+                         WHEN r.state IN ('reserved','consumed') AND r.executor->>'type' = 'agent'
+                              AND r.evidence->>'error' IS NOT NULL AND r.evidence->>'error_at' IS NULL
+                             THEN 'repo_unmapped'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review AND r.owner = 'server'
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)
