@@ -1362,19 +1362,15 @@ pub mod test_queue {
     pub const ORIGINAL: &str = "original input preserved";
 
     pub async fn queue_original(shared: &Arc<SharedData>, channel: ChannelId) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let provider = ProviderKind::Claude;
         let mailbox = shared.mailbox(channel);
         mailbox
             .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
             .await
             .unwrap();
-        let original = serde_json::from_value(serde_json::json!({
-            "author_id":7,"message_id":61,"source_message_ids":[61],
-            "channel_id":channel.get(),
-            "queued_generation":super::super::runtime_store::process_generation(),
-            "text":ORIGINAL
-        }))
-        .unwrap();
+        let generation = super::super::runtime_store::process_generation();
+        let original = queue_item(channel.get(), 61, 7, generation, ORIGINAL);
         mailbox
             .v2_admit_ticket(original, "test-original".into())
             .await

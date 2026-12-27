@@ -35,7 +35,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::app_state::AppState;
 use crate::config::session_hosts::configure_onboarding_core;
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
@@ -362,10 +361,10 @@ pub struct OnboardingConnectionStatus {
     rerun_policy: serde_json::Value,
 }
 
-pub async fn status<R>(
-    state: &AppState<R>,
+pub async fn status(
+    pool: Option<&sqlx::PgPool>,
 ) -> AppResult<(StatusCode, Json<OnboardingConnectionStatus>)> {
-    let status = match state.pg_pool_ref() {
+    let status = match pool {
         Some(pool) => status_pg(pool).await,
         None => status_config(),
     };
@@ -505,10 +504,10 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
     ))
 }
 
-pub async fn draft_get<R>(
-    state: &AppState<R>,
+pub async fn draft_get(
+    pool: Option<&sqlx::PgPool>,
 ) -> AppResult<(StatusCode, Json<OnboardingDraftResponse>)> {
-    let completed = if let Some(pool) = state.pg_pool_ref() {
+    let completed = if let Some(pool) = pool {
         onboarding_has_agents_pg(pool)
             .await
             .map_err(AppError::internal)?
@@ -783,7 +782,7 @@ fn save_json_atomic<T: serde::Serialize>(
     }
     let content = serde_json::to_string_pretty(value)
         .map_err(|e| format!("failed to serialize {label}: {e}"))?;
-    crate::services::discord::runtime_store::atomic_write(path, &content)
+    adk_runtime::services::disk_monitor::atomic_write(path, &content)
         .map_err(|e| format!("failed to write {label} {}: {e}", path.display()))
 }
 
@@ -1419,14 +1418,14 @@ async fn persist_onboarding_pg(
         .map_err(|error| format!("failed to commit postgres onboarding transaction: {error}"))
 }
 
-pub async fn complete<R>(
-    state: &AppState<R>,
+pub async fn complete(
+    pool: Option<&sqlx::PgPool>,
+    config: &crate::config::Config,
     body: CompleteBody,
 ) -> (StatusCode, Json<Box<OnboardingCompleteResponse>>) {
     let (status, response) = async {
         let live = crate::config_live_reload::current();
-        let mut plan = plan_completion(live.as_deref().unwrap_or(&state.config), &body)?;
-        let pool = state.pg_pool_ref();
+        let mut plan = plan_completion(live.as_deref().unwrap_or(config), &body)?;
         let channels = steps::check(&mut plan, pool).await.map_err(|(_, reply)| {
             plan.ctx
                 .bad_request(reply["action"].as_str().unwrap_or_default().into())

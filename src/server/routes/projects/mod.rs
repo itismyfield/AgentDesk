@@ -15,13 +15,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::{self as serenity, ChannelId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres, Transaction};
-
-use adk_discord::services::discord::session_runtime::timed_channel_read;
 
 use super::etag::revalidated;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
@@ -210,16 +207,10 @@ impl Scope {
                 let target = bots.input_target(provider.as_str(), *channel, false).await;
                 let unknown = |by| conflict("decision_target_unknown", format!("{by}"));
                 let target = target.map_err(|by| error(unknown(by)))?;
-                let (http, channel) = (&target.owner_http, ChannelId::new(*channel));
-                match timed_channel_read(http, channel, "decision_target").await {
-                    Ok(read) => read.guild().is_some_and(|by| by.parent_id.is_some()),
-                    Err(serenity::Error::Http(gone))
-                        if gone.status_code() == Some(StatusCode::NOT_FOUND) =>
-                    {
-                        false
-                    }
-                    Err(by) => return Err(error(unknown(by.into()))),
-                }
+                target
+                    .has_category(*channel)
+                    .await
+                    .map_err(|by| error(unknown(by)))?
             }
             (route, _) => route.is_some(),
         };
