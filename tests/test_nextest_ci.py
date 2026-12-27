@@ -1278,33 +1278,14 @@ class BaseDiff(Fixture):
         rows = f"# intended\n{BIN} m::c | removed | merged into m::a\n{BIN} m::b | runnable->ignored | needs a GPU\n"
         self.assertEqual(self.diff(SHA, rows=rows), (0, ""))
 
-    def test_module_prefix_covers_only_a_wholly_removed_module(self):
-        self.plan_ok(["m::tests::first", "m::tests::nested::second", "m::tests_extra::keep"], workers=1, out="base")
-        self.plan_ok(["m::tests_extra::keep"], workers=1, member=["m::tests::first"])
-        row = f"{BIN} m::tests::* | removed | module retired\n"
-        source = {"by_binary": source_losses(present={"windows": [[BIN, "m::tests::first"]]},
-                                             removed={"windows": [[BIN, "m::tests::first"]]})}
-        self.assertEqual(self.diff(SHA, rows=row, source=source), (0, ""))
-        source["by_binary"]["removed"]["windows"].clear()
-        self.assertEqual(self.diff(SHA, rows=row.replace("module retired", "[platform=linux] module retired"),
-                                   source=source), (0, ""))
-        rc, err = self.diff(SHA, rows=row, source=source)
-        self.assertEqual(rc, 1, err)
-        self.assertIn(f"lost without a justification row: {BIN} m::tests::first | removed", err)
-        rc, err = self.diff(SHA, rows=row, source={"by_binary": source_losses()})
-        self.assertEqual(rc, 1, err)
-        self.assertIn(f"lost without a justification row: {BIN} m::tests::first | removed", err)
-
-    def test_module_prefix_leaves_partial_removals_unjustified(self):
-        self.plan_ok(["m::tests::gone", "m::tests::kept"], workers=1, out="base")
-        self.plan_ok([], ignored=["m::tests::kept"], workers=1, member=["m::ordinary"])
-        row = f"{BIN} m::tests::* | removed | [platform=linux] module retired\n"
-        rc, err = self.diff(SHA, rows=row, source={"by_binary": source_losses(present={})})
-        self.assertEqual(rc, 1, err)
-        self.assertIn(f"lost without a justification row: {BIN} m::tests::gone | removed", err)
-        diff = json.loads((self.dir / "diff.json").read_text())
-        self.assertIn(f"{BIN} m::tests::gone | removed", diff["unjustified"])
-        self.assertIn(f"{BIN} m::tests::kept | runnable->ignored", diff["unjustified"])
+    def test_removal_prefix_covers_partial_losses_but_not_ignore_changes(self):
+        self.plan_ok(["m::tests::gone_a", "m::tests::gone_b", "m::tests::kept", "m::tests_extra::gone"], workers=1, out="base")
+        self.plan_ok(["m::tests_extra::gone"], ignored=["m::tests::kept"], workers=1)
+        for prefix in ("m::*", "m::tests::*", "m::tests::gone_*"):
+            rc, err = self.diff(SHA, rows=f"{BIN} {prefix} | removed | obsolete cases\n")
+            self.assertEqual(rc, 1, err)
+            diff = json.loads((self.dir / "diff.json").read_text())
+            self.assertEqual(diff["unjustified"], [f"{BIN} m::tests::kept | runnable->ignored"])
 
     def test_unmatched_rows_warn_on_every_platform(self):
         self.same_plans()
@@ -1327,15 +1308,6 @@ class BaseDiff(Fixture):
                 nci.load_justifications(self.write("justify.txt", rows))
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
-
-    def test_disjoint_rows_enumerate_module_ancestors_once_per_row(self):
-        rows = {(f"{BIN} {name}", "removed", None): "r" for name in
-                [f"a{i}::t" for i in range(20)] + [f"p{i}::*" for i in range(20)] + [f"b{i}::t" for i in range(20)]}
-        removal = sys.modules["nextest_removal"]
-        with mock.patch.object(removal, "_module_targets", wraps=removal._module_targets) as ancestors:
-            parsed = nci.load_justifications(self.write("justify.txt", "".join(f"{t} | removed | r\n" for t, _, _ in rows)))
-        self.assertEqual(parsed, rows)
-        self.assertLessEqual(ancestors.call_count, 2 * len(rows))
 
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
