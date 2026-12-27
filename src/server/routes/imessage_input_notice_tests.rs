@@ -3,7 +3,7 @@ use super::agents_turn_deliver::{
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::{
-    HealthRegistry, HerdrReadyChannel, claim_kinded, register_inject_runtime,
+    HealthRegistry, HostedReadyChannel, claim_kinded, register_inject_runtime,
 };
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -45,14 +45,14 @@ struct Fixture {
     fail_posts: Arc<AtomicBool>,
     failed_post_started: Arc<Notify>,
     release_failed_post: Arc<Semaphore>,
-    _herdr: Option<HerdrReadyChannel>,
+    _hosted: Option<HostedReadyChannel>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
-        let herdr = (!legacy).then(|| HerdrReadyChannel::claude(channel));
+        let hosted = (!legacy).then(|| HostedReadyChannel::claude(channel));
         let mut fixture = Self::with_server_token(channel, legacy, None).await;
-        if herdr.is_some() {
+        if hosted.is_some() {
             crate::services::discord::host_defer_gate::tests::map_channel(
                 &fixture.shared,
                 poise::serenity_prelude::ChannelId::new(channel),
@@ -60,7 +60,7 @@ impl Fixture {
             )
             .await;
         }
-        fixture._herdr = herdr;
+        fixture._hosted = hosted;
         fixture
     }
 
@@ -237,7 +237,7 @@ impl Fixture {
             fail_posts,
             failed_post_started,
             release_failed_post,
-            _herdr: None,
+            _hosted: None,
         }
     }
 

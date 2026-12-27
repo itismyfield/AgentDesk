@@ -3,8 +3,8 @@ title: Ten reset-free normal Discord turns and a separate queued follow-up
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-# Herdr: isolated reset-free phase; Discord markers only, native/intake queue joins not_applicable.
-cells: [claude-herdr, codex-herdr]
+# hc: isolated reset-free phase; Discord markers only, native/intake queue joins not_applicable.
+cells: [claude-hc, codex-hc]
 isolation: required
 e36_normal_intake:
   sequential_count: 10

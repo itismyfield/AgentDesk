@@ -10,7 +10,7 @@ thread-host/ThreadHostS1bMutS2PlanSeeds.cfg	ThreadHostS1b	SeedMatchesBound	-
 thread-host/ThreadHostS1bMutS2ReplayResubmit.cfg	ThreadHostS1b	SingleSubmit	-
 thread-host/ThreadHostS1bMutS2SeedOnAdopt.cfg	ThreadHostS1b	SeedMatchesBound	-
 thread-host/ThreadHostS1bMutS2SlotFuturePolicy.cfg	ThreadHostS1b	-	SlotRotates
-thread-host/ThreadHostS1bMutS2TabNoMarker.cfg	ThreadHostS1b	NoDuplicatePane	EligibleInputResolves
+thread-host/ThreadHostS1bMutS2TabNoMarker.cfg	ThreadHostS1b	NoDuplicatePane	-
 thread-host/ThreadHostS1bMutSwitchMovesLive.cfg	ThreadHostS1b	NoInputRefused	FirstInputResolves
 thread-host/ThreadHostS1bMutW1BindFirst.cfg	ThreadHostS1b	-	FirstInputResolves
 thread-host/ThreadHostS1bMutW1BootGateBlocks.cfg	ThreadHostS1b	-	BootServesOthers

@@ -25,7 +25,7 @@ fn item(id: u64) -> PendingQueueItem {
 }
 fn attempt(id: u64) -> Value {
     json!({"nonce":format!("cancel-{id}"),"provider":"claude",
-        "target":{"host":"herdr","owner":"cancel-fixture","root":"/fixture","execution_nonce":"fixture"},
+        "target":{"host":"herdr_core","owner":"cancel-fixture","root":"/fixture","execution_nonce":"fixture"},
         "source":{"kind":"existing","session_id":"fixture","transcript":"/fixture/log","file":[1,2],"offset":0}})
 }
 fn payload(followers: Vec<PendingQueueItem>) -> Value {

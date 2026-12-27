@@ -74,7 +74,7 @@ pub(super) async fn verified_session(
             return None;
         }
         let (source, _) =
-            crate::services::codex::herdr_turn::verified_start(channel, name, &nonce).ok()?;
+            crate::services::codex::hosted_turn::verified_start(channel, name, &nonce).ok()?;
         if source.session_id != id || source.path != path {
             return None;
         }
