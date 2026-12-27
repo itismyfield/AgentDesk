@@ -1,41 +1,20 @@
 "use client";
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
-// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop;
-// the placeholder fallback name steps aside when an outside <label for> names the input.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 
-/*
- * Text Field – a single self-contained file, clean style.
- * One input for every form: a label, an optional hint, prefix and suffix text or icons, a clear, reveal or copy
- * button, a character count and an error that takes the hint's place. White with a hairline shadow; focus only
- * firms up the edge – no ring. The styles are injected below, so no extra files are needed.
- */
-
 export type TextFieldProps = Omit<ComponentPropsWithRef<"input">, "size" | "prefix"> & {
-  /** Shown above the field and tied to it */
   label?: ReactNode;
-  /** A quiet line under the field – the error takes its place while there is one */
   hint?: ReactNode;
-  /** Marks the field invalid and shows this under it, in place of the hint */
   error?: ReactNode;
-  /** Text or an icon inside the field, before the value – e.g. "https://" or a search icon */
   prefix?: ReactNode;
-  /** Text or an icon inside the field, after the value – e.g. ".acme.app" or "USD" */
   suffix?: ReactNode;
-  /** sm 28 · md 32 · lg 36 high */
   size?: "sm" | "md" | "lg";
-  /** "Optional" next to the label */
   optional?: boolean;
-  /** A small × that empties the field while it has a value */
   clearable?: boolean;
-  /** A copy button – for API keys, links and IDs, usually with readOnly */
   copyable?: boolean;
-  /** Shows "12/40" under the field; needs maxLength */
   counter?: boolean;
-  /** Called after the × emptied the field (onChange fires too) */
   onClear?: () => void;
-  /** Extra class on the input itself; className goes on the wrapper */
   inputClassName?: string;
 };
 
@@ -72,7 +51,6 @@ export function TextField({
   const counterId = `${autoId}-count`;
   const input = useRef<HTMLInputElement | null>(null);
 
-  // The current text, for the count and the × – follows value when controlled, the input itself otherwise
   const [own, setOwn] = useState(String(defaultValue ?? ""));
   const text = value !== undefined && value !== null ? String(value) : own;
 
@@ -83,21 +61,16 @@ export function TextField({
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const invalid = Boolean(error) || rest["aria-invalid"] === true || rest["aria-invalid"] === "true";
-  // Only text or elements count – error={true} marks the field invalid without leaving an empty line
   const message = shows(error) ? error : shows(hint) ? hint : null;
   const showCount = counter && typeof maxLength === "number";
-  // An outside <label for={id}> (a settings row, a table header cell) already names the input, so the placeholder
-  // must not replace that purpose name – it is only an example of the value
   const [labelled, setLabelled] = useState(false);
   useLayoutEffect(() => {
     const has = Boolean(input.current?.labels?.length);
     if (has !== labelled) setLabelled(has);
   });
-  // Without any label, the placeholder names the field for screen readers
   const fallbackName =
     label == null && !labelled && !rest["aria-label"] && !rest["aria-labelledby"] && typeof rest.placeholder === "string" ? rest.placeholder : undefined;
 
-  // An uncontrolled field follows form.reset(), so the count and the × don't show the old text
   useEffect(() => {
     const form = input.current?.form;
     if (!form || value !== undefined) return;
@@ -111,7 +84,6 @@ export function TextField({
   const clear = () => {
     const el = input.current;
     if (!el) return;
-    // Sets the value the way typing would, so React's onChange runs for controlled fields too
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, "");
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.focus();
@@ -122,7 +94,6 @@ export function TextField({
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // No clipboard (an insecure page or a denied permission): select the text, so ⌘C works
       input.current?.select();
       return;
     }
@@ -139,7 +110,6 @@ export function TextField({
       data-disabled={disabled || undefined}
       data-readonly={readOnly || undefined}
     >
-      {/* React 19 hoists this into <head> once, no matter how many fields render */}
       <style href="ui-text-field-clean" precedence="default">
         {css}
       </style>
@@ -151,7 +121,6 @@ export function TextField({
           {optional && <span className="aui-text-field-clean__optional">Optional</span>}
         </div>
       )}
-      {/* A click anywhere on the box – the prefix, the padding – puts the caret in the input */}
       <div
         className="aui-text-field-clean__box"
         onPointerDown={(e) => {
@@ -162,7 +131,6 @@ export function TextField({
       >
         {prefix != null && (
           <span className="aui-text-field-clean__affix" data-side="start">
-            {/* Long text is cut at its start – the part next to the value is the one that matters */}
             {typeof prefix === "string" ? <span className="aui-text-field-clean__affix-text">{prefix}</span> : prefix}
           </span>
         )}
@@ -187,7 +155,6 @@ export function TextField({
           dir={rest.dir ?? "auto"}
           data-revealed={isPassword ? (revealed ? "true" : "false") : undefined}
           onKeyDown={(e) => {
-            // Esc empties a clearable field, like a search field on macOS and iOS
             if (e.key === "Escape" && showClear) {
               e.preventDefault();
               clear();
@@ -240,7 +207,6 @@ export function TextField({
       </div>
       {(message || showCount) && (
         <div className="aui-text-field-clean__foot">
-          {/* The error swaps in where the hint was, so the form below doesn't move */}
           <p className="aui-text-field-clean__message" id={messageId} key={shows(error) ? "error" : "hint"} dir="auto" aria-live={shows(error) ? "polite" : undefined}>
             {message}
           </p>
@@ -261,7 +227,6 @@ export function TextField({
 }
 
 const SIZES = ["sm", "md", "lg"];
-/** Text or an element – not true, false, null or an empty string */
 const shows = (v: ReactNode) => v != null && typeof v !== "boolean" && v !== "";
 
 /* Icons: Hugeicons Free (MIT), drawn at 16px */
@@ -305,7 +270,6 @@ function CheckIcon() {
 }
 
 const css = /* css */ `
-/* Colors and motion as variables – override them on .aui-text-field-clean (see Theming in the docs) */
 .aui-text-field-clean {
   --ui-tfc-title: var(--aui-ink, rgba(0, 0, 0, 0.88));
   --ui-tfc-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
@@ -343,7 +307,6 @@ const css = /* css */ `
 }
 .aui-text-field-clean[data-size="sm"] { --h: 28px; --px: 8px; --fs: 13px; --radius: calc(var(--aui-radius, 7px) - 1px); }
 .aui-text-field-clean[data-size="lg"] { --h: 36px; --px: 12px; --fs: 14px; --radius: calc(var(--aui-radius, 7px) + 1px); }
-/* Touch screens: a comfortable tap height, and 16px text so iOS doesn't zoom in on focus */
 @media (pointer: coarse), (max-width: 899px) {
   .aui-text-field-clean { --fs: 16px; }
   .aui-text-field-clean[data-size="sm"] { --h: 34px; }
@@ -355,7 +318,6 @@ const css = /* css */ `
 .aui-text-field-clean__label { min-width: 0; font-weight: 500; color: var(--ui-tfc-title); overflow-wrap: anywhere; cursor: default; }
 .aui-text-field-clean__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-tfc-subtle); }
 
-/* The box: white, a hairline shadow as its edge; hover and focus only make that edge firmer */
 .aui-text-field-clean__box {
   display: flex;
   align-items: center;
@@ -371,7 +333,6 @@ const css = /* css */ `
   cursor: text;
   transition: box-shadow 140ms ease, background-color 140ms ease;
 }
-/* Without a button at the end, both sides sit at the same distance */
 .aui-text-field-clean__box:not(:has(.aui-text-field-clean__action)) { padding-inline-end: var(--px); }
 .aui-text-field-clean__box:hover { box-shadow: var(--ui-tfc-shadow-hover); }
 .aui-text-field-clean__box:focus-within { box-shadow: var(--ui-tfc-shadow-focus); }
@@ -398,7 +359,6 @@ const css = /* css */ `
   -webkit-appearance: none;
   appearance: none;
 }
-/* Next to a prefix or suffix the value keeps at least 6em – they shrink first */
 .aui-text-field-clean__box:has(> .aui-text-field-clean__affix) .aui-text-field-clean__input { flex: 1 0 6em; min-width: 6em; }
 .aui-text-field-clean__input::placeholder { color: var(--ui-tfc-faint); opacity: 1; }
 .aui-text-field-clean__input:disabled { cursor: not-allowed; }
@@ -406,11 +366,9 @@ const css = /* css */ `
 .aui-text-field-clean__input[type="number"] { -moz-appearance: textfield; font-variant-numeric: tabular-nums; }
 .aui-text-field-clean__input[type="number"]::-webkit-inner-spin-button,
 .aui-text-field-clean__input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-/* Revealing a password: the characters come out of a short blur */
 .aui-text-field-clean__input[data-revealed] { animation: aui-text-field-clean-reveal 260ms var(--ui-tfc-ease); }
 .aui-text-field-clean__input[data-revealed="false"] { animation-name: aui-text-field-clean-reveal-hide; }
 
-/* Prefix and suffix: quiet text or an icon inside the box */
 .aui-text-field-clean__affix {
   display: inline-flex;
   flex: 0 1 auto;
@@ -424,18 +382,14 @@ const css = /* css */ `
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Text right against the value, as if it were part of it ("https://" + "acme") */
 .aui-text-field-clean__affix[data-side="start"] { margin-inline-end: -6px; }
 .aui-text-field-clean__affix[data-side="end"] { max-width: 40%; margin-inline-start: -6px; }
-/* A long prefix loses its start: "…/workspaces/" stays next to the value */
 .aui-text-field-clean__affix-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aui-text-field-clean__affix[data-side="start"]:dir(ltr) .aui-text-field-clean__affix-text { direction: rtl; text-align: left; }
 .aui-text-field-clean__affix[data-side="start"]:dir(ltr) .aui-text-field-clean__affix-text::after { content: "\\200E"; }
-/* An icon keeps its distance */
 .aui-text-field-clean__affix[data-side]:has(> svg) { margin: 0; color: var(--ui-tfc-icon); }
 .aui-text-field-clean__affix > svg { display: block; width: 16px; height: 16px; flex: none; }
 
-/* Clear, reveal and copy: small ghost buttons at the end */
 .aui-text-field-clean__action {
   display: grid;
   place-items: center;
@@ -456,7 +410,6 @@ const css = /* css */ `
   transition: background-color 140ms ease, color 140ms ease;
 }
 .aui-text-field-clean__action + .aui-text-field-clean__action { margin-left: -4px; }
-/* Touch screens: bigger buttons and a hit area that reaches past them */
 @media (pointer: coarse), (max-width: 899px) {
   .aui-text-field-clean__action { width: 32px; height: 32px; max-width: none; max-height: none; }
   .aui-text-field-clean__action::before { content: ""; position: absolute; inset: -4px; }
@@ -469,7 +422,6 @@ const css = /* css */ `
 .aui-text-field-clean__swap { display: grid; animation: aui-text-field-clean-swap 280ms var(--ui-tfc-ease); }
 .aui-text-field-clean__check { stroke-dasharray: 1; animation: aui-text-field-clean-draw 320ms 60ms var(--ui-tfc-ease) both; }
 
-/* Under the field: the hint, or the error in its place, and the count */
 .aui-text-field-clean__foot { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .aui-text-field-clean__message {
   flex: 1;
@@ -513,7 +465,6 @@ const css = /* css */ `
   .aui-text-field-clean__box { transition-duration: 1ms; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-text-field-clean {
   --ui-tfc-title: var(--aui-ink, rgba(255, 255, 255, 0.92));
   --ui-tfc-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
@@ -536,7 +487,6 @@ const css = /* css */ `
 :where(.dark, [data-theme="dark"]) .aui-text-field-clean[data-readonly] .aui-text-field-clean__box,
 :where(.dark, [data-theme="dark"]) .aui-text-field-clean[data-disabled] .aui-text-field-clean__box { box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12); }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-text-field-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse), (max-width: 899px) {
   .aui-text-field-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

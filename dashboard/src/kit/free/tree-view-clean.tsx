@@ -1,59 +1,34 @@
 // Kit provenance: itismyfield/agentdesk-ui-kit@3024685b30
 "use client";
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
-// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
-/*
- * Tree View (Clean) – a nested list of folders and files, or any hierarchy, in a single self-contained file.
- * A chevron opens and closes a branch, which grows and shrinks in height; thin guides show which level a row is on.
- * One row can be selected (onSelect). Follows the WAI-ARIA tree pattern: one tab stop, ↑ ↓ move, → opens or goes to
- * the first child, ← closes or goes to the parent, Home / End, * opens every sibling, and typing a name jumps to it.
- * The open branches can be controlled (expanded + onExpandedChange) or left to the tree (defaultExpanded).
- * Clean style: quiet 28px rows, gray glyphs, a light-gray fill for the selected row.
- * The styles are injected below, so no extra files are needed.
- */
-
 export type TreeNode = {
-  /** Unique in the whole tree */
   id: string;
-  /** The name – one line, long ones end in … with the full name on hover; also what typing jumps to */
   label: string;
-  /** A glyph before the name, e.g. a folder or file icon (16px) */
   icon?: ReactNode;
-  /** A glyph for while the branch is open, e.g. an open folder – falls back to icon */
   openIcon?: ReactNode;
-  /** Quiet text at the end of the row, e.g. a count or a size */
   meta?: ReactNode;
   disabled?: boolean;
-  /** Its children – any list (even an empty one) makes it a branch that opens and closes */
   children?: TreeNode[];
 };
 
 export type TreeViewProps = {
   items: TreeNode[];
-  /** Controlled: the ids of the open branches */
   expanded?: string[];
-  /** Uncontrolled: the branches open at the start */
   defaultExpanded?: string[];
   onExpandedChange?: (expanded: string[]) => void;
-  /** Controlled: the id of the selected row, or null for none */
   selected?: string | null;
-  /** Uncontrolled: the row selected at the start */
   defaultSelected?: string | null;
-  /** A row was picked – by a click, Enter or Space */
   onSelect?: (id: string, node: TreeNode) => void;
-  /** Thin vertical lines that show each level – on by default */
   guides?: boolean;
-  /** Shown inside an open branch without children */
   emptyText?: string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   className?: string;
 };
 
-/** A node with what the tree works out about it once: its level, parent, place among its siblings */
 type Entry = { node: TreeNode; id: string; n: number; depth: number; parent: string | null; pos: number; size: number; kids: Entry[] | null };
 
 export function TreeView({
@@ -74,7 +49,6 @@ export function TreeView({
   const root = useRef<HTMLUListElement>(null);
   const els = useRef(new Map<string, HTMLLIElement>());
 
-  // Gaps and repeated ids drop out – one id, one row (and no endless loop if a node holds itself)
   const { roots, byId } = useMemo(() => normalize(items), [items]);
 
   const [innerOpen, setInnerOpen] = useState<string[]>(() => (Array.isArray(defaultExpanded) ? defaultExpanded : []));
@@ -85,10 +59,8 @@ export function TreeView({
   const selected = selectedProp !== undefined ? selectedProp : innerSel;
 
   const [focused, setFocused] = useState<string | null>(null);
-  // Branches that were open once keep their rows, so closing (and opening again) can animate
   const seen = useRef(new Set<string>());
 
-  // The rows you can see, top to bottom
   const visible = useMemo(() => {
     const out: Entry[] = [];
     const walk = (list: Entry[]) => {
@@ -124,10 +96,8 @@ export function TreeView({
     if (id) els.current.get(id)?.focus();
   };
 
-  // One tab stop: the row last focused, else the selected one, else the first
   const stop = (nav.find((e) => e.id === focused) ?? nav.find((e) => e.id === selected) ?? nav[0])?.id;
 
-  // A branch closed around the focused row (e.g. from outside): the focus moves up to the nearest row still shown
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     if (!active || !root.current?.contains(active) || active.getAttribute("role") !== "treeitem") return;
@@ -138,7 +108,6 @@ export function TreeView({
     if (id) focusId(id);
   }, [visible, byId]);
 
-  // Typing a name jumps to the next row that starts with it
   const typed = useRef({ text: "", at: 0 });
   const typeAhead = (key: string, from: number) => {
     const now = Date.now();
@@ -146,7 +115,6 @@ export function TreeView({
     t.text = now - t.at > 700 ? key : t.text + key;
     t.at = now;
     const q = t.text.toLocaleLowerCase();
-    // The same letter again and again steps through the rows with that letter
     const same = [...q].every((c) => c === q[0]);
     const needle = same ? q[0] : q;
     const start = same ? from + 1 : from;
@@ -162,7 +130,6 @@ export function TreeView({
     const e = byId.get(el.dataset.id ?? "");
     if (!e) return;
     const at = nav.indexOf(e);
-    // In right-to-left pages → closes and ← opens
     const rtl = root.current ? getComputedStyle(root.current).direction === "rtl" : false;
     const inward = rtl ? "ArrowLeft" : "ArrowRight";
     const outward = rtl ? "ArrowRight" : "ArrowLeft";
@@ -245,7 +212,6 @@ export function TreeView({
           <div
             className="aui-tree-view-clean__row"
             style={{ ["--ui-tvc-d" as string]: e.depth }}
-            // A disabled row takes no focus from a press – the focus stays where it was
             onMouseDown={disabled ? (ev) => ev.preventDefault() : undefined}
             onClick={() => {
               if (disabled) return;
@@ -259,7 +225,6 @@ export function TreeView({
               onClick={
                 branch
                   ? (ev) => {
-                      // The chevron only opens and closes – it doesn't select
                       ev.stopPropagation();
                       if (!disabled) setOpen(e.id, !isOpen);
                     }
@@ -310,7 +275,6 @@ export function TreeView({
       data-guides={guides || undefined}
       onKeyDown={onKeyDown}
     >
-      {/* React 19 hoists this into <head> once, no matter how many trees render */}
       <style href="ui-tree-view-clean" precedence="default">
         {css}
       </style>
@@ -349,11 +313,8 @@ const Chevron = () => (
   </svg>
 );
 
-/* ---------- Styles ---------- */
-
 const css = /* css */ `
 @layer kit {
-/* Colors and motion as variables – override them on .aui-tree-view-clean (see Theming in the docs) */
 .aui-tree-view-clean {
   --ui-tvc-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
   --ui-tvc-icon: var(--aui-muted, rgba(0, 0, 0, 0.447));
@@ -365,7 +326,6 @@ const css = /* css */ `
   --ui-tvc-guide-on: rgba(0, 0, 0, 0.2);
   --ui-tvc-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
   --ui-tvc-ease: var(--aui-ease, cubic-bezier(0.25, 0.9, 0.3, 1));
-  /* Sizes: 28px rows, 16px per level */
   --ui-tvc-h: 28px;
   --ui-tvc-pad: 6px;
   --ui-tvc-indent: 16px;
@@ -389,7 +349,6 @@ const css = /* css */ `
 .aui-tree-view-clean__group { position: relative; min-height: 0; margin: 0; padding: 0; list-style: none; overflow: hidden; }
 .aui-tree-view-clean__item { display: block; margin: 0; padding: 0; }
 
-/* A row: chevron, glyph, name, meta – one fixed height; deeper levels indent (at most to 45% of the width) */
 .aui-tree-view-clean__row {
   display: flex;
   align-items: center;
@@ -411,7 +370,6 @@ const css = /* css */ `
 }
 .aui-tree-view-clean__item[aria-disabled="true"] > .aui-tree-view-clean__row { opacity: 0.4; cursor: not-allowed; }
 
-/* The ring sits on the row, inside it – never around the open branch below */
 .aui-tree-view-clean__item:focus { outline: none; }
 .aui-tree-view-clean__item:focus-visible > .aui-tree-view-clean__row { outline: 2px solid var(--ui-tvc-focus); outline-offset: -2px; }
 
@@ -433,7 +391,6 @@ const css = /* css */ `
 .aui-tree-view-clean__icon svg, .aui-tree-view-clean__icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .aui-tree-view-clean__item[aria-selected="true"] > .aui-tree-view-clean__row .aui-tree-view-clean__icon { color: var(--ui-tvc-ink); }
 
-/* Long names end in … – the full name on hover */
 .aui-tree-view-clean__label { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .aui-tree-view-clean__meta {
   flex: none;
@@ -448,7 +405,6 @@ const css = /* css */ `
   font-variant-numeric: tabular-nums;
 }
 
-/* A branch grows and shrinks in height; closed, its rows are hidden from the keyboard and screen readers too */
 .aui-tree-view-clean__fold {
   display: grid;
   grid-template-rows: 0fr;
@@ -457,7 +413,6 @@ const css = /* css */ `
 }
 .aui-tree-view-clean__fold[data-open] { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows 220ms var(--ui-tvc-ease), visibility 0s; }
 
-/* Guides: a thin line under each open branch's chevron – darker where the selected row is */
 .aui-tree-view-clean[data-guides] .aui-tree-view-clean__group::before {
   content: "";
   position: absolute;
@@ -481,7 +436,6 @@ const css = /* css */ `
   white-space: nowrap;
 }
 
-/* Touch screens: rows at least 36px tall */
 @media (pointer: coarse), (max-width: 899px) {
   .aui-tree-view-clean { --ui-tvc-h: 36px; --ui-tvc-indent: 18px; }
 }
@@ -489,7 +443,6 @@ const css = /* css */ `
   .aui-tree-view-clean__row, .aui-tree-view-clean__chev, .aui-tree-view-clean__fold, .aui-tree-view-clean__fold[data-open], .aui-tree-view-clean[data-guides] .aui-tree-view-clean__group::before { transition: none; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-tree-view-clean {
   --ui-tvc-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
   --ui-tvc-icon: var(--aui-muted, rgba(255, 255, 255, 0.46));
@@ -502,7 +455,6 @@ const css = /* css */ `
   --ui-tvc-focus: var(--aui-focus, rgba(77, 141, 255, 0.8));
 }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-tree-view-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse), (max-width: 899px) {
   .aui-tree-view-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

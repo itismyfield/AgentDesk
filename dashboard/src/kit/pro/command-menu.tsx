@@ -8,47 +8,31 @@ export interface CommandMenuCommand {
   label: string;
   hint?: string;
   icon?: ReactNode;
-  /** A neutral mark rendered in a tile; takes precedence over icon. */
   mark?: ReactNode;
   keywords?: string | string[];
   shortcut?: string[];
-  /** Kit extension: unavailable commands remain visible but cannot run. */
   disabled?: boolean;
-  /**
-   * Runs this command instead of `onRun`: `onRun` is not called for it, so shared host work (recent history, closing)
-   * belongs inside onSelect, or use onRun alone. A command with neither stays visible as text and cannot be chosen.
-   */
   onSelect?: () => void;
 }
 export interface CommandMenuGroup { id: string; label: string; commands: CommandMenuCommand[]; recommended?: boolean }
 export interface CommandMenuProps {
   groups?: CommandMenuGroup[];
   placeholder?: string;
-  /**
-   * General commands provide id only; assistant requests provide ('ask', trimmedQuery). Without it only commands with their
-   * own `onSelect` can run, the assistant row is not offered and nothing is announced as run.
-   */
   onRun?: (id: string, query?: string) => void;
   onClose?: () => void;
   autoFocus?: boolean;
-  /** Optional host-owned opening extension. */
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   assistantFallback?: boolean;
-  /** Desktop modal extension; the default is an embedded, non-modal panel. */
   modal?: boolean;
-  /** Preserve the kit full-screen mobile overlay. Set false for embedded use. */
   mobileOverlay?: boolean;
   label?: string;
-  /** Every other visible and spoken text. Missing keys keep the Korean defaults. */
   labels?: Partial<CommandMenuLabels>;
   className?: string;
 }
 export interface CommandMenuLabels {
-  /** Launcher shown while closed. */
   launch: string;
-  /** Accessible name of the search field. */
   search: string;
   enter: string;
   detailsShow: string;
@@ -56,13 +40,10 @@ export interface CommandMenuLabels {
   close: string;
   details: string;
   list: string;
-  /** Assistant row; `query` is the trimmed search. */
   ask: (query: string) => string;
   askGroup: string;
-  /** Footer line after the assistant request reached `onRun`. */
   asked: (query: string) => string;
   empty: string;
-  /** Follows `empty` when the assistant row can take a search. */
   emptyAsk: string;
   noMatch: string;
   groupMove: string;
@@ -127,14 +108,11 @@ function defaultGroups(): CommandMenuGroup[] { return [
   ] },
 ]; }
 type CommandRow = CommandMenuCommand & { rowKey: string; assistant?: boolean };
-/** Canonical decomposition without combining marks, lowercased: accents and case are ignored. */
 const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-/** Marks the first match only when folding keeps the UTF-16 length of the shown text (no recomposition), so Hangul or decomposed accents stay unmarked while still matching. */
 function Highlight({ text, query }: { text: string; query: string }) { const folded = fold(text); query = fold(query); const at = query && folded.length === text.length ? folded.indexOf(query) : -1; return at < 0 ? <>{text}</> : <>{text.slice(0, at)}<mark>{text.slice(at, at + query.length)}</mark>{text.slice(at + query.length)}</>; }
 function CommandIcon({ command }: { command: CommandMenuCommand }) {
   const node = useRef<HTMLSpanElement>(null); const [failed, setFailed] = useState(false); const art = command.mark ?? command.icon;
   useEffect(() => { setFailed(false); }, [art]);
-  // Image errors do not bubble; a capture listener on the slot still sees them.
   useEffect(() => { const slot = node.current; if (!slot) return; const fail = (event: Event) => { if (event.target instanceof HTMLImageElement) setFailed(true); }; slot.addEventListener('error', fail, true); return () => slot.removeEventListener('error', fail, true); }, []);
   return <span ref={node} className="aui-command-menu-icon" data-mark={!!command.mark} aria-hidden="true">{failed ? <span className="aui-command-menu-fallback">{command.label.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase()}</span> : art}</span>;
 }
@@ -144,23 +122,19 @@ export function CommandMenu({ groups: suppliedGroups, placeholder = '실행할 �
   const root = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), trigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
   const [internalOpen, setInternalOpen] = useState(defaultOpen), [query, setQuery] = useState(''), [active, setActive] = useState<string | null>(null), [recent, setRecent] = useState(''), [pulse, setPulse] = useState(''), [details, setDetails] = useState(false), [viewport, setViewport] = useState<CSSProperties>({}), [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 900), [listHeight, setListHeight] = useState<number>(), [layoutVersion, setLayoutVersion] = useState(0), [indicator, setIndicator] = useState({ top: 0, height: 0, first: true }), [modifier, setModifier] = useState('Ctrl');
   const recentTimer = useRef<ReturnType<typeof setTimeout> | null>(null), pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null), keyboardMove = useRef(false);
-  // Drop empty entries, treat non-array command lists as empty and coerce names to strings.
   const groups = useMemo(() => (suppliedGroups === undefined ? defaultGroups() : Array.isArray(suppliedGroups) ? suppliedGroups : []).filter(Boolean).map((group) => ({ ...group, label: String(group.label ?? ''), commands: (Array.isArray(group.commands) ? group.commands : []).filter(Boolean).map((command) => ({ ...command, label: String(command.label ?? ''), hint: command.hint === undefined || command.hint === null || command.hint === '' ? undefined : String(command.hint) })) })), [suppliedGroups]);
   const open = controlledOpen ?? internalOpen;
   const isModal = modal || mobile && mobileOverlay;
   const q = query.trim(), fq = fold(q);
   const semanticRecommended = groups.some((group) => group.recommended !== undefined);
-  // Rows are identified by category and original position, so duplicate ids never share selection.
   const filtered = groups.map((group, index) => ({ ...group, key: `group-${index}`, recommended: semanticRecommended ? group.recommended === true : index === 0, commands: group.commands.map((command, at): CommandRow => ({ ...command, rowKey: `${index}:${at}` })).filter((command) => fold(`${command.label} ${command.hint ?? ''} ${Array.isArray(command.keywords) ? command.keywords.join(' ') : command.keywords ?? ''}`).includes(fq)) })).filter((group) => group.commands.length);
   const assistant: CommandRow = { id: 'ask', rowKey: 'assistant', assistant: true, label: text.ask(q), icon: <Sparkles /> };
-  // A command runs only through a host handler: its own onSelect or onRun. The assistant row exists only for onRun.
   const runnable = (command: CommandRow) => !command.disabled && (command.assistant ? !!onRun : !!command.onSelect || !!onRun);
   const asks = assistantFallback && !!onRun;
   const visibleGroups = fq && asks ? [{ id: 'assistant', key: 'assistant', label: text.askGroup, recommended: false, commands: [assistant], hiddenTitle: true }, ...filtered.map((group) => ({ ...group, hiddenTitle: false }))] : filtered.map((group) => ({ ...group, hiddenTitle: false }));
   const rows = visibleGroups.flatMap((group) => group.commands);
   const navigable = rows.filter(runnable);
   const current = navigable.find((command) => command.rowKey === active) ?? navigable[0];
-  // Each recommended category numbers its first five rows; ⌘/Ctrl+1–5 runs the first five of those rows in display order.
   const numbers = new Map<string, number>(); const recommendations: CommandRow[] = [];
   filtered.filter((group) => group.recommended).forEach((group) => group.commands.filter(runnable).slice(0, 5).forEach((command, at) => { numbers.set(command.rowKey, at + 1); recommendations.push(command); }));
   function changeOpen(next: boolean) { if (controlledOpen === undefined) setInternalOpen(next); onOpenChange?.(next); if (!next) { onClose?.(); requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true })); } }
