@@ -128,6 +128,16 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
         next.provider = ProviderKind::Codex;
         next.token_hash = TOKEN.into();
         StoredRuntime::at(&root).attach(&shared);
+        let booting = shared.clone();
+        tokio::task::spawn_blocking(move || {
+            discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_forced(
+                &booting,
+                &ProviderKind::Codex,
+            );
+        })
+        .await
+        .unwrap();
+        discord::turn_finalizer::active_supply::resume_at_boot(shared.clone(), CHANNEL);
         let restored = stored_turn(&shared, &fx.pool).await;
         eprintln!("after restart: {restored}");
         let (logs, _capture) = capture_stop_events();
@@ -602,6 +612,7 @@ fn codex_bound(fx: &mut Fixture, home: &Path) -> (String, Started) {
     )
     .unwrap();
     fx.rig.run_provider(&fx.rig.context(&nonce), false);
+    fx.rig.show_panes(&[PANE]);
     fx.rig.answer("pane.read", json!({"type":"pane_read","read":{
         "pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped",
         "format":"text","text":"earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace","revision":3,"truncated":false
