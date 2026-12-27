@@ -33,13 +33,13 @@ class ScenarioKnownFailingContract(unittest.TestCase):
         author = {"id": assertions.provider_bot_id("claude"), "bot": True}
         rows = [{"id": str(i), "author": author, "content": self.e68_marker(marker)}
                 for i, marker in enumerate((step["wait_for_discord_text"] for step in waits), 102) if marker != needle]
-        client.fetch_messages.return_value = rows
+        client.fetch_messages.side_effect = lambda *a, **kw: rows if client.send.called else []
         client.wait_for_message.side_effect = lambda channel, predicate, **kw: (
             next((row for row in rows if predicate(row)), None), rows)
         prompt = next(step for step in scenario["steps"] if "{run_id}" in step.get("send_discord_prompt", ""))
         checks = [spec for spec in scenario["assertions"] if "provider_text_present" in spec or "no_duplicate_marker" in spec]
         scenario.update(cells=[args.cell], steps=[prompt, *waits], assertions=checks)
-        with patch.object(driver, "assert_cell_idle", return_value={"status":"idle"}):
+        with patch.object(driver, "assert_cell_idle", return_value={"status":"idle"}), patch.object(driver.time, "sleep"), patch.object(driver, "_read_api_json", return_value=(200, {"mailboxes": []})):
             result = driver.run_scenario(scenario, args=args, client=client, run_id=RUN)
         if needle:
             self.assertIn(self.e68_marker(needle), result["reason"])
