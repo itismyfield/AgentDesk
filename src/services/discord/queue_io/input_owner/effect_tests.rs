@@ -18,7 +18,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
     let attempt = |nonce: String| {
         json!({"nonce":nonce,"provider":"claude",
-               "target":{"host":"herdr","owner":"fixture","root":"/test","execution_nonce":"boot"},
+               "target":{"host":"herdr_core","owner":"fixture","root":"/test","execution_nonce":"boot"},
                "source":{"kind":"pre_source","expected_session_id":null,
                          "expected_transcript":null,"binding_watermark":null}})
     };

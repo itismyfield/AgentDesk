@@ -265,7 +265,7 @@ impl OwnerTurn {
         )
         .await;
         if dead_bound::record(&host)
-            .is_some_and(crate::services::herdr_launch::retire::recovered_missing)
+            .is_some_and(crate::services::hosted_launch::retire::recovered_missing)
         {
             owner.recovery.mark();
         }
@@ -610,7 +610,7 @@ fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyO
         reason,
         screen = ?observation.state(),
         held_reason = observation.held_reason(),
-        "herdr busy entry decision"
+        "busy entry decision"
     );
 }
 
@@ -643,7 +643,7 @@ fn recovery_probe(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
-    use crate::services::discord::herdr_terminate::root_replaced::current;
+    use crate::services::discord::session_termination::retired_recovery::current;
     let TurnHost::Hosted(plan) = host else {
         return None;
     };

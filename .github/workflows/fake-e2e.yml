@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   test:
-    name: Fake Discord and Herdr
+    name: Fake Discord and hc
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -91,7 +91,7 @@ jobs:
         timeout-minutes: 5
         shell: bash
         env:
-          ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
+          ADK_TEST_HC_BIN: ${{ steps.setup.outputs.hc-bin }}
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/fake-e2e-bin"
@@ -101,7 +101,7 @@ jobs:
           docker network disconnect bridge agentdesk-postgres
           sudo nsenter --target "$pid" --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             env -i PATH=/usr/bin:/bin HOME="$HOME" FAKE_E2E_AGENTDESK="$bin/agentdesk" \
-            ADK_TEST_HERDR_BIN="$ADK_TEST_HERDR_BIN" FAKE_E2E_EVIDENCE="$evidence" \
+            ADK_TEST_HC_BIN="$ADK_TEST_HC_BIN" FAKE_E2E_EVIDENCE="$evidence" \
             POSTGRES_TEST_DATABASE_URL_BASE="$POSTGRES_TEST_DATABASE_URL_BASE" \
             "$bin/e2e" smoke_test::fake_discord:: --test-threads=4 --nocapture 2>&1 | tee "$evidence/suite.log"
           grep -Eq '^test result: ok\. [1-9]' "$evidence/suite.log"

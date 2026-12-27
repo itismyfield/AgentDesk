@@ -48,7 +48,7 @@ JUDGE_FILES = {
     "lease-held": "src/services/discord/health/relay_state/lease.rs",
     "late-release": "src/services/discord/health/relay_state/lease.rs",
     "uncertain-post": "src/services/tui_o/writer/actor_tests.rs",
-    "foreign-claim": "src/services/discord/herdr_terminate_tests.rs",
+    "foreign-claim": "src/services/discord/session_termination_tests.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.
@@ -923,7 +923,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
         owners = judge_fixture_owners()
-        self.assertIn("src/services/discord/herdr_terminate.rs", owners)
+        self.assertIn("src/services/discord/session_termination.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:
