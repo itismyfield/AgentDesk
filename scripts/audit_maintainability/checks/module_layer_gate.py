@@ -691,7 +691,7 @@ def draft_approval(result, name):
     for error in result["errors"]:
         code, section, identity = error.get("code"), error.get("section"), error.get("id")
         identity = destination.get((section, identity), identity)
-        if code in ("new-id", "increase", "zero-rule", "unresolved-reverse") and identity in rows.get(section, {}):
+        if code in ("new-id", "increase", "unresolved-reverse") and identity in rows.get(section, {}):
             row = rows[section][identity]
             admit = (section == "reverse_dependencies" and base["mapping_sha256"] != head["mapping_sha256"]
                      and _tables(base)["indeterminate_dependencies"].get(identity, {}).get("count") == row["count"])
