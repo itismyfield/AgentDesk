@@ -671,17 +671,14 @@ impl<'a> Journal<'a> {
         {
             return Err(damage("agy reservation is not empty"));
         }
-        #[cfg(unix)]
-        return Ok(durable::unlink_synced(&self.path, false)?);
         #[cfg(windows)]
-        {
-            windows::open(&self.path)?;
-            fs::remove_file(&self.path)?;
-            if self.path.try_exists()? {
-                return Err(damage("agy reservation removal unconfirmed"));
-            }
-            Ok(())
+        windows::open(&self.path)?;
+        durable::unlink_synced(&self.path, false)?;
+        #[cfg(windows)]
+        if self.path.try_exists()? {
+            return Err(damage("agy reservation removal unconfirmed"));
         }
+        Ok(())
     }
 
     pub(crate) fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
