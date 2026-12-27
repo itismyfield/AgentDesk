@@ -62,6 +62,19 @@ pub struct Drive {
     pub notice: Option<super::delay_notice::DelayNotice>,
 }
 
+impl Drive {
+    pub(super) async fn state(
+        &self,
+        notices: bool,
+    ) -> Option<crate::services::turn_orchestrator::queued_head::v2::DriveState> {
+        self.mailbox
+            .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
 const TICK_RETRY_MS: u64 = 5_000;
 const TICK_FAILURE_CAP: u32 = 12;
 
@@ -344,7 +357,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         }
 
         let notices = staged(&drive) && drive.notice.is_some();
-        let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
+        let mut state = drive.state(notices).await;
         let source = state.as_ref().and_then(|state| state.source);
         if source.is_none() {
             use super::held_watch::{self, Verdict};

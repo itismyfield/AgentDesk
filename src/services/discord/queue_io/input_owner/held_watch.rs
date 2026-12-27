@@ -418,10 +418,7 @@ async fn run_look(
             }
         }
     };
-    !drive_owned
-        || super::recovery::drive_state(&drive.mailbox, false)
-            .await
-            .is_some()
+    !drive_owned || drive.state(false).await.is_some()
 }
 
 async fn front_leads(drive: &Drive, generation: u64, message: u64) -> Result<bool, String> {
