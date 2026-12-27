@@ -188,7 +188,24 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
     .await;
     let server = world.serve(world::SOON);
     world.project("proof", world::headless()).await;
+    world.shaped("indirect", world::headless(), |body| {
+        let stages = &mut body["pipeline"]["stages"];
+        stages[1]["judges"] = json!("other");
+        stages[1]["needs"] = json!(["make"]);
+        stages[2]["needs"] = json!(["make", "other"]);
+        stages.as_array_mut().unwrap().push(json!({
+            "id": "other", "name": "별도 산출물", "run": {"tool": "skip"}, "outputs": {"note": "data"}
+        }));
+    }).await;
+    world.answers(
+        "skip-indirect",
+        &json!({"status": "ok", "outputs": {"note": "별도"}}),
+    );
     let declared = json!({"landing_metrics": ["latency_ms"]});
+    let complete = json!({
+        "score": 1, "production_scale": true, "workload_size": 50_000,
+        "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}
+    });
     for (id, input, reply, failure) in [
         ("unclassified", json!({}), json!({"score": 1}), None),
         (
@@ -211,24 +228,23 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
             Some("landing_production_scale_missing"),
         ),
         (
-            "complete",
-            declared,
-            json!({
-                "score": 1, "production_scale": true, "workload_size": 50_000,
-                "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}
-            }),
-            None,
+            "indirect",
+            declared.clone(),
+            complete.clone(),
+            Some("landing_measurement_missing"),
         ),
+        ("complete", declared, complete, None),
     ] {
         world.answers(
             &format!("check-{id}"),
             &json!({"status": "ok", "measures": reply}),
         );
+        let project = if id == "indirect" { id } else { "proof" };
         let item = world
             .site
             .done(
                 "POST",
-                "/projects/proof/items",
+                &format!("/projects/{project}/items"),
                 json!({
                     "id": id, "title": "초안", "priority": "1",
                     "acceptance": [{"id": "done", "text": "된다"}],

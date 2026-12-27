@@ -211,22 +211,23 @@ impl EffectDebt {
     }
 
     fn digest(&self, id: &AttemptId, channel: u64, attempt: &Attempt) -> Result<String, Refusal> {
-        let bytes = serde_json::to_vec(&(
-            id,
-            channel,
-            &attempt.attribution,
-            self.outcome,
-            self.outcome_revision,
-            &self.capture_digest,
-        ))
-        .map_err(|_| Refusal::EffectMismatch)?;
-        Ok(blake3::hash(&bytes).to_hex().to_string())
+        store::scoped_digest(
+            &(
+                id,
+                channel,
+                &attempt.attribution,
+                self.outcome,
+                self.outcome_revision,
+                &self.capture_digest,
+            ),
+            None,
+        )
+        .map_err(|_| Refusal::EffectMismatch)
     }
 }
 
 fn capture_digest(capture: &EffectCapture) -> Result<String, Refusal> {
-    let bytes = serde_json::to_vec(capture).map_err(|_| Refusal::EffectMismatch)?;
-    Ok(blake3::hash(&bytes).to_hex().to_string())
+    store::scoped_digest(capture, None).map_err(|_| Refusal::EffectMismatch)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -596,10 +597,10 @@ impl ChannelSettlement {
     }
 
     pub fn effect_claim(&self, id: &AttemptId) -> Option<EffectClaim> {
-        let debt = self.attempt(id)?.phase.effect()?;
+        let input = self.attempt(id)?;
+        let debt = input.phase.effect()?;
         let stamp = debt.claim.as_ref()?;
         let step = debt.next?;
-        let input = self.committed.attempts.get(id)?;
         let attribution = input.attribution.as_ref()?;
         let capture = debt.capture.as_ref()?;
         (stamp.epoch == self.epoch
@@ -744,11 +745,10 @@ impl State {
             return Err(Refusal::EffectMismatch);
         }
         let key = delivery.primary;
-        if let Some(old) = self.deliveries.get(&key) {
-            if old.delivery != *delivery {
+        let Some(debt) = self.deliveries.get_mut(&key) else {
+            if !matches!(event, DeliveryEvent::Import(_)) {
                 return Err(Refusal::EffectMismatch);
             }
-        } else if matches!(event, DeliveryEvent::Import(_)) {
             self.deliveries.insert(
                 key,
                 PendingDelivery {
@@ -758,13 +758,10 @@ impl State {
                 },
             );
             return Ok(true);
-        } else {
+        };
+        if debt.delivery != *delivery {
             return Err(Refusal::EffectMismatch);
         }
-        let debt = self
-            .deliveries
-            .get_mut(&key)
-            .ok_or(Refusal::EffectMismatch)?;
         let changed = match event {
             DeliveryEvent::Import(_) => false,
             DeliveryEvent::Receipt(_) => !std::mem::replace(&mut debt.received, true),

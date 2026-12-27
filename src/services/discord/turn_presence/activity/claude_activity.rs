@@ -57,12 +57,10 @@ pub(super) fn supplement(
     fact: &crate::services::tui_o::writer::input_facts::ChannelFact,
     ask: impl FnOnce() -> Busy,
 ) -> Answer {
-    let open_after = match &guard.outcome {
-        Outcome::Source { facts, .. } => facts.open_window(),
-        Outcome::Tail(reader) => reader.facts.open_window(),
-        _ => None,
-    }
-    .map(|(after, _)| after);
+    let open_after = guard
+        .facts()
+        .and_then(InputFacts::open_window)
+        .map(|(after, _)| after);
     observe(watch, guard, key, strict, || {
         let (activity, token) = turn_activity(
             ask(),

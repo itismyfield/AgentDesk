@@ -39,10 +39,14 @@ impl OnboardingConfig {
                 .map(|(suffix, provider)| (suffix.to_string(), provider.to_string())),
         );
         for (raw_suffix, value) in &self.provider_suffix_map {
-            let suffix = normalize_suffix_key(raw_suffix);
+            let suffix = raw_suffix
+                .trim()
+                .trim_start_matches('-')
+                .to_ascii_lowercase();
             if suffix.is_empty() {
                 continue;
             }
+            let suffix = format!("-{suffix}");
             match value {
                 None => {
                     entries.remove(&suffix);
@@ -98,14 +102,5 @@ impl OnboardingConfig {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| discord.guild_id.as_deref().filter(|s| !s.trim().is_empty()))
-    }
-}
-
-fn normalize_suffix_key(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('-').to_ascii_lowercase();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("-{trimmed}")
     }
 }

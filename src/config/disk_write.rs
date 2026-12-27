@@ -1,4 +1,4 @@
-use super::{Config, McpServerConfig};
+use super::Config;
 
 #[cfg(test)]
 #[path = "disk_write_snapshot_tests.rs"]
@@ -11,14 +11,7 @@ pub fn yaml_child<'a>(parent: &'a mut Value, key: &str) -> &'a mut Value {
     if !parent.is_mapping() {
         *parent = Value::Mapping(serde_yaml::Mapping::new());
     }
-    let key = Value::String(key.to_string());
-    let map = parent
-        .as_mapping_mut()
-        .expect("value was just normalized to a mapping");
-    if !map.contains_key(&key) {
-        map.insert(key.clone(), Value::Null);
-    }
-    map.get_mut(&key).expect("entry exists after the insert")
+    &mut parent[key]
 }
 
 pub fn yaml_set(parent: &mut Value, key: &str, value: Value) {
@@ -26,40 +19,17 @@ pub fn yaml_set(parent: &mut Value, key: &str, value: Value) {
 }
 
 pub fn typed_document(config: &Config) -> Result<Value, serde_yaml::Error> {
-    let mut value = serde_yaml::to_value(config)?;
-    yaml_set(
-        yaml_child(&mut value, "server"),
-        "auth_token",
-        serde_yaml::to_value(&config.server.auth_token)?,
-    );
-    let bots = yaml_child(yaml_child(&mut value, "discord"), "bots");
-    for (name, bot) in &config.discord.bots {
-        yaml_set(
-            yaml_child(bots, name),
-            "token",
-            serde_yaml::to_value(&bot.token)?,
-        );
-    }
-    Ok(value)
+    document_with_tokens(config, true)
 }
 
-fn disk_document(config: &Config) -> Result<Value, serde_yaml::Error> {
+fn document_with_tokens(config: &Config, include_nulls: bool) -> Result<Value, serde_yaml::Error> {
     let mut value = serde_yaml::to_value(config)?;
-    if let Some(token) = &config.server.auth_token {
-        yaml_set(
-            yaml_child(&mut value, "server"),
-            "auth_token",
-            Value::String(token.clone()),
-        );
+    if include_nulls || config.server.auth_token.is_some() {
+        value["server"]["auth_token"] = serde_yaml::to_value(&config.server.auth_token)?;
     }
     for (name, bot) in &config.discord.bots {
-        if let Some(token) = &bot.token {
-            let bots = yaml_child(yaml_child(&mut value, "discord"), "bots");
-            yaml_set(
-                yaml_child(bots, name),
-                "token",
-                Value::String(token.clone()),
-            );
+        if include_nulls || bot.token.is_some() {
+            value["discord"]["bots"][name]["token"] = serde_yaml::to_value(&bot.token)?;
         }
     }
     Ok(value)
@@ -154,22 +124,14 @@ fn read_config_on_disk(path: &Path) -> Result<Option<Config>> {
         .with_context(|| format!("Failed to parse existing config {}", path.display()))
 }
 
-fn drop_injected_mcp_server(
-    config: &mut Config,
-    on_disk: Option<&Config>,
-    injected: Option<(String, McpServerConfig)>,
-) {
-    if let Some((name, server)) = injected
+fn without_runtime_derivations(path: &Path, config: &Config, on_disk: Option<&Config>) -> Config {
+    let mut config = config.clone();
+    if let Some((name, server)) = super::default_memento_mcp_server()
         && !on_disk.is_some_and(|file| file.mcp_servers.contains_key(&name))
         && config.mcp_servers.get(&name) == Some(&server)
     {
         config.mcp_servers.remove(&name);
     }
-}
-
-fn without_runtime_derivations(path: &Path, config: &Config, on_disk: Option<&Config>) -> Config {
-    let mut config = config.clone();
-    drop_injected_mcp_server(&mut config, on_disk, super::default_memento_mcp_server());
     let Some(root) = super::runtime_root_for_config_path(path) else {
         return config;
     };
@@ -229,7 +191,7 @@ fn check_disk_secrets_kept(path: &Path, config: &Config, on_disk: Option<&Config
 pub fn render_config_for_path(path: &Path, config: &Config) -> Result<String> {
     let on_disk = read_config_on_disk(path)?;
     let config = &without_runtime_derivations(path, config, on_disk.as_ref());
-    let rendered = serde_yaml::to_string(&disk_document(config)?)
+    let rendered = serde_yaml::to_string(&document_with_tokens(config, false)?)
         .with_context(|| format!("Failed to serialize config for {}", path.display()))?;
     check_reads_back(config, &rendered)
         .map_err(|error| anyhow::anyhow!("Refusing to write config {}: {error}", path.display()))?;
@@ -399,38 +361,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unchanged_injected_mcp_server_is_not_written() {
-        let server = McpServerConfig {
-            url: "https://memento.example/mcp".to_string(),
-            auth: None,
-        };
-        let mut edited = server.clone();
-        edited.url = "https://elsewhere.example/mcp".to_string();
-        let injected = || Some(("memento".to_string(), server.clone()));
-        let mut named = Config::default();
-        named.mcp_servers = [("memento".to_string(), server.clone())].into();
-        let mut config = Config::default();
-
-        config.mcp_servers = [("memento".to_string(), server.clone())].into();
-        drop_injected_mcp_server(&mut config, Some(&named), injected());
-        assert_eq!(config.mcp_servers.get("memento"), Some(&server));
-        drop_injected_mcp_server(&mut config, None, injected());
-        assert!(config.mcp_servers.is_empty());
-
-        config.mcp_servers = [("memento".to_string(), edited.clone())].into();
-        drop_injected_mcp_server(&mut config, None, injected());
-        assert_eq!(config.mcp_servers.get("memento"), Some(&edited));
-    }
-
-    #[test]
     fn a_save_writes_back_only_the_memento_server_the_file_names() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _key = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "MEMENTO_ACCESS_KEY",
             std::ffi::OsStr::new("memento-test-key"),
         );
-        let (_, default): (_, crate::config::mcp_values::McpServerConfig) =
-            crate::config::default_memento_mcp_server().expect("key is set");
+        let (_, default) = crate::config::default_memento_mcp_server().expect("key is set");
         let dir = tempfile::tempdir().unwrap();
         let saved_url = |case: &str, extra: &str| {
             let path = dir.path().join(case).join("agentdesk.yaml");
@@ -449,12 +386,21 @@ mod tests {
         let source = dir.path().join("source").join("agentdesk.yaml");
         write_secret_config(&source, "");
         let fresh = dir.path().join("fresh").join("agentdesk.yaml");
-        save_to_path(&fresh, &crate::config::load_from_path(&source).unwrap()).unwrap();
+        let mut config = crate::config::load_from_path(&source).unwrap();
+        save_to_path(&fresh, &config).unwrap();
         let raw: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(&fresh).unwrap()).unwrap();
         assert!(
             raw["mcp_servers"]["memento"].is_null(),
             "a new file gets no injected server"
+        );
+        let changed = dir.path().join("changed").join("agentdesk.yaml");
+        let url = "https://elsewhere.example/mcp";
+        config.mcp_servers.get_mut("memento").unwrap().url = url.into();
+        save_to_path(&changed, &config).unwrap();
+        assert_eq!(
+            crate::config::load_from_path(&changed).unwrap().mcp_servers["memento"].url,
+            url
         );
         let written = format!(
             "mcp_servers:\n  memento:\n    url: {}\n    auth:\n      type: bearer\n      token_env_var: MEMENTO_ACCESS_KEY\n",

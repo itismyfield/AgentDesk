@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
@@ -56,18 +54,14 @@ fn path(root: &Path, channel: u64, kind: ToolCardSwitch) -> PathBuf {
 }
 
 fn read(path: &Path, kind: ToolCardSwitch) -> Value {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+    let Some(bytes) = durable::read_limited(
+        path,
+        MAX_BYTES,
+        "tool card preference exceeds its size limit",
+    )?
+    else {
+        return Ok(None);
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("tool card preference exceeds its size limit".into());
-    }
     let value: Override = match kind {
         ToolCardSwitch::Tool => serde_json::from_slice(&bytes),
         ToolCardSwitch::Thinking => {
@@ -210,13 +204,8 @@ impl ToolCardSwitch {
         durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
         durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;
         let target = path(root, channel, self);
-        let published = match durable::replace(&target, &bytes) {
-            Ok(()) => Published::Durable,
-            Err(error) if fs::read(&target).is_ok_and(|now| now == bytes) => {
-                Published::PublishedUnsynced(error.to_string())
-            }
-            Err(error) => return Err(error.to_string()),
-        };
+        let published = durable::replace_checked(&target, &bytes)?
+            .map_or(Published::Durable, Published::PublishedUnsynced);
         let _ = sender(root, channel, self).send_replace(Ok(Some(value)));
         Ok(published)
     }

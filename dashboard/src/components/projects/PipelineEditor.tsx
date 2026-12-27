@@ -2,10 +2,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { refusalReason } from "../../api/decisions";
 import { ApiRequestError } from "../../api/httpClient";
-import { savePipeline, type Pipeline, type Project } from "../../api/projects";
+import { savePipeline, type Project } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
-import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
-import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { WorkflowCanvas } from "../../kit/pro/workflow-canvas";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
@@ -13,23 +11,14 @@ import { Cap, CardSkeleton, KitCard } from "../common/KitPrimitives";
 import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
 import { boardKey, pipelineKey, refreshProject, usePipeline } from "./projectQueries";
 import type { Tr } from "./projectView";
+import { StageChanges, useSavedBy } from "./PipelineHistory";
 import { PipelineStageFields } from "./PipelineStageFields";
 import { findChoice, newStage, stagesOf, type Definition, type Editable, type Stage } from "./pipelineDefinition";
 import { graph } from "./pipelineGraph";
 
-export { stagesOf } from "./pipelineDefinition";
-
 interface Draft {
   base: Editable;
   definition: Definition;
-}
-
-export function useSavedBy(isKo: boolean) {
-  const roster = useWorkspaceAgents();
-  return ({ actor }: Pipeline, at: string) => {
-    const agent = roster?.find(({ id }) => id === actor);
-    return [agent && localeName(isKo ? "ko" : "en", agent), at].filter(Boolean).join(" · ");
-  };
 }
 
 function problemsOf(error: unknown, def: Definition) {
@@ -49,7 +38,8 @@ function problemsOf(error: unknown, def: Definition) {
 
 const NEEDS_DEVICE = new Set(["user_session_required", "actor_required"]);
 
-export default function PipelineEditor({ projectId, counts, isKo, tr }: { projectId: string; counts: Project["stage_counts"]; isKo: boolean; tr: Tr }) {
+export default function PipelineEditor({ project, locked, isKo, tr }: { project: Project; locked: boolean; isKo: boolean; tr: Tr }) {
+  const { id: projectId, stage_counts: counts } = project;
   const client = useQueryClient();
   const query = usePipeline(projectId);
   const savedBy = useSavedBy(isKo);
@@ -65,6 +55,7 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
   ]);
 
   const save = useMutation({
+    retry: false, networkMode: "always",
     mutationFn: ({ base, definition }: Draft) => savePipeline(projectId, {
       definition,
       expected_revision: base.revision,
@@ -88,8 +79,7 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
       }
       if (reason === "pipeline_revision_conflict") {
         await showLatest();
-        setDraft(null);
-        setNotice({ bad: true, text: tr("다른 곳에서 먼저 바꿔 저장하지 않았어요. 아래는 새 정의예요. 확인하고 다시 바꿔 주세요.", "Someone changed it first, so nothing was saved. This is the new definition; please review it and edit again.") });
+        setNotice({ bad: true, text: tr("다른 곳에서 먼저 바꿔 저장하지 않았어요. 초안은 그대로예요.", "Someone saved first. Your draft is still here.") });
         return;
       }
       const problems = problemsOf(error, tried.definition);
@@ -107,6 +97,10 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
   const shown = draft?.base ?? query.data;
   const base = shown.definition as Definition;
   const def = draft?.definition ?? base;
+  const changed = shown.revision !== query.data.revision;
+  const latest = changed && stagesOf(query.data);
+  const blocked = locked || query.isError || query.isStale || query.isFetching || changed
+    || project.controls?.graph_denied !== null || shown.revision !== project.pipeline_revision || project.status === "archived";
   const options = shown.options;
   if (!stagesOf(shown)) return <Cap>{tr("이 정의에서 단계를 읽지 못했어요.", "The stages of this definition could not be read.")}</Cap>;
   if (!options) return <Cap>{tr("작업 공간의 선택 목록을 불러올 수 없어요.", "Workspace options are unavailable.")}</Cap>;
@@ -142,15 +136,20 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
     <section data-testid="pipeline-editor" aria-label={tr("파이프라인", "Pipeline")} className="grid min-w-0 gap-3">
       {failure}
       <div className="sticky top-0 z-10 flex min-w-0 flex-wrap items-center gap-2 bg-[var(--bg)] py-2">
-        <Button disabled={!draft || unnamed || incomplete} loading={busy} onClick={() => { if (draft) save.mutate(draft); }}>{tr("저장", "Save")}</Button>
+        <Button disabled={blocked || !draft || unnamed || incomplete} loading={busy} onClick={() => { if (draft) save.mutate(draft); }}>{tr("저장", "Save")}</Button>
         <Button variant="secondary" disabled={!draft || busy} onClick={() => { setDraft(null); setNotice(null); }}>{tr("되돌리기", "Discard")}</Button>
         <Cap>{tr(`${shown.revision}번째 정의`, `Revision ${shown.revision}`)} · {savedBy(shown, formatRelativeTime(Date.parse(shown.created_at), isKo))}</Cap>
         <Cap>{tr("아래 점을 다른 상자로 끌어 이어요. 점선은 실패할 때 돌아갈 길이에요.", "Drag the bottom dot to another step. Dashed lines show where failures go.")}</Cap>
+        {draft && blocked && !changed && <Cap>{tr("서버에서 편집 가능 여부를 확인할 때까지 초안만 유지해요.", "Your draft stays here until the server confirms you can edit.")}</Cap>}
         {unnamed || incomplete ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{unnamed ? "단계 이름을 적어 주세요." : "합격 기준을 적어 주세요."}</p> : null}
         {notice && <div role={notice.bad ? "alert" : "status"} className="text-[13px] leading-5" style={{ color: notice.bad ? "var(--err-fg)" : "var(--fg-dim)" }}>
           {notice.text} {errors.get("")}
         </div>}
       </div>
+      {latest ? <div className="grid min-w-0 gap-2">
+        <Cap>{tr(`서버는 ${query.data.revision}번째 정의예요. 초안을 되돌리면 새 정의가 열려요.`, `The server is on revision ${query.data.revision}. Discard your draft to open it.`)}</Cap>
+        <StageChanges earlier={base.stages} stages={latest} tr={tr} />
+      </div> : null}
       <WorkflowCanvas rows={rows} selected={selected} onSelect={select} onConnect={connect} onAdd={add}
         palette={def.stages.length < 30 ? palette : []} disabled={busy}>
         {stage && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
@@ -162,7 +161,7 @@ export default function PipelineEditor({ projectId, counts, isKo, tr }: { projec
           tr={tr}
           followUp={tr("누르면 바꾼 단계가 이어서 저장돼요.", "Your stage changes are saved right after that.")}
           onClose={() => setConnecting(null)}
-          onConnected={() => { setConnecting(null); save.mutate(connecting); }}
+          onConnected={() => { setConnecting(null); if (!blocked) save.mutate(connecting); }}
         />
       ) : null}
     </section>

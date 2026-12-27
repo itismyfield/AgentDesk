@@ -23,14 +23,9 @@ struct SkillManifestEntry {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SkillDeploymentPlan {
-    global_providers: Vec<String>,
-    workspace_targets: Vec<WorkspaceSkillTarget>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WorkspaceSkillTarget {
-    root: PathBuf,
     providers: Vec<String>,
+    global: bool,
+    workspaces: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,46 +74,38 @@ pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
     for (skill_name, skill_dir) in skill_dirs {
         let deployment = skill_deployment_plan(&manifest, &skill_name, root);
 
-        if !deployment.global_providers.is_empty() {
+        let mut deploy = |base: &Path, provider: &str| {
+            let target = provider_target_dir(provider, base);
+            match deploy_skill_link(provider, &skill_name, &skill_dir, &target)? {
+                LinkState::Created => report.created_links += 1,
+                LinkState::Updated => report.updated_links += 1,
+                LinkState::SkippedExisting => report.skipped_existing += 1,
+                LinkState::Unchanged => {}
+            }
+            Ok::<_, String>(())
+        };
+        if deployment.global && !deployment.providers.is_empty() {
             let Some(home) = current_home_dir() else {
                 return Ok(report);
             };
-            for provider in &deployment.global_providers {
-                let target_dir = provider_target_dir(provider, &home);
-                match deploy_skill_link(provider, &skill_name, &skill_dir, &target_dir) {
-                    Ok(LinkState::Created) => report.created_links += 1,
-                    Ok(LinkState::Updated) => report.updated_links += 1,
-                    Ok(LinkState::SkippedExisting) => report.skipped_existing += 1,
-                    Ok(LinkState::Unchanged) => {}
-                    Err(err) => {
-                        return Err(format!(
-                            "Failed to deploy global skill '{}' for {}: {}",
-                            skill_name, provider, err
-                        ));
-                    }
-                }
+            for provider in &deployment.providers {
+                deploy(&home, provider).map_err(|err| {
+                    format!("Failed to deploy global skill '{skill_name}' for {provider}: {err}")
+                })?;
             }
         }
 
-        for workspace_target in &deployment.workspace_targets {
-            if !workspace_target.root.is_dir() {
+        for workspace in &deployment.workspaces {
+            if !workspace.is_dir() {
                 continue;
             }
-            let workspace_label = workspace_target.root.display().to_string();
-            for provider in &workspace_target.providers {
-                let target_dir = provider_target_dir(provider, &workspace_target.root);
-                match deploy_skill_link(provider, &skill_name, &skill_dir, &target_dir) {
-                    Ok(LinkState::Created) => report.created_links += 1,
-                    Ok(LinkState::Updated) => report.updated_links += 1,
-                    Ok(LinkState::SkippedExisting) => report.skipped_existing += 1,
-                    Ok(LinkState::Unchanged) => {}
-                    Err(err) => {
-                        return Err(format!(
-                            "Failed to deploy workspace skill '{}' to {} ({}) : {}",
-                            skill_name, workspace_label, provider, err
-                        ));
-                    }
-                }
+            for provider in &deployment.providers {
+                deploy(workspace, provider).map_err(|err| {
+                    format!(
+                        "Failed to deploy workspace skill '{skill_name}' to {} ({provider}) : {err}",
+                        workspace.display()
+                    )
+                })?;
             }
         }
 
@@ -143,16 +130,8 @@ fn skill_deployment_plan(
         .global_core_skills
         .iter()
         .any(|name| name == skill_name);
-    let Some(entry) = manifest.skills.get(skill_name) else {
-        return SkillDeploymentPlan {
-            global_providers: if core_skill {
-                all_skill_providers()
-            } else {
-                Vec::new()
-            },
-            workspace_targets: Vec::new(),
-        };
-    };
+    let defaults = SkillManifestEntry::default();
+    let entry = manifest.skills.get(skill_name).unwrap_or(&defaults);
     let providers = normalize_provider_list(&entry.providers);
     let retired_target = entry
         .providers
@@ -163,38 +142,15 @@ fn skill_deployment_plan(
     } else {
         providers
     };
-    let workspace_targets = workspace_targets_for_names(
-        root,
-        &normalize_workspace_names(&entry.workspaces),
-        &providers,
-    );
     SkillDeploymentPlan {
-        global_providers: if entry.global.unwrap_or(core_skill) {
-            providers
-        } else {
-            Vec::new()
-        },
-        workspace_targets,
+        global: entry.global.unwrap_or(core_skill),
+        providers,
+        workspaces: normalize_workspace_names(&entry.workspaces)
+            .into_iter()
+            .map(|name| root.join("workspaces").join(name))
+            .filter(|path| path.is_dir())
+            .collect(),
     }
-}
-
-fn workspace_targets_for_names(
-    root: &Path,
-    workspace_names: &[String],
-    providers: &[String],
-) -> Vec<WorkspaceSkillTarget> {
-    let mut result = Vec::new();
-    for workspace_name in workspace_names {
-        let workspace_root = root.join("workspaces").join(workspace_name);
-        if !workspace_root.is_dir() {
-            continue;
-        }
-        result.push(WorkspaceSkillTarget {
-            root: workspace_root,
-            providers: providers.to_vec(),
-        });
-    }
-    result
 }
 
 fn skill_target_identity(provider: &str, target: &Path) -> (bool, PathBuf) {
@@ -214,19 +170,12 @@ fn prune_unplanned_managed_skill_links(
     workspace_names: &[String],
 ) -> Result<(), String> {
     let mut desired_dirs = BTreeSet::new();
-    if let Some(home) = current_home_dir() {
-        for provider in &deployment.global_providers {
+    let home = current_home_dir().filter(|_| deployment.global);
+    for base in home.iter().chain(&deployment.workspaces) {
+        for provider in &deployment.providers {
             desired_dirs.insert(skill_target_identity(
                 provider,
-                &provider_target_dir(provider, &home),
-            ));
-        }
-    }
-    for target in &deployment.workspace_targets {
-        for provider in &target.providers {
-            desired_dirs.insert(skill_target_identity(
-                provider,
-                &provider_target_dir(provider, &target.root),
+                &provider_target_dir(provider, base),
             ));
         }
     }
@@ -237,9 +186,6 @@ fn prune_unplanned_managed_skill_links(
         }
         let (source_path, link_path, _is_dir_link) =
             skill_link_paths(&provider, skill_name, skill_dir, &target_dir);
-        if !path_exists(&link_path) {
-            continue;
-        }
         let Ok(metadata) = fs::symlink_metadata(&link_path) else {
             continue;
         };
@@ -544,7 +490,6 @@ pub fn provider_target_dir(provider: &str, base: &Path) -> PathBuf {
     match provider {
         "antigravity" => base.join(".agents").join("skills"),
         "claude" => base.join(".claude").join("commands"),
-        "codex" => base.join(".codex").join("skills"),
         _ => base.join(".codex").join("skills"),
     }
 }
@@ -590,11 +535,10 @@ fn deploy_skill_link(
 }
 
 fn existing_skill_link_is_compatible(provider: &str, skill_name: &str, link_path: &Path) -> bool {
-    let Ok(resolved) = fs::canonicalize(link_path) else {
-        return false;
-    };
-
     if provider == "claude" {
+        let Ok(resolved) = fs::canonicalize(link_path) else {
+            return false;
+        };
         return resolved
             .file_name()
             .and_then(|name| name.to_str())
@@ -607,26 +551,8 @@ fn existing_skill_link_is_compatible(provider: &str, skill_name: &str, link_path
                 .is_some_and(|name| name == skill_name);
     }
 
-    let skill_dir = if resolved.is_dir() {
-        resolved
-    } else if resolved
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
-    {
-        match resolved.parent() {
-            Some(parent) => parent.to_path_buf(),
-            None => return false,
-        }
-    } else {
-        return false;
-    };
-
-    skill_dir.join("SKILL.md").is_file()
-        && skill_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name == skill_name)
+    resolve_linked_skill_source(provider, link_path)
+        .is_some_and(|(_, dir)| dir.file_name().and_then(|name| name.to_str()) == Some(skill_name))
 }
 
 fn skill_link_paths(

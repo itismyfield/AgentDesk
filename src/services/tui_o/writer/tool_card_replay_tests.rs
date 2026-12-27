@@ -4,15 +4,6 @@ use crate::services::tui_o::store::ledger::{
 };
 use crate::services::tui_o::store::tool_card_switch::Level;
 
-fn captured(value: serde_json::Value) -> CapturedRecord {
-    let line = serde_json::to_vec(&value).unwrap();
-    CapturedRecord {
-        start: 0,
-        end: line.len() as u64 + 1,
-        line,
-    }
-}
-
 fn tool(id: &str, name: &str) -> CapturedRecord {
     captured(serde_json::json!({
         "type": "assistant", "uuid": format!("u-{id}"), "apiBlockIndex": 0,
@@ -63,12 +54,6 @@ fn deriver(writer: &mut Writer, enabled: Arc<AtomicBool>) -> UnitDeriver {
     })
 }
 
-async fn deliver_all(writer: &mut Writer, items: &[Derived]) {
-    for item in items {
-        assert_eq!(writer.deliver(item).await, Step::Done, "{item:?}");
-    }
-}
-
 fn card(items: &[Derived]) -> PieceWork {
     let cards: Vec<_> = items
         .iter()
@@ -83,10 +68,9 @@ fn card(items: &[Derived]) -> PieceWork {
     cards.into_iter().next().unwrap()
 }
 
-async fn recorded_card_survives_off_restart(global_off: bool) {
+async fn recorded_card_survives_off_restart() {
     let harness = Harness::new();
     harness.gate.acquired();
-    let global = Arc::new(AtomicBool::new(true));
     let channel = Arc::new(AtomicBool::new(true));
     let mut writer = harness.writer();
     let mut before = deriver(&mut writer, channel.clone());
@@ -96,23 +80,10 @@ async fn recorded_card_survives_off_restart(global_off: bool) {
         writer.store().ledger().excluded(&tool_key("m1")),
         Some(pieces::TOOL_CALL_CARD)
     );
-    if global_off {
-        global.store(false, Ordering::SeqCst);
-    } else {
-        channel.store(false, Ordering::SeqCst);
-    }
+    channel.store(false, Ordering::SeqCst);
     drop((writer, before));
     let mut writer = harness.writer();
-    let ledger = writer.store().ledger();
-    let (global, channel) = (global.clone(), channel.clone());
-    let mut replay =
-        UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(pieces::ToolCardInputs {
-            known: ledger.non_card_tool_keys(),
-            recorded_cards: ledger.card_tool_keys(),
-            switch: Arc::new(move || {
-                (global.load(Ordering::SeqCst) && channel.load(Ordering::SeqCst)).into()
-            }),
-        });
+    let mut replay = deriver(&mut writer, channel);
     for record in [tool("m1", "Bash"), result("m1")] {
         deliver_all(&mut writer, &replay.derive(&record)).await;
     }
@@ -247,7 +218,7 @@ fn a_durable_card_disposition_survives_channel_off_before_restart() {
         .start_paused(true)
         .build()
         .unwrap();
-    runtime.block_on(recorded_card_survives_off_restart(false));
+    runtime.block_on(recorded_card_survives_off_restart());
     let calls = prop::collection::vec(prop::sample::select(vec!["Bash", "Read"]), 1..=3);
     let cases = prop::collection::vec(calls, 1..=3)
         .prop_flat_map(|groups| {

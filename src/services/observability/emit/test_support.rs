@@ -155,7 +155,7 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
     assert_eq!(logs[0].invariant, "warn_route_4422");
     assert_eq!(
         logs[0].rendered_message,
-        format!("[invariant] warn-selected rewind {INVARIANT_WARN_DOWNGRADE_SUFFIX}")
+        "[invariant] warn-selected rewind (downgraded to WARN)"
     );
     assert_eq!(logs[1].severity, InvariantSeverity::Error);
     assert_eq!(logs[1].invariant, "error_route_4422");

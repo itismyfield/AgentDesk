@@ -38,7 +38,7 @@ struct Window {
 
 impl Window {
     fn new(percent: f64, reset: DateTime<Utc>, now: DateTime<Utc>) -> Option<Self> {
-        (percent.is_finite() && (0.0..=100.0).contains(&percent) && reset > now).then_some(Self {
+        ((0.0..=100.0).contains(&percent) && reset > now).then_some(Self {
             percent: percent.round() as u8,
             exhausted: percent == 100.0,
             reset,
@@ -134,7 +134,7 @@ fn claude(response: &ClaudeAccountsResponse, now: DateTime<Utc>) -> Option<Quota
                 .signed_duration_since(response.fetched_at)
                 .num_milliseconds() as f64
                 / 1000.0;
-        if !age.is_finite() || !(0.0..=MAX_AGE_SECONDS as f64).contains(&age) {
+        if !(0.0..=MAX_AGE_SECONDS as f64).contains(&age) {
             return None;
         }
     }
@@ -148,35 +148,29 @@ fn claude(response: &ClaudeAccountsResponse, now: DateTime<Utc>) -> Option<Quota
         fable_seven_day: usage
             .extra
             .get("scoped")
-            .and_then(|scoped| fable_scoped(scoped, now)),
+            .and_then(Value::as_array)
+            .and_then(|scoped| unique_window(scoped, "Fable"))
+            .and_then(|window| {
+                Window::new(
+                    window["pct"].as_f64()?,
+                    window["resetsAt"].as_str()?.parse().ok()?,
+                    now,
+                )
+            }),
         codex_blocked_until: None,
         as_of: now,
     }
     .current(now)
 }
 
-fn fable_scoped(scoped: &Value, now: DateTime<Utc>) -> Option<Window> {
-    let mut fable = scoped
-        .as_array()?
-        .iter()
-        .filter(|window| window["name"] == "Fable");
-    let window = fable.next()?;
-    if fable.next().is_some() {
-        return None;
-    }
-    Window::new(
-        window["pct"].as_f64()?,
-        window["resetsAt"].as_str()?.parse().ok()?,
-        now,
-    )
+fn unique_window<'a>(windows: &'a [Value], name: &str) -> Option<&'a Value> {
+    let mut matching = windows.iter().filter(|window| window["name"] == name);
+    let window = matching.next()?;
+    matching.next().is_none().then_some(window)
 }
 
 fn bucket_window(buckets: &[Value], name: &str, now: DateTime<Utc>) -> Option<Window> {
-    let mut matching = buckets.iter().filter(|bucket| bucket["name"] == name);
-    let bucket = matching.next()?;
-    if matching.next().is_some() {
-        return None;
-    }
+    let bucket = unique_window(buckets, name)?;
     let limit = bucket.get("limit")?.as_f64()?;
     let used = bucket.get("used")?.as_f64()?;
     if !limit.is_finite() || limit <= 0.0 {

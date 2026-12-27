@@ -8,14 +8,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::personal_site::{Site, revalidated};
 use super::request_actor::{OriginRule, RequestActor, SignedIn, resolve, same_origin, signed_in};
 use super::respond::{
-    cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
-    strict_body, strict_query,
+    cursor_position, database_unavailable, default_limit, next_cursor, page_limit, present,
+    refusal, strict_body, strict_query,
 };
 use crate::db::calendar::{self, Actor, Entry, Failure, Fields, Position, Range, Selection};
 use crate::db::integration_sync::{Source as SourceState, SourceStatus};
@@ -140,34 +140,23 @@ pub(super) async fn list(
         .begin_with(crate::db::decisions::inbox::SNAPSHOT)
         .await
         .map_err(database_unavailable)?;
-    let mut rows = Vec::new();
-    if includes("manual") {
-        rows.extend(
-            calendar::entries(&mut tx, Selection::Manual, &range)
-                .await
-                .map_err(database_unavailable)?,
-        );
-    }
-    if includes("release_note") {
-        rows.extend(
-            calendar::entries(&mut tx, Selection::ReleaseNote, &range)
-                .await
-                .map_err(database_unavailable)?,
-        );
-    }
     let read_google = includes("google") && range.workspace.is_none();
-    if let Some(google) = google.filter(|_| read_google) {
+    let selections = [
+        includes("manual").then_some(Selection::Manual),
+        includes("release_note").then_some(Selection::ReleaseNote),
+        google
+            .filter(|_| read_google)
+            .map(|google| Selection::Google {
+                owner: &google.owner_id,
+                calendar: &google.calendar_id,
+            }),
+    ];
+    let mut rows = Vec::new();
+    for selection in selections.into_iter().flatten() {
         rows.extend(
-            calendar::entries(
-                &mut tx,
-                Selection::Google {
-                    owner: &google.owner_id,
-                    calendar: &google.calendar_id,
-                },
-                &range,
-            )
-            .await
-            .map_err(database_unavailable)?,
+            calendar::entries(&mut tx, selection, &range)
+                .await
+                .map_err(database_unavailable)?,
         );
     }
     let (google_status, needs_sync) = if !is_owner
@@ -216,36 +205,32 @@ pub(super) async fn list(
     })
 }
 
-fn provided<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Change {
     idempotency_key: Option<String>,
     expected_revision: Option<i64>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     title: Option<String>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     description: Option<String>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     all_day: Option<bool>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     starts_at: Option<Option<DateTime<Utc>>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     ends_at: Option<Option<DateTime<Utc>>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     start_date: Option<Option<NaiveDate>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     end_date: Option<Option<NaiveDate>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     time_zone: Option<Option<String>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     workspace_id: Option<Option<String>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     project_id: Option<Option<String>>,
-    #[serde(default, deserialize_with = "provided")]
+    #[serde(default, deserialize_with = "present")]
     url: Option<Option<String>>,
 }
 

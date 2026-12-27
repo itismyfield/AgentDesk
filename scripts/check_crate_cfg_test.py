@@ -16,14 +16,14 @@ import sys
 from tempfile import TemporaryDirectory
 
 if __package__:
+    from .ci.clippy_diff import renamed_counts
     from .ci.rust_test_sources import walk, workspace_lib_roots
-    from .crate_split.extract_cfg_test_attach import item_end
     from .generate_inventory_docs import scan_balanced
     from .rust_cfg import cfg_requires_test, cfg_test_evidence
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
+    from ci.clippy_diff import renamed_counts
     from ci.rust_test_sources import walk, workspace_lib_roots
-    from crate_split.extract_cfg_test_attach import item_end
     from generate_inventory_docs import scan_balanced
     from rust_cfg import cfg_requires_test, cfg_test_evidence
     from rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
@@ -98,6 +98,17 @@ def _requires_test(predicate: str, dependency_test: bool) -> bool:
 def end_group(code: str, opening: int) -> int:
     delimiter = code[opening]
     return scan_balanced(code, opening, delimiter, CLOSER[delimiter])[1]
+
+
+def item_end(code: str, item: re.Match) -> int:
+    cursor = item.end()
+    while token := HEADER_DELIMITER.search(code, cursor):
+        if token[0] == ";":
+            return token.end()
+        cursor = end_group(code, token.start())
+        if token[0] == "{" and item["head"] not in {"const", "static", "type", "use"}:
+            return cursor
+    raise ValueError("no closing delimiter for attach item")
 
 
 def target_start(code: str, after: int) -> int:
@@ -193,7 +204,7 @@ def file_findings(path: str, source: str):
                 kind = "cfg-not-test" if negated else "cfg-test-item" if item else "cfg-test-statement"
                 target = normalized(comments_removed[start:target_end(source, code, start, item)])
                 if kind == "cfg-test-item" and item["head"] in {"fn", "const", "static", "struct", "enum", "type", "use"}:
-                    stop = item_end(code, item, HEADER_DELIMITER, end_group)
+                    stop = item_end(code, item)
                     digest = sha256(source[match.start():stop].encode()).hexdigest()
         line += source.count("\n", line_offset, match.start())
         line_offset = match.start()
@@ -313,7 +324,7 @@ def scoped_candidates(code: str):
 
 def branch_end(code: str, start: int, item: re.Match | None, *, through: int = 0) -> int:
     if item:
-        return item_end(code, item, HEADER_DELIMITER, end_group)
+        return item_end(code, item)
     binding = re.match(r"\s*let\b", code[start:])
     field = re.match(r"\s*" + VISIBILITY + IDENT + r"\s*:(?!:)", code[start:])
     cursor, generics = start, 0
@@ -484,7 +495,7 @@ def production_gate(root: Path, args, sources: set[Path] | None = None) -> int:
     initial = sha256(text.encode()).hexdigest() == INITIAL_PRODUCTION_SHA256
     if git(root, "ls-tree", "--name-only", base, "--", PRODUCTION_BASELINE):
         previous = git(root, "show", f"{base}:{PRODUCTION_BASELINE}")
-        approved = production_rows(previous)
+        approved = renamed_counts(root, base, production_rows(previous))
         if initial and sha256(previous.encode()).hexdigest() == PREVIOUS_PRODUCTION_SHA256:
             approved = baseline
     elif initial:

@@ -808,10 +808,14 @@ impl World {
         shown["work"].take()
     }
 
-    pub async fn report(&self, turn: &Turn, report: Value) {
+    pub async fn submit(&self, turn: &Turn, report: &Value) -> (u16, Value) {
         let report = self.file("report.json", &report.to_string());
         let line = turn.told("run submit").replace("<JSON 파일>", &report);
-        let (status, reply) = self.cli(&line).await;
+        self.cli(&line).await
+    }
+
+    pub async fn report(&self, turn: &Turn, report: Value) {
+        let (status, reply) = self.submit(turn, &report).await;
         assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
     }
 

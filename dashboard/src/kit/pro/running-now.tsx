@@ -10,11 +10,8 @@ export type RunningNowStatus = "running" | "paused" | "waiting" | "done";
 export interface RunningNowTask {
   id: string;
   title: string;
-  /** Current step, or the reason the task is waiting for an answer. */
   step: string;
-  /** Finished steps. Omit `done` or `total` when the host has no step count: the row then hides the progress ring and count. */
   done?: number;
-  /** All steps. */
   total?: number;
   status: RunningNowStatus;
 }
@@ -33,7 +30,6 @@ export interface RunningNowLabels {
   idle: string;
   viewAll: string;
   close: string;
-  /** Spoken step count in the row name, from formatted numbers. */
   steps: (done: string, total: string) => string;
 }
 
@@ -42,17 +38,11 @@ export interface RunningNowProps {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
-  /** Panel edge aligned with the trigger. Defaults to end. */
   align?: "start" | "end";
-  /** Every visible and spoken text. Missing keys keep the Korean defaults. */
   labels?: Partial<RunningNowLabels>;
-  /** Shows the pause button on running tasks. Without it there is no pause button. */
   onPause?: (id: string) => void;
-  /** Shows the resume button on paused tasks. Without it there is no resume button. */
   onResume?: (id: string) => void;
-  /** Shows the open button on waiting tasks and the detail request from a row. Without it there is no open button. */
   onOpenTask?: (id: string) => void;
-  /** Without it the footer link is omitted. */
   onViewAll?: () => void;
   className?: string;
   style?: CSSProperties;
@@ -81,7 +71,6 @@ const finite = (value: unknown) => typeof value === "number" && Number.isFinite(
 
 interface Normal extends RunningNowTask { stepsTotal: number; stepsDone: number; ratio: number; hasProgress: boolean }
 
-/** Steps: T = max(0, total), D = min(T, max(0, done)); done tasks are full. A missing done or total means no progress. */
 function normalize(tasks: unknown): Normal[] {
   if (!Array.isArray(tasks)) return [];
   return tasks.filter((task): task is RunningNowTask => !!task && typeof task === "object" && typeof (task as RunningNowTask).id === "string" && (task as RunningNowTask).id !== "").map((task) => {
@@ -94,7 +83,6 @@ function normalize(tasks: unknown): Normal[] {
   });
 }
 
-/** Done blue → paused muted → ≤25% orange → ≤50% amber → teal. */
 export function runningNowTone(status: RunningNowStatus, ratio: number) {
   if (status === "done") return "done";
   if (status === "paused") return "paused";
@@ -116,7 +104,6 @@ function useMedia(query: string) {
   return matches;
 }
 
-/** One outgoing copy at most: the old text leaves upward while the new one enters from below. */
 function Swap({ id, children, className = "" }: { id: string; children: ReactNode; className?: string }) {
   const reduced = useMedia("(prefers-reduced-motion: reduce)");
   const committed = useRef<{ id: string; node: ReactNode }>({ id, node: children });
@@ -135,7 +122,6 @@ function Swap({ id, children, className = "" }: { id: string; children: ReactNod
   </span>;
 }
 
-/** Status-only mark for rows without a step count: same 14px box as the ring, no progress implied. */
 function StateMark({ status }: { status: RunningNowStatus }) {
   return <span className="aui-running-now-state" data-status={status} aria-hidden="true" />;
 }
@@ -181,11 +167,9 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
   const pendingFocus = useRef<"first" | "last" | null>(null);
   const lastFocus = useRef<{ id: string; index: number } | null>(null);
   const [shift, setShift] = useState<number | null>(null);
-  // Touch full reading: a clipped title or step expands in place on tap; detail stays a separate request.
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [clipped, setClipped] = useState<string>("");
 
-  // Desktop: W = min(348, viewport − 32) at the preferred edge, nudged to stay 16px inside both edges.
   const place = useCallback(() => {
     const root = rootRef.current;
     const trigger = triggerRef.current;
@@ -227,7 +211,6 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
     if (!dialog.open) {
       const keep = document.activeElement as HTMLElement | null;
       try { if (sheet) dialog.showModal(); else dialog.show(); } catch { dialog.setAttribute("open", ""); }
-      // Pointer opening does not move focus into a desktop list.
       if (!sheet && !pendingFocus.current && keep && keep !== document.body) keep.focus({ preventScroll: true });
     }
     if (pendingFocus.current) { focusRow(pendingFocus.current); pendingFocus.current = null; }
@@ -263,14 +246,12 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
     return () => document.removeEventListener("pointerdown", outside);
   }, [open, close, request]);
 
-  // Focus moving to a real target outside the root closes without taking focus back.
   const onBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
     const next = event.relatedTarget as Node | null;
     if (!open || !next || rootRef.current?.contains(next)) return;
     request(false);
   };
 
-  // Restore focus when the focused row or action disappears after an update.
   useLayoutEffect(() => {
     if (!open || !lastFocus.current) return;
     const active = document.activeElement;
@@ -312,7 +293,6 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
     bodies[next]?.focus();
   };
 
-  // Only an existing task turning to waiting or done is announced.
   const previous = useRef<Map<string, RunningNowStatus> | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const statusKey = tasks.map((task) => `${task.id}:${task.status}`).join("|");

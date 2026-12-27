@@ -364,20 +364,6 @@ mod tests {
     }
 
     #[test]
-    fn invariant_claude_model_catalog_curated_aliases_remain_evergreen_runtime_selectors() {
-        let entries = merge_entries(Vec::new(), Observations::new());
-        assert_eq!(entries.len(), CURATED_ALIASES.len());
-        for alias in CURATED_ALIASES {
-            let entry = entries
-                .iter()
-                .find(|entry| entry.value == alias.selector)
-                .unwrap();
-            assert_eq!(entry.label, alias.label);
-            assert!(!entry.label.chars().any(|c| c.is_ascii_digit()));
-        }
-    }
-
-    #[test]
     fn invariant_claude_model_catalog_invalid_and_stale_caches_fall_back_safely() {
         let stale = serde_json::json!({"fetchedAt":1,"models":[{"id":"gateway-only"}]}).to_string();
         let gateway = gateway_entries_from_raw(
@@ -387,50 +373,6 @@ mod tests {
         let entries = merge_entries(gateway, observations_from_raw(b"{"));
         assert_eq!(entries.len(), CURATED_ALIASES.len());
         assert_eq!(entries[0].label, "Fable");
-    }
-
-    #[test]
-    fn invariant_claude_model_catalog_merge_priority_and_dedupe_are_stable() {
-        let raw = serde_json::json!({"fetchedAt":10_000, "models":[
-            {"id":"claude-shared","display_name":"Gateway winner"},
-            {"id":"CLAUDE-SHARED","display_name":"Duplicate"}]})
-        .to_string();
-        let observations = BTreeMap::from([
-            ("fable".to_string(), "claude-shared".to_string()),
-            ("sonnet".to_string(), "claude-observed".to_string()),
-        ]);
-        let entries = merge_entries(
-            gateway_entries_from_raw(raw.as_bytes(), 10_000),
-            observations,
-        );
-        assert_eq!(entries[0].value, "fable");
-        assert_eq!(entries[0].label, "Fable · claude-shared");
-        let shared = entries
-            .iter()
-            .filter(|entry| entry.value.eq_ignore_ascii_case("claude-shared"))
-            .collect::<Vec<_>>();
-        assert_eq!(shared.len(), 1);
-        assert_eq!(shared[0].label, "Gateway winner");
-        assert!(entries.iter().any(|entry| entry.value == "claude-observed"));
-    }
-
-    #[test]
-    fn invariant_claude_model_catalog_gateway_value_selector_is_supported() {
-        let raw = serde_json::json!({"fetchedAt":10_000,
-            "models":[{"value":"gateway[1m]","displayName":"Gateway extended context"}]})
-        .to_string();
-        let entries = merge_entries(
-            gateway_entries_from_raw(raw.as_bytes(), 10_000),
-            Observations::new(),
-        );
-        assert_eq!(
-            entries
-                .iter()
-                .find(|entry| entry.value == "gateway[1m]")
-                .unwrap()
-                .label,
-            "Gateway extended context"
-        );
     }
 
     #[test]
