@@ -1,6 +1,6 @@
 use sqlx::PgPool;
 
-use super::thread_launch::{HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts};
+use super::thread_launch::{HostedLaunchKind, ThreadLaunch, ThreadLaunchFacts};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
@@ -117,7 +117,7 @@ pub async fn admits_thread_bootstrap(
         )
         .await,
         ThreadLaunch::Hosted {
-            kind: HerdrLaunchKind::ChildFresh,
+            kind: HostedLaunchKind::ChildFresh,
             ..
         }
     )

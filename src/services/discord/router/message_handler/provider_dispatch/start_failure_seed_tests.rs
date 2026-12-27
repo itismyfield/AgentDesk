@@ -3,7 +3,7 @@ mod unwind {
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
     use crate::services::discord::queue_io::input_owner::refusal::Failure as EffectFailure;
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
+    use crate::services::provider::cancel_token_claude_interrupt::HostedSubmission;
     use crate::services::turn_host::TurnHost;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use poise::serenity_prelude::{ChannelId, UserId};
@@ -11,7 +11,7 @@ mod unwind {
     const HELD: &str = "NotSent(\"held: PreparationHold { reason: \\\"herdr_composer_not_ready\\\", phase: BeforePayload }\")";
     const MESSAGE: u64 = 8_441_001;
 
-    async fn guarded_replies(channel: u64, ended: (HerdrSubmission, bool)) -> usize {
+    async fn guarded_replies(channel: u64, ended: (HostedSubmission, bool)) -> usize {
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Claude;
         let channel = ChannelId::new(channel);
@@ -44,7 +44,7 @@ mod unwind {
             .unwrap()
             .unwrap();
         let token = Arc::new(CancelToken::new());
-        let state = token.prepare_herdr_interrupt(
+        let state = token.prepare_hosted_interrupt(
             ProviderKind::Claude,
             &HostedOwner {
                 provider: "claude".into(),
@@ -64,7 +64,7 @@ mod unwind {
                 .started
         );
         let (front, number) = (claim.front().clone(), claim.number());
-        let attempt = serde_json::json!({"nonce":"n-8441","provider":"claude","target":{"host":"herdr",
+        let attempt = serde_json::json!({"nonce":"n-8441","provider":"claude","target":{"host":"herdr_core",
             "owner":"unwind","root":"/test","execution_nonce":"e"},"source":{"kind":"pre_source",
             "expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
         let payload = serde_json::json!({"frame":"f","digest":"d","attribution":{}});
@@ -119,10 +119,10 @@ mod unwind {
     async fn a_start_whose_key_may_have_reached_the_pane_answers_its_owner_at_once() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let cases = [
-            (HerdrSubmission::Submitted, false, 1),
-            (HerdrSubmission::Unknown, false, 1),
-            (HerdrSubmission::Unsubmitted, false, 1),
-            (HerdrSubmission::Unsubmitted, true, 0),
+            (HostedSubmission::Submitted, false, 1),
+            (HostedSubmission::Unknown, false, 1),
+            (HostedSubmission::Unsubmitted, false, 1),
+            (HostedSubmission::Unsubmitted, true, 0),
         ];
         for (case, (submission, untouched, expected)) in cases.into_iter().enumerate() {
             let replies = guarded_replies(8_441_201 + case as u64, (submission, untouched)).await;

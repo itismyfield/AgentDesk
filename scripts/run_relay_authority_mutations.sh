@@ -423,7 +423,7 @@ register_mutation \
   foreign-claim "$TURN_CLAIM" \
   'Some(token),' \
   'None,' \
-  'services::discord::herdr_terminate::tests::idle_cleanup_requires_the_same_expired_rowless_turn' \
+  'services::discord::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn' \
   adk-discord
 
 validate_shards

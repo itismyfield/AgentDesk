@@ -20,7 +20,7 @@ mod clear_report;
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
-mod herdr_recovery;
+mod retired_clear;
 pub(in crate::services::discord) use clear_report::ClearReport;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
@@ -312,7 +312,7 @@ async fn clear_channel_session_state_with_audit(
         ..ClearReport::default()
     };
     let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
-    let clear_epoch = crate::services::herdr_launch::clear_epoch::begin_clear(
+    let clear_epoch = crate::services::hosted_launch::clear_epoch::begin_clear(
         provider.as_str(),
         &shared.token_hash,
         channel_id.get(),
@@ -350,7 +350,7 @@ async fn clear_channel_session_state_with_audit(
     };
     #[cfg(unix)]
     if !clear_epoch.overlapped_startup()
-        && Box::pin(herdr_recovery::clear(
+        && Box::pin(retired_clear::clear(
             shared,
             provider,
             channel_id,
@@ -739,7 +739,7 @@ async fn clear_idle(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedRecord, HostedState,
     };
-    use crate::services::herdr_launch::runtime_marker::{Release, release};
+    use crate::services::hosted_launch::runtime_marker::{Release, release};
     use adk_discord::services::discord::turn_finalizer::active_supply::canonical_host;
     use clear_audit::ClearAudit;
     use serenity::ChannelId;

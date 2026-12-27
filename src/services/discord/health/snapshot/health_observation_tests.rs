@@ -187,7 +187,7 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
         assert!(cancelled.await.removed.is_some());
         let reserved = handle.v2_request(|slot| {
             let attempt = json!({"nonce":"stuck","provider":"claude",
-                "target":{"host":"herdr","owner":"front-wait","root":"/test","execution_nonce":"e"},
+                "target":{"host":"herdr_core","owner":"front-wait","root":"/test","execution_nonce":"e"},
                 "source":{"kind":"pre_source"}});
             let payload = json!({"frame":"waiting","digest":"","attribution":{},"followers":[]});
             let attempt = serde_json::from_value(attempt).unwrap();

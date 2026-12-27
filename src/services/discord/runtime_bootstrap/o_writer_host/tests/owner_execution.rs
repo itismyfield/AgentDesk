@@ -215,8 +215,7 @@ async fn origin(
     let marker = session_host::session_temp_path(&owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
-    let binding =
-        json!({"host":"herdr","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
+    let binding = json!({"host":"herdr_core","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
     output::tests::start_delivery(
         pool,
         delivery,
