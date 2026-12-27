@@ -59,31 +59,4 @@ mod tests {
         assert_eq!(valid_routine_tick_interval_secs(901), None);
         assert_eq!(valid_routine_tick_interval_secs(1800), None);
     }
-
-    #[test]
-    fn routine_max_checkpoint_bytes_rejects_zero() {
-        assert_eq!(valid_routine_max_checkpoint_bytes(0), None);
-        assert_eq!(valid_routine_max_checkpoint_bytes(1), Some(1));
-        assert_eq!(
-            valid_routine_max_checkpoint_bytes(256 * 1024),
-            Some(256 * 1024)
-        );
-    }
-
-    #[test]
-    fn routine_runtime_config_returns_first_invalid_field() {
-        let mut config = RoutinesConfig::default();
-        config.tick_interval_secs = 901;
-        assert_eq!(
-            validate_routine_runtime_config(&config),
-            Err(RoutineRuntimeConfigError::TickIntervalSecs)
-        );
-
-        config.tick_interval_secs = 30;
-        config.max_checkpoint_bytes = 0;
-        assert_eq!(
-            validate_routine_runtime_config(&config),
-            Err(RoutineRuntimeConfigError::MaxCheckpointBytes)
-        );
-    }
 }

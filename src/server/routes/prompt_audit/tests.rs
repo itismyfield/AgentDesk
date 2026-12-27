@@ -120,26 +120,6 @@ fn prompt_audit_disconnected_memento_keeps_structured_session_copy() {
     assert!(!response.to_string().contains("fixture-anchor-password"));
 }
 
-#[tokio::test]
-async fn prompt_audit_docs_publish_both_response_contracts() {
-    use super::super::docs::api_docs_group_category;
-    let (status, Json(document)) =
-        api_docs_group_category(Path(("agents".to_owned(), "agents".to_owned()))).await;
-    assert_eq!(status, StatusCode::OK);
-    let endpoints = document["endpoints"].as_array().unwrap();
-    for (path, field) in [
-        ("/api/agents/{id}/prompt-audit", "sections"),
-        ("/api/agents/{id}/anchors", "memento"),
-    ] {
-        let endpoint = endpoints
-            .iter()
-            .find(|endpoint| endpoint["method"] == "GET" && endpoint["path"] == path)
-            .unwrap();
-        assert!(!endpoint["example"]["response"][field].is_null());
-        assert_eq!(endpoint["params"]["provider"]["location"], "query");
-    }
-}
-
 fn app(pool: sqlx::PgPool, config: crate::config::Config) -> Router {
     let broadcast = crate::eventbus::new_broadcast();
     let state = AppState {

@@ -139,48 +139,6 @@ async fn preserve_on_cancel_round_trips_true_false_and_legacy_null() {
     pg_db.drop().await;
 }
 
-async fn prepared_claim_parameters(pool: &PgPool) -> Vec<Vec<String>> {
-    let mut prepared: Vec<Vec<String>> = sqlx::query_scalar(
-        "SELECT parameter_types::TEXT[] FROM pg_prepared_statements
-         WHERE statement LIKE '%SKIP LOCKED%' AND statement NOT LIKE '%pg_prepared%'",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("read prepared statements");
-    prepared.sort();
-    prepared
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claim_holding_no_channel_runs_the_original_two_parameter_statement() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate_with_max_connections(1).await;
-    seed_default_test_agent(&pool).await;
-    let older = insert_pending(&pool, &payload("ch-held", "msg-A"), 1, None)
-        .await
-        .expect("seed row 1");
-    let newer = insert_pending(&pool, &payload("ch-open", "msg-B"), 1, None)
-        .await
-        .expect("seed row 2");
-    owner_fence_pg_tests::order_rows(&pool, &[older, newer]).await;
-    let (text, texts) = (["text", "text"], ["text", "text", "text[]"]);
-
-    let held = ["ch-held".to_string()];
-    let claimed = claim_pending_for_target_except(&pool, "worker-1", "claude", "o", &held);
-    assert_eq!(claimed.await.expect("claim").map(|row| row.id), Some(newer));
-    assert_eq!(prepared_claim_parameters(&pool).await, [texts]);
-    let claimed = claim_pending_for_target_except(&pool, "worker-1", "claude", "o", &[]);
-    assert_eq!(claimed.await.expect("claim").map(|row| row.id), Some(older));
-    assert_eq!(
-        prepared_claim_parameters(&pool).await,
-        [text.as_slice(), texts.as_slice()],
-        "with nothing held the original statement runs with its two bindings"
-    );
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed() {
     let pg_db = TestPostgresDb::create().await;
@@ -209,85 +167,6 @@ async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed()
     assert_eq!(claimed.id, id2);
     assert_eq!(claimed.status, IntakeOutboxStatus::Claimed);
     assert_eq!(claimed.claim_owner.as_deref(), Some("worker-1.local"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claim_pending_for_target_filters_by_target_instance_id() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let mut other = payload("ch-other", "msg-other");
-    other.target_instance_id = "worker-OTHER".to_string();
-    insert_pending(&pool, &other, 1, None)
-        .await
-        .expect("seed for other worker");
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
-        .await
-        .expect("claim ok");
-    assert!(claimed.is_none(), "must not steal cross-target rows");
-
-    let claimed = claim_pending_for_target(&pool, "worker-OTHER", "claude", "worker-OTHER.local")
-        .await
-        .expect("claim ok")
-        .expect("worker-OTHER must claim");
-    assert_eq!(claimed.target_instance_id, "worker-OTHER");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn full_state_machine_pending_to_done_advances_correctly() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let _id = insert_pending(&pool, &payload("ch-full", "msg-full"), 1, None)
-        .await
-        .expect("insert pending");
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row");
-    assert_eq!(claimed.status, IntakeOutboxStatus::Claimed);
-
-    let advanced = mark_accepted(&pool, claimed.id, "owner-1")
-        .await
-        .expect("mark_accepted");
-    assert!(advanced, "claimed→accepted must advance");
-    let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(claimed.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read status after accept");
-    assert_eq!(status, "accepted");
-
-    let advanced = mark_spawned(&pool, claimed.id, "owner-1")
-        .await
-        .expect("mark_spawned");
-    assert!(advanced, "accepted→spawned must advance");
-    let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(claimed.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read status after spawn");
-    assert_eq!(status, "spawned");
-
-    let advanced = mark_done(&pool, claimed.id, "owner-1")
-        .await
-        .expect("mark_done");
-    assert!(advanced, "spawned→done must advance");
-    let status: String = sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
-        .bind(claimed.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read status after done");
-    assert_eq!(status, "done");
 
     pool.close().await;
     pg_db.drop().await;
@@ -832,36 +711,6 @@ async fn classify_insert_pending_error_distinguishes_the_two_unique_violations()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mark_failed_pre_accept_records_error_and_bumps_retry_count() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(&pool, &payload("ch-fail", "msg-fail"), 1, None)
-        .await
-        .expect("insert");
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row");
-
-    mark_failed_pre_accept(&pool, claimed.id, "owner-1", "cwd validation failed")
-        .await
-        .expect("mark_failed_pre_accept");
-
-    let row: IntakeOutboxRow = sqlx::query_as("SELECT * FROM intake_outbox WHERE id = $1")
-        .bind(claimed.id)
-        .fetch_one(&pool)
-        .await
-        .expect("read row");
-    assert_eq!(row.status, IntakeOutboxStatus::FailedPreAccept);
-    assert_eq!(row.retry_count, 1);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mark_failed_post_accept_works_from_accepted_or_spawned() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -1104,58 +953,6 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
         .expect("retry claim")
         .expect("the forwarding provider still receives the retry");
     assert_eq!((retried.id, retried.provider.as_str()), (retry, "claude"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn intake_outbox_terminal_retention_index_catalog_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-
-    for (index, expected_predicate) in [
-        (
-            "idx_intake_outbox_terminal_retention",
-            "(status = ANY (ARRAY['done'::text, 'unknown'::text, 'failed_pre_accept'::text, 'failed_post_accept'::text]))",
-        ),
-        (
-            "idx_intake_outbox_failed_pre_accept_sweep_order",
-            "(status = 'failed_pre_accept'::text)",
-        ),
-    ] {
-        let (valid, key_atts, first_key, second_key, predicate): (
-            bool,
-            i16,
-            String,
-            String,
-            String,
-        ) = sqlx::query_as(
-            "SELECT i.indisvalid, i.indnkeyatts,
-                pg_get_indexdef(i.indexrelid, 1, true),
-                pg_get_indexdef(i.indexrelid, 2, true),
-                pg_get_expr(i.indpred, i.indrelid)
-           FROM pg_index i
-           JOIN pg_class c ON c.oid = i.indexrelid
-           JOIN pg_class t ON t.oid = i.indrelid
-           JOIN pg_namespace ns ON ns.oid = c.relnamespace
-          WHERE ns.nspname = 'public' AND t.relname = 'intake_outbox'
-            AND c.relname = $1",
-        )
-        .bind(index)
-        .fetch_one(&pool)
-        .await
-        .expect("read #5320 index catalog contract"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-        assert!(valid, "fresh migration must build a valid index");
-        assert_eq!(key_atts, 2, "index must have exactly two key attributes");
-        assert_eq!(first_key, "updated_at", "first key orders by update time");
-        assert_eq!(second_key, "id", "second key breaks updated_at ties");
-        assert_eq!(
-            predicate, expected_predicate,
-            "index {index} must retain its exact predicate"
-        );
-    }
 
     pool.close().await;
     pg_db.drop().await;

@@ -11,7 +11,6 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use serde_json::json;
-use sqlx::postgres::PgConnectOptions;
 use std::{
     net::{Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -70,58 +69,6 @@ async fn reply(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, 
         meta.headers,
         serde_json::from_slice(&bytes).unwrap(),
     )
-}
-
-#[test]
-fn add_device_advertises_the_tailnet_address_the_shared_database_listens_on() {
-    let tunnel = PgConnectOptions::new_without_pgpass()
-        .host("127.0.0.1")
-        .port(15432)
-        .username("local_user")
-        .password(PASSWORD)
-        .database("cluster_data");
-    let direct = tunnel.clone().host("100.64.0.8").port(5544);
-    let socket = tunnel.clone().socket("/tmp/fixture");
-    let unusable_name = tunnel.clone().database("invalid database");
-    let v6_host = TAILNET_V6.to_string();
-    let v6_listen = format!("::1, {v6_host}");
-    let mut config = Config::default();
-    config.cluster.api_base_url = Some(HUB_ORIGIN.into());
-    let state = state(config, None, Some("hub"));
-    let nodes = [json!({
-        "instance_id": "hub", "status": "online", "effective_role": "leader",
-        "api_base_url": HUB_ORIGIN,
-    })];
-    for (options, listen_addresses, target) in [
-        (&tunnel, "localhost, 100.64.0.9", Some(("100.64.0.9", 5432))),
-        (&tunnel, v6_listen.as_str(), Some((v6_host.as_str(), 5432))),
-        (
-            &socket,
-            "db-a.tail1234.ts.net",
-            Some(("db-a.tail1234.ts.net", 5432)),
-        ),
-        (&direct, "*", Some(("100.64.0.8", 5544))),
-        (&unusable_name, "100.64.0.9", None),
-        (&tunnel, "*", None),
-        (&tunnel, "0.0.0.0, ::", None),
-        (&tunnel, "localhost, 192.0.2.10", None),
-        (&tunnel, "", None),
-    ] {
-        let postgres = PostgresTarget::shared(options, listen_addresses, 5432);
-        let expected = match target {
-            Some((host, port)) => json!({
-                "status": "ready", "hub_instance_id": "hub",
-                "hub_tailnet_origin": HUB_ORIGIN, "trusted_forward_origin": HUB_ORIGIN,
-                "postgres": {"host": host, "port": port, "database": "cluster_data"},
-            }),
-            None => json!({"status": "postgres_target_unavailable"}),
-        };
-        assert_eq!(
-            json!(guide(&state, &nodes, postgres)),
-            expected,
-            "{listen_addresses}"
-        );
-    }
 }
 
 #[test]

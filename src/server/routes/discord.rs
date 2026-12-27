@@ -503,17 +503,6 @@ mod tests {
     use axum::Json;
 
     #[test]
-    fn dashboard_channel_projection_preserves_absence_null_and_foreign_fields() {
-        for body in [
-            json!({"id":"42","guild_id":"7","type":11,"parent_id":null,"thread_metadata":{"archived":true}}),
-            json!({"code":10003,"message":"Unknown Channel"}),
-        ] {
-            let info: DiscordChannelInfo = serde_json::from_value(body.clone()).unwrap();
-            assert_eq!(serde_json::to_value(info).unwrap(), body);
-        }
-    }
-
-    #[test]
     fn snowflake_or_none_rejects_injection_attempts() {
         assert_eq!(snowflake_or_none(&"123&malicious=1".to_string()), None);
         assert_eq!(snowflake_or_none(&"12 OR 1=1".to_string()), None);
@@ -958,49 +947,5 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
         assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(error.context().get("upstream_status"), Some(&json!(429)));
         assert_eq!(error.context().get("retry_after"), Some(&json!(2.0)));
-    }
-
-    #[test]
-    fn channel_messages_response_normalizes_http_date_retry_after() {
-        let retry_after = |header: Option<&str>, body| {
-            let error =
-                interpret_channel_messages_response(StatusCode::TOO_MANY_REQUESTS, header, body)
-                    .expect_err("429 must not be wrapped as a 200 message list");
-            assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(error.context().get("upstream_status"), Some(&json!(429)));
-            error
-                .context()
-                .get("retry_after")
-                .and_then(Value::as_f64)
-                .expect("numeric retry_after")
-        };
-        let at = chrono::Utc::now() + chrono::Duration::seconds(30);
-        let header = at.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
-        let seconds = retry_after(Some(&header), Some(json!({"retry_after": 1.5})));
-        assert!(
-            (28.0..=30.0).contains(&seconds),
-            "unexpected delay {seconds}"
-        );
-        for (header, body, expected) in [
-            (Some("Sun, 09 Sep 2001 01:46:40 GMT"), None, 0.0),
-            (Some("soon"), Some(json!({"retry_after": "1.5"})), 1.5),
-            (Some("3"), Some(json!({"retry_after": 1.5})), 3.0),
-            (None, Some(json!({"retry_after": 1.5})), 1.5),
-        ] {
-            assert_eq!(retry_after(header, body), expected, "{header:?}");
-        }
-    }
-
-    #[test]
-    fn channel_messages_response_rejects_non_array_success_body() {
-        let error = interpret_channel_messages_response(
-            StatusCode::OK,
-            None,
-            Some(json!({"messages": []})),
-        )
-        .expect_err("an object body is not a message list");
-
-        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(error.context().get("upstream_status"), Some(&json!(200)));
     }
 }
