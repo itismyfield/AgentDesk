@@ -327,6 +327,16 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual((target / "plain.list").read_text(), plain)
             self.assertEqual((target / "ignored.list").read_text(), ignored)
 
+    def test_package_without_tests_is_left_out_and_cannot_be_requested(self):
+        source, _ = self.nextest_source()
+        listing = self.nextest_list(source)
+        root = listing["rust-suites"]["agentdesk"]
+        listing["rust-suites"]["adk-base"] = {**root, "binary-id": "adk-base", "testcases": {}}
+        self.import_nextest(source, listing)
+        self.assertEqual(json.loads((self.directory / "metadata.json").read_text())["packages"], [])
+        with self.assertRaisesRegex(ValueError, "lacks the adk-base lib binary"):
+            artifact.validate(self.directory, self.root, "adk-base")
+
     def test_workspace_inventory_consumers_revalidate_members(self):
         self.import_nextest(*self.workspace_nextest_source(), root=artifact.ROOT)
         command = ["list", "--directory", str(self.directory)]
