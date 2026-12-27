@@ -14,6 +14,8 @@ use crate::services::hosted_launch::{HostedLaunchEndpoint, o_bootstrap_base, o_w
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
+use crate::services::session_host::surface_policy::{mode, uses_relay};
+use crate::services::session_host::terminal_choice::Mode;
 use crate::services::session_host::thread_host;
 pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
@@ -329,7 +331,7 @@ async fn resolve(
     #[cfg(unix)]
     if let Some(plan) = recorded {
         let host = match thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel) {
-            Some(endpoint) if *provider == ProviderKind::Antigravity => {
+            Some(endpoint) if uses_relay(provider, channel_id) => {
                 recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
             }
             _ => TurnHost::Refused(HostedRefusal::RecordedPlanHeld { detail: "endpoint" }),
@@ -547,6 +549,14 @@ async fn configured_plan(
     if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
         let node = endpoint.execution_node;
         return Err(HostedRefusal::EndpointNotLocal { node });
+    }
+    if execution {
+        let provider = provider.as_str().to_owned();
+        match mode(channel_id) {
+            Ok(Mode::Tui) => {}
+            Ok(Mode::Stream) => return Err(HostedRefusal::ProviderUnsupported { provider }),
+            Err(_) => return Err(HostedRefusal::OWriterNotReady),
+        }
     }
     let read = match observed {
         Some(read) => read,

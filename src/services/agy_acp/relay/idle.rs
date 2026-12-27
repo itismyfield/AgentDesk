@@ -110,6 +110,7 @@ impl Activity {
             Record::WriteResult {
                 accepted_start,
                 complete,
+                ..
             } => match self.writes.remove(accepted_start) {
                 None => self.unreadable = true,
                 Some(true) => self.setup_write_failed |= !complete,
@@ -307,6 +308,32 @@ pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io
     inactive(prefix, end, false, true, |_| {})
 }
 
+pub(in crate::services::agy_acp) fn ended(
+    relay: &Path,
+    mut prefix: Prefix,
+    end: u64,
+) -> io::Result<bool> {
+    let (mut sealed, mut accepted) = (false, false);
+    while let Some(entry) = prefix.next_until(end)? {
+        sealed = matches!(entry.record, Record::Seal);
+        accepted |= matches!(entry.record, Record::Accepted { .. });
+    }
+    if sealed {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    let _ = relay;
+    #[cfg(unix)]
+    match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        child => {
+            let mut owned: crate::services::process::tree::Owned = serde_json::from_reader(child?)?;
+            return owned.end();
+        }
+    }
+    Ok(!accepted)
+}
+
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, true, true, |_| {})
 }
@@ -437,6 +464,7 @@ mod tests {
             &Record::WriteResult {
                 accepted_start: 5,
                 complete: true,
+                unsent: false,
             },
             10,
             now,
@@ -503,6 +531,7 @@ mod tests {
         let written = Record::WriteResult {
             accepted_start: id,
             complete: true,
+            unsent: false,
         };
         idle.record(&written, id, now);
     }
@@ -658,6 +687,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: setup.start,
                         complete,
+                        unsent: false,
                     })
                     .unwrap();
             }
@@ -666,6 +696,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: setup.start - 1,
                         complete: false,
+                        unsent: false,
                     })
                     .unwrap();
             }
@@ -692,6 +723,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: admitted.start,
                         complete: true,
+                        unsent: false,
                     })
                     .unwrap();
                 state

@@ -729,6 +729,7 @@ mod external_adoption {
         let moved = TerminalMove {
             host: "rex".into(),
             resume: None,
+            mode: None,
         };
         begin_terminal_move(&f.pool, THREAD, &moved).await.unwrap();
         binding::request(&f.pool, &id).await.unwrap().unwrap();
@@ -740,7 +741,7 @@ mod external_adoption {
             terminal_moves(&f.pool)
                 .await
                 .unwrap()
-                .contains(&(THREAD, moved))
+                .contains(&(THREAD, Ok(moved)))
         );
         mailbox
             .finish_turn(shared.queue_persistence_context(&provider))

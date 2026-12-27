@@ -121,7 +121,7 @@ pub(crate) fn observed_execution(
     cancel: Option<&CancelToken>,
     cancelled: &str,
     run: impl FnOnce() -> Result<(), String>,
-    settle: impl FnOnce(),
+    settle: impl FnOnce(bool),
 ) -> Result<(), String> {
     let launching = crate::services::hosted_launch::clear_epoch::Launching::enter(owner)?;
     if hosted_stop_settlement_available()
@@ -141,7 +141,7 @@ pub(crate) fn observed_execution(
     let result = run();
     finish_execution(cancel);
     drop(launching);
-    settle();
+    settle(result.is_ok());
     result
 }
 

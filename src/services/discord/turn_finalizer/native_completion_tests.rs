@@ -647,6 +647,7 @@ mod work_dispatch {
                         retired_nonce: hosted::EXECUTION.into(),
                         required: true,
                     }),
+                    mode: None,
                 };
                 begin_terminal_move(&fixture.pool, channel, &note)
                     .await
@@ -655,7 +656,7 @@ mod work_dispatch {
                 clear_idle(&shared).await;
                 assert_eq!(
                     terminal_moves(&fixture.pool).await.unwrap(),
-                    [(channel, note)]
+                    [(channel, Ok(note))]
                 );
                 thread_host::end_switch(channel, false);
                 return;

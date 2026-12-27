@@ -1224,7 +1224,7 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
             assert!(!asks(&Codex, channel, false) && !asks(&Antigravity, channel, false));
         }
         assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
-        thread_host::note_live(42, Some(HostKind::Rex));
+        thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Tui)));
         assert!(asks(&Claude, 42, false));
     });
 }

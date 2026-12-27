@@ -18,7 +18,6 @@ mod prepared;
 mod start_outcome_tests;
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
@@ -29,12 +28,10 @@ use super::runtime_resolve::resolve_direct_channel_shared;
 use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
 use crate::domain::provider::ProviderKind;
 pub use crate::services::discord::queue_io::human_input::HumanInputRequest;
-use crate::services::discord::{SharedData, router};
+use crate::services::discord::{SharedData, mailbox_ops::soft_input, router};
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
-use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, SourceMessageQueuedGeneration,
-};
+use crate::services::turn_orchestrator::Intervention;
 
 pub(crate) async fn preflight_human_input(
     registry: &HealthRegistry,
@@ -381,39 +378,6 @@ fn queue_entry(
         reply.map(ReplyObligation::contract),
     );
     (intervention, reservation.turn_id(request.channel_id))
-}
-
-pub(in crate::services::discord) fn soft_input(
-    message_id: serenity::MessageId,
-    author_id: UserId,
-    text: String,
-    metadata: Option<&serde_json::Value>,
-    origin: Option<&str>,
-    reply_context: Option<String>,
-) -> Intervention {
-    let generation = crate::services::discord::runtime_store::process_generation();
-    let mut source = SourceMessageQueuedGeneration::user_instruction(message_id, generation);
-    source.origin_id = metadata
-        .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    source.origin = origin.map(str::to_owned);
-    Intervention {
-        author_id,
-        author_is_bot: false,
-        message_id,
-        queued_generation: generation,
-        source_message_ids: vec![message_id],
-        source_message_queued_generations: vec![source],
-        source_text_segments: Vec::new(),
-        text,
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
 }
 
 pub async fn deliver_human_input(

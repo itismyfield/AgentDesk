@@ -212,7 +212,8 @@ pub async fn capture_turn(
     if state.active_turn_kind.is_background() || matches!(provider, ProviderKind::Unsupported(_)) {
         return Err("unsupported active turn without a row".into());
     }
-    if *provider == ProviderKind::Antigravity && !recorded_turn_open(channel, id, &nonce) {
+    let relayed = crate::services::session_host::surface_policy::uses_relay;
+    if relayed(provider, channel.get()) && !recorded_turn_open(channel, id, &nonce) {
         return Err("active turn differs from delivery record".into());
     }
     Ok(Some(CapturedTurn {
@@ -248,12 +249,28 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
     }
 }
 
+async fn relay_ended(record: &HostedExecution) -> bool {
+    use crate::services::tui_o::writer::agy_delivery::autonomous;
+    if let Ok(channel) = record.owner.channel_id.parse() {
+        autonomous::stop(channel).await;
+    }
+    let ended = crate::services::agy_acp::close_relay(record).await;
+    ended.unwrap_or_else(|error| {
+        tracing::warn!(nonce = %record.execution_nonce, %error, "recorded relay end unconfirmed");
+        false
+    })
+}
+
 async fn end_core(
-    core: CoreExecution,
+    (record, core): (&HostedExecution, CoreExecution),
     unsent: UnsentClose,
     end: fn(&CoreExecution) -> Result<(), NotEnded>,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
+    if record.is_recorded() && !relay_ended(record).await {
+        unsent.disarm();
+        return Err(Indeterminate("the recorded relay still ends".into()));
+    }
     let ended = match tokio::task::spawn_blocking(move || end(&core)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
@@ -287,6 +304,7 @@ pub async fn retire_confirmed(
     };
     match outcome {
         Ok(HostedCasOutcome::Written) => {
+            crate::services::hosted_launch::note_ended(owner);
             crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &record.owner.logical_key,
                 Some(&record.execution_nonce),
@@ -963,7 +981,7 @@ where
         Some(_) => |core: &CoreExecution| core.end_scoped(true),
         None => CoreExecution::end,
     };
-    end_core(*target, unsent, end).await?;
+    end_core((record, *target), unsent, end).await?;
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
     retire_confirmed(pool, row, record).await
@@ -1064,11 +1082,11 @@ pub(crate) async fn close_execution(
     }
     let target = execution_host(record);
     let target = target.ok_or_else(|| Refused("missing launch evidence".into()))?;
-    close_target_execution(target, holds).await
+    close_target_execution((record, target), holds).await
 }
 
 async fn close_target_execution(
-    target: Box<CoreExecution>,
+    (record, target): (&HostedExecution, Box<CoreExecution>),
     holds: impl std::future::Future<Output = bool>,
 ) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
@@ -1077,7 +1095,7 @@ async fn close_target_execution(
     if !holds.await {
         return Err(Refused("row changed under fence".into()));
     }
-    end_core(*target, unsent, CoreExecution::end)
+    end_core((record, *target), unsent, CoreExecution::end)
         .await
         .map(|()| fence)
 }
