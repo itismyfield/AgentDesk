@@ -37,22 +37,11 @@ pub use environment::log_path;
 pub(crate) fn log_stamp(channel_id: u64) -> Option<Fingerprint> {
     read_cache::stamp(&log_path(channel_id).ok()?).ok()?
 }
+pub use crate::domain::session_identity::BindingCause;
 #[cfg(any(test, feature = "test-support"))]
 pub use environment::{APPEND_FAULT, set_test_root, test_root};
 use environment::{events_dir, fault};
 use log_record::{Logged, LoggedRef};
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BindingCause {
-    Startup,
-    Resume,
-    Clear,
-    Compact,
-    Continuation,
-    Fork,
-    SameSessionVerified,
-    Unknown,
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BindingTarget {

@@ -195,37 +195,6 @@ pub async fn resolve_channel_category(
     (ch_name, cat_name)
 }
 
-pub async fn validate_live_channel_routing_with_dm_hint(
-    ctx: &serenity::prelude::Context,
-    provider: &ProviderKind,
-    settings: &DiscordBotSettings,
-    channel_id: serenity::model::id::ChannelId,
-    is_dm_hint: Option<bool>,
-) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-    validate_rest_channel_routing(
-        &ctx.http,
-        Some(&ctx.cache),
-        provider,
-        settings,
-        channel_id,
-        is_dm_hint,
-    )
-    .await
-}
-
-pub async fn validate_rest_channel_routing(
-    http: &Arc<serenity::Http>,
-    _cache: Option<&Arc<serenity::cache::Cache>>,
-    provider: &ProviderKind,
-    settings: &DiscordBotSettings,
-    channel_id: ChannelId,
-    is_dm_hint: Option<bool>,
-) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-    validate_rest_channel_routing_with_parent(http, provider, settings, channel_id, is_dm_hint)
-        .await
-        .map(|_| ())
-}
-
 pub async fn validate_rest_channel_routing_with_parent(
     http: &Arc<serenity::Http>,
     provider: &ProviderKind,
@@ -423,22 +392,13 @@ pub async fn observe_intake_channel(
     observed
 }
 
-pub async fn validate_live_channel_routing(
-    ctx: &serenity::prelude::Context,
-    provider: &ProviderKind,
-    settings: &DiscordBotSettings,
-    channel_id: serenity::model::id::ChannelId,
-) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-    validate_live_channel_routing_with_dm_hint(ctx, provider, settings, channel_id, None).await
-}
-
 pub async fn provider_handles_channel(
     ctx: &serenity::prelude::Context,
     provider: &ProviderKind,
     settings: &DiscordBotSettings,
     channel_id: serenity::model::id::ChannelId,
 ) -> bool {
-    validate_live_channel_routing(ctx, provider, settings, channel_id)
+    validate_rest_channel_routing_with_parent(&ctx.http, provider, settings, channel_id, None)
         .await
         .is_ok()
 }

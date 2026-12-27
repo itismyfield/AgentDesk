@@ -87,41 +87,13 @@ pub async fn post_raw_message_once(
             format!("failed to post dispatch message to {channel_id}: {error}"),
         )
     })?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        let kind = if is_discord_length_error(status, &body) {
-            DispatchMessagePostErrorKind::MessageTooLong
-        } else {
-            DispatchMessagePostErrorKind::Other
-        };
-        return Err(DispatchMessagePostError::http(
-            kind,
-            status,
-            discord_error_code_from_body(&body),
-            format!("failed to post dispatch message to {channel_id}: {status} {body}"),
-        ));
-    }
-    let body = response
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|error| {
-            DispatchMessagePostError::new(
-                DispatchMessagePostErrorKind::Other,
-                format!("failed to parse dispatch message response for {channel_id}: {error}"),
-            )
-        })?;
-    body.get("id")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string())
-        .ok_or_else(|| {
-            DispatchMessagePostError::new(
-                DispatchMessagePostErrorKind::Other,
-                format!("dispatch message response for {channel_id} omitted message id"),
-            )
-        })
+    decode_message_response(
+        response,
+        || format!("failed to post dispatch message to {channel_id}"),
+        "message",
+        channel_id,
+    )
+    .await
 }
 
 pub async fn edit_raw_message_once(
@@ -151,6 +123,21 @@ pub async fn edit_raw_message_once(
         )
     })?;
 
+    decode_message_response(
+        response,
+        || format!("Discord edit failed for message {message_id}"),
+        "edit",
+        message_id,
+    )
+    .await
+}
+
+async fn decode_message_response(
+    response: reqwest::Response,
+    http_error: impl FnOnce() -> String,
+    kind: &str,
+    id: &str,
+) -> Result<String, DispatchMessagePostError> {
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -163,17 +150,16 @@ pub async fn edit_raw_message_once(
             kind,
             status,
             discord_error_code_from_body(&body),
-            format!("Discord edit failed for message {message_id}: {status} {body}"),
+            format!("{}: {status} {body}", http_error()),
         ));
     }
-
     let body = response
         .json::<serde_json::Value>()
         .await
         .map_err(|error| {
             DispatchMessagePostError::new(
                 DispatchMessagePostErrorKind::Other,
-                format!("failed to parse dispatch edit response for {message_id}: {error}"),
+                format!("failed to parse dispatch {kind} response for {id}: {error}"),
             )
         })?;
     body.get("id")
@@ -184,7 +170,7 @@ pub async fn edit_raw_message_once(
         .ok_or_else(|| {
             DispatchMessagePostError::new(
                 DispatchMessagePostErrorKind::Other,
-                format!("dispatch edit response for {message_id} omitted message id"),
+                format!("dispatch {kind} response for {id} omitted message id"),
             )
         })
 }
