@@ -12,7 +12,7 @@ use crate::services::discord::turn_presence::activity::unbound::live::marker_pat
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::NoticeProbe;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
+use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
@@ -108,14 +108,14 @@ fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecut
     let mut execution = record(&owner, nonce, HostedState::Bound);
     execution.state = state;
     execution.location = Some(HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: match case {
             Case::OtherExecutionNode => "other-node".into(),
             _ => endpoint.execution_node.clone(),
         },
         endpoint_config_key: endpoint.key.clone(),
         socket_addr: endpoint.socket_path.display().to_string(),
-        named_session: endpoint.herdr_session.clone(),
+        named_session: endpoint.session_name.clone(),
         pane_id: "p-1".into(),
     });
     execution
@@ -151,9 +151,9 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("{basis}-{id}"));
     seed_row(&rig, &name, case).await;
     match case {
-        Case::Withheld => withhold_herdr_execution(&name, Some("restarted")),
-        Case::OtherNonce => admit_herdr_execution(&name, "another-execution"),
-        _ => admit_herdr_execution(&name, "restarted"),
+        Case::Withheld => withhold_hosted_execution(&name, Some("restarted")),
+        Case::OtherNonce => admit_hosted_execution(&name, "another-execution"),
+        _ => admit_hosted_execution(&name, "restarted"),
     }
     let _turn = if matches!(case, Case::Retired | Case::Missing) {
         crate::services::tui_o::turn_mode::TestConfirmation::new(id)
@@ -194,7 +194,7 @@ fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
-    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::recovery_engine::session_reader::first_input_waits;
     use crate::services::session_host::{
         surface_policy::{Relation, force_relation_for_test},
         thread_host,
@@ -216,7 +216,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     let path = rig.root.path().join("thread.jsonl");
     std::fs::write(&path, b"{}\n").unwrap();
     publish_restarted_source(id, &name, &path);
-    admit_herdr_execution(&name, "restarted");
+    admit_hosted_execution(&name, "restarted");
     let provider = ProviderKind::Claude;
     let admitted = async || {
         use crate::services::discord::turn_presence::activity::{
@@ -234,8 +234,8 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
     assert!(!first_input_waits(&rig.shared, &provider, rig.channel).await);
     assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
-    crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "other-execution");
-    admit_herdr_execution(&name, "other-execution");
+    crate::services::tui_prompt_dedupe::install_hosted_execution(&name, "other-execution");
+    admit_hosted_execution(&name, "other-execution");
     assert_eq!(admitted().await, None);
     thread_host::record_judged(id, &crate::services::provider::ProviderKind::Claude, None);
     drop(relation);
@@ -284,7 +284,7 @@ async fn settle_and_take(rig: &Rig, label: impl std::fmt::Debug) -> (&'static st
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_watcher_pg() {
+async fn restarted_hosted_channel_drains_only_an_admitted_bound_run_without_a_watcher_pg() {
     let cases = [
         (Case::Admitted, true, "closed", true),
         (Case::Open, true, "open", false),
@@ -340,16 +340,16 @@ fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
         )
         .unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        admit_herdr_execution(&name, "restarted");
+        admit_hosted_execution(&name, "restarted");
         publish_restarted_source(id, &name, &path);
         assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
-        withhold_herdr_execution(&name, Some("restarted"));
+        withhold_hosted_execution(&name, Some("restarted"));
         let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
         let now = Instant::now();
         supervisor.tick_at(now).await;
         assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
         let stale = reading_now(&rig.shared, &provider, rig.channel).await;
-        admit_herdr_execution(&name, "restarted");
+        admit_hosted_execution(&name, "restarted");
         assert!(stale.publish_if_current(|| ()).await.is_none());
         supervisor
             .tick_at(now + LiveSupervisor::SUPERVISOR_TICK)
@@ -510,7 +510,7 @@ async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_herdr_legacy_row_holds_only_while_it_may_run_pg() {
+async fn restarted_hosted_legacy_row_holds_only_while_it_may_run_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, 71_340_421, true, false).await;
     let name = rig.name();
@@ -569,8 +569,8 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
 async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     for (id, named, host) in [
-        (71_340_440, true, "herdr"),
-        (71_340_441, false, "herdr"),
+        (71_340_440, true, "herdr_core"),
+        (71_340_441, false, "herdr_core"),
         (71_340_442, true, "rex"),
         (71_340_443, false, "rex"),
     ] {
@@ -797,11 +797,6 @@ fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
                 Some("test-node"),
                 &[(id, "test-node")],
             ));
-            use crate::services::session_host::herdr_registry_for_test as registry;
-            let endpoints = crate::config::session_hosts::with_boot(|boot| {
-                registry::HerdrRegistry::build(boot.unwrap())
-            });
-            std::mem::forget(registry::force_for_test(endpoints));
             let root = crate::config::runtime_root();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
         })
@@ -810,11 +805,11 @@ fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_pg() {
+fn hosted_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_pg() {
     use crate::logging::pg_census::test_access::acquire_census;
     use crate::services::discord::{
         pg_wakeup::{FALLBACK, Topic, subscribe},
-        recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared,
+        recovery_engine::session_reader::reconnect_restarted_sessions_with_shared,
         turn_presence::{activity::activity_now, supervisor::tests::LiveSupervisor},
     };
     use tokio::time::{Duration, Instant, timeout};
@@ -853,7 +848,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let ended = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(ended + Duration::from_secs(3600)).unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        admit_herdr_execution(&name, "restarted");
+        admit_hosted_execution(&name, "restarted");
         publish_restarted_source(id, &name, &path);
         let (dispatch, counts) = acquire_census();
         let _capture = tracing::dispatcher::set_default(&dispatch);
@@ -862,7 +857,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             let dispatch = dispatch.clone();
             tokio::task::spawn_blocking(move || {
                 let _capture = tracing::dispatcher::set_default(&dispatch);
-                reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+                reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude);
             })
         };
         assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
@@ -905,8 +900,8 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert_eq!(replaced.rows_affected(), 1);
         sqlx::query("ALTER TABLE sessions ENABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
-        crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "replacement");
-        admit_herdr_execution(&name, "replacement");
+        crate::services::tui_prompt_dedupe::install_hosted_execution(&name, "replacement");
+        admit_hosted_execution(&name, "replacement");
         log_turn_source(&provider, id, &name, "replacement", &path);
         crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
         assert_eq!(settled_reason(&shared,&provider,id).await,"open");
@@ -983,7 +978,7 @@ fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
         );
         let _hosts = crate::config::session_hosts::force_config_for_test(&config);
         let _thread = force_relation_for_test(id, Relation::Child { parent });
-        admit_herdr_execution(&name, "restarted");
+        admit_hosted_execution(&name, "restarted");
         publish_restarted_source(id, &name, &path);
         assert_eq!(settled_reason(&rig.shared, &provider, id).await, "open");
         let read = || Reading::supervised_for_tests(&rig.shared, rig.channel);
@@ -1005,8 +1000,8 @@ fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
             core.take_over_stored(rig.pool(), &mut replacement, &[])
                 .await,
         );
-        crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "replacement");
-        admit_herdr_execution(&name, "replacement");
+        crate::services::tui_prompt_dedupe::install_hosted_execution(&name, "replacement");
+        admit_hosted_execution(&name, "replacement");
         log_turn_source(&provider, id, &name, "replacement", &path);
         crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
         core.world().sessions[2].report("working");

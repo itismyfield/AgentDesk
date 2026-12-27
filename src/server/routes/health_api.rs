@@ -288,7 +288,7 @@ pub async fn startup_doctor_latest_handler(
         return response;
     }
 
-    Json(crate::cli::doctor::startup::doctor_json(&state.config)).into_response()
+    Json(crate::cli::doctor::startup::latest_startup_doctor_response_json()).into_response()
 }
 
 pub async fn stale_mailbox_repair_handler(

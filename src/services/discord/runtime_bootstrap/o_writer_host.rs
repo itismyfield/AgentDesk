@@ -183,7 +183,7 @@ impl HostIo for GatewayHost {
         };
         #[cfg(unix)]
         if crate::services::session_host::thread_host::registration(channel).is_some() {
-            use crate::services::session_host::herdr::external_probe;
+            use crate::services::session_host::hosted::external_probe;
             return external_probe::available(channel, provider.as_str())
                 .await
                 .then_some(ProducerObservation {

@@ -215,16 +215,7 @@ impl Owner {
 
     #[cfg(unix)]
     pub fn release_retry_wait(&mut self, message: u64, wait_seq: u64) -> Result<bool, String> {
-        self.disarm(|wait| {
-            wait.wait_seq == wait_seq
-                && wait.front.identity.primary == message
-                && wait.cause != RetryCause::RootRecoveryHeld
-        })
-    }
-
-    #[cfg(unix)]
-    pub fn release_root_recovery_wait(&mut self) -> Result<bool, String> {
-        self.disarm(|wait| wait.cause == RetryCause::RootRecoveryHeld)
+        self.disarm(|wait| wait.wait_seq == wait_seq && wait.front.identity.primary == message)
     }
 
     #[cfg(unix)]
