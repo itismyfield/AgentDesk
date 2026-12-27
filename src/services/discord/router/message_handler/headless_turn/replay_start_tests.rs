@@ -480,12 +480,13 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
         let logical = provider.build_tmux_session_name(&name);
         let old = format!("claude/{hash}/previous:{logical}");
         let new = build_namespaced_session_key(hash, &provider, &logical);
+        let saved = uuid::Uuid::new_v4().to_string();
         let hook = |key: &str, status: &str| {
             serde_json::from_value::<crate::services::dispatched_sessions::HookSessionBody>(
                 serde_json::json!({
                     "session_key": key, "provider": "claude", "channel_id": channel.to_string(),
                     "identity_kind": "discord_channel", "discord_token_hash": hash,
-                    "status": status, "claude_session_id": "saved-conversation"
+                    "status": status, "claude_session_id": saved
                 }),
             )
             .unwrap()
@@ -534,7 +535,7 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             .unwrap();
         drop(guard);
         assert_eq!(session.key.as_deref(), Some(new.as_str()));
-        assert_eq!(session.session_id.as_deref(), Some("saved-conversation"));
+        assert_eq!(session.session_id.as_deref(), Some(saved.as_str()));
         session_status_hook::post_channel_turn(
             shared,
             channel,
@@ -561,13 +562,16 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
         assert_eq!(resumed.id, before.id);
         assert_eq!(
             resumed.claude_session_id.as_deref(),
-            Some("saved-conversation")
+            Some(saved.as_str())
         );
         assert!(
             internal_api::hook_session_terminal(hook(&old, "idle"), "previous")
                 .await
                 .is_err()
         );
+        let unknown = format!("claude/{hash}/unregistered:{logical}");
+        assert!(internal_api::hook_session_terminal(hook(&unknown, "idle"), "current")
+            .await.is_err());
         let rows = async || {
             let sql =
                 "SELECT session_key, status, active_turn_nonce FROM sessions WHERE channel_id = $1";
@@ -581,9 +585,11 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             rows().await,
             [(new.clone(), "turn_active".into(), "current".into())]
         );
-        internal_api::hook_session_terminal(hook(&new, "idle"), "current")
-            .await
-            .unwrap();
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
+        let mut turn = ExecutionContext::new(provider, channel.get(), 7, 8, "resume".into());
+        turn.session_key = session.key;
+        turn.turn_nonce = Some("current".into());
+        native_completion::post_terminal_idle(shared, &turn, Default::default()).await;
         assert_eq!(
             rows().await,
             [(new.clone(), "idle".into(), "current".into())]

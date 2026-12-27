@@ -13,6 +13,7 @@ pub(super) enum TurnMarker<'a> {
 }
 
 pub struct TurnTerminalStatus<'a> {
+    pub token_hash: &'a str,
     pub session_key: Option<&'a str>,
     pub name: Option<&'a str>,
     pub model: Option<&'a str>,
@@ -28,7 +29,7 @@ pub struct TurnTerminalStatus<'a> {
 }
 
 pub(super) async fn post_status(
-    shared: &SharedData,
+    token_hash: &str,
     session_key: Option<&str>,
     name: Option<&str>,
     model: Option<&str>,
@@ -48,7 +49,7 @@ pub(super) async fn post_status(
     let Some(canonical) = super::session_canonical_identity::identity_for_session_key(
         session_key,
         provider,
-        &shared.token_hash,
+        token_hash,
         false,
     ) else {
         return;
@@ -124,7 +125,7 @@ pub async fn post_channel_turn(
     role_binding: Option<&RoleBinding>,
 ) {
     post_status(
-        shared,
+        &shared.token_hash,
         session_key,
         name,
         model,
@@ -141,9 +142,9 @@ pub async fn post_channel_turn(
     .await;
 }
 
-pub async fn post_turn_terminal(shared: &SharedData, request: TurnTerminalStatus<'_>) {
+pub async fn post_turn_terminal(request: TurnTerminalStatus<'_>) {
     post_status(
-        shared,
+        request.token_hash,
         request.session_key,
         request.name,
         request.model,

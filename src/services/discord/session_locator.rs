@@ -195,16 +195,17 @@ pub fn headless_registration(tmux_name: &mut Option<String>, session_key: Option
 }
 
 pub async fn register_channel_key(
-    shared: &SharedData,
+    pool: Option<&PgPool>,
+    hash: &str,
     provider: &ProviderKind,
     channel: u64,
     preferred: String,
 ) -> Result<String, &'static str> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
+    let Some(pool) = pool else {
         return Ok(preferred);
     };
     let id = channel.to_string();
-    let identity = channel_identity(&shared.token_hash, &id);
+    let identity = channel_identity(hash, &id);
     crate::db::dispatched_session_canonical_identity::key_promotion::register_channel_key_pg(
         pool,
         provider.as_str(),

@@ -802,9 +802,14 @@ impl Selection {
                 provider,
                 &provider.build_tmux_session_name(name),
             );
-            let key =
-                session_locator::register_channel_key(shared, provider, channel.get(), preferred)
-                    .await?;
+            let key = session_locator::register_channel_key(
+                shared.pg_pool.as_ref(),
+                &shared.token_hash,
+                provider,
+                channel.get(),
+                preferred,
+            )
+            .await?;
             if provider.supports_tui_hosting() {
                 self.tmux = session_identity::tmux_name_from_session_key(&key);
             }

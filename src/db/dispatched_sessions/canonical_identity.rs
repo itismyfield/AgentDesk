@@ -141,8 +141,9 @@ async fn upsert_hook_session_pg(
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
 
+    let owner = identity.filter(|_| expected_terminal_nonce.is_none());
     let (target, is_alias) =
-        lock_target(&mut tx, params.session_key, params.provider, identity).await?;
+        lock_target(&mut tx, params.session_key, params.provider, owner).await?;
     let (id, session_key, inserted) = match target {
         Some(mut target) => {
             validate_target_identity(&target, params.provider, params.channel_id, identity)?;

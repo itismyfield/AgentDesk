@@ -142,7 +142,7 @@ pub async fn record_turn_start_origin(
         return;
     }
     super::session_status_hook::post_status(
-        shared,
+        &shared.token_hash,
         Some(session_key),
         None,
         None,
