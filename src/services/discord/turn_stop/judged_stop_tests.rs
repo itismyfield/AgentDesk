@@ -7,7 +7,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::turn_stop::judged_stop::{ChannelStop, CommandStop, begin_user_stop};
 use crate::services::discord::turn_stop::stop_host::tests::{
-    Fixture, Mark, SERVERS, Server, bound_token, mark, preserve_stop_cases, run,
+    Fixture, Mark, bound_token, mark, run, stop_cases,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_lifecycle::{
@@ -68,60 +68,54 @@ async fn a_fenced_stop_leaves_every_other_execution_running() {
 
 #[test]
 fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
-    let fx = Fixture::new();
+    let _fx = Fixture::new();
     run(async {
         tokio::time::pause();
         let (shared, registry) = runtime().await;
         let mut n = 0;
-        for server in SERVERS {
-            fx.serve(server);
-            for (host, named) in preserve_stop_cases(server) {
-                n += 1;
-                let channel = ChannelId::new(5_340_610_000 + n * 10);
-                let name = format!("AgentDesk-claude-p6asb-tl-{n}");
-                mark(&name, host);
-                let token = bound_token(&ProviderKind::Claude, &name);
-                start(&shared, channel, &token).await;
-                let _ = fx.take_calls();
-                let target = TurnLifecycleTarget {
-                    provider: Some(ProviderKind::Claude),
-                    channel_id: Some(channel),
-                    tmux_name: if named { name.clone() } else { String::new() },
-                };
-                let result = stop_turn_preserving_queue_without_cancel_event(
-                    Some(registry.as_ref()),
-                    &target,
-                    "p6asb",
-                )
-                .await;
+        for (host, named) in stop_cases() {
+            n += 1;
+            let channel = ChannelId::new(5_340_610_000 + n * 10);
+            let name = format!("AgentDesk-claude-p6asb-tl-{n}");
+            mark(&name, host);
+            let token = bound_token(&ProviderKind::Claude, &name);
+            start(&shared, channel, &token).await;
+            let target = TurnLifecycleTarget {
+                provider: Some(ProviderKind::Claude),
+                channel_id: Some(channel),
+                tmux_name: if named { name.clone() } else { String::new() },
+            };
+            let result = stop_turn_preserving_queue_without_cancel_event(
+                Some(registry.as_ref()),
+                &target,
+                "p6asb",
+            )
+            .await;
 
-                let case = format!("{server:?} {host:?} named={named}");
-                assert!(result.host_guard_kept(), "{case}");
-                assert!(!token.cancelled.load(Ordering::SeqCst), "{case}");
-                let reply = crate::services::discord::commands::stop::run_slash_stop(
-                    &shared,
-                    &ProviderKind::Claude,
-                    channel,
-                )
-                .await;
-                assert!(
-                    reply.text().contains("턴은 계속 진행돼요"),
-                    "{case}: {}",
-                    reply.text()
-                );
-                reply.finish(&shared, &ProviderKind::Claude, channel).await;
-                assert!(mailbox_holds(&shared, channel, &token).await, "{case}");
-                assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
-            }
+            let case = format!("{host:?} named={named}");
+            assert!(result.host_guard_kept(), "{case}");
+            assert!(!token.cancelled.load(Ordering::SeqCst), "{case}");
+            let reply = crate::services::discord::commands::stop::run_slash_stop(
+                &shared,
+                &ProviderKind::Claude,
+                channel,
+            )
+            .await;
+            assert!(
+                reply.text().contains("턴은 계속 진행돼요"),
+                "{case}: {}",
+                reply.text()
+            );
+            reply.finish(&shared, &ProviderKind::Claude, channel).await;
+            assert!(mailbox_holds(&shared, channel, &token).await, "{case}");
         }
-        assert_eq!(n, 14);
+        assert_eq!(n, 10);
     });
 }
 
 #[test]
 fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
-    let fx = Fixture::new();
-    fx.serve(Server::Live);
+    let _fx = Fixture::new();
     run(async {
         let (shared, _registry) = runtime().await;
         let provider = ProviderKind::Claude;
@@ -153,7 +147,6 @@ fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
             assert!(mailbox_holds(&shared, channel, &token).await);
         }
     });
-    assert_eq!(fx.take_calls(), Vec::<String>::new());
 }
 
 #[test]

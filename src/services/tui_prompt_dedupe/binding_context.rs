@@ -480,7 +480,7 @@ pub use test_support::fixture_after_shared_test_env_lock;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod tests {
-    pub use super::test_support::{fake_tmux, fixture, fixture_after_shared_test_env_lock};
+    pub use super::test_support::{fixture, fixture_after_shared_test_env_lock};
     use super::*;
 
     pub fn prepared() -> PreparedIncarnation {

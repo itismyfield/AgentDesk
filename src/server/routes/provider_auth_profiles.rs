@@ -259,9 +259,9 @@ pub async fn login_start(
     let overlay = overlay_for_home(kind.clone(), &profile_id, &home);
     let argv = vendor_login_argv(&kind).ok_or_else(|| unsupported_login(&kind))?;
     let script = write_login_script(&home, &overlay, argv).map_err(profile_error)?;
-    spawn_login_tmux(&session, &home, &script, kind.as_str()).map_err(|error| {
-        AppError::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Internal, error)
-    })?;
+    spawn_login_tmux("tmux".as_ref(), &session, &home, &script, kind.as_str()).map_err(
+        |error| AppError::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Internal, error),
+    )?;
 
     tracing::info!(
         profile_id = %profile_id,
@@ -349,9 +349,13 @@ pub async fn remove_profile(
     let session = login_tmux_session_name(&kind, profile_id);
     refuse_non_auth_target(&session)?;
     repository::remove_provider_auth_profile(profile_id, kind.as_str()).map_err(write_error)?;
-    if crate::services::platform::tmux::has_session(&session) {
-        let _ =
-            crate::services::platform::tmux::kill_session(&session, "provider-auth-profile-unlink");
+    let tmux = "tmux".as_ref();
+    if crate::services::platform::tmux::has_session(tmux, &session) {
+        let _ = crate::services::platform::tmux::kill_session(
+            tmux,
+            &session,
+            "provider-auth-profile-unlink",
+        );
     }
     Ok(Json(ProviderProfileRemovedResponse {
         ok: true,
@@ -425,20 +429,25 @@ fn account_payload(
 }
 
 fn spawn_login_tmux(
+    tmux: &std::ffi::OsStr,
     session: &str,
     home: &std::path::Path,
     script: &std::path::Path,
     provider: &str,
 ) -> Result<(), String> {
-    if crate::services::platform::tmux::has_session(session) {
-        let _ =
-            crate::services::platform::tmux::kill_session(session, "provider-auth-login-restart");
+    if crate::services::platform::tmux::has_session(tmux, session) {
+        let _ = crate::services::platform::tmux::kill_session(
+            tmux,
+            session,
+            "provider-auth-login-restart",
+        );
     }
     let command = format!(
         "bash {}",
         crate::services::process::shell_escape(&script.display().to_string())
     );
     let output = crate::services::platform::tmux::create_session_with_identity(
+        tmux,
         session,
         Some(&home.display().to_string()),
         &command,
@@ -453,7 +462,7 @@ fn spawn_login_tmux(
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("tmux login session failed: {stderr}"));
     }
-    crate::services::platform::tmux::set_option(session, "remain-on-exit", "on");
+    crate::services::platform::tmux::set_option(tmux, session, "remain-on-exit", "on");
     Ok(())
 }
 

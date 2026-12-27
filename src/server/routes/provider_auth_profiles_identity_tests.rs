@@ -4,16 +4,26 @@ use super::*;
 fn identity_login_retry_replaces_only_a_marked_auth_session() {
     let rig = crate::services::platform::tmux::session_identity_tests::Rig::new();
     let session = format!("adk-login-s1-{}", uuid::Uuid::new_v4());
-    let script = rig.dir.path().join("login.sh");
+    let script = rig.root.path().join("login.sh");
     std::fs::write(&script, "#!/bin/sh\nexec cat\n").unwrap();
-    spawn_login_tmux(&session, rig.dir.path(), &script, "claude").unwrap();
+    let program = rig.program();
+    let spawn = || {
+        spawn_login_tmux(
+            program.as_os_str(),
+            &session,
+            rig.root.path(),
+            &script,
+            "claude",
+        )
+    };
+    spawn().unwrap();
     let marker = rig.raw(&[
         "show-environment",
         "-t",
         &format!("={session}"),
         "AGENTDESK_IDENTITY",
     ]);
-    let retry = spawn_login_tmux(&session, rig.dir.path(), &script, "claude");
+    let retry = spawn();
     let pid = |rig: &crate::services::platform::tmux::session_identity_tests::Rig| {
         rig.raw(&[
             "display-message",
@@ -36,7 +46,7 @@ fn identity_login_retry_replaces_only_a_marked_auth_session() {
         .status
         .success()
     );
-    let unmarked_retry = spawn_login_tmux(&session, rig.dir.path(), &script, "claude");
+    let unmarked_retry = spawn();
     let after = pid(&rig);
     let _ = rig.raw(&["kill-session", "-t", &format!("={session}")]);
     assert!(

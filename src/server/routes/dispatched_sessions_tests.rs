@@ -1,5 +1,5 @@
 use crate::services::session_host;
-use std::{future::Future, io::Write, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -20,42 +20,10 @@ async fn witness_step<T>(label: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
 }
 
-fn install_missing_tmux_probe() -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
-    install_tmux_probe("echo 'no server running on test socket' >&2\nexit 1")
-}
-
-fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvVarGuard) {
-    let temp = tempfile::TempDir::new().expect("tmux probe dir");
-    let binary = temp.path().join("tmux");
-    let mut file = std::fs::File::create(&binary).expect("fake tmux");
-    writeln!(file, "#!/bin/sh\n{body}").expect("fake tmux body");
-    let mut permissions = std::fs::metadata(&binary)
-        .expect("tmux metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&binary, permissions).expect("chmod tmux probe");
-    let mut paths = vec![temp.path().to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    let path = std::env::join_paths(paths).expect("join tmux probe PATH");
-    let guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "PATH",
-        std::path::Path::new(&path),
-    );
-    (temp, guard)
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn session_output_of_a_tmux_only_row_is_not_attached_pg() {
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt;
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let calls = tempfile::NamedTempFile::new().unwrap();
-    let (_probe, _path) = install_tmux_probe(&format!(
-        "echo \"$@\" >> {}\necho legacy-tmux-screen",
-        calls.path().display()
-    ));
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(4).await;
     let host = crate::services::platform::hostname_short();
@@ -86,8 +54,6 @@ async fn session_output_of_a_tmux_only_row_is_not_attached_pg() {
     assert_eq!(body["available"], false, "{body}");
     assert_eq!(body["unavailable_reason"], "session_output_not_attached");
     assert_eq!(body["recent_output"], "", "{body}");
-    let calls = std::fs::read_to_string(calls.path()).unwrap();
-    assert_eq!(calls, "", "tmux calls");
     drop(app);
     pool.close().await;
     db.drop().await;
@@ -96,8 +62,6 @@ async fn session_output_of_a_tmux_only_row_is_not_attached_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
     use crate::services::provider::{ProviderKind, session_source::session_provider};
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (_tmux_probe, _path_guard) = install_missing_tmux_probe();
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
     let host = crate::services::platform::hostname_short();

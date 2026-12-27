@@ -694,7 +694,7 @@ fn with_gateway(
     );
     let bin = root.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    for name in ["tmux", "claude", "codex"] {
+    for name in ["claude", "codex"] {
         let binary = bin.join(name);
         std::fs::write(&binary, "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$ADK_C2B_TEST_PROCESS_LOG\"\nexit 97\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -703,11 +703,13 @@ fn with_gateway(
         "ADK_C2B_TEST_PROCESS_LOG",
         &root.join("process-calls"),
     );
-    let _path = crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(&bin);
-    let _provider = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CLAUDE_PATH",
-        &bin.join("claude"),
-    );
+    let _providers = [
+        ("AGENTDESK_CLAUDE_PATH", "claude"),
+        ("AGENTDESK_CODEX_PATH", "codex"),
+    ]
+    .map(|(key, name)| {
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(key, &bin.join(name))
+    });
     let config_path = root.join("fixture-config.json");
     assert_eq!(crate::config::runtime_root().unwrap(), root);
     assert!(config_path.starts_with(&root));
