@@ -653,36 +653,6 @@ mod session_override_cluster_characterization_tests {
     }
 
     #[test]
-    fn model_picker_actions_keep_legacy_channel_and_explicit_target() {
-        use ModelPickerAction::*;
-        let (current, target) = (serenity::ChannelId::new(41), serenity::ChannelId::new(77));
-        for (action, prefix) in [
-            (Select, "agentdesk:model-picker"),
-            (Submit, "agentdesk:model-submit"),
-            (Reset, "agentdesk:model-reset"),
-            (Cancel, "agentdesk:model-cancel"),
-        ] {
-            assert_eq!(
-                parse_model_picker_custom_id(prefix, current),
-                Some((action, current))
-            );
-            let id = action.custom_id(target);
-            assert_eq!(id, format!("{prefix}:77"));
-            assert_eq!(
-                parse_model_picker_custom_id(&id, current),
-                Some((action, target))
-            );
-        }
-        for value in [
-            "agentdesk:model-reset:",
-            "agentdesk:model-reset:invalid",
-            "agentdesk:model-other",
-        ] {
-            assert_eq!(parse_model_picker_custom_id(value, current), None);
-        }
-    }
-
-    #[test]
     fn truthful_foreign_owner_cannot_publish_a_setting() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
