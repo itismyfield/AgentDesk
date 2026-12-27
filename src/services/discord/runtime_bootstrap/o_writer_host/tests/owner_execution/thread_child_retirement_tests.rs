@@ -638,20 +638,20 @@ async fn serve_bound_child(
     shared: &Arc<SharedData>,
     parent: u64,
     child: u64,
-) -> tokio::task::JoinHandle<()> {
+) -> crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let api = discord_mock::DiscordMockState::new();
     api.allow_channel(parent);
     api.add_thread(child, parent);
     api.add_thread(child + 10, parent);
-    let (proxy, gateway, server) = discord_mock::start(api).await;
+    let (proxy, gateway, _server) = discord_mock::start(api.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
     crate::services::tui_o::ownership::gate(shared.provider.as_str()).acquired();
     super::super::super::super::owner_execution::prepare(&shared.provider, shared.pg_pool.as_ref())
         .await;
     assert!(hosted(shared, child).await);
-    server
+    api
 }
 
 fn child_execution(
@@ -725,8 +725,10 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
         return;
     }
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
-    use crate::services::discord::external_adopt::binding;
+    use crate::services::discord::router::message_handler::wake_drive_for_test;
+    use crate::services::discord::{external_adopt::binding, mailbox_snapshot, queue_dispatch};
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
+    use crate::test_support::wait::poll_within;
     let root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
     let db = TestPostgresDb::create().await;
@@ -734,12 +736,25 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
     booted(root.path(), parent, child);
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    let _server = serve_bound_child(&shared, parent, child).await;
+    let api = serve_bound_child(&shared, parent, child).await;
     let session = uuid::Uuid::new_v4().to_string();
     native_boot(&shared);
     bound_child(&pool, &shared, child, &session, HostedState::Retired).await;
     gc_stale_thread_sessions_pg(&pool, &host::ChildStores).await;
     assert_eq!(host::process_readiness().hosted_by(child), None);
+    execution::tests::admission(&pool, "claude", child, "mac-a").await;
+    let permit = execution::read(&pool, "claude", child, "mac-a").await;
+    let boot = cutover::boot_snapshot().unwrap();
+    boot.install_execution(child, Some(Ok(permit.unwrap().unwrap())));
+    let id = poise::serenity_prelude::ChannelId::new(child);
+    let mailbox = shared.mailbox(id);
+    let saved = queue_dispatch::persistence_context(&shared, &shared.provider, id);
+    mailbox.v2_ensure_channel(&saved, id).await.unwrap();
+    let waiting = serde_json::from_value(json!({"author_id":7,"message_id":90_201,
+        "channel_id":child,"source_message_ids":[90_201],"queued_generation":1,"text":"waiting"}));
+    let waiting = waiting.unwrap();
+    let queued = mailbox.v2_request(move |slot| Ok(slot.as_mut().unwrap().enqueue(&waiting)?));
+    assert!(queued.await.unwrap());
 
     binding::request(&pool, &child.to_string())
         .await
@@ -753,6 +768,29 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
             .await
             .unwrap();
     assert_eq!(kept, None, "the conversation can be bound to a new thread");
+    let ended = "⛔ 이 스레드에 연결했던 외부 세션은 해제됐습니다. `agentdesk bind`로 새 스레드에 다시 연결하세요.";
+    wake_drive_for_test(&shared, id);
+    let settled = async || {
+        let left = mailbox_snapshot(&shared, id).await.holds_input();
+        match (left, api.visible_in(child, ended)) {
+            (false, 1) => Ok(()),
+            seen => Err(format!("(still queued, notices): {seen:?}")),
+        }
+    };
+    poll_within(settled, Duration::from_secs(10), "the waiting input ends")
+        .await
+        .unwrap();
+    assert!(cutover::child_dormant(child));
+
+    for_input_placement("claude", child).await;
+    let config = super::thread_child_tests::config(parent);
+    let reboot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
+    let _reboot = cutover::test_override::force_boot(reboot);
+    assert!(!cutover::child_dormant(child), "a store left awake on disk");
+    binding::retire_released(&pool).await.unwrap();
+    refresh(&shared).await;
+    assert!(cutover::child_dormant(child));
+    assert!(!host::process_readiness().is_hosted(child));
     pool.close().await;
 }
 
@@ -993,7 +1031,6 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     boot_probe::dispatch_boot_live_for_tests(&deps, request(child, 90_200), || {})
         .await
         .unwrap();
-    for_input_placement("claude", child).await;
     assert!(
         cutover::child_dormant(child),
         "a message in the released thread does not reopen its relay"
@@ -1087,22 +1124,34 @@ async fn restart_attached_threads(provider: ProviderKind) {
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     restore_choices(&pool).await.unwrap();
+    crate::services::discord::external_adopt::binding::retire_released(&pool)
+        .await
+        .unwrap();
     let (_registry, shared) = runtime(&pool, provider.clone(), parent, "gateway").await;
     shared.settings.write().await.provider = provider.clone();
     native_boot(&shared);
     let _server = serve_bound_child(&shared, parent, child).await;
     assert!(hosted(&shared, child + 20).await);
-    for_input_placement(provider.as_str(), child + 10).await;
     refresh(&shared).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let log = std::fs::read_to_string(log.path()).unwrap();
-    let seen = threads.map(|thread| {
+    let held = |thread: u64| {
         let held = |line: &&str| {
             line.contains("native membership receipt held") && line.contains(&thread.to_string())
         };
-        let held = log.lines().filter(held).count();
-        (host::process_readiness().is_hosted(thread), held)
-    });
+        let log = std::fs::read_to_string(log.path()).unwrap();
+        log.lines().filter(held).count()
+    };
+    let warned = async || {
+        let warned = held(child + 20) > 0;
+        warned.then_some(()).ok_or_else(|| "no warning".into())
+    };
+    crate::test_support::wait::poll_within(
+        warned,
+        Duration::from_secs(10),
+        "the launched thread warns",
+    )
+    .await
+    .unwrap();
+    let seen = threads.map(|id| (host::process_readiness().is_hosted(id), held(id)));
     assert_eq!(
         seen,
         [(true, 0), (false, 0), (true, 1)],

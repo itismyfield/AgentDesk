@@ -80,14 +80,6 @@ pub async fn detached(pool: &PgPool, thread: &str) -> sqlx::Result<bool> {
     .await
 }
 
-pub async fn released_threads(pool: &PgPool) -> sqlx::Result<Vec<u64>> {
-    let threads: Vec<String> =
-        sqlx::query_scalar("SELECT thread_id FROM external_threads WHERE bind_state = 'released'")
-            .fetch_all(pool)
-            .await?;
-    Ok(threads.iter().filter_map(|id| id.parse().ok()).collect())
-}
-
 pub async fn has_external_session_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     thread_id: &str,

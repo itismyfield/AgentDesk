@@ -50,15 +50,6 @@ impl Lookup<'_> {
     }
 }
 
-#[cfg(unix)]
-fn awaits_first_launch(channel: u64, source: &SourceId) -> bool {
-    let attached = crate::services::session_host::thread_host::registration(channel);
-    attached.is_some_and(|attached| {
-        attached.native_session == source.session_id
-            && (attached.original).is_some_and(|window| window.path == source.path)
-    })
-}
-
 fn origin_record(source: &SourceId, record: &CapturedRecord, event: &BindingEvent) -> NoticeOrigin {
     NoticeOrigin {
         record: SourceRange {
@@ -784,6 +775,7 @@ impl<B: BindingEvents> Sources<B> {
                 continue;
             }
             let source = reader.source.clone();
+            let launched = reader.captured_any;
             let devices = self
                 .rotation
                 .devices
@@ -807,7 +799,8 @@ impl<B: BindingEvents> Sources<B> {
             let Ok(origin) = self
                 .native_origin(&mut log, &source, &record, Lookup::First)
                 .inspect_err(|e| {
-                    if log.current().is_none() || !awaits_first_launch(channel, &source) {
+                    use crate::services::session_host::thread_host::registration;
+                    if launched || log.current().is_none() || registration(channel).is_none() {
                         held(channel, (None, 0), "origin", e);
                     }
                 })
