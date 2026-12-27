@@ -20,6 +20,7 @@
 # Vitest dashboard/model-helpers::* | removed | #11789 검색·정렬·통계 도우미에서 값만 바꿔 같은 계산과 표시 형식을 반복했다.
 # Vitest dashboard/src/api/client.test.ts::* | removed | #11789 임시 소스로 응답 검사기 자체를 시험했다. 실제 요청의 응답 계약 검사는 유지한다.
 # Vitest dashboard/theme-ui::* | removed | #11789 CSS 소스, 색상·배치, 번역 문구와 퇴역 화면을 고정했다.
+# Rust adk-runtime services::tui_prompt_dedupe::* | removed | Refs #9307 #11789 호출이 사라진 launch_failures와 실패 주입, 중복 프레임 도우미와 패닉 문구 비교만 제거했다. 등록 시험과 스레드별 잠금 검증은 유지한다.
 # Vitest dashboard/src/{api/providers,app/bootstrapQuery}.test.ts::* | removed | #9307 미사용 회의 제공자 필터 시험과 삭제한 getSession 래퍼의 미호출 단언만 제거했다.
 adk-discord services::discord::herdr_observation_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::herdr_terminate::relay_state_contract_refs::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename

@@ -141,9 +141,10 @@ impl Projection {
             else {
                 continue;
             };
-            if self.binding.provider == ShadowProvider::Codex
-                && let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start)
-            {
+            let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start) else {
+                continue;
+            };
+            if self.binding.provider == ShadowProvider::Codex {
                 anchor.pieces.push((start, PieceOwner::Registered));
             }
             let Some(message) = e.ticket.key.primary().filter(|id| {
@@ -161,12 +162,11 @@ impl Projection {
             }) {
                 continue;
             }
-            if let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start)
-                && let Some(piece) = anchor
-                    .pieces
-                    .iter_mut()
-                    .rev()
-                    .find(|p| p.0 == start.max(run.start))
+            if let Some(piece) = anchor
+                .pieces
+                .iter_mut()
+                .rev()
+                .find(|p| p.0 == start.max(run.start))
             {
                 piece.1 = PieceOwner::Discord(
                     message,
@@ -176,30 +176,21 @@ impl Projection {
                 );
             }
         }
-        let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();
-        for (_, ticket, at) in &members {
-            let (Some(at), Some(anchor)) = (at, anchor_of(ticket)) else {
+        for (_, ticket, at) in members {
+            let (Some(at), Some(anchor)) = (at, anchor_of(&ticket)) else {
                 continue;
             };
-            let place = match runs.iter().position(|run| run.start == *at) {
-                Some(index) => Some((index, true)),
-                None => match runs
-                    .iter()
-                    .rposition(|run| run.start < *at && run.end.is_none_or(|end| *at < end))
-                {
-                    Some(index) => Some((index, false)),
-                    None => runs
-                        .iter()
-                        .position(|run| run.start > *at)
-                        .map(|i| (i, true)),
-                },
-            };
-            if let Some((index, opener)) = place {
-                placed.push((index, opener, anchor, *at));
-            }
-        }
-        for (index, opener, anchor, at) in placed {
+            let index = runs
+                .iter()
+                .position(|run| run.start == at)
+                .or_else(|| {
+                    runs.iter()
+                        .rposition(|run| run.start < at && run.end.is_none_or(|end| at < end))
+                })
+                .or_else(|| runs.iter().position(|run| run.start > at));
+            let Some(index) = index else { continue };
             let run = &mut runs[index];
+            let opener = run.start >= at;
             if opener && run.opener.is_none() && !run.contested {
                 run.opener = Some(anchor);
             } else if opener {

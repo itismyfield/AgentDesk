@@ -43,12 +43,12 @@ impl<B: BindingEvents> Sources<B> {
                 return Ok(());
             }
         };
-        let open = self
+        if self
             .rotation
             .successors
-            .iter()
-            .any(|(_, n)| n.proof.is_none());
-        if !open {
+            .values()
+            .all(|next| next.proof.is_some())
+        {
             return Ok(());
         }
         let Ok(events) = self.bindings.binding_events_since(self.channel, 0) else {
@@ -63,11 +63,9 @@ impl<B: BindingEvents> Sources<B> {
             if next.proof.is_some() {
                 continue;
             }
-            let made = match (next.seq, next.tmux_session.as_deref()) {
-                (Some(seq), Some(pane)) => (seq, pane),
-                _ => continue,
+            let Some((seq, pane)) = next.seq.zip(next.tmux_session.as_deref()) else {
+                continue;
             };
-            let (seq, pane) = made;
             let hop = Hop {
                 key,
                 seq,
@@ -104,7 +102,7 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     fn old_settled(&self, store: &ChannelStore, key: &str) -> bool {
-        let Some(reader) = self.readers.iter().find(|r| source_key(&r.source) == key) else {
+        let Some(reader) = self.readers.iter().find(|r| r.key == key) else {
             return true;
         };
         let retired = store.cursor(&reader.source).is_none_or(|c| c.retired);
@@ -138,7 +136,7 @@ impl<B: BindingEvents> Sources<B> {
         if old != hop.key {
             return false;
         }
-        let pane_moves = events.iter().filter(|event| {
+        let first = events.iter().find(|event| {
             event.seq > record.binding_seq
                 && event.tmux_session == hop.pane
                 && matches!(
@@ -146,7 +144,6 @@ impl<B: BindingEvents> Sources<B> {
                     BindingRecord::Bound { .. } | BindingRecord::Resolved { .. }
                 )
         });
-        let first = pane_moves.clone().next();
         let Some(event) = first.filter(|event| event.seq == hop.seq) else {
             return false;
         };
@@ -253,10 +250,7 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(());
         }
         for key in keys {
-            let index = self
-                .readers
-                .iter()
-                .position(|r| source_key(&r.source) == key);
+            let index = self.readers.iter().position(|r| r.key == key);
             if let Some(index) = index {
                 self.readers[index].quiet = None;
                 self.wake(writer, index)?;

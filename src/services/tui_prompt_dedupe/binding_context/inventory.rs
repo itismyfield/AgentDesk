@@ -24,7 +24,7 @@ pub fn verified_codex_execution_root(
     let root = context.provider_root?;
     if context.channel_id != Some(channel)
         || context.tmux_session != logical
-        || context.owner_runtime_root != current_runtime_owner()
+        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
         || context.created_at > started
         || !fs::canonicalize(source)
             .ok()?

@@ -20,7 +20,7 @@ pub fn observe_hook_at(
     observe_inner(
         provider,
         logical,
-        &[prompt.to_owned()],
+        prompt,
         (None, prompt_id, native_turn),
         at,
         pin,

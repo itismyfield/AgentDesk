@@ -90,8 +90,6 @@ pub(super) fn verify(
     if Fingerprint::of(&stat::file(&file)?)? != fingerprint {
         return Err(invalid("archive changed while opening"));
     }
-    #[cfg(test)]
-    test_point(TestPoint::Opened);
     let mut decoder = zstd::stream::read::Decoder::new(&file)?;
     decoder.window_log_max(27)?;
     let mut buffer = [0u8; 64 * 1024];
@@ -119,8 +117,6 @@ pub(super) fn verify(
         return Err(invalid("archive bytes before the cursor changed"));
     }
     drop(decoder);
-    #[cfg(test)]
-    test_point(TestPoint::Decoded);
     let proof = VerifiedArchiveEof {
         cursor: cursor.clone(),
         archive,
@@ -129,28 +125,4 @@ pub(super) fn verify(
     };
     proof.recheck(cursor, wall_now)?;
     Ok(proof)
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TestPoint {
-    Opened,
-    Decoded,
-}
-
-#[cfg(test)]
-type TestHook = Box<dyn FnMut(TestPoint)>;
-
-#[cfg(test)]
-thread_local! {
-    static TEST_HOOK: std::cell::RefCell<Option<TestHook>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn test_point(point: TestPoint) {
-    TEST_HOOK.with_borrow_mut(|hook| {
-        if let Some(hook) = hook {
-            hook(point);
-        }
-    });
 }
