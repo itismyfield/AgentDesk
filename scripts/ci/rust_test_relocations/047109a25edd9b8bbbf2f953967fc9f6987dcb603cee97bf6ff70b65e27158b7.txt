@@ -1,0 +1,1 @@
+agentdesk src/cli/doctor/startup/checker_tests.rs cli::doctor::startup::checker_tests::startup_health_strips_raw_checker_evidence_without_changing_the_doctor_artifact agentdesk src/services/discord/startup_doctor/checker_tests.rs services::discord::startup_doctor::checker_tests::startup_health_strips_raw_checker_evidence_without_changing_the_doctor_artifact
