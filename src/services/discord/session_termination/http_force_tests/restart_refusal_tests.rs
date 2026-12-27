@@ -20,7 +20,6 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
     ) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let cases = [(0, "future-schema"), (2, "unplaced-pending"), (3, "foreign-owner")];
         for (index, case) in cases {
