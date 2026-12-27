@@ -99,15 +99,6 @@ export function selectableCatalogIds(
   return ids;
 }
 
-export function meetingCatalogIds(entries: ProviderCatalogEntry[]): string[] {
-  return entries
-    .filter(
-      (entry) =>
-        entry.supports_restricted_tool_policy && !LEGACY_ONLY.has(entry.id),
-    )
-    .map((entry) => entry.id);
-}
-
 export function catalogLabel(
   entries: ProviderCatalogEntry[],
   id: string,
@@ -154,19 +145,10 @@ export function useProviderCatalog(currentId?: string | null) {
     return fallback;
   }, [entries, currentId]);
 
-  const meetingIds = useMemo(() => {
-    if (entries && entries.length > 0) {
-      return meetingCatalogIds(entries);
-    }
-    return CLI_PROVIDERS.filter((id) => !LEGACY_ONLY.has(id));
-  }, [entries]);
-
   return {
     entries: entries ?? [],
     selectableIds,
-    meetingIds,
     loading: entries === null && !error,
     error,
-    catalogReady: Boolean(entries && entries.length > 0),
   };
 }

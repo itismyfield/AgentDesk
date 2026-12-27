@@ -1,6 +1,6 @@
 # Production PR size check
 
-<!-- doc-path-refs: removed scripts/lib_test_inventory_manifest.txt scripts/pg_test_lane_manifest.txt -->
+<!-- doc-path-refs: removed scripts/lib_test_inventory_manifest.txt scripts/pg_test_lane_manifest.txt scripts/sql_execution_surface_inventory.json -->
 
 Run `bash scripts/pr_cap_check.sh [commit-ish]` in the repository being measured.
 The target defaults to committed `HEAD`; an absolute helper path still measures

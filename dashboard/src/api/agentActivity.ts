@@ -111,7 +111,6 @@ const transcriptSchema = z.object({
 const transcriptsResponse = z.object({ transcripts: z.array(transcriptSchema) });
 export type AgentTranscriptsInput = WireInput<typeof transcriptsResponse, Wire.AgentTranscriptsResponse>;
 export type SessionTranscriptEvent = z.infer<typeof eventSchema>;
-export type SessionTranscriptEventKind = SessionTranscriptEvent["kind"];
 export type SessionTranscript = z.infer<typeof transcriptSchema>;
 
 export async function getAgentTranscripts(agentId: string, limit = 8): Promise<SessionTranscript[]> {
@@ -176,13 +175,11 @@ export function getAgentTurnRecord(agentId: string, turnId: string, signal?: Abo
   );
 }
 
-export type { AgentTurnResponse as AgentTurnState, TurnToolEvent as AgentTurnToolEvent } from "./generated/dashboardResponses";
-
 export function getAgentTurn(agentId: string, options?: RequestOptions): Promise<AgentTurnResponse> {
   return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, "AgentTurnResponse");
 }
 
-export type { AgentSkillView as AgentSkill, AgentSkillsResponse } from "./generated/dashboardResponses";
+export type { AgentSkillView as AgentSkill } from "./generated/dashboardResponses";
 
 export function getAgentSkills(agentId: string) {
   return request(`/api/agents/${agentId}/skills`, undefined, "AgentSkillsResponse");
