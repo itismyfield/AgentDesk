@@ -48,33 +48,6 @@ enum Entry {
     RestartedThread,
 }
 
-async fn stored_turn(shared: &SharedData, pool: &PgPool) -> String {
-    let recorded: (Option<String>, Option<Value>) = sqlx::query_as(
-        "SELECT active_turn_nonce, hosted_execution FROM sessions WHERE channel_id=$1",
-    )
-    .bind(CHANNEL.to_string())
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    let owners = shared.restart.native_channel_owners.get().unwrap();
-    let owner = owners.channel(CHANNEL).await.unwrap();
-    let store = owner.lock().await;
-    let attempts: Vec<_> = store
-        .settlement()
-        .attempts()
-        .map(|(_, input)| {
-            let held = input.attribution.as_ref();
-            let episode = held.and_then(|held| held.owning_episode.as_ref());
-            (
-                input.phase.name(),
-                episode.map(|episode| episode.turn_nonce.clone()),
-                held.map(|held| json!(held.key.attempt.target)),
-            )
-        })
-        .collect();
-    format!("session={recorded:?} attempts={attempts:?}")
-}
-
 fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Runtime) {
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
     use discord::runtime_bootstrap::test_fixture::StoredRuntime;
@@ -86,8 +59,6 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
     let boot = cutover::boot_snapshot().unwrap();
     let events = crate::services::tui_prompt_dedupe::binding_events::test_root();
     let install = fx.rig.thread_installer(NODE, KEY, SESSION);
-    let running = fx.rt.block_on(stored_turn(&intake.shared, &fx.pool));
-    eprintln!("before restart: {running}");
     let previous = Arc::downgrade(&intake.shared);
     drop(intake);
     drop(original);
@@ -138,8 +109,6 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
         .await
         .unwrap();
         discord::turn_finalizer::active_supply::resume_at_boot(shared.clone(), CHANNEL);
-        let restored = stored_turn(&shared, &fx.pool).await;
-        eprintln!("after restart: {restored}");
         let (logs, _capture) = capture_stop_events();
         let channel = ChannelId::new(CHANNEL);
         let (stop, _) = begin_slash_stop(&shared, &ProviderKind::Codex, channel).await;
@@ -152,7 +121,7 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
             if send["keys"] == json!(["esc"]) || send["keys"] == json!(["escape"]));
         assert!(
             sent && once,
-            "sends={sends:?} {restored} logs={:?}",
+            "sends={sends:?} logs={:?}",
             logs.lock().unwrap()
         );
     });
