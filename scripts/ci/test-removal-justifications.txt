@@ -55,6 +55,15 @@ adk-runtime db::session_agent_resolution::tests::* | removed | #11789 세션 키
 adk-runtime db::session_transcripts::* | removed | #11789 시간 변환·정렬과 내부 경계값·인덱스만 본다. 재시작과 경합 뒤 읽기는 남긴다.
 adk-runtime db::turns::tests::* | removed | #11789 DB에서 빠진 토큰 계산 도우미의 입력값을 바꿔 비교한다.
 adk-runtime services::agent_identity::tests::test_009_model_short_and_identity_short | removed | #11789 모델별 표시 문구를 반복한다. 응답의 비밀값 노출 검증은 남긴다.
+adk-runtime services::agy_acp::relay::normalization_tests::* | removed | #11789 카드 문구와 묶음별 줄 수, 노력 수준별 푸터 표기를 고정한다. 카드 갱신과 본문 복구는 남긴다.
+adk-runtime services::claude_tui::hook_bundle::statusline::tests::* | removed | #11789 상태줄 갱신 시각과 필드별 실행 횟수를 고정한다. 동시 실행과 비밀값 차단은 남긴다.
+adk-runtime services::claude_tui::hook_bundle::tests::* | removed | #11789 Codex 훅 설정의 문자열과 매처 개수를 센다. 실제 CLI의 설정 수락 시험은 남긴다.
+adk-runtime services::claude_tui::hook_relay::ordered_queue::tests::too_early_tests::* | removed | #11789 내부 재시도 함수의 반환표와 오류 문구를 대조한다. 실제 재전송과 격리 시험은 남긴다.
+adk-runtime services::claude_tui::hook_relay::relay_probe_tests::* | removed | #11789 시험용 HTTP 수신 도우미에 가짜 요청을 넣어 도우미 자체를 검사한다.
+adk-runtime services::claude_tui::memento_feedback::tests::* | removed | #11789 피드백 안내의 한 줄 문구와 금칙어를 고정한다. 훅 출력의 주입 차단은 남긴다.
+adk-runtime services::claude_tui::session::auto_compact_launch_tests::* | removed | #11789 압축 창 설정값을 바꿔 가며 시작 스크립트의 명령 개수와 순서를 센다. 설정 다시 읽기는 남긴다.
+adk-runtime services::claude_tui::session::tests::* | removed | #11789 모델명만 바꿔 같은 압축 창과 폐기된 환경 변수의 부재를 대조한다.
+adk-runtime services::claude_tui::transcript_tail::tests::* | removed | #11789 경로 한 개의 치환 문자열을 고정한다. 실제 훅 경로와 저장된 대화 판독은 남긴다.
 adk-runtime services::codex_tui::rollout_tail::following_source::tests::completion_keeps_read_offset_ahead_of_accepted_records | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::codex_liveness_* | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::codex_temporary_eof_accepts_later_output_once | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
@@ -67,6 +76,9 @@ adk-runtime services::codex_tui::rollout_tail::tests::terminal_drain_holds_final
 adk-runtime services::codex_tui::rollout_tail::tests::tool_search_pause_does_not_emit_premature_done | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::two_segments_with_long_pause_emits_full_response | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::cswap::tests::cswap_subprocess_timeout_is_reported | removed | #11789 모의 실행기 자체의 시간 초과만 확인한다. 실제 목록 조회와 전환의 동시 실행 시험은 남긴다.
+adk-runtime services::provider::cancel_token_cleanup::executor::tests::* | removed | #11789 대상 없는 취소의 내부 카운터만 확인한다. 권한 거부와 실패 후 재시도는 남긴다.
+adk-runtime services::provider::channel_rules::tests::* | removed | #11789 설정 오타별 경고 문구와 기본값을 반복한다. 이전 바인딩과 실제 라우팅은 남긴다.
+adk-runtime services::provider::provider_conformance_invariant_tests::* | removed | #11789 이미 등록 정보에서 확인한 agy 실행 파일 이름만 다시 대조한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::done_only_window_forwards_done_but_counts_zero_harvest | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::incident_shape_transcript_harvests_text_and_done | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::ordinary_read_failure_preserves_followup_watcher_fallback | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
