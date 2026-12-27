@@ -234,10 +234,8 @@ fn slash_command_control_turn_is_first_sighting(tmux_session_name: &str, kind: &
     guard.retain(|_, posted_at| {
         now.duration_since(*posted_at) < SLASH_COMMAND_CONTROL_DEDUPE_WINDOW
     });
-    if let Some(posted_at) = guard.get(&key) {
-        if now.duration_since(*posted_at) < SLASH_COMMAND_CONTROL_DEDUPE_WINDOW {
-            return false;
-        }
+    if guard.contains_key(&key) {
+        return false;
     }
     guard.insert(key, now);
     true

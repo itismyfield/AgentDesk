@@ -80,7 +80,7 @@ pub(crate) async fn run(
     let pg_pool = match pg_pool {
         Some(pool) => Some(pool),
         None => {
-            let pool = crate::db::postgres::connect(&config)
+            let pool = crate::services::settings::startup::connect(&config)
                 .await
                 .map_err(anyhow::Error::msg)?;
             if let Some(pool_ref) = pool.as_ref() {
@@ -102,7 +102,7 @@ pub(crate) async fn run(
     };
     crate::logging::pg_census::register_runtime_pool(runtime_pool);
     let startup_pg_pool = if pg_pool.is_some() {
-        match crate::db::postgres::connect_for_startup(&config).await {
+        match crate::services::settings::startup::connect_for_startup(&config).await {
             Ok(pool) => pool,
             Err(error) => {
                 tracing::warn!(
@@ -212,7 +212,12 @@ pub(crate) async fn run(
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .into_future();
-    crate::logging::pg_census::sampling_pool_while(runtime_pool, server).await?;
+    crate::logging::pg_census::sampling_pool_while(
+        runtime_pool,
+        crate::db::postgres::pressure_snapshot,
+        server,
+    )
+    .await?;
     Ok(())
 }
 

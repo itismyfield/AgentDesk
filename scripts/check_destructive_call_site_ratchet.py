@@ -122,8 +122,12 @@ from typing import Iterator, Mapping, Sequence
 
 try:
     from ci import tmux_boundary
+    from rust_production import _production_text
+    from test_only_module_skip_pin import whole_test_files
 except ModuleNotFoundError:
     from scripts.ci import tmux_boundary
+    from scripts.rust_production import _production_text
+    from scripts.test_only_module_skip_pin import whole_test_files
 
 
 TMUX_BOUNDARY_PATTERNS = tmux_boundary.TMUX_BOUNDARY_PATTERNS
@@ -284,21 +288,6 @@ class RatchetError(RuntimeError):
     pass
 
 
-def _load_rust_lexer():
-    """Reuse the landed call-site gate's comment/string/cfg(test) machinery."""
-    path = REPO_ROOT / "scripts/check_durable_frontier_writer_call_sites.py"
-    spec = importlib.util.spec_from_file_location("destructive_ratchet_rust_lexer", path)
-    if spec is None or spec.loader is None:
-        raise RatchetError(f"cannot load Rust lexer: {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-RUST_LEXER = _load_rust_lexer()
-
-
 def _load_rust_lex():
     path = REPO_ROOT / "scripts/rust_lex.py"
     spec = importlib.util.spec_from_file_location("destructive_ratchet_rust_lex", path)
@@ -313,9 +302,9 @@ RUST_LEX = _load_rust_lex()
 
 
 def _stripped_text(text: str) -> str:
-    state = RUST_LEXER.StripState()
+    state = RUST_LEX.StripState()
     return "\n".join(
-        RUST_LEXER.strip_line(line, state) for line in text.splitlines()
+        RUST_LEX.strip_line(line, state) for line in text.splitlines()
     )
 
 
@@ -591,13 +580,6 @@ def host_terminate_count(text: str) -> int:
     return found + _literal_count(_host_terminate_tree(tokens))
 
 
-def _is_whole_test_file(path: Path, rel: str) -> bool:
-    return (
-        RUST_LEXER.is_test_file(path.name)
-        or rel in RUST_LEXER.PINNED_TEST_ONLY_MODULE_FILES
-    )
-
-
 def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:
     source_root = root / "src"
     if not source_root.is_dir():
@@ -612,13 +594,15 @@ def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:
 
 
 def tmux_census(root: Path) -> Iterator[dict[str, str | int]]:
+    sources = {path: path.read_text(encoding="utf-8") for path, _ in rust_sources(root)}
+    test_files = whole_test_files(sources)
     for path, rel in rust_sources(root):
-        if _is_whole_test_file(path, rel) or tmux_boundary.is_adapter(rel):
+        if path in test_files or tmux_boundary.is_adapter(rel):
             continue
-        source = path.read_text(encoding="utf-8")
+        source = sources[path]
         if not any(word in source for word in ("tmux", "run_with_budget", *tmux_boundary.TMUX_COMMAND_VERBS)):
             continue
-        production = RUST_LEXER._production_text(path)
+        production = _production_text(path)
         sites = tmux_boundary.sites(path, source, production)
         for category, start, target in sorted(sites, key=lambda site: site[1]):
             yield {
@@ -645,8 +629,10 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         if found:
             counts[category][rel] = counts[category].get(rel, 0) + found
 
+    sources = {path: path.read_text(encoding="utf-8") for path, _ in rust_sources(root)}
+    test_files = whole_test_files(sources)
     for path, rel in rust_sources(root):
-        source = path.read_text(encoding="utf-8")
+        source = sources[path]
         if _may_spell_host_terminate(source):
             record("host_terminate", rel, host_terminate_count(source))
         if ALL_SOURCE_CANDIDATE_PATTERN.search(source):
@@ -654,9 +640,9 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
             for category, pattern in ALL_SOURCE_PATTERNS.items():
                 record(category, rel, len(pattern.findall(stripped)))
 
-        if _is_whole_test_file(path, rel) or not PRODUCTION_CANDIDATE_PATTERN.search(source):
+        if path in test_files or not PRODUCTION_CANDIDATE_PATTERN.search(source):
             continue
-        production = RUST_LEXER._production_text(path)
+        production = _production_text(path)
         if not tmux_boundary.is_adapter(rel):
             for category, _, _ in tmux_boundary.sites(path, source, production):
                 record(category, rel, 1)

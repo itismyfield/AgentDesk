@@ -16,7 +16,6 @@ from merge_autoresolve import generated_block
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 from list_merge import LISTS, REASONS, comments, merge_text, parse, render
 from nextest_removal import REMOVAL_DIR, landed_rows
-from wait_allow_entries import dropped_entry_files
 
 BLOCKS = {
     "ARCHITECTURE.md": ("SRC TREE", "TOP LEVEL MODULE MAP"),
@@ -188,8 +187,6 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         pending = merge_head.is_file()
         parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
         lists = {} if check and pending else merged_lists(root, parents, check_head=check, pr_head=pr_head)
-        # None deletes a per-row allowlist file whose row one parent removed.
-        lists.update(dict.fromkeys(() if check and pending else dropped_entry_files(root, parents, check_head=check)))
         outputs += tuple(lists)
         unresolved = git(root, "diff", "--name-only", "--diff-filter=U", "-z").decode().split("\0")
         unresolved = [path for path in unresolved if path]

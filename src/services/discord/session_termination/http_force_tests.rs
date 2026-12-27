@@ -527,6 +527,29 @@ impl Node {
 }
 
 #[test]
+fn force_retires_a_confirmed_close_on_an_unlisted_socket_pg() {
+    let Some((rig, runtime)) =
+        rig_child("force_retires_a_confirmed_close_on_an_unlisted_socket_pg")
+    else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::bind(&rig, hosted::HostedState::Bound, None).await;
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(hosted::NODE),
+            &[(CHANNEL, hosted::NODE)],
+        );
+        let (status, reply) = node.cancel().await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let after = node.effects(&rig).await;
+        assert_eq!(after.closes(), 1);
+        assert_eq!((after.row, after.held), (retired(), false));
+        node.finish().await;
+    });
+}
+
+#[test]
 fn force_terminal_failure_matrix_pg() {
     let Some((rig, runtime)) = rig_child("force_terminal_failure_matrix_pg") else {
         return;
@@ -567,17 +590,9 @@ fn force_terminal_failure_matrix_pg() {
 
 
 
-        let flag = ran();
-        let probe_flag = flag.clone();
-        probe_after_close(Box::new(move || {
-            Box::pin(async move {
-                hosted::clear_endpoints_here();
-                probe_flag.store(true, Ordering::SeqCst);
-            })
-        }));
-        refused_case(&node, failed("no local endpoint after the close"), 1).await;
-        assert!(flag.load(Ordering::SeqCst));
-        rig.thread_installer()();
+        rig.disconnect_after_close();
+        refused_case(&node, failed("session host did not answer"), 1).await;
+        rig.core.world().down = false;
 
         let closed = node.effects(&rig).await.closes();
         let node = Node::bind_again(node, &rig).await;

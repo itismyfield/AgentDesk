@@ -7,9 +7,8 @@ use serde_json::json;
 const SEED: u64 = (1 << 63) | 8128;
 
 fn person(id: u64) -> PendingQueueItem {
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":8128,
-        "source_message_ids":[id],"queued_generation":5,"text":format!("waiting {id}")}))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(8128, id, 7, 5, format!("waiting {id}"))
 }
 
 fn seed(id: u64) -> PendingQueueItem {

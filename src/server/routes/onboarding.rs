@@ -16,20 +16,20 @@ use serde::Serialize;
 pub async fn status(
     state: State<AppState>,
 ) -> AppResult<Reply<service::OnboardingConnectionStatus>> {
-    service::status(&state).await
+    service::status(state.pg_pool_ref()).await
 }
 
 pub async fn draft_get(
     state: State<AppState>,
 ) -> AppResult<Reply<service::OnboardingDraftResponse>> {
-    service::draft_get(&state).await
+    service::draft_get(state.pg_pool_ref()).await
 }
 
 pub async fn complete(
     state: State<AppState>,
     body: Json<service::CompleteBody>,
 ) -> Reply<Box<service::OnboardingCompleteResponse>> {
-    service::complete(&state, body.0).await
+    service::complete(state.pg_pool_ref(), &state.config, body.0).await
 }
 
 pub async fn draft_put(

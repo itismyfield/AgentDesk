@@ -85,7 +85,3 @@ pub fn status_json() -> serde_json::Value {
         }),
     }
 }
-
-#[cfg(test)]
-#[path = "input_fallback_config_tests.rs"]
-mod tests;

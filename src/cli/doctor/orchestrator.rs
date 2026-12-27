@@ -475,6 +475,13 @@ struct HealthSnapshot {
     base: String,
     body: Option<Value>,
     error: Option<String>,
+    failure: Option<HealthFailure>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HealthFailure {
+    RemoteBlocked,
+    Status(u16),
 }
 
 fn dcserver_log_hint() -> String {
@@ -532,11 +539,7 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),
-                    match (local, engine) {
-                        (Some(_), _) => "agentdesk doctor",
-                        (_, "hc") => "hc ls",
-                        _ => "rex --autostart=false ls",
-                    },
+                    local.map_or(found.list, |_| "agentdesk doctor".into()),
                 ),
             }
         })
@@ -1081,6 +1084,7 @@ mod profile_filter_tests {
                 }]
             })),
             error: None,
+            failure: None,
         };
 
         let checks = check_mailbox_consistency(&snapshot);

@@ -1,5 +1,4 @@
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
-use crate::services::message_outbox::dedupe_key_for_message;
 
 pub(crate) struct Transition<'a> {
     pub identity: &'a OwnerIdentity,
@@ -9,22 +8,15 @@ pub(crate) struct Transition<'a> {
     pub home: &'a str,
 }
 
-pub(crate) struct Labels<'a> {
-    pub home: &'a str,
-    pub to: &'a str,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
     pub target: String,
     pub session_key: String,
     pub reason_code: &'static str,
     pub nonce: String,
-    pub dedupe_key: String,
     pub content: String,
 }
 
-pub(crate) fn fingerprint(parts: &[&str]) -> String {
+fn fingerprint(parts: &[&str]) -> String {
     let mut digest = blake3::Hasher::new();
     for part in parts {
         digest.update(&(part.len() as u64).to_be_bytes());
@@ -34,11 +26,12 @@ pub(crate) fn fingerprint(parts: &[&str]) -> String {
 }
 
 pub(crate) fn prepare(
-    event: &Transition<'_>,
-    labels: Labels<'_>,
+    event: Transition<'_>,
+    home_label: &str,
+    target_label: &str,
     new_session: bool,
     home_changed: bool,
-) -> Result<Option<Notice>, &'static str> {
+) -> Result<Notice, &'static str> {
     if event.identity.provider().is_empty()
         || event.identity.raw_channel_id().is_empty()
         || event.generation < 0
@@ -47,9 +40,6 @@ pub(crate) fn prepare(
         || ![event.from, event.to].contains(&event.home)
     {
         return Err("invalid routing transition");
-    }
-    if event.from == event.to {
-        return Ok(None);
     }
     let generation = event.generation.to_string();
     let key = fingerprint(&[
@@ -69,36 +59,32 @@ pub(crate) fn prepare(
     let content = if returned && home_changed {
         format!(
             "home 설정을 적용해 이 채널의 입력을 {}에서 처리합니다.",
-            labels.home
+            home_label
         )
     } else if returned {
         format!(
             "{} 연결이 돌아와 이 채널의 입력을 다시 {}에서 처리합니다.",
-            labels.home, labels.home
+            home_label, home_label
         )
     } else {
         format!(
             "{}에서 입력을 받을 수 없어 {}에서 처리합니다.",
-            labels.home, labels.to
+            home_label, target_label
         )
     };
     let content = if new_session {
-        format!("{content} {}의 새 세션을 사용합니다.", labels.to)
+        format!("{content} {}의 새 세션을 사용합니다.", target_label)
     } else {
         content
     };
     let target = format!("channel:{}", event.identity.raw_channel_id());
     let session_key = format!("routing-transition:{key}");
     let nonce = fingerprint(&["routing-notice-nonce-v1", &key])[..24].to_owned();
-    let dedupe_key =
-        dedupe_key_for_message(&target, &content, Some(reason_code), Some(&session_key))
-            .ok_or("missing outbox identity")?;
-    Ok(Some(Notice {
+    Ok(Notice {
         target,
         session_key,
         reason_code,
         nonce,
-        dedupe_key,
         content,
-    }))
+    })
 }

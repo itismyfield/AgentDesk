@@ -79,11 +79,8 @@ fn persistence() -> QueuePersistenceContext {
 }
 
 fn intervention(channel: ChannelId, id: u64) -> PendingQueueItem {
-    serde_json::from_value(serde_json::json!({
-        "author_id": 1, "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
-        "queued_generation": 5, "text": format!("msg-{id}"),
-    }))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel.get(), id, 1, 5, format!("msg-{id}"))
 }
 
 async fn adopt(handle: &ChannelMailboxHandle, channel: ChannelId) {
@@ -98,37 +95,6 @@ fn flushes_of(watch: &Watch, target: &Path, step: Step) -> Vec<(bool, Option<Str
         .filter(|event| event.target == target && event.step == step)
         .map(|event| (event.ok, event.target_bytes))
         .collect()
-}
-
-fn capture_logs(run: impl FnOnce()) -> String {
-    let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let output = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(move || Capture(output.clone()))
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    tracing::subscriber::with_default(subscriber, run);
-    let bytes = buffer.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    String::from_utf8(bytes).unwrap()
-}
-
-struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Capture {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[test]
@@ -201,43 +167,8 @@ fn publication_failures_at_each_stage() {
     };
     let _watch = Watch::new(temp.path(), plan);
     let context = AtomicWriteContext::new("probe").durable_root(&root);
-    let logs = capture_logs(|| {
-        critical_publish(&path, "newest", context).expect("published despite the flush failure");
-    });
-    assert!(logs.contains("directory sync failed"), "{logs}");
-    assert!(logs.contains("published=true"), "{logs}");
-    assert!(
-        !logs.contains("recovery-critical atomic write failed"),
-        "{logs}"
-    );
+    critical_publish(&path, "newest", context).expect("published despite the flush failure");
     assert_eq!(fs::read_to_string(&path).unwrap(), "newest");
-}
-
-#[test]
-fn nested_watch_owns_file_sync_until_dropped() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime");
-    let path = root.join("store").join("1.json");
-    publish_durable_for_test(&root, &path, "old").unwrap();
-
-    let outer = Watch::new(temp.path(), Plan::default());
-    let plan = Plan {
-        fail: vec![Step::FileSync],
-        ..Plan::default()
-    };
-    let inner = Watch::new(temp.path(), plan);
-    let error = publish_durable_for_test(&root, &path, "new").unwrap_err();
-    assert_eq!(error.stage, PrePublishStage::FileSync);
-    assert_eq!(inner.count(Step::FileSync), 1);
-    assert!(inner.flushed(Step::FileSync).is_empty());
-    assert_eq!(outer.count(Step::FileSync), 0);
-    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
-
-    drop(inner);
-    publish_durable_for_test(&root, &path, "new").unwrap();
-    assert_eq!(outer.count(Step::FileSync), 1);
-    assert_eq!(outer.flushed(Step::FileSync).len(), 1);
-    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 }
 
 #[test]

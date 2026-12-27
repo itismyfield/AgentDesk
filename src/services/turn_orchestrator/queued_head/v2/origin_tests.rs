@@ -12,11 +12,8 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn original(channel: u64, id: u64) -> crate::services::turn_orchestrator::PendingQueueItem {
-    serde_json::from_value(
-        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
-        "channel_id":channel,"queued_generation":5,"text":format!("input {id}")}),
-    )
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel, id, 1, 5, format!("input {id}"))
 }
 
 fn provenance(origin: Option<&str>) -> Value {
@@ -209,7 +206,7 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     let held = key.clone();
     let retained = handle.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
-        owner.retain_native_custody(&held, std::slice::from_ref(&held.identity))
+        owner.retain_native_custody(&held, std::slice::from_ref(&held.identity), false)
     });
     retained.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), running);

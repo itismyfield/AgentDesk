@@ -24,16 +24,11 @@ impl ChannelStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             other => other?,
         };
-        let complete = bytes
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |end| end + 1);
-        bytes[..complete]
-            .split(|b| *b == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| Ok(serde_json::from_slice(line).ok()))
-            .filter_map(Result::transpose)
-            .collect()
+        Ok(bytes
+            .split_inclusive(|b| *b == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect())
     }
 
     pub(crate) fn record_anchor(&self, binding: &AnchorBinding) -> io::Result<()> {

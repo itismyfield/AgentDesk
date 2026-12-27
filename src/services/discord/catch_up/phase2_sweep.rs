@@ -63,7 +63,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",
                     "  [{ts}] ⚠ catch-up phase2: failed to fetch recent messages for channel {channel_id}: {e}"
                 );
-                if e.contains("Missing Access") || e.contains("Unknown Channel") {
+                if e.channel_unavailable {
                     scan_progress::remove(provider, channel_id);
                     if let Some(path) = candidate.checkpoint_path.as_ref() {
                         let _ = fs::remove_file(path);
@@ -78,28 +78,19 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     if newest > scan_progress::read(provider, channel_id) {
         fully_read_channels.remove(&channel_id);
     }
-    if recent.is_empty() {
-        return 0;
-    }
-
-    let last_bot_idx = recent.iter().position(|m| {
+    let Some(last_bot_idx) = recent.iter().position(|m| {
         Some(m.author.id.get()) == current_bot_user_id && !m.content.trim().is_empty()
-    });
-
-    let Some(last_bot_idx) = last_bot_idx else {
+    }) else {
         return 0;
     };
     let live_checkpoint = shared.last_message_ids.get(&channel_id).map(|v| *v);
-    let unrecorded = live_checkpoint
-        .or_else(|| phase1_read_through.get(&channel_id).copied())
-        .map_or(0, |checkpoint| {
-            let floor = (phase1_read_through.get(&channel_id))
-                .map_or(checkpoint, |&read| read.max(checkpoint));
-            let past = recent.iter().take_while(|m| m.id.get() > floor).count();
-            (recent[..past].iter())
-                .rposition(|m| Some(m.author.id.get()) != current_bot_user_id)
-                .map_or(0, |oldest_input| oldest_input + 1)
-        });
+    let phase1_read = phase1_read_through.get(&channel_id).copied();
+    let unrecorded = live_checkpoint.max(phase1_read).map_or(0, |floor| {
+        let past = recent.iter().take_while(|m| m.id.get() > floor).count();
+        (recent[..past].iter())
+            .rposition(|m| Some(m.author.id.get()) != current_bot_user_id)
+            .map_or(0, |oldest_input| oldest_input + 1)
+    });
     let slice_end = last_bot_idx.max(unrecorded);
     if slice_end == 0 {
         return 0;
@@ -118,9 +109,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     .await
     else {
         channel_scan.rearm_after_receipt_failure(provider, |progress| {
-            let read_through = progress
-                .max(scan_after)
-                .max(phase1_read_through.get(&channel_id).copied());
+            let read_through = progress.max(scan_after).max(phase1_read);
             let first_unread = unanswered_slice[..receipt_end]
                 .iter()
                 .rev()
@@ -146,7 +135,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         scan_checkpoint: checkpoint.or(Some(last_bot_response_id)),
         unanswered: Some(recovery::Unanswered {
             checkpoint,
-            read_through: phase1_read_through.get(&channel_id).copied(),
+            read_through: phase1_read,
         }),
         frontier: SettledFrontier::behind(barrier),
         stats: CatchUpScanStats {

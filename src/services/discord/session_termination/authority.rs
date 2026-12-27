@@ -51,10 +51,25 @@ fn local_owner(
     if owner.discord_token_hash != token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
-        || record.location.as_ref().is_none_or(|at| {
-            let elsewhere = record.state != HostedState::Retired && !at.is_at(&endpoint);
-            at.execution_node != node || elsewhere || at.pane_id.is_empty()
-        })
+        || match &record.location {
+            Some(at) => {
+                at.execution_node != node
+                    || at.pane_id.is_empty()
+                    || (record.state != HostedState::Retired
+                        && !at.is_at(endpoint.location_fields(), &endpoint.session_name))
+            }
+            None => {
+                record.state != HostedState::Retired
+                    || record.expected.is_some()
+                    || (!record.on_retired_host()
+                        && record.launch.as_ref().is_none_or(|launch| {
+                            launch.host != endpoint.host.as_str()
+                                || endpoint.execution_node != node
+                                || launch.endpoint_config_key != endpoint.key
+                                || launch.socket_addr != endpoint.socket_path.to_string_lossy()
+                        }))
+            }
+        }
     {
         return Err("local owner or endpoint differs".into());
     }

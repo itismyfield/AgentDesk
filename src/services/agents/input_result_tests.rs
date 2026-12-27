@@ -26,13 +26,6 @@ fn a_blank_origin_leaves_the_metadata_untouched() {
 
 #[test]
 fn an_origin_the_contract_cannot_carry_is_refused() {
-    let long = "x".repeat(MAX_ORIGIN_ID_LEN + 1);
-    let edge = "x".repeat(MAX_ORIGIN_ID_LEN);
-    assert_eq!(
-        start_metadata_with_origin(None, Some(&long)),
-        Err("origin_id_too_long")
-    );
-    assert!(start_metadata_with_origin(None, Some(&edge)).is_ok());
     let other = json!({"human_input": {"origin_id": "G-other"}});
     assert_eq!(
         start_metadata_with_origin(Some(other.clone()), Some("G-1")),

@@ -123,10 +123,8 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.queue_owner_pre_key_hold_enabled` | live | `src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry) |
 | `runtime.dispatch_rate_limit_gate_enabled` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled |
 | `runtime.dispatch_rate_limit_gate_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct |
-| `runtime.herdr_turn_enabled` | live | `src/config/session_hosts.rs` ignore_retired (retired, ignored with one warning) |
-| `runtime.herdr_codex_turn_enabled` | live | `src/config/session_hosts.rs` ignore_retired (retired, ignored with one warning) |
-| `runtime.herdr_cancel_enabled` | live | `src/config/session_hosts.rs` ignore_retired (retired, ignored with one warning) |
-| `runtime.herdr_terminate_enabled` | live | `src/config/session_hosts.rs` ignore_retired (retired, ignored with one warning) |
+| `runtime.herdr_cancel_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_cancel_enabled is set) |
+| `runtime.herdr_terminate_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_terminate_enabled is set) |
 | `runtime.session_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` session_cancel_enabled (current()) |
 | `runtime.session_terminate_enabled` | live | `src/services/session_host/operation_policy.rs` terminate_enabled (current()) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
@@ -140,9 +138,9 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
-| `routines.failure_pause_auto_resume_secs` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
+| `routines.failure_pause_auto_resume_secs` | restart | `src/services/routines/requests.rs` Routines::run_claimed (AppState.config) |
 | `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
-| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
+| `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` log_run (AppState.config) |
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |

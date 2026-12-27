@@ -265,6 +265,12 @@ impl ThreadTurnRuntime {
             HostedLookup::Missing => HostedRecord::Legacy,
             _ => return Err("thread_host_unverified"),
         };
+        if crate::services::session_host::surface_policy::relayed(channel) {
+            return Ok(match record {
+                HostedRecord::Known(row) if row.state == HostedState::Bound => ThreadHost::Live,
+                _ => ThreadHost::Cold { channel_name },
+            });
+        }
         let key = super::super::session_locator::current_row(
             pool,
             &shared.token_hash,

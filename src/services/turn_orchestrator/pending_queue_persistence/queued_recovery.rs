@@ -20,13 +20,6 @@ pub struct SnapshotCatalog {
     pub(crate) scan_errors: Vec<String>,
 }
 
-#[cfg(unix)]
-fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
-    snapshot.holds_input()
-        || snapshot.v2_owes_delay_notice()
-        || (*provider == ProviderKind::Claude && snapshot.v2_owes_source_ack())
-}
-
 pub fn boot_queue_channels(
     provider: &ProviderKind,
     token_hash: &str,
@@ -35,10 +28,13 @@ pub fn boot_queue_channels(
     let mut queues = (Vec::new(), Vec::new());
     for (channel, snapshot) in catalog.snapshots {
         #[cfg(unix)]
-        if recover_v2(provider, &snapshot) {
+        if snapshot.holds_input()
+            || snapshot.v2_owes_delay_notice()
+            || (*provider == ProviderKind::Claude && snapshot.v2_owes_source_ack())
+        {
             queues.1.push(channel);
-            continue;
         }
+        #[cfg(not(unix))]
         if snapshot.holds_input() {
             queues.0.push(channel);
         }
@@ -51,9 +47,7 @@ pub fn boot_queue_channels(
 
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
-    let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
-    let v2 = snapshots.filter(|(_, snapshot)| recover_v2(provider, snapshot));
-    v2.map(|(channel, _)| channel).collect()
+    boot_queue_channels(provider, token_hash).1
 }
 
 pub fn v2_held_sources(
@@ -101,7 +95,7 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
         return recovery;
     };
     let dir = root.join(provider.as_str()).join(token_hash);
-    let entries = match read_queue_dir(&dir) {
+    let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return recovery,
         Err(error) => {
@@ -134,37 +128,28 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
             Some(id) => id,
             None => continue,
         };
-        let file = path.with_extension("json");
-        let items = match compat::read(&file) {
-            Ok(Some(items)) => items,
-            Ok(None) => continue,
-            Err(error) => {
-                let channel = ChannelId::new(channel_id);
-                recovery.snapshots.remove(&channel);
-                if !recovery
-                    .quarantined
-                    .iter()
-                    .any(|(seen, _)| *seen == channel)
-                {
-                    recovery.quarantined.push((channel, error));
-                }
-                continue;
-            }
+        let Some(items) = compat::read(&path.with_extension("json")).transpose() else {
+            continue;
         };
         let channel = ChannelId::new(channel_id);
-        if !recovery
+        if recovery
             .quarantined
             .iter()
             .any(|(seen, _)| *seen == channel)
         {
-            recovery.snapshots.insert(channel, items);
+            continue;
+        }
+        match items {
+            Ok(items) => {
+                recovery.snapshots.insert(channel, items);
+            }
+            Err(error) => {
+                recovery.snapshots.remove(&channel);
+                recovery.quarantined.push((channel, error));
+            }
         }
     }
     recovery
-}
-
-fn read_queue_dir(dir: &std::path::Path) -> io::Result<fs::ReadDir> {
-    fs::read_dir(dir)
 }
 
 pub fn report_queue_recovery(provider: &ProviderKind, token_hash: &str) {

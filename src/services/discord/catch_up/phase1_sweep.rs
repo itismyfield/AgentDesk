@@ -350,7 +350,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
             {
                 incomplete_recent_channels.insert(channel_id);
             }
-            if e.contains("Missing Access") || e.contains("Unknown Channel") {
+            if e.channel_unavailable {
                 scan_progress::remove(provider, channel_id);
                 if let Some(path) = candidate.checkpoint_path.as_ref() {
                     let _ = fs::remove_file(path);
@@ -362,14 +362,12 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         }
     };
 
-    if matches!(fetch_mode, CatchUpFetchMode::After(_)) && retry_state.is_some() {
+    if let (CatchUpFetchMode::After(_), Some(retry_state)) = (fetch_mode, retry_state) {
         messages = match held_range::complete(api, channel_id, messages).await {
             Ok(messages) => messages,
             Err(error) => {
                 incomplete_recent_channels.insert(channel_id);
-                if let Some(retry_state) = retry_state {
-                    rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
-                }
+                rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",%channel_id, %error, "catch-up: held range unread; preserving hold");
                 return ControlFlow::Break(());
             }
@@ -405,9 +403,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
                 }
                 RecentPageDecision::FetchOlder => {}
             }
-            if should_pace_before_scan(true) {
-                catch_up_scan_pace_gap().await;
-            }
+            catch_up_scan_pace_gap().await;
             let older_request =
                 CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).before(oldest_id.get());
             match api.fetch_messages(channel_id, older_request).await {

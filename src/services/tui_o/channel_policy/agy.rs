@@ -94,6 +94,16 @@ impl BootChannels {
         })
     }
 
+    pub fn relay_target(&self, destination: u64) -> Option<AgyTarget> {
+        if self.kind(destination).is_none() {
+            return self.agy_target(destination);
+        }
+        self.hosts_output(destination).then(|| AgyTarget {
+            destination,
+            logical_channel: self.writer_policy_channel(destination),
+        })
+    }
+
     fn agy_thread(&self, destination: u64) -> Option<AgyThread> {
         self.agy
             .children

@@ -80,7 +80,7 @@ _CFG_MOD_RE = re.compile(
 
 
 TOP_LEVEL_MODULE_PURPOSES = {
-    "adk_base_lib.rs": "Library root of the `adk-base` workspace crate; builds the seed `domain` value contracts and `utils` pure helpers in place, which the parent re-exports under their old paths.",
+    "adk_base_lib.rs": "Library root of the `adk-base` workspace crate; builds the shared `domain` value contracts in place. Functional implementations live in the runtime crate.",
     "adk_discord_lib.rs": "Library root of the `adk-discord` workspace crate; builds the Discord delivery, recovery, queue and session relay modules in place, which the parent re-exports under their old paths.",
     "adk_engine_lib.rs": "Library root of the `adk-engine` workspace crate; builds turn orchestration, routines and shared services in place, which the parent re-exports under their old paths.",
     "adk_runtime_lib.rs": "Library root of the `adk-runtime` workspace crate; builds the runtime modules (config, db, logging, the provider/TUI/session services) in place, which the parent re-exports under their old paths.",
@@ -110,7 +110,6 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "krx_config_unix_tests.rs": "Test-only host for KRX config tests (config_live_reload, test_instance) declared under cfg(all(test, unix)) that call root-crate items.",
     "krx_db_tests.rs": "Test-only host that declares KRX db tests calling root-crate items, so they leave the KRX crate.",
     "krx_services_tests.rs": "Test-only host that declares KRX services tests (cluster) calling root-crate items, so they leave the KRX crate.",
-    "krx_session_host_tests.rs": "Test-only host that declares KRX session_host tests calling root-crate items, so they leave the KRX crate.",
     "krx_tui_o_tests.rs": "Test-only host that declares KRX tui_o tests calling root-crate items, so they leave the KRX crate.",
     "krx_tui_o_unix_tests.rs": "Test-only host for KRX tui_o tests originally gated on `cfg(all(test, unix))` that call root-crate items.",
     "test_env_panic_probe.rs": "Isolated test-fixture panic and environment restoration probes.",

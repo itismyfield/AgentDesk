@@ -9,11 +9,10 @@ import subprocess
 import tomllib
 
 from ci.rust_test_sources import attribute_span, crate_roots, walk, workspace_lib_roots, workspace_packages
-from .service_server_backflow import USE_TREE, _use_paths
 from .. import common
-from ..common import Finding
+from ..common import USE_TREE, Finding, _use_paths
 from . import CheckSpec
-from .module_layer_baseline import _id, load_mapping, project
+from .module_layer_baseline import _id
 from . import structure_public, structure_ratchet
 
 SCHEMA_VERSION = 1

@@ -16,6 +16,20 @@ pub(super) async fn seed_worker(pool: &sqlx::PgPool, instance: &str, status: &st
 }
 
 #[cfg(unix)]
+async fn refused_fast_save(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+) -> std::io::Error {
+    let provider = &ProviderKind::Codex;
+    let save = update_channel_fast_mode(shared, "test-token", channel, provider, true, channel);
+    let error = save.await.unwrap_err();
+    let saved = crate::services::discord::settings::load_bot_settings("test-token");
+    assert!(saved.channel_fast_modes.is_empty());
+    assert!(saved.channel_fast_mode_reset_pending.is_empty());
+    error
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -32,14 +46,10 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = serenity::ChannelId::new(648670);
-    let error = shared
-        .check_settings_owner(&ProviderKind::Codex, channel)
-        .await
-        .unwrap_err();
+    let error = refused_fast_save(&shared, channel).await;
     let notice = error.to_string();
     assert!(notice.contains("정리되지 않은 소유 기록"), "{notice}");
     assert!(notice.contains("offline-owner"), "{notice}");
-    assert!(!shared.overrides.session_reset_pending.contains(&channel));
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('local-setting-owner', 'codex', '648670', $1, 'idle')")
         .bind(local).execute(&pool).await.unwrap();
@@ -67,10 +77,7 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = serenity::ChannelId::new(648671);
-    let error = shared
-        .check_settings_owner(&ProviderKind::Codex, channel)
-        .await
-        .unwrap_err();
+    let error = refused_fast_save(&shared, channel).await;
     assert!(
         error.to_string().contains("노드 `intake-only-owner` 소유"),
         "{error}"
@@ -81,7 +88,6 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
             .await
             .unwrap();
     assert_eq!(sessions, 0);
-    assert!(!shared.overrides.session_reset_pending.contains(&channel));
     pool.close().await;
     db.drop().await;
 }

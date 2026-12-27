@@ -1,4 +1,8 @@
 use super::*;
+use crate::services::cluster::intake_worker::{IntakeTurnPort, IntakeWorkerConfig, WorkerTurn};
+use crate::services::discord::{
+    health::resolve_intake_worker_runtime, router::execute_intake_turn_core,
+};
 
 pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     super::owner_cleanup::spawn(shared, provider);
@@ -44,11 +48,19 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
                     resolved_target_id,
                     intake_worker_provider,
                     resolved_claim_owner,
-                    (
-                        crate::services::cluster::intake_worker::IntakeWorkerConfig::default(),
-                        wakeups,
-                    ),
-                    INTAKE_TURN_PORT,
+                    (IntakeWorkerConfig::default(), wakeups),
+                    IntakeTurnPort {
+                        execute: |http, shared, token, turn: WorkerTurn, uploads| {
+                            Box::pin(async move {
+                                let request = turn.into_request()?;
+                                execute_intake_turn_core(http, shared, token, request, uploads)
+                                    .await
+                            })
+                        },
+                        resolve_runtime: |claimant, channel| {
+                            Box::pin(resolve_intake_worker_runtime(claimant, channel))
+                        },
+                    },
                 )
                 .await;
             });
@@ -66,35 +78,4 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
             "[intake_worker] intake routing disabled — worker not started"
         );
     }
-}
-
-const INTAKE_TURN_PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
-    SharedData,
-    crate::services::cluster::intake_worker::WorkerTurn,
-> = crate::services::cluster::intake_worker::IntakeTurnPort {
-    execute: execute_intake_turn,
-    resolve_runtime: resolve_intake_runtime,
-};
-
-fn resolve_intake_runtime<'a>(
-    claimant: &'a SharedData,
-    channel_id: serenity::ChannelId,
-) -> crate::services::cluster::intake_worker::ResolveRuntimeFuture<'a, SharedData> {
-    Box::pin(crate::services::discord::health::resolve_intake_worker_runtime(claimant, channel_id))
-}
-
-fn execute_intake_turn<'a>(
-    http: &'a Arc<serenity::http::Http>,
-    shared: &'a Arc<SharedData>,
-    token: &'a str,
-    turn: crate::services::cluster::intake_worker::WorkerTurn,
-    uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-) -> crate::services::cluster::intake_worker::IntakeTurnFuture<'a> {
-    Box::pin(async move {
-        let request = turn.into_request()?;
-        crate::services::discord::router::execute_intake_turn_core(
-            http, shared, token, request, uploads,
-        )
-        .await
-    })
 }

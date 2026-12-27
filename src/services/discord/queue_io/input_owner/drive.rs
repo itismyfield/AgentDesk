@@ -62,6 +62,19 @@ pub struct Drive {
     pub notice: Option<super::delay_notice::DelayNotice>,
 }
 
+impl Drive {
+    pub(super) async fn state(
+        &self,
+        notices: bool,
+    ) -> Option<crate::services::turn_orchestrator::queued_head::v2::DriveState> {
+        self.mailbox
+            .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
 const TICK_RETRY_MS: u64 = 5_000;
 const TICK_FAILURE_CAP: u32 = 12;
 
@@ -102,16 +115,20 @@ impl Lane {
 
 fn lane(channel: u64) -> Arc<Lane> {
     static LANES: OnceLock<Mutex<HashMap<u64, Weak<Lane>>>> = OnceLock::new();
-    let mut lanes = LANES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    lane_for(LANES.get_or_init(Default::default), channel)
+}
+
+pub(super) fn lane_for<K: Eq + std::hash::Hash, T: Default>(
+    lanes: &Mutex<HashMap<K, Weak<T>>>,
+    key: K,
+) -> Arc<T> {
+    let mut lanes = lanes.lock().unwrap_or_else(|error| error.into_inner());
     lanes.retain(|_, lane| lane.strong_count() > 0);
-    if let Some(lane) = lanes.get(&channel).and_then(Weak::upgrade) {
+    if let Some(lane) = lanes.get(&key).and_then(Weak::upgrade) {
         return lane;
     }
-    let lane = Arc::new(Lane::default());
-    lanes.insert(channel, Arc::downgrade(&lane));
+    let lane = Arc::new(T::default());
+    lanes.insert(key, Arc::downgrade(&lane));
     lane
 }
 
@@ -340,7 +357,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         }
 
         let notices = staged(&drive) && drive.notice.is_some();
-        let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
+        let mut state = drive.state(notices).await;
         let source = state.as_ref().and_then(|state| state.source);
         if source.is_none() {
             use super::held_watch::{self, Verdict};
@@ -730,6 +747,9 @@ pub fn during_grant<T>(reader: Option<&GrantFence>, f: impl FnOnce() -> T) -> Op
 }
 
 async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)> {
+    use crate::services::session_host::surface_policy::uses_relay;
+    use ProviderKind::{Antigravity, Claude, Codex};
+
     if shutting_down(drive.shutdown.as_ref()) {
         return None;
     }
@@ -737,6 +757,7 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     let recheck = pass == Pass::Recheck;
     let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let shutdown = drive.shutdown.clone();
+    let channel = drive.channel;
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
@@ -748,7 +769,9 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }
-            let acp = owner.is_for(&ProviderKind::Antigravity);
+            let acp = [Antigravity, Claude, Codex]
+                .iter()
+                .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
             if running
                 && let Some(waiting) =
                     (front.as_ref()).filter(|_| acp || owner.front_waits_for_turn())

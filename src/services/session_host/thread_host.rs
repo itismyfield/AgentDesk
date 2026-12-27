@@ -4,7 +4,9 @@ use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
-use crate::config::session_hosts::boot::{ChannelEndpoint, core_endpoint, local_cores, local_node};
+use crate::config::session_hosts::boot::{
+    ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
+};
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
 
@@ -18,8 +20,8 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-use super::terminal_choice::{Choices, choices};
-pub use super::terminal_choice::{registration, switch_resume};
+use super::terminal_choice::{Choices, Moving, changing, choices};
+pub use super::terminal_choice::{Mode, end_switch, note_live, registration, switch_resume};
 
 #[cfg(unix)]
 pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -39,29 +41,16 @@ pub fn install_choices(saved: HashMap<u64, HostKind>) {
 }
 
 pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) {
-    choices().switching.insert(channel, (host, resume));
+    begin_move(channel, host, resume, None);
+}
+
+pub fn begin_move(channel: u64, host: HostKind, resume: Option<EffortResume>, mode: Option<Mode>) {
+    let moving = Moving { host, resume, mode };
+    changing().switching.insert(channel, moving);
 }
 
 pub fn switching(channel: u64) -> Option<HostKind> {
-    Some(choices().switching.get(&channel)?.0)
-}
-
-pub fn end_switch(channel: u64, committed: bool) {
-    let mut choices = choices();
-    if let Some((host, _)) = choices.switching.remove(&channel)
-        && committed
-    {
-        choices.saved.insert(channel, host);
-    }
-}
-
-pub fn note_live(channel: u64, host: Option<HostKind>) {
-    let mut choices = choices();
-    let live = &mut choices.live;
-    match host {
-        Some(host) => live.insert(channel, host),
-        None => live.remove(&channel),
-    };
+    Some(choices().switching.get(&channel)?.host)
 }
 
 fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
@@ -72,8 +61,8 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         live,
         ..
     } = &*choices;
-    let live = parent.and_then(|_| live.get(&channel));
-    let moving = |channel| switching.get(&channel).map(|(host, _)| host);
+    let live = parent.and_then(|_| live.get(&channel).map(|(host, _)| host));
+    let moving = |channel| switching.get(&channel).map(|moving| &moving.host);
     let own = moving(channel).or(live);
     let inherited = || moving(parent?).or_else(|| saved.get(&parent?));
     own.or_else(|| saved.get(&channel))
@@ -121,6 +110,9 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
             Relation::Child { parent } => (core_endpoint(parent), Some(parent)),
         },
     };
+    if held(channel) || via_parent.is_some_and(held) {
+        return PolicyHost::Unknown("session host assignment withheld");
+    }
     let selected = selected_home(via_parent.unwrap_or(channel));
     let configured = match (&configured, selected) {
         (Some(base), Some(node)) => match base.on_node(&node) {

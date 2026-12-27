@@ -39,10 +39,14 @@ impl OnboardingConfig {
                 .map(|(suffix, provider)| (suffix.to_string(), provider.to_string())),
         );
         for (raw_suffix, value) in &self.provider_suffix_map {
-            let suffix = normalize_suffix_key(raw_suffix);
+            let suffix = raw_suffix
+                .trim()
+                .trim_start_matches('-')
+                .to_ascii_lowercase();
             if suffix.is_empty() {
                 continue;
             }
+            let suffix = format!("-{suffix}");
             match value {
                 None => {
                     entries.remove(&suffix);
@@ -77,8 +81,50 @@ impl OnboardingConfig {
             })
     }
 
+    pub(crate) fn rule_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let mut normalized = std::collections::BTreeMap::new();
+        for (suffix, provider) in &self.provider_suffix_map {
+            let key = suffix.trim().trim_start_matches('-').to_ascii_lowercase();
+            if key.is_empty() {
+                warnings.push(format!(
+                    "provider_suffix_map has an empty suffix {suffix:?}; ignored"
+                ));
+            }
+            if let Some(previous) = normalized.insert(key, suffix) {
+                warnings.push(format!(
+                    "provider_suffix_map keys {previous:?} and {suffix:?} normalize to the same suffix"
+                ));
+            }
+            if let Some(provider) = provider {
+                if ProviderKind::from_str_or_retired(provider).is_none() {
+                    warnings.push(format!(
+                        "provider_suffix_map[{suffix:?}] has unknown provider {provider:?}; ignored"
+                    ));
+                }
+            }
+        }
+        if let Some(provider) = self.default_provider.as_deref().filter(|provider| {
+            !provider.trim().is_empty() && ProviderKind::from_str_or_retired(provider).is_none()
+        }) {
+            warnings.push(format!(
+                "default_provider has unknown provider {provider:?}; using registry default"
+            ));
+        }
+        let merged = self.merged_provider_suffix_map();
+        let suffixes: Vec<_> = merged.keys().collect();
+        for (index, left) in suffixes.iter().enumerate() {
+            for right in &suffixes[index + 1..] {
+                if left.ends_with(right.as_str()) || right.ends_with(left.as_str()) {
+                    warnings.push(format!("provider_suffix_map suffixes {left:?} and {right:?} overlap; longest exact suffix wins"));
+                }
+            }
+        }
+        warnings
+    }
+
     pub fn warn_invalid_rules(&self) {
-        for warning in crate::services::provider::channel_rules::warnings(self) {
+        for warning in self.rule_warnings() {
             tracing::warn!(target: "adk_runtime::config", "onboarding: {warning}");
         }
     }
@@ -98,14 +144,5 @@ impl OnboardingConfig {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| discord.guild_id.as_deref().filter(|s| !s.trim().is_empty()))
-    }
-}
-
-fn normalize_suffix_key(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('-').to_ascii_lowercase();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("-{trimmed}")
     }
 }

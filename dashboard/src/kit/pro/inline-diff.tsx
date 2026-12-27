@@ -103,18 +103,14 @@ export const inlineDiffDefaultLabels: InlineDiffLabels = {
 export interface InlineDiffProps {
   original?: string;
   suggested?: string;
-  /** Supplied boundaries, including an empty array, take precedence over automatic comparison. */
   changes?: DiffSegment[];
   onChange?: (text: string) => void;
   onDone?: (text: string) => void;
   label?: string;
   labels?: Partial<InlineDiffLabels>;
   defaultView?: 'unified' | 'split';
-  /** Explicit log view; ordinary prose always wraps. */
   preserveLines?: boolean;
-  /** Optional secondary controls keep the default reading card compact. */
   showTools?: boolean;
-  /** Role-based appearance overrides, applied as this component's CSS custom properties. */
   appearance?: InlineDiffAppearance;
   className?: string;
 }
@@ -123,20 +119,17 @@ const appearanceVars: Record<keyof InlineDiffAppearance, string> = { font: 'font
 const count = (value: number) => value.toLocaleString('en-US');
 const toText = (value: unknown) => value == null ? '' : String(value);
 
-// Flags, modifier/ZWJ emoji, words with combining marks, whitespace runs, then any other symbol with its marks.
 const emoji = '\\p{Extended_Pictographic}(?:\\p{Emoji_Modifier}|\\uFE0F|\\u20E3)*';
 const tokenPattern = new RegExp(`\\p{Regional_Indicator}{2}|${emoji}(?:\\u200D${emoji})*|[\\p{L}\\p{M}\\p{N}_'’]+|\\s+|[^\\p{L}\\p{N}_'’\\s]\\p{M}*`, 'gu');
 const tokenize = (text: string) => text.match(tokenPattern) ?? [];
 type Edit = [kind: 'equal' | 'remove' | 'insert', token: string];
 
-/** Myers shortest edit script capped at `limit` insertions + deletions; null when the cap is exceeded. */
 function boundedEdits(a: string[], b: string[], limit: number): Edit[] | null {
   const n = a.length, m = b.length, max = Math.min(limit, n + m), offset = max + 1;
   const v = new Int32Array(2 * max + 3), trace: Int32Array[] = [];
   for (let d = 0; d <= max; d++) {
     trace.push(v.slice(offset - d, offset + d + 1));
     for (let k = -d; k <= d; k += 2) {
-      // Ties step right (delete) so equal-length keeps prefer removing the original token first.
       let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1;
       let y = x - k;
       while (x < n && y < m && a[x] === b[y]) { x++; y++; }
@@ -163,7 +156,6 @@ function backtrack(trace: Int32Array[], a: string[], b: string[]) {
   return edits.reverse();
 }
 
-/** Supplied segments keep their boundaries; values are stringified and empty or unknown entries are dropped. */
 export function normalizeSegments(input: unknown): DiffSegment[] {
   if (!Array.isArray(input)) return [];
   return input.flatMap((item): DiffSegment[] => {
@@ -176,7 +168,6 @@ export function normalizeSegments(input: unknown): DiffSegment[] {
   });
 }
 
-/** Token LCS with deletion-first ties; large middles fall back to a 1500-edit Myers pass, then one replacement. */
 export function diffWords(originalInput: unknown, suggestedInput: unknown): DiffSegment[] {
   const original = toText(originalInput), suggested = toText(suggestedInput);
   if (original === suggested) return original ? [{ type: 'equal', text: original }] : [];
@@ -214,7 +205,6 @@ export function diffWords(originalInput: unknown, suggestedInput: unknown): Diff
     }
   }
   equal(left.slice(endLeft).join(''));
-  // Shift a pure insertion/deletion's leading whitespace to its right-hand edge.
   for (let i = 0; i < result.length - 1; i++) {
     const item = result[i], after = result[i + 1];
     if (item.type !== 'change' || after.type !== 'equal' || (!!item.remove === !!item.insert)) continue;
@@ -312,7 +302,6 @@ const styles = `
 export const InlineDiff = forwardRef<InlineDiffHandle, InlineDiffProps>(function InlineDiff({ original = '', suggested = '', changes, onChange, onDone, label, labels, defaultView = 'unified', preserveLines = false, showTools = false, appearance, className = '' }, ref) {
   const id = useId();
   const words: InlineDiffLabels = { ...inlineDiffDefaultLabels, ...labels };
-  // Falsy supplied changes fall back to comparison; any other value is cleaned with its boundaries kept.
   const segments = useMemo(() => changes ? normalizeSegments(changes) : diffWords(original, suggested), [changes, original, suggested]);
   const sourceKey = JSON.stringify(segments);
   const changeSegments = segments.filter((item): item is Change => item.type === 'change');

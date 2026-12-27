@@ -92,15 +92,6 @@ struct AuditEntry {
     agents: Vec<String>,
 }
 
-fn pinned_agent_ids(raw: &[String]) -> BTreeSet<String> {
-    raw.iter()
-        .filter(|value| value.as_str() != "*")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .collect()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillRootKind {
     ManagedDirectory,
@@ -130,12 +121,9 @@ fn skill_roots_with_source(
     let mut roots: Vec<(PathBuf, SkillRootKind)> = Vec::new();
     let runtime = runtime_root.map(|root| crate::runtime_layout::managed_skills_root(&root));
     let in_home = |segments: &[&str]| {
-        let home = home.as_ref()?;
-        Some(
-            segments
-                .iter()
-                .fold(home.clone(), |path, segment| path.join(segment)),
-        )
+        let mut path = home.clone()?;
+        path.extend(segments);
+        Some(path)
     };
     for (path, kind) in [
         (runtime, SkillRootKind::CachedDirectory),
@@ -187,15 +175,6 @@ pub(crate) fn skill_manifest_paths(
         .collect()
 }
 
-fn manifest_path_sources() -> (Option<PathBuf>, Option<PathBuf>) {
-    (crate::config::runtime_root(), dirs::home_dir())
-}
-
-fn default_manifest_paths() -> Vec<(PathBuf, DirectoryScope)> {
-    let (runtime_root, home) = manifest_path_sources();
-    skill_manifest_paths(runtime_root, home, configured_obsidian_skill_root())
-}
-
 pub(crate) fn build_manifest_audit_request(
     config_agent_ids: BTreeSet<String>,
     db_agent_ids: Option<BTreeSet<String>>,
@@ -244,7 +223,11 @@ fn runtime_manifest_audit_request(
         config_agent_ids,
         db_agent_ids,
         distributed_workspaces(),
-        default_manifest_paths(),
+        skill_manifest_paths(
+            crate::config::runtime_root(),
+            dirs::home_dir(),
+            configured_obsidian_skill_root(),
+        ),
     )
 }
 
@@ -286,15 +269,13 @@ pub(crate) fn audit_skill_manifest_agents(request: ManifestAuditRequest) -> Mani
             report.unavailable(UNPARSABLE_MANIFEST, path);
             continue;
         };
-        listed_anywhere.extend(manifest.skill_names());
-        parsed.push((path, scope, manifest));
+        let names = manifest.skill_names();
+        listed_anywhere.extend(names.iter().cloned());
+        let own_names = (*scope == DirectoryScope::OwnManifest).then_some(names);
+        parsed.push((path, own_names, manifest));
     }
-    for (path, scope, manifest) in parsed {
-        let own_names = manifest.skill_names();
-        let listed = match scope {
-            DirectoryScope::OwnManifest => &own_names,
-            DirectoryScope::AnyManifest => &listed_anywhere,
-        };
+    for (path, own_names, manifest) in parsed {
+        let listed = own_names.as_ref().unwrap_or(&listed_anywhere);
         audit_skill_directories(path, listed, &mut report);
         for (skill, entry) in manifest.skills.iter().chain(manifest.legacy.iter()) {
             if let Some(roster) = roster {
@@ -314,14 +295,15 @@ pub(crate) fn audit_skill_manifest_agents(request: ManifestAuditRequest) -> Mani
                     }
                 }
             }
-            for agent_id in pinned_agent_ids(&entry.workspaces) {
-                let walked = request
-                    .distributed_workspaces
-                    .as_ref()
-                    .is_some_and(|dirs| dirs.contains(&agent_id));
-                if !walked {
-                    report.skipped.insert(NESTED_ID_MISMATCH);
-                }
+            if entry.workspaces.iter().any(|id| {
+                id != "*"
+                    && !id.trim().is_empty()
+                    && request
+                        .distributed_workspaces
+                        .as_ref()
+                        .is_none_or(|dirs| !dirs.contains(id.trim()))
+            }) {
+                report.skipped.insert(NESTED_ID_MISMATCH);
             }
         }
     }

@@ -733,7 +733,13 @@ impl RoutineBotHttpPort for InputBotHttp {
     }
 
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(async { Ok(self.http.clone()) })
+        Box::pin(async {
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
+        })
     }
 
     fn input_target<'a>(
@@ -753,9 +759,11 @@ impl RoutineBotHttpPort for InputBotHttp {
                 assert_eq!(action, None, "preflight precedes input claim");
                 anyhow::bail!("test preflight refused");
             }
-            Ok(RoutineInputTarget {
-                owner_http: self.http.clone(),
-            })
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
         })
     }
 
@@ -766,7 +774,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         content: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async move {
-            assert!(Arc::ptr_eq(&target.owner_http, &self.http));
+            assert!(target.owns(self.http.clone()));
             if channel != self.route.1 {
                 assert_eq!(
                     crate::services::channel_roles::config_projection::known_thread_parent(
@@ -790,7 +798,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         request: RoutineTurnStartRequest,
     ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
         Box::pin(async move {
-            assert!(Arc::ptr_eq(&target.owner_http, &self.http));
+            assert!(target.owns(self.http.clone()));
             request.admission.check().await?;
             self.starts
                 .lock()

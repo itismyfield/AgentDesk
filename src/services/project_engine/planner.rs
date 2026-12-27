@@ -19,7 +19,6 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Candidate, Executor, Outcome, Owner, Run, Stage, State};
 use crate::services::cluster::node_registry::list_worker_nodes;
-use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::provider_usage::policy;
 
@@ -306,11 +305,18 @@ impl Engine {
         opened: &[Open],
         online: BTreeSet<String>,
     ) -> Result<Room> {
+        let rule = &config.projects.judge_eval;
         let mut room = Room {
             online,
             danger: policy::effective_danger_pct_pg(&self.pool).await,
             paused: config.projects.paused_providers.clone(),
-            trusted: evals::trusted(&self.pool, &config.projects.judge_eval).await?,
+            trusted: evals::trusted(
+                &self.pool,
+                rule.min_samples,
+                rule.min_agreement,
+                rule.max_false_pass,
+            )
+            .await?,
             ..Room::default()
         };
         for open in opened {
@@ -478,7 +484,9 @@ impl Engine {
             let sessions = projects::sessions(&mut conn, &project.id).await?;
             drop(conn);
             for session in sessions {
-                if let Err(error) = internal_api::close_session(&session, "project stopped").await {
+                if let Err(error) =
+                    (self.agent_ports.close_session)(&session, "project stopped").await
+                {
                     tracing::warn!(project = %project.id, %error, "project session not closed");
                 }
             }

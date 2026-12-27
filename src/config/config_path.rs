@@ -10,7 +10,7 @@ use super::runtime_root_guard::HomePolicy;
 use crate::runtime_layout::config_file_path;
 
 pub(crate) mod selection;
-use selection::{explicit_env, resolve_with, search};
+use selection::{explicit_env, resolve_with};
 
 pub(crate) use selection::config_file_path as canonical_config_path;
 
@@ -42,7 +42,7 @@ fn resolve_with_policy(
 
 pub fn config_path_in(root: &Path) -> PathBuf {
     let explicit = explicit_env().filter(|_| super::runtime_root().as_deref() == Some(root));
-    search(explicit, &[root.to_path_buf()]).unwrap_or_else(|| config_file_path(root))
+    explicit.unwrap_or_else(|| config_file_path(root))
 }
 
 pub fn load_config_file(path: &Path) -> Result<Option<Config>> {

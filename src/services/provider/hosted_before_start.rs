@@ -18,11 +18,15 @@ pub enum InputPhase {
 
 pub struct HostedInputState {
     pub submission: HostedSubmission,
-    #[cfg(any(test, feature = "test-support"))]
-    pub phase: InputPhase,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) phase: InputPhase,
     pub execution: Option<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HostedInputState {
+    pub fn phase(&self) -> InputPhase {
+        self.phase
+    }
 }
 
 impl Default for HostedInputState {
@@ -110,15 +114,34 @@ pub fn finish_execution(token: Option<&CancelToken>) {
     state.close_before_start(&mut input);
 }
 
+#[cfg(unix)]
 pub(crate) fn observed_execution(
-    token: Option<&CancelToken>,
+    provider: super::ProviderKind,
+    owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    cancel: Option<&CancelToken>,
+    cancelled: &str,
     run: impl FnOnce() -> Result<(), String>,
+    settle: impl FnOnce(bool),
 ) -> Result<(), String> {
-    if prelaunch_closed(token)? {
+    let launching = crate::services::hosted_launch::clear_epoch::Launching::enter(owner)?;
+    if hosted_stop_settlement_available()
+        && let Some(token) = cancel
+        && token
+            .try_prepare_hosted_interrupt(provider, owner)
+            .is_none()
+    {
+        return Err(match token.cancelled.load(Ordering::Acquire) {
+            true => cancelled.to_string(),
+            false => "hosted turn: the token holds another turn's stop state".to_string(),
+        });
+    }
+    if prelaunch_closed(cancel)? {
         return Ok(());
     }
     let result = run();
-    finish_execution(token);
+    finish_execution(cancel);
+    drop(launching);
+    settle(result.is_ok());
     result
 }
 
@@ -259,24 +282,4 @@ pub(crate) fn codex_observed_input(
             (submission, run.composer_untouched())
         },
     )
-}
-#[cfg(unix)]
-pub(crate) fn prepare_interrupt(
-    provider: super::ProviderKind,
-    owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    cancel: Option<&CancelToken>,
-    cancelled: &str,
-) -> Result<(), String> {
-    if hosted_stop_settlement_available()
-        && let Some(token) = cancel
-        && token
-            .try_prepare_hosted_interrupt(provider, owner)
-            .is_none()
-    {
-        return Err(match token.cancelled.load(Ordering::Acquire) {
-            true => cancelled.to_string(),
-            false => "hosted turn: the token holds another turn's stop state".to_string(),
-        });
-    }
-    Ok(())
 }

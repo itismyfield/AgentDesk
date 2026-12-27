@@ -7,10 +7,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 fn original(channel: u64, text: &str) -> PendingQueueItem {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let id = 8_000_000_000_000_004_000 + channel % 1000;
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":1,"text":text}))
-    .unwrap()
+    queue_item(channel, id, 7, 1, text)
 }
 
 async fn admitted(
@@ -111,6 +110,7 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
     use super::super::refusal::{Cause, NoKey};
     use crate::services::claude_tui::owner_input as scope;
 
+    const PHYSICAL: &str = "/pump#t0";
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
     let (first, ..) = admitted(&registry, 7_272_486, "first").await;
@@ -128,13 +128,13 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
             let owner = slot.as_mut().unwrap();
             let key = owner.active_attempt()?;
             let mut lease = owner.arm_bootstrap(&key, 10_000)?.consume(&key)?;
-            lease.add_physical("hosted:shared-physical-9101".into())?;
+            lease.add_physical(format!("{}:{PHYSICAL}", key.attempt.target.host))?;
             Ok(lease)
         })
         .await
         .unwrap();
     let leaf: Leaf = Box::new(|_| {
-        scope::bind_writer("shared-physical-9101")?;
+        scope::bind_writer(PHYSICAL)?;
         match scope::ready_payload() {
             Err(scope::ReadyRefusal::Lease(_)) => Ok(Completion::Held(NoKey::new(
                 Cause::WriterBusy,

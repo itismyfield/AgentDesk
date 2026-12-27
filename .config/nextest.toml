@@ -63,10 +63,11 @@ priority = 1
 filter = '''
 not test(/_pg$/) & not (
     (binary_id(=adk-base) & (
-        test(/^domain::(bot_role|conversation|dispatch_summary|fix_safety|intake_identity|lifecycle|memory|provider_auth_profile|session_identity|tool_text)::/) |
-        test(/^utils::(dag|github_links)::/)
+        test(/^domain::(conversation|dispatch_summary|fix_safety|lifecycle|memory)::/)
     )) |
     (binary_id(=adk-runtime) & (
+        test(/^domain::(bot_role|intake_identity|provider_auth_profile|session_identity|tool_text)::/) |
+        test(/^utils::(dag|github_links)::/) |
         test(/^services::task_completion_v1::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
     ))
@@ -78,8 +79,3 @@ priority = 1
 [[profile.ci.overrides]]
 filter = 'test(=cli::dcserver_pg_bootstrap::tests::startup_initialization_reports_a_database_ahead_of_the_binary_pg)'
 slow-timeout = { period = "120s", terminate-after = 1, grace-period = "0s" }
-
-# The settled first-POST latency is observed, not gated, so its passing output must reach the CI log.
-[[profile.ci.overrides]]
-filter = 'test(=services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms)'
-success-output = "immediate"

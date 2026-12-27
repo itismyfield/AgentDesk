@@ -220,6 +220,7 @@ fn hosted_turn(
 
 #[cfg(unix)]
 mod herdr {
+    use std::path::Path;
     use std::sync::{Arc, mpsc::Sender};
 
     use sqlx::PgPool;
@@ -227,7 +228,7 @@ mod herdr {
 
     use super::StreamingTurn;
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedExecution, HostedLookupKey, HostedOwner,
+        HostedExecution, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
     };
     use crate::domain::host_observation::EffortResume;
     use crate::services::agent_protocol::StreamMessage;
@@ -237,6 +238,7 @@ mod herdr {
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
     use crate::services::codex::hosted_turn::{CodexHostedPorts, CodexHostedTurn};
     use crate::services::discord::commands::effort_restart::intent;
+    use crate::services::discord::official_range;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::tui_prompt_relay::hosted_source::{
@@ -290,6 +292,16 @@ mod herdr {
             channel_id: turn.channel_id,
             shared: turn.shared,
         };
+        let on_screen = plan.row.as_ref().is_some_and(|row| {
+            matches!(&row.record, HostedRecord::Known(record)
+                if record.state != HostedState::Retired && !record.is_recorded())
+        });
+        if !on_screen {
+            let at = (turn.provider, turn.channel_id);
+            Handle::current()
+                .block_on(official_range::leave(pool, at, Path::new(turn.working_dir)))
+                .map_err(|error| format!("NotSent({error:?})"))?;
+        }
         if *turn.provider == ProviderKind::Codex {
             let codex = CodexHostedTurn {
                 session_id: turn.session_id.filter(|_| !turn.force_fresh),
@@ -585,5 +597,5 @@ mod herdr {
 }
 
 #[cfg(all(test, unix))]
-#[path = "provider_dispatch_reconnect_tests.rs"]
+#[path = "provider_dispatch_hosted_reconnect_tests.rs"]
 mod reconnect_tests;

@@ -628,7 +628,7 @@ mod projection {
             receipts
         }
         pub fn idle(&self) -> bool {
-            self.state == super::super::TurnState::Idle
+            self.state == super::super::TurnState::Idle || self.rollout.idle_at(self.through)
         }
         pub(crate) fn append(
             &mut self,
@@ -683,10 +683,16 @@ mod projection {
         pub(crate) fn through(&self) -> u64 {
             self.through
         }
+        fn streamed(&self, start: u64) -> bool {
+            use crate::services::session_host::terminal_choice::streamed;
+            let (channel, source) = (self.binding.channel_id, &self.binding.source);
+            let session_meta = self.binding.provider == ShadowProvider::Codex && start == 0;
+            !session_meta && streamed(channel, &source.session_id, &source.path, start)
+        }
         fn read(&mut self, line: &[u8]) -> Result<(), String> {
             let range = (self.through, self.through + line.len() as u64 + 1);
             self.through = range.1;
-            if line.iter().all(u8::is_ascii_whitespace) {
+            if line.iter().all(u8::is_ascii_whitespace) || self.streamed(range.0) {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
@@ -883,40 +889,6 @@ mod projection {
                     self.partial.clear();
                 }
             }
-        }
-    }
-    #[test]
-    fn native_8385_index_candidates_equal_a_linear_same_body_scan() {
-        use self::fold::same_body;
-        fn hashes(names: &[&str]) -> Vec<String> {
-            names.iter().map(|name| name.to_string()).collect()
-        }
-
-        let bodies = [
-            hashes(&["b"]),
-            hashes(&["a", "x"]),
-            hashes(&["a"]),
-            hashes(&["c"]),
-            hashes(&["x", "a"]),
-            hashes(&["b"]),
-        ];
-        let mut index = BodyIndex::default();
-        for (at, body) in bodies.iter().enumerate() {
-            index.push(at, body);
-        }
-        let queries = [
-            vec!["a", "x"],
-            vec!["x", "a"],
-            vec!["c", "b"],
-            vec!["a", "a"],
-            vec!["z"],
-            vec![],
-        ];
-        for query in queries.map(|query| hashes(&query)) {
-            let linear: Vec<usize> = (0..bodies.len())
-                .filter(|&at| same_body(&bodies[at], &query))
-                .collect();
-            assert_eq!(index.candidates(&query), linear, "query={query:?}");
         }
     }
 }

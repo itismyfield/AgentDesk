@@ -162,7 +162,7 @@ pub(super) async fn token_released(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use crate::services::turn_orchestrator::Intervention;
     use std::time::Instant;
 
     struct ScopedRuntimeRoot {
@@ -195,22 +195,14 @@ mod tests {
     }
 
     fn queued_user_intervention(message_id: MessageId) -> Intervention {
-        Intervention {
-            author_id: UserId::new(5_937),
-            author_is_bot: false,
-            message_id,
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![message_id],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: "queued inbound".to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+        use crate::services::turn_orchestrator::test_support::queue_input;
+        queue_input(
+            message_id.get(),
+            5_937,
+            crate::services::discord::runtime_store::process_generation(),
+            "queued inbound",
+            Instant::now,
+        )
     }
 
     #[tokio::test(flavor = "current_thread")]

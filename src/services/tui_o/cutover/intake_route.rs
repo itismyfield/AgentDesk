@@ -94,7 +94,7 @@ pub(crate) async fn routed_home_ready(
 }
 
 pub fn input_writer(provider: &str, raw: &str, target: &str) -> InputWriter {
-    let Some(channel) = raw.parse().ok().filter(|&ch| super::owns_output(ch)) else {
+    let Some(channel) = (raw.parse().ok()).filter(|&ch| super::manages_output(ch)) else {
         return InputWriter::Unmanaged;
     };
     InputWriter::Managed(match execution_writer(provider, channel, raw, target) {
@@ -130,7 +130,10 @@ fn execution_writer(
     }
     let gate = permit.gate();
     gate.current().epoch()?;
-    let state = host::process_readiness().writer_state_for(channel, Some(&gate));
+    let state = match super::relayed(channel) {
+        true => WriterState::Ready,
+        false => host::process_readiness().writer_state_for(channel, Some(&gate)),
+    };
     Some((permit.generation, state))
 }
 
@@ -199,7 +202,7 @@ pub(super) fn remote_in(
 }
 
 pub fn route(provider: &str, channel: u64) -> IntakeRoute {
-    route_parsed(provider, || Some(channel))
+    route_parsed_with(provider, Some(channel), judge)
 }
 
 pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
@@ -210,7 +213,7 @@ pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
 }
 
 pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
-    route_parsed(provider, || channel.parse().ok())
+    route_parsed_with(provider, channel.parse().ok(), judge)
 }
 
 pub(crate) fn is_unselected_for_placement(provider: &str, channel: &str) -> bool {
@@ -231,7 +234,7 @@ fn placed_with(
     judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
 ) -> Result<IntakeRoute, RemoteWriter> {
     match super::claim_for_placement(provider, channel) {
-        Ok(()) => Ok(route_parsed_with(provider, || channel, judge)),
+        Ok(()) => Ok(route_parsed_with(provider, channel, judge)),
         Err(PlacementHold::Blocked(detail)) => Ok(IntakeRoute::Hold(detail)),
         Err(PlacementHold::Remote(remote)) => Err(remote),
     }
@@ -272,23 +275,19 @@ fn held_with(
         .collect()
 }
 
-fn route_parsed(provider: &str, channel: impl FnOnce() -> Option<u64>) -> IntakeRoute {
-    route_parsed_with(provider, channel, judge)
-}
-
 fn route_parsed_with(
     provider: &str,
-    channel: impl FnOnce() -> Option<u64>,
+    channel: Option<u64>,
     judge: impl FnOnce(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
 ) -> IntakeRoute {
-    match channel() {
+    match channel {
         Some(channel) if super::child_held(channel) => {
             IntakeRoute::Hold(format!("O thread {channel} has no resolved parent policy"))
         }
         Some(channel) if super::child_dormant(channel) => IntakeRoute::Hold(format!(
             "O thread {channel} store is retired until its next input is placed"
         )),
-        Some(channel) => match super::owned_kind(channel) {
+        Some(channel) => match super::managed_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
             None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
                 && prelaunch_reserved(channel) =>
@@ -373,6 +372,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
             && candidate.child_surface().is_none()
     });
     reserved
+        && !super::relayed(channel)
         && snapshot.child(channel).is_none()
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
@@ -391,7 +391,27 @@ fn judge_with(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    accept()
+    match super::mode(channel) {
+        Ok(super::Mode::Tui) => accept(),
+        Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
+        _ => writer_unready(channel),
+    }
+}
+
+fn relay_admits(provider: &str, channel: u64) -> bool {
+    super::with_boot_channels(|boot| relay_gate(boot?, provider, channel))
+        .is_some_and(|gate| gate.current().epoch().is_some())
+}
+
+pub fn relay_gate(
+    boot: &super::BootChannels,
+    provider: &str,
+    channel: u64,
+) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
+    match boot.execution(channel) {
+        Some(view) => view.permit.ok().map(|permit| permit.gate()),
+        None => (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider)),
+    }
 }
 
 pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
@@ -455,7 +475,7 @@ impl Observed {
         }
     }
 
-    fn judge(self) -> Result<Option<TransientIntake>, &'static str> {
+    fn judge(self) -> Result<TransientIntake, &'static str> {
         use {GatewayOwnership::*, TransientIntake::*};
         match (self.gateway, self.writer, self.claim) {
             (Lost, ..) => Err("gateway_lost"),
@@ -466,10 +486,10 @@ impl Observed {
             (.., Claim::Unverified) => Err("execution_unverified"),
             (.., Claim::OtherIdentity) => Err("execution_identity_mismatch"),
             (.., Claim::Permitted(Lost)) => Err("execution_lost"),
-            (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(Some(ExecutionRead)),
+            (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(ExecutionRead),
             (_, WriterState::Down, _) => Err("writer_stopped"),
-            (Unknown, ..) => Ok(Some(GatewayLease)),
-            _ => Ok(Some(WriterStarting)),
+            (Unknown, ..) => Ok(GatewayLease),
+            _ => Ok(WriterStarting),
         }
     }
 
@@ -478,7 +498,7 @@ impl Observed {
     }
 
     pub(super) fn wait(self) -> Option<TransientIntake> {
-        self.judge().ok().flatten()
+        self.judge().ok()
     }
 
     pub(super) fn hold(self) -> Result<(), &'static str> {

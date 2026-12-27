@@ -238,7 +238,7 @@ Each bot identity has a distinct role so message intent stays unambiguous:
 ### Hosted Terminal Sessions
 Claude Code and Codex channels run as interactive terminal sessions (`providers.<provider>.runtime: tui`, the default). A channel turn without a managed terminal is refused before it starts; only one-shot calls run the provider CLI directly.
 
-- **New managed TUI channels** — [Onboarding](docs/onboarding.md) selects the only responding engine. With both available it offers hc first and asks you to choose. Threads inherit their parent channel’s selection unless assigned separately.
+- **New managed TUI channels** — [Onboarding](docs/onboarding.md) selects the only responding engine. When both hc and rex are available, it lists hc first and asks you to choose. Threads inherit their parent channel’s selection unless assigned separately.
 - **Session permissions** — Interrupts and operator termination are available by default, subject to authorization checks. Set `runtime.session_cancel_enabled` to `false` to disable interrupts or `runtime.session_terminate_enabled` to `false` to disable termination and automatic expiry. A previous `runtime.herdr_cancel_enabled: false` or `runtime.herdr_terminate_enabled: false` still disables that operation unless the corresponding new setting is present.
 - **Terminal input in Discord** — Supported TUI paths relay input typed in the terminal and its output to the bound channel. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) tracks the remaining differences between hosts.
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.

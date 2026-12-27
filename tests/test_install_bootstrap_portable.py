@@ -173,20 +173,24 @@ INSTALL_COMMITTED=1
                 workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
                 job = workflow["jobs"]["dashboard"]
                 if filename == "ci-pr.yml":
-                    from tests.test_ci_script_checks_registry import run_runner, runner_root
-
                     verify_steps = [step for step in job["steps"] if step.get("name") == "dashboard build/test"]
                     with tempfile.TemporaryDirectory() as raw:
                         root = Path(raw)
-                        block = "0990-dashboard.sh"
-                        (runner_root(root) / block).write_bytes((ROOT / "scripts/ci/checks.d" / block).read_bytes())
+                        (root / "scripts/ci/checks.d").mkdir(parents=True)
+                        for source in ("scripts/ci-script-checks.sh", "scripts/ci/script_check_timing.sh",
+                                       "scripts/ci/script_check_inputs.py", "scripts/ci/checks.d/0990-dashboard.sh"):
+                            shutil.copy2(ROOT / source, root / source)
+                        env = {key: value for key, value in os.environ.items() if not key.startswith("SCRIPT_CHECK_")}
+                        env.pop("GITHUB_STEP_SUMMARY", None)
+                        runner = ["bash", str(root / "scripts/ci-script-checks.sh")]
                         self.write_executable(root / "scripts/verify-dashboard.sh", 'test -z "${DASHBOARD_AUDIT_WAIVER:-}"\nexit 42')
                         for step in verify_steps:
                             result = subprocess.run(["bash", "-ec", step["run"]], cwd=root, capture_output=True)
                             self.assertEqual(result.returncode, 42, result.stderr)
-                        full = run_runner(root)
+                        full = subprocess.run(runner, cwd=root, env=env, capture_output=True, timeout=120)
                         self.assertEqual(full.returncode, 42, full.stderr)
-                        shard = run_runner(root, "--shard", "guards")
+                        shard = subprocess.run(
+                            [*runner, "--shard", "guards"], cwd=root, env=env, capture_output=True, timeout=120)
                         self.assertEqual(shard.returncode, 0, shard.stderr)
                 else:
                     verify_steps = [step for step in job["steps"] if command.search(step.get("run", ""))]

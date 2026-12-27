@@ -46,29 +46,22 @@ impl Candidate {
 
     pub(crate) fn init_scope(
         &self,
-        channel: u64,
     ) -> Result<Arc<crate::services::session_host::surface_policy::InitScope>, String> {
-        if let Some(scope) = &self.init_scope {
-            return Ok(scope.clone());
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            let scope = crate::services::tui_o::cutover::boot_snapshot()
-                .map(|boot| boot.init_scope_view())
-                .unwrap_or_else(|| {
-                    Arc::new(
-                        crate::services::session_host::surface_policy::InitScope::fixture(&[
-                            channel,
-                        ]),
-                    )
-                });
-            Ok(scope)
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            let _ = channel;
-            Err("writer init has no boot policy view".into())
-        }
+        self.init_scope
+            .clone()
+            .ok_or_else(|| "writer init has no boot policy view".into())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_fixture_scope(self, channel: u64) -> Self {
+        let scope = crate::services::tui_o::cutover::boot_snapshot()
+            .map(|boot| boot.init_scope_view())
+            .unwrap_or_else(|| {
+                Arc::new(
+                    crate::services::session_host::surface_policy::InitScope::fixture(&[channel]),
+                )
+            });
+        self.with_init_scope(scope)
     }
 
     pub fn new(state: Adoption) -> Self {
@@ -261,15 +254,7 @@ impl Drop for LateReservationGuard {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Site {
-    Unassigned,
-    #[default]
-    Home,
-    Foreign {
-        home: String,
-    },
-}
+pub use crate::config::runtime_settings::Site;
 
 pub(crate) fn stored_with_committed(
     runtime_root: Option<&Path>,

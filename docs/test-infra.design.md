@@ -410,11 +410,7 @@ fixture/known-gap/retired는 별도 수치다. 선언 coverage는 실행 PASS와
 `scripts/generate_user_feature_map.py --validate`는 입력 계약을 검사한다.
 착지에서 `--write`로 Markdown을 갱신하고, `--check`로 게시할 바이트를 비교한다.
 수기 행의 계약/적용 조합과 시나리오 claim이 어긋나면 문서 검사 실패다. feature·축·필수 단언 감축은 위 base-diff 사유 검사와 리뷰를 함께 거친다.
-CI 진입점은 `scripts/ci-script-checks.sh` contracts와 `scripts/ci/script_check_inputs.py:23`의 입력 선택이다.
-외부 prepush는 guards의 한 줄 Python audit/unittest만 추출하므로 contracts 등록만으로 static에 걸렸다고 하지 않는다.
-guards의 `"$PYTHON" -m unittest tests.test_user_feature_map_static`는 실제 생성기의 `--output-dir`로 별도 JSON을 만들고 검사한다.
-contracts는 매번 입력을 검증하고 CI에서는 변화량을 기록한다. 관련 입력이 바뀌거나 변경 목록을 확보하지 못하면 회귀 시험도 실행한다.
-base는 CI의 `TEST_LANE_BASELINE_REF`/`GFP_BASE_SHA`로 명시 전달하고, 로컬 static은 검증 가능한 origin/main base를 사용한다. base 부재·조회 실패를 초기 지도0/PASS로 축약하지 않는다.
+base는 명시 전달하고, 로컬 static은 검증 가능한 origin/main base를 사용한다. base 부재·조회 실패를 초기 지도0/PASS로 축약하지 않는다.
 base commit이 유효하나 rows가 아직 없는 **최초 도입**은 명시 bootstrap으로 처리한다. 이때도 §3.1 전체 기능 행이 존재하고 비어 있지 않아야 하며, commit 조회 오류와 구별한다.
 감축 사유는 제거된 feature/tuple/qualifier/assertion의 안정 key에 대응시켜 base의 옛 사유로 새 감축을 허용하지 않는다.
 생성 JSON은 schema_version·applicable·covered·missing·unsupported·by_feature와 source hash를 담는다.
@@ -448,7 +444,7 @@ E-14의 thread 선언이나 E-50/E-51의 herdr cell만으로 위 칸이 채워�
 
 상태 차트는 **해당**이다. r2에서는 기존 중앙 임대 모델을 아래 가정 표로 대체하며 TLC는 구현 조각0에서 실행한다.
 설계 CLEAN 판정은 끝났으므로 별도 설계 리뷰를 추가하지 않는다. 모델·반례·뮤턴트는 구현 조각의 수용 증거다.
-모델 경로는 `docs/statecharts/test-instance-lease/`로 제안한다.
+모델은 저장소에 넣지 않고 반례와 결론만 이슈에 적는다.
 
 | r2 가정/상태 | 구현·모델 행동 | 깨뜨릴 RED/뮤턴트 |
 | --- | --- | --- |
@@ -667,15 +663,4 @@ Herdr 사용자 기본 엔드포인트의 동의 시험은 실제 서버의 설�
 
 12-20 비교는 프로세스·DB·증거 디렉터리가 다른 두 실행에서 바인딩의 전이/원인/훅, 실제 프로바이더 영수증의 입력 순서, Discord POST/PATCH·원본 답글 대상·반응 PUT/DELETE 순서를 수집한다. 독립 실행마다 다른 메시지 ID는 등장 순서로, 푸터의 벽시계 값은 종류로 치환한다. 본문·순서·동일 메시지 수정·반응 추가/삭제는 비교에 남는다. #8691의 2초는 부모 마지막 transcript 행과 Discord 입력 B **발송** 사이이고, B의 프로바이더 **수신**까지는 기존 10초 상한을 쓴다. 40초 backstop을 기다려 통과시키지 않는다.
 
-`person_origin_queue_replays_the_tlc_path`는 `PersonOriginQueue.cfg`에서 TLC가 만든 여섯 상태의 실제 간선을 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. Statecharts TLC의 0번 샤드가 아래와 같이 경로를 다시 뽑아 저장된 JSON과 비교한다. JSON만 바뀌어도 PR의 Rust 빌드와 시험을 선택한다. 모델/설정을 바꾸면 이 경로와 Rust 대응을 함께 검토한다.
-
-```sh
-model=docs/statecharts/input-single-path
-work=$(mktemp -d)
-java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 -fp 0 -metadir "$work/states" \
-  -dump dot,actionlabels "$work/trace.dot" -config "$model/PersonOriginQueue.cfg" "$model/PersonOriginQueue.tla" &&
-  python3 scripts/e2e/person_origin_trace.py < "$work/trace.dot" > "$work/trace.json" &&
-  cmp "$work/trace.json" "$model/PersonOriginQueue.trace.json"
-```
-
-`PersonOriginQueueSplitBinds.cfg`는 첫 Promote에서 `AtomicBinds`가 깨지는 음성 대조다. 다른 모델을 한꺼번에 시작할 필요는 없다.
+`person_origin_queue_replays_the_tlc_path`는 상태 모델에서 뽑은 여섯 상태의 경로를 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. 기대 경로는 시험 안에 있다.

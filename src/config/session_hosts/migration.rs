@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use sqlx::{PgPool, Row};
 
 use super::approval_store::{ApprovalStore, Loaded};
 use super::projection::Projection;
@@ -28,7 +27,8 @@ impl HostsBootSelection {
         &self.hosts
     }
 
-    fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
+    fn new(mut hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
+        hosts.held = candidate.held.clone();
         Self {
             hosts,
             candidate: candidate.clone(),
@@ -86,51 +86,6 @@ pub trait RowSource {
     ) -> Result<Vec<MigrationRow>, String>;
 }
 
-pub struct PgRows<'a>(pub Option<&'a PgPool>);
-impl RowSource for PgRows<'_> {
-    fn available(&self) -> bool {
-        self.0.is_some()
-    }
-    async fn rows(
-        &self,
-        channels: &BTreeSet<u64>,
-        moved: &[ChannelEndpoint],
-    ) -> Result<Vec<MigrationRow>, String> {
-        let pool = self.0.ok_or("postgres pool unavailable")?;
-        let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
-        let hosts: Vec<_> = moved.iter().map(|core| core.host.as_str()).collect();
-        let rows = sqlx::query("SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) OR COALESCE(hosted_execution#>>'{location,host}', hosted_execution#>>'{launch,host}') = ANY($2) ORDER BY id")
-            .bind(ids).bind(hosts).fetch_all(pool).await.map_err(|e| e.to_string())?;
-        rows.into_iter()
-            .map(|row| {
-                let channel: String = row.try_get("channel_id").map_err(|e| e.to_string())?;
-                let raw: Option<serde_json::Value> =
-                    row.try_get("hosted_execution").map_err(|e| e.to_string())?;
-                let mut record = HostedRecord::decode(raw.as_ref());
-                if let HostedRecord::Known(r) = &record {
-                    let text = |key: &str| {
-                        row.try_get::<Option<String>, _>(key)
-                            .map_err(|e| e.to_string())
-                    };
-                    let owner = &r.owner;
-                    if owner.channel_id != channel
-                        || text("provider")?.as_ref() != Some(&owner.provider)
-                        || text("identity_kind")?.as_deref() != Some("discord_channel")
-                        || text("discord_token_hash")?.as_ref() != Some(&owner.discord_token_hash)
-                    {
-                        record = HostedRecord::Unknown(raw.unwrap_or_default());
-                    }
-                }
-                Ok(MigrationRow {
-                    id: row.try_get("id").map_err(|e| e.to_string())?,
-                    channel: channel.parse::<u64>().map_err(|e| e.to_string())?,
-                    record,
-                })
-            })
-            .collect()
-    }
-}
-
 fn affected(old: &BootSessionHosts, new: &BootSessionHosts) -> BTreeSet<u64> {
     old.cores
         .keys()
@@ -174,7 +129,10 @@ fn retain_live_assignments(
     for old in moved {
         if !blocking
             .iter()
-            .any(|row| approved.cores.get(&row.channel) == Some(old) || runs_on(row, old))
+            .any(|row| match approved.cores.get(&row.channel) {
+                Some(assigned) => assigned == old || runs_on(row, old),
+                None => !partial.cores.contains_key(&row.channel) && runs_on(row, old),
+            })
         {
             continue;
         }
@@ -298,9 +256,10 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
                 next.core_endpoint(id),
                 &row.record,
             ) {
-                (None, Some(core), HostedRecord::Known(r)) => {
-                    r.location.as_ref().is_none_or(|at| !at.on_endpoint(core))
-                }
+                (None, Some(core), HostedRecord::Known(r)) => r
+                    .location
+                    .as_ref()
+                    .is_none_or(|at| !at.on_endpoint(core.location_fields())),
                 _ => changes.contains(&id),
             }
         };

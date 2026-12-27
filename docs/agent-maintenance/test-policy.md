@@ -1,6 +1,6 @@
 # Test Authoring Policy
 
-꼭 필요한 시험만 쓴다 — 6범주(① 실제 사고·이슈 RED→GREEN 회귀 ② 전달 보장 불변식(유실·중복·custody·outbox), 불변식마다 대표 1~2 ③ DB migration·스키마·데이터 삭제 경로 ④ 보안·인증 경계 ⑤ 외부 계약(HTTP API·CLI 출력·설정 파싱) ⑥ TLC·E2E·smoke). 그 밖(내부 helper 단위·문자열·포맷·값만 바꾼 반복·legacy)은 쓰지 않는다.
+꼭 필요한 시험만 쓴다 — 6범주(① 실제 사고·이슈 RED→GREEN 회귀 ② 전달 보장 불변식(유실·중복·custody·outbox), 불변식마다 대표 1~2 ③ DB migration·스키마·데이터 삭제 경로 ④ 보안·인증 경계 ⑤ 외부 계약(HTTP API·CLI 출력·설정 파싱) ⑥ E2E·smoke). 그 밖(내부 helper 단위·문자열·포맷·값만 바꾼 반복·legacy)은 쓰지 않는다.
 리뷰는 6범주 밖 새 시험을 P2로 센다.
 시험이 깨지면 기대값만 바꿔 통과시키지 말고, 그 시험이 평가하려던 불변식·결함을 evidence에 TEST_INTENT 한 줄로 쓴 뒤 코드를 고치거나 단언을 결과 수준으로 고치거나 지운다.
 
@@ -50,10 +50,7 @@ one that would break (change detector, tautology) is not written.
     (`join_within`, `recv_within`, `await_within`, default cap `WAIT_CAP`; a
     longer cap is an explicit argument). The cap bounds a cooperative wait; a
     blocking `Drop`, thread-local destructor or runtime teardown past the cap
-    needs its own release. A bare `.join()`/`.recv()` in test code fails
-    `scripts/ci/rust_test_sources.py check`; the allowlist
-    `scripts/ci/test_wait_allowlist.txt` only shrinks (new rows fail against the
-    PR base).
+    needs its own release.
 14. Extend a module's existing test module or `*_tests.rs` file with new cases.
 15. Share mock and fixture structs through the module's existing test support.
 16. Make a provider CLI stub answer `--version`: the binary resolver skips a candidate whose version probe fails and can fall through to the real CLI on the login-shell `PATH`.
@@ -65,8 +62,7 @@ lines by `scripts/audit_state_lint_hardening.py` for `*_MUTANT`/`*_MUTATION` env
 names and `*mutant` hook functions; a switch under another name is left to review.
 Source-text guards kept on purpose are listed in
 `scripts/ci/source_text_guard_allowlist.txt`, and the same script fails added test
-lines that read Rust source outside a listed guard. For rule 14, it checks new
-`*_tests.rs` files against the comparison base. The lexer in
+lines that read Rust source outside a listed guard. The lexer in
 `src/test_support.rs` is a rule 8 exception that stays only for those guards.
 Existing process-global environment dependencies (raw counts in `src/`: about
 350 lines containing `set_var(` and 980 containing `shared_test_env_lock()`) are

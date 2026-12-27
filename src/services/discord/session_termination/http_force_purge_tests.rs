@@ -71,11 +71,8 @@ async fn restarted(token: &str) -> Vec<Item> {
 }
 
 fn pending(id: u64, text: &str) -> PendingQueueItem {
-    serde_json::from_value(json!({
-        "author_id":7,"message_id":id,"source_message_ids":[id],"channel_id":CHANNEL,
-        "queued_generation":5,"text":text
-    }))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(CHANNEL, id, 7, 5, text)
 }
 
 fn assert_purged(reply: &Value, ids: &[u64], row: &str) {

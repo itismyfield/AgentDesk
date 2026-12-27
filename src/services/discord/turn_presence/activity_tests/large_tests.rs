@@ -1,9 +1,8 @@
 use super::*;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::services::turn_orchestrator::Intervention;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-use poise::serenity_prelude::{MessageId, UserId};
 
 fn large_transcript(path: &Path) {
     let file = std::fs::File::create(path).unwrap();
@@ -21,21 +20,10 @@ fn large_transcript(path: &Path) {
 }
 
 fn queued(id: u64) -> Intervention {
+    use crate::services::turn_orchestrator::test_support::queue_input;
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
         source_message_ids: Vec::new(),
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("eligible {id}"),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queue_input(id, 7, 1, format!("eligible {id}"), Instant::now)
     }
 }
 

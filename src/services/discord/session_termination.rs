@@ -53,6 +53,7 @@ pub struct ExplicitTerminate {
 enum ExplicitProof {
     Recorded,
     Clear,
+    ConfirmClear,
     Idle(HostedIdleGuard),
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
@@ -93,6 +94,11 @@ impl OperatorTerminate {
     }
 }
 impl ExplicitTerminate {
+    pub fn confirm_clear(mut self) -> Self {
+        self.proof = ExplicitProof::ConfirmClear;
+        self
+    }
+
     pub fn for_clear(mut self) -> Self {
         self.proof = ExplicitProof::Clear;
         self
@@ -212,7 +218,8 @@ pub async fn capture_turn(
     if state.active_turn_kind.is_background() || matches!(provider, ProviderKind::Unsupported(_)) {
         return Err("unsupported active turn without a row".into());
     }
-    if *provider == ProviderKind::Antigravity && !recorded_turn_open(channel, id, &nonce) {
+    let relayed = crate::services::session_host::surface_policy::uses_relay;
+    if relayed(provider, channel.get()) && !recorded_turn_open(channel, id, &nonce) {
         return Err("active turn differs from delivery record".into());
     }
     Ok(Some(CapturedTurn {
@@ -248,12 +255,28 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
     }
 }
 
+async fn relay_ended(record: &HostedExecution) -> bool {
+    use crate::services::tui_o::writer::agy_delivery::autonomous;
+    if let Ok(channel) = record.owner.channel_id.parse() {
+        autonomous::stop(channel).await;
+    }
+    let ended = crate::services::agy_acp::close_relay(record).await;
+    ended.unwrap_or_else(|error| {
+        tracing::warn!(nonce = %record.execution_nonce, %error, "recorded relay end unconfirmed");
+        false
+    })
+}
+
 async fn end_core(
-    core: CoreExecution,
+    (record, core): (&HostedExecution, CoreExecution),
     unsent: UnsentClose,
     end: fn(&CoreExecution) -> Result<(), NotEnded>,
 ) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
+    if record.is_recorded() && !relay_ended(record).await {
+        unsent.disarm();
+        return Err(Indeterminate("the recorded relay still ends".into()));
+    }
     let ended = match tokio::task::spawn_blocking(move || end(&core)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
@@ -287,6 +310,7 @@ pub async fn retire_confirmed(
     };
     match outcome {
         Ok(HostedCasOutcome::Written) => {
+            crate::services::hosted_launch::note_ended(owner);
             crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &record.owner.logical_key,
                 Some(&record.execution_nonce),
@@ -538,18 +562,7 @@ async fn terminate_with_scope(
     if never_started.is_some_and(|asked| !asked.admits(record)) {
         return Err(Refused("execution is not a never-started pending".into()));
     }
-    let Some(provider) = ProviderKind::from_str(&record.owner.provider) else {
-        return Err(Refused("unknown provider".into()));
-    };
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|c| *c != 0);
-    let Some(channel) = channel.map(ChannelId::new) else {
-        return Err(Refused("unknown channel".into()));
-    };
+    let (provider, channel) = row_runtime(&row)?;
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
@@ -609,10 +622,11 @@ async fn terminate_with_scope(
         return Err(Refused("captured turn runs another dispatch".into()));
     }
     let mut row = row;
-    let mut retry_clear = proof == ExplicitProof::Clear;
+    let clear = matches!(proof, ExplicitProof::Clear | ExplicitProof::ConfirmClear);
+    let mut retry_clear = clear;
     let (target, fence, unsent) = loop {
         let fenced = CloseTarget::fenced(pool, &row, (&shared, channel), never_started).await?;
-        if proof != ExplicitProof::Clear {
+        if !clear {
             break fenced;
         }
         let current = load(pool, &request.session_key).await?;
@@ -637,7 +651,7 @@ async fn terminate_with_scope(
     #[cfg(unix)]
     let mut settled = false;
     #[cfg(unix)]
-    let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
+    let native_claim = if native_provider && !clear && !clearing {
         use super::native_owners::control::{self, Authority};
         let owners = shared.restart.native_channel_owners.get();
         match turn.as_ref() {
@@ -676,8 +690,7 @@ async fn terminate_with_scope(
         None
     };
     let closed = async {
-        if (proof != ExplicitProof::Clear
-            && load(pool, &request.session_key).await.as_ref() != Ok(&row))
+        if (!clear && load(pool, &request.session_key).await.as_ref() != Ok(&row))
             || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
         {
             if !retired {
@@ -692,6 +705,7 @@ async fn terminate_with_scope(
                     target,
                     (pool, &row, record),
                     unsent,
+                    proof == ExplicitProof::ConfirmClear,
                     idle,
                     idle_only.then_some((shared.as_ref(), channel)),
                     || {
@@ -949,6 +963,7 @@ async fn end_recorded<C, F>(
     target: Box<CoreExecution>,
     (pool, row, record): (&PgPool, &HostedObservation, &HostedExecution),
     unsent: UnsentClose,
+    observe_only: bool,
     idle: Option<(&str, &HostedIdleGuard)>,
     resume: Option<(&SharedData, ChannelId)>,
     unoccupied: C,
@@ -970,11 +985,11 @@ where
             .map_err(Refused)?;
     }
     let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {
-        Some(_) if ended => CoreExecution::end_left,
+        _ if observe_only || ended => CoreExecution::end_left,
         Some(_) => |core: &CoreExecution| core.end_scoped(true),
         None => CoreExecution::end,
     };
-    end_core(*target, unsent, end).await?;
+    end_core((record, *target), unsent, end).await?;
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
     retire_confirmed(pool, row, record).await
@@ -991,7 +1006,7 @@ async fn idle_native_group(
     let settlement = state.settlement();
     let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
         let fence = settlement.control_fence(id)?;
-        let episode = fence.episode();
+        let episode = fence.episode()?;
         if episode.user_message_id != turn.key.user_msg_id
             || Some(episode.turn_nonce.as_str()) != turn.nonce()
             || fence.execution_nonce() != record.execution_nonce
@@ -1075,11 +1090,11 @@ pub(crate) async fn close_execution(
     }
     let target = execution_host(record);
     let target = target.ok_or_else(|| Refused("missing launch evidence".into()))?;
-    close_target_execution(target, holds).await
+    close_target_execution((record, target), holds).await
 }
 
 async fn close_target_execution(
-    target: Box<CoreExecution>,
+    (record, target): (&HostedExecution, Box<CoreExecution>),
     holds: impl std::future::Future<Output = bool>,
 ) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
@@ -1088,7 +1103,7 @@ async fn close_target_execution(
     if !holds.await {
         return Err(Refused("row changed under fence".into()));
     }
-    end_core(*target, unsent, CoreExecution::end)
+    end_core((record, *target), unsent, CoreExecution::end)
         .await
         .map(|()| fence)
 }
@@ -1255,6 +1270,7 @@ async fn terminate_unowned_idle(
         target,
         (pool, &row, record),
         unsent,
+        false,
         Some((&request.session_key, guard)),
         None,
         || scope.unoccupied(),
@@ -1346,19 +1362,15 @@ pub mod test_queue {
     pub const ORIGINAL: &str = "original input preserved";
 
     pub async fn queue_original(shared: &Arc<SharedData>, channel: ChannelId) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let provider = ProviderKind::Claude;
         let mailbox = shared.mailbox(channel);
         mailbox
             .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
             .await
             .unwrap();
-        let original = serde_json::from_value(serde_json::json!({
-            "author_id":7,"message_id":61,"source_message_ids":[61],
-            "channel_id":channel.get(),
-            "queued_generation":super::super::runtime_store::process_generation(),
-            "text":ORIGINAL
-        }))
-        .unwrap();
+        let generation = super::super::runtime_store::process_generation();
+        let original = queue_item(channel.get(), 61, 7, generation, ORIGINAL);
         mailbox
             .v2_admit_ticket(original, "test-original".into())
             .await

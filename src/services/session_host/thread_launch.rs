@@ -1,5 +1,6 @@
 use super::host_decision::HoldReason;
-use super::thread_host::{PolicyHost, note_live, parent_policy};
+use super::terminal_choice::{Mode, note_live};
+use super::thread_host::{PolicyHost, parent_policy};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
@@ -74,7 +75,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             None | Some(HostedRecord::Legacy) => None,
             Some(HostedRecord::Known(record)) if record.state == HostedState::Retired => None,
             Some(HostedRecord::Known(record)) => match host_of(record) {
-                Some(host) => Some(host),
+                Some(host) => Some((host, running_mode(record))),
                 None => return,
             },
             Some(HostedRecord::Unknown(_)) => return,
@@ -138,10 +139,9 @@ impl<'a> ThreadLaunchFacts<'a> {
                 if expected_owner(provider, self.channel, self.session_key).as_ref()
                     != Some(&record.owner)
                     || !record.ended_on_another_host(endpoint.host.as_str())
-                        && record
-                            .location
-                            .as_ref()
-                            .is_some_and(|at| !at.is_at(endpoint))
+                        && record.location.as_ref().is_some_and(|at| {
+                            !at.is_at(endpoint.location_fields(), &endpoint.session_name)
+                        })
                 {
                     return hold("hosted row is not this thread's execution");
                 }
@@ -167,6 +167,10 @@ impl<'a> ThreadLaunchFacts<'a> {
 
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
     HostKind::from_persisted(record.persisted_host())
+}
+
+pub(super) fn running_mode(record: &HostedExecution) -> Mode {
+    Mode::running(&record.owner.provider, record.is_recorded())
 }
 
 fn hosted(endpoint: &ChannelEndpoint, kind: HostedLaunchKind) -> ThreadLaunch {

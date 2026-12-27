@@ -1,33 +1,44 @@
 import io
-import json
 import os
-import wave
-from http.client import HTTPConnection
-from urllib.parse import urlsplit
+from contextlib import redirect_stderr, redirect_stdout
+
+os.environ["HF_HUB_OFFLINE"] = "1"
+
+import numpy as np
+import torch
+from transformers import AutoConfig, AutoModelForSpeechSeq2Seq, AutoProcessor
 
 
-url = urlsplit(os.environ["VOICE_TRANSCRIBE_URL"])
-if url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port or url.username or url.query:
-    raise ValueError("local transcription endpoint required")
-
-
-def transcribe(pcm, submitted=None):
-    data = io.BytesIO()
-    with wave.open(data, "wb") as wav:
-        wav.setparams((1, 2, 16000, 0, "NONE", ""))
-        wav.writeframes(pcm)
-    conn = HTTPConnection("127.0.0.1", url.port, timeout=15)
+def load_transcriber():
+    name = os.environ.get("VOICE_TRANSCRIBE_MODEL", "")
+    options = dict(local_files_only=True, trust_remote_code=False)
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    dtype = torch.float16 if device == "mps" else torch.float32
     try:
-        conn.request("POST", url.path, data.getvalue(), {"Content-Type": "audio/wav"})
-        if submitted:
-            submitted.set()
-        response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError("transcription unavailable")
-        result = json.load(response)
-    finally:
-        conn.close()
-    confidence = result.get("confidence")
-    if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
-        confidence = None
-    return {"text": result["text"].strip(), "confidence": confidence}
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            if name != "CohereLabs/cohere-transcribe-2.0" and not os.path.isdir(name):
+                raise ValueError()
+            if AutoConfig.from_pretrained(name, **options).model_type != "cohere_asr_v2":
+                raise ValueError()
+            proc = AutoProcessor.from_pretrained(name, **options)
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                name, dtype=dtype, use_safetensors=True, **options
+            ).to(device).eval()
+    except Exception:
+        raise RuntimeError("local transcription model unavailable or unsupported") from None
+
+    def recognize(pcm):
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), torch.inference_mode():
+                audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+                inputs = proc.apply_transcription_request(audio, language="ko").to(device, dtype=model.dtype)
+                out = model.generate(**inputs, max_new_tokens=512)
+                text = proc.decode(out, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])[0].strip()
+            return {"text": text, "confidence": None}
+        except Exception:
+            raise RuntimeError("transcription unavailable") from None
+
+    return recognize
+
+
+transcribe = load_transcriber()

@@ -13,7 +13,6 @@ migrations/postgres/** text eol=lf
 scripts/ci/test-removal-justifications.txt merge=agentdesk-list
 scripts/ci/source_text_guard_allowlist.txt merge=agentdesk-list
 scripts/ci/rust_test_relocations.txt merge=agentdesk-list
-scripts/ci/test_wait_allowlist.txt merge=agentdesk-list
 
 # Custom merge driver for tracked generated inventory docs (#4724 slice B).
 # These two files are generated wholesale; line-count churn makes concurrent PRs
@@ -24,7 +23,7 @@ scripts/ci/test_wait_allowlist.txt merge=agentdesk-list
 #   bash scripts/setup-merge-drivers.sh   (run once; also via setup-hooks.sh)
 # Enumerated explicitly — NOT `docs/generated/*.md` — because the other
 # docs/generated/*.md files (README.md, db-file-duplication-audit.md,
-# maintainability-audit.md, pg-audit-checklist.md, policy-db-inventory.md) are
+# maintainability-audit.md, policy-db-inventory.md) are
 # hand-authored / emitted by a different generator and must never be clobbered.
 docs/generated/route-inventory.md merge=regen-inventory
 docs/generated/worker-inventory.md merge=regen-inventory

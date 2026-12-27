@@ -5,7 +5,6 @@ use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::shared_state::test_rest;
 use crate::services::discord::{Intervention, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::InterventionMode;
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId, UserId};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering::Relaxed;
@@ -122,21 +121,17 @@ async fn node(pool: &sqlx::PgPool) -> Arc<SharedData> {
 }
 
 fn arrival(message: u64, author: u64, bot: bool, merge: bool) -> Intervention {
+    use crate::services::turn_orchestrator::test_support::queue_input;
     Intervention {
-        author_id: UserId::new(author),
         author_is_bot: bot,
-        message_id: MessageId::new(message),
-        queued_generation: 977,
-        source_message_ids: vec![MessageId::new(message)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("failover probe {message}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: merge,
-        pending_uploads: Vec::new(),
+        ..queue_input(
+            message,
+            author,
+            977,
+            format!("failover probe {message}"),
+            std::time::Instant::now,
+        )
     }
 }
 
@@ -608,7 +603,11 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     &uuid::Uuid::new_v4().simple().to_string(),
                     HostedState::Bound,
                 );
+                row.location.as_mut().unwrap().named_session =
+                    crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
                 row.expected.as_mut().unwrap().binding_provider = provider.as_str().into();
+                row.location.as_mut().unwrap().named_session =
+                    crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
                 rows::insert_session(&pool, &row).await;
                 let context = crate::services::discord::queue_dispatch::persistence_context(
                     &shared, &provider, channel,
@@ -693,11 +692,8 @@ async fn admit_acp(mailbox: &super::ChannelMailboxHandle, message: u64) {
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
     };
-    let item = serde_json::from_value(json!({
-        "author_id":7,"message_id":message,"channel_id":CHANNEL,
-        "source_message_ids":[message],"queued_generation":977,"text":format!("input {message}")
-    }))
-    .unwrap();
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    let item = queue_item(CHANNEL, message, 7, 977, format!("input {message}"));
     let admitted = admit(mailbox, &item, AdmissionTicket::new()).await;
     assert!(matches!(admitted, Admission::Accepted(_)));
 }

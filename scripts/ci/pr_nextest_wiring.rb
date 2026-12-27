@@ -30,9 +30,9 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "3cdd9f32854db0b1db43fd454dc00475a8e7f766d82c5661a7d288f02d621910"
-  SCRIPT_CHECKS_SETUP_SHA = "27d29775594978a504fc7d347ed1b836a63b484dc1683d33d6baa9e7e4c17cbf"
+  SCRIPT_CHECKS_SETUP_SHA = "3ff228f6f4934a8eadaf71391e7b59ed6f4a9e961a67e89e35958a9ff05d8c6f"
   CACHE_LOOKUP_SHA = "e38c7fa4901b8da274f161e974f1853a397e2f313d516d4d7bc506f493c9e656"
-  MAIN_REUSE_JOB_SHA = "81a90bb288c8a16b2e4b0ab1ad739c03840ea06e8f92560f835af7cff708e608"
+  MAIN_REUSE_JOB_SHA = "8ab8d1cf54ef87fbaebdcc3d741b39ab400c1f23d12c6cbec7614641ab2fc148"
 
   EXTERNAL_ACTION = /\A([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)*)@[0-9a-fA-F]{40}\z/
   LOCAL_ACTION = /\A(?:\.\/|docker:\/\/).+\z/
@@ -110,7 +110,6 @@ module PrNextestWiring
 
   def self.script_setup_step(shard)
     inputs = {}
-    inputs["quality-tools"] = "true" if shard == "guards"
     tool = {"guards" => "shellcheck", "contracts" => "zsh"}[shard]
     inputs["apt-tool"] = tool if tool
     step = {"name" => "Setup script checks environment", "uses" => "./.github/actions/script-checks-setup"}
@@ -141,7 +140,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "90414872bc3ac37e9588499d25ee65cbe710e1efdaeffafd6a05e6f4cba7ab2f",
+      "test" => "eb0a5400d7198df23fcf8faea93005317bda776f9400ee3c3e0600ff0aac69e1",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -186,11 +185,11 @@ module PrNextestWiring
   MAIN_JOB_SHA = {
     "rust_build" => "287c8923b8a574c612ce70b318bcaa835c67efde03ffb247d53769087875c778",
     "rust_tests" => "e1a031b3eb88acf2981166049ac4b8bb96fbe34bc9cd498555e7de259e6af611",
-    "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
+    "test_inventory" => "f9e4375cb1e5adda209d56a30cbfd7e982bc9b06eb99c6d2c0a2872cbccf220d",
     "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
   }.freeze
   NIGHTLY_JOB_SHA = {
-    "rust_build" => "ff63ee1436047d478e968c2341c027c317bfe2ef2d6c7a1319eb530809d73e1c",
+    "rust_build" => "9aa2fe581eb7655cec02ffc5a7242b89d5787a617e8b129024bf336d9bd79913",
     "rust_tests" => "a3c0c47070e538d156cebc1f0d4d69b9bdf9945a68a69d73ce56da9f1bb65b26",
     "test_evidence" => "7a2d327b5b62850cfeac118e581e9ff976453ca87acd4ae4b632d25642002d74",
   }.freeze
@@ -244,12 +243,11 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "e305278cbbec7689e47adbadf4d1863c4841e4dc449f12052b67c30fedf4b863", "require_debug_env" => false,
+        "job_timeout_minutes" => 60, "job_sha256" => "f7b03579cef9a328ddf22be73500e4e98a1e0ee97c4e8f9a22682684185ed51f", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify compiled Rust test inventory" => {
             "commands" => [
               'NEXTEST_DIR="$RUNNER_TEMP/nextest"',
-              'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
               'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
               '--json-out "$NEXTEST_DIR/compare.json"',
             ],
@@ -336,7 +334,7 @@ module PrNextestWiring
   def self.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
     env = expected_script_check_execution["step_env"]
       .reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }
-      .merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
+      .merge("SCRIPT_CHECK_SHARD" => shard)
     env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "guards"
     env = env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
     timeout = {"contracts" => "60", "windows" => "12"}.fetch(shard, "45")

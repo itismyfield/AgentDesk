@@ -71,7 +71,7 @@ function BoardCard({ item, selected, controls, onOpen, roster, language, tr }: {
     >
       {number ? <span className="max-w-full truncate font-mono text-[11px] leading-4 text-[var(--fg-muted)]">{number}</span> : null}
       <span className={cn("line-clamp-3 text-[13.5px] leading-[19px] [overflow-wrap:anywhere] [word-break:keep-all]", done ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
-      {why ? <span title={why} className="line-clamp-2 text-xs leading-4 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{why}</span> : null}
+      {why ? <span title={why} className={cn("text-xs leading-4 text-[var(--fg-muted)] [overflow-wrap:anywhere]", item.pending?.reason !== "repo_unmapped" && "line-clamp-2")}>{why}</span> : null}
       <span className="flex w-full min-w-0 flex-wrap items-center gap-2">
         <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[var(--fg-faint)]">

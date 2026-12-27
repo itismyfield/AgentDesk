@@ -6,6 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
+#[cfg(unix)]
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
@@ -14,6 +15,8 @@ use crate::services::hosted_launch::{HostedLaunchEndpoint, o_bootstrap_base, o_w
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
+use crate::services::session_host::surface_policy::{self, mode};
+use crate::services::session_host::terminal_choice::Mode;
 use crate::services::session_host::thread_host;
 pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
@@ -148,8 +151,22 @@ pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -
     }
 }
 
-async fn read_planned_row(pool: Option<&PgPool>, session_key: Option<&str>) -> RowRead {
-    read_row(pool, Some(session_key.ok_or("no planned session key")?)).await
+async fn read_planned_row(
+    pool: Option<&PgPool>,
+    session_key: Option<&str>,
+    observed: Option<RowRead>,
+) -> Result<Option<HostedObservation>, HostedRefusal> {
+    let read = match observed {
+        Some(read) => read,
+        None if session_key.is_some() => read_row(pool, session_key).await,
+        None => Err("no planned session key".into()),
+    };
+    if hosted_trace(&read) == Some(None) {
+        return Err(HostedRefusal::HostedRowUnreadable {
+            detail: "hosted execution record is unreadable".into(),
+        });
+    }
+    read.map_err(|detail| HostedRefusal::HostedRowUnreadable { detail })
 }
 
 pub async fn for_turn(
@@ -183,8 +200,7 @@ pub async fn for_key(
     if !cfg!(unix) && *provider == ProviderKind::Antigravity {
         return unsupported();
     }
-    let execution = (true, mode, None);
-    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
+    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, mode, true).await;
     if *provider == ProviderKind::Antigravity {
         if matches!(host, TurnHost::NonTerminal) {
             return unsupported();
@@ -231,16 +247,17 @@ pub async fn for_planned_turn(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    let Some(recorded) = &plan.recorded else {
-        return for_turn(pool, provider, channel_id, session_key).await;
+    let host = match &plan.recorded {
+        None => return for_turn(pool, provider, channel_id, session_key).await,
+        #[cfg(unix)]
+        Some(recorded) => {
+            let plan = recorded_plan(pool, recorded, provider, channel_id, session_key).await;
+            configured_turn(plan)
+        }
+        #[cfg(not(unix))]
+        Some(_) => TurnHost::Refused(HostedRefusal::RecordedPlanHeld { detail: "endpoint" }),
     };
-    let execution = (true, ExecutionMode::Interactive, Some(recorded));
-    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
-    thread_host::record_judged(
-        channel_id,
-        provider,
-        recorded_execution(&host, verified_bound),
-    );
+    thread_host::record_judged(channel_id, provider, None);
     host
 }
 
@@ -267,8 +284,7 @@ pub async fn for_observation_in_mode(
     session_key: Option<&str>,
     mode: ExecutionMode,
 ) -> TurnHost {
-    let observation = (false, mode, None);
-    resolve(pool, provider, channel_id, session_key, observation)
+    resolve(pool, provider, channel_id, session_key, mode, false)
         .await
         .0
 }
@@ -324,25 +340,9 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    (execution, mode, recorded): (bool, ExecutionMode, Option<&RecordedStdio>),
+    mode: ExecutionMode,
+    execution: bool,
 ) -> (TurnHost, bool) {
-    #[cfg(unix)]
-    if let Some(plan) = recorded {
-        let host = match thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel) {
-            Some(endpoint) if *provider == ProviderKind::Antigravity => {
-                recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
-            }
-            _ => TurnHost::Refused(HostedRefusal::RecordedPlanHeld { detail: "endpoint" }),
-        };
-        return (host, false);
-    }
-    #[cfg(not(unix))]
-    if recorded.is_some() {
-        return (
-            TurnHost::Refused(HostedRefusal::RecordedPlanHeld { detail: "endpoint" }),
-            false,
-        );
-    }
     if mode == ExecutionMode::NonTerminal && provider != &ProviderKind::Antigravity {
         let row = if session_key.is_some() {
             read_row(pool, session_key).await
@@ -383,7 +383,7 @@ async fn resolve(
                 return (TurnHost::NonTerminal, false);
             }
             let verified_bound = row.is_some() && kind == HostedLaunchKind::Bound;
-            let host = configured_turn(
+            let plan = configured_plan(
                 pool,
                 provider,
                 channel_id,
@@ -392,7 +392,7 @@ async fn resolve(
                 row,
             )
             .await;
-            (host, verified_bound)
+            (configured_turn(plan), verified_bound)
         }
         (ThreadLaunch::Hold(reason), row) => {
             let refusal = match row.as_ref().and_then(hosted_trace) {
@@ -448,7 +448,7 @@ pub(crate) fn is_live_thread_endpoint(
         && record
             .location
             .as_ref()
-            .is_some_and(|at| at.is_at(endpoint))
+            .is_some_and(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
 }
 
 pub async fn refusal_before_turn<F>(
@@ -490,37 +490,10 @@ where
     .await
 }
 
-pub async fn intake_refusal_before_turn_in_mode<F>(
-    pool: Option<&PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-    session_key: impl FnOnce() -> F,
-    mode: ExecutionMode,
-) -> Option<HostedRefusal>
-where
-    F: std::future::Future<Output = Option<String>>,
-{
-    refusal_before_turn(pool, provider, channel_id, session_key, mode).await
-}
+pub use refusal_before_turn as intake_refusal_before_turn_in_mode;
 
-async fn configured_turn(
-    pool: Option<&PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-    session_key: Option<&str>,
-    (endpoint, execution): (ChannelEndpoint, bool),
-    observed: Option<RowRead>,
-) -> TurnHost {
-    match configured_plan(
-        pool,
-        provider,
-        channel_id,
-        session_key,
-        (endpoint, execution),
-        observed,
-    )
-    .await
-    {
+fn configured_turn(plan: Result<HostedTurnPlan, HostedRefusal>) -> TurnHost {
+    match plan {
         Ok(plan) => TurnHost::Hosted(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
@@ -548,15 +521,15 @@ async fn configured_plan(
         let node = endpoint.execution_node;
         return Err(HostedRefusal::EndpointNotLocal { node });
     }
-    let read = match observed {
-        Some(read) => read,
-        None => read_planned_row(pool, session_key).await,
-    };
-    if hosted_trace(&read) == Some(None) {
-        let detail = "hosted execution record is unreadable".into();
-        return Err(HostedRefusal::HostedRowUnreadable { detail });
+    if execution {
+        let provider = provider.as_str().to_owned();
+        match mode(channel_id) {
+            Ok(Mode::Tui) => {}
+            Ok(Mode::Stream) => return Err(HostedRefusal::ProviderUnsupported { provider }),
+            Err(_) => return Err(HostedRefusal::OWriterNotReady),
+        }
     }
-    let row = read.map_err(|detail| HostedRefusal::HostedRowUnreadable { detail })?;
+    let row = read_planned_row(pool, session_key, observed).await?;
     let bootstrap = if execution {
         hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
         let ready = o_writer_ready(channel_id, kind);
@@ -568,7 +541,7 @@ async fn configured_plan(
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
-            && bootstrap_eligible(provider, channel_id, session_key, row.as_ref()).is_ok()
+            && bootstrap_eligible(provider, channel_id, session_key, row.as_ref())
         {
             true
         } else {
@@ -586,53 +559,42 @@ async fn configured_plan(
 }
 
 #[cfg(unix)]
-async fn recorded_turn(
+async fn recorded_plan(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    endpoint: ChannelEndpoint,
-) -> TurnHost {
+) -> Result<HostedTurnPlan, HostedRefusal> {
     let held = |detail| Err(HostedRefusal::RecordedPlanHeld { detail });
-    let judged = async {
-        if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
-            let node = endpoint.execution_node;
-            return Err(HostedRefusal::EndpointNotLocal { node });
-        }
-        let host = endpoint.host;
-        let endpoint = launch_endpoint(endpoint);
-        if endpoint != plan.endpoint {
-            return held("endpoint");
-        }
-        if plan.owner.channel_id != channel_id.to_string()
-            || plan.owner.provider != provider.as_str()
-        {
-            return held("owner");
-        }
-        let read = read_planned_row(pool, session_key).await;
-        if hosted_trace(&read) == Some(None) {
-            let detail = "hosted execution record is unreadable".into();
-            return Err(HostedRefusal::HostedRowUnreadable { detail });
-        }
-        let row = read.map_err(|detail| HostedRefusal::HostedRowUnreadable { detail })?;
-        if let Some(HostedRecord::Known(record)) = row.as_ref().map(|row| &row.record)
-            && record.owner != plan.owner
-        {
-            return held("owner");
-        }
-        hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
-        Ok(HostedTurnPlan {
-            host,
-            endpoint,
-            row,
-            bootstrap: false,
-        })
-    };
-    match judged.await {
-        Ok(plan) => TurnHost::Hosted(Box::new(plan)),
-        Err(refusal) => TurnHost::Refused(refusal),
+    let endpoint = thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel)
+        .filter(|_| surface_policy::uses_relay(provider, channel_id))
+        .ok_or(HostedRefusal::RecordedPlanHeld { detail: "endpoint" })?;
+    if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
+        let node = endpoint.execution_node;
+        return Err(HostedRefusal::EndpointNotLocal { node });
     }
+    let host = endpoint.host;
+    let endpoint = launch_endpoint(endpoint);
+    if endpoint != plan.endpoint {
+        return held("endpoint");
+    }
+    if plan.owner.channel_id != channel_id.to_string() || plan.owner.provider != provider.as_str() {
+        return held("owner");
+    }
+    let row = read_planned_row(pool, session_key, None).await?;
+    if let Some(HostedRecord::Known(record)) = row.as_ref().map(|row| &row.record)
+        && record.owner != plan.owner
+    {
+        return held("owner");
+    }
+    hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
+    Ok(HostedTurnPlan {
+        host,
+        endpoint,
+        row,
+        bootstrap: false,
+    })
 }
 
 #[cfg(unix)]
@@ -675,7 +637,10 @@ pub fn claude_missing_eligible(
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at) if at.is_at(endpoint) || record.ended_on_another_host(endpoint.host.as_str()) => {
+        Some(at)
+            if at.is_at(endpoint.location_fields(), &endpoint.session_name)
+                || record.ended_on_another_host(endpoint.host.as_str()) =>
+        {
             handoff::missing_writer_admits
         }
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
@@ -694,31 +659,23 @@ fn bootstrap_eligible(
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
-) -> Result<(), &'static str> {
-    crate::services::tui_prompt_dedupe::hosted_bootstrap_vacant(channel)?;
+) -> bool {
+    use crate::services::tui_prompt_dedupe::{hosted_bootstrap_vacant, hosted_listing};
+
+    if hosted_bootstrap_vacant(channel).is_err() {
+        return false;
+    }
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
-        return Err("row_not_known");
+        return false;
     };
-    if record.state != HostedState::Retired {
-        return Err("row_not_retired");
-    }
-    if record.owner.logical_key != CANARY_TMUX
-        || expected_owner(provider, channel, session_key).as_ref() != Some(&record.owner)
-    {
-        return Err("owner_differs");
-    }
-    match crate::services::tui_prompt_dedupe::hosted_listing(CANARY_TMUX) {
-        None => {}
-        Some((listed, false)) if listed == record.execution_nonce => {}
-        Some(_) => return Err("listing_differs"),
-    }
-    if !hold_released(&record.execution_nonce) {
-        return Err("retired_hold");
-    }
-    if !o_bootstrap_base(channel, RuntimeHandoffKind::CodexTui) {
-        return Err("o_not_seeded");
-    }
-    writer_refusal(channel).map_or(Ok(()), Err)
+    record.state == HostedState::Retired
+        && record.owner.logical_key == CANARY_TMUX
+        && expected_owner(provider, channel, session_key).as_ref() == Some(&record.owner)
+        && hosted_listing(CANARY_TMUX)
+            .is_none_or(|(listed, active)| !active && listed == record.execution_nonce)
+        && hold_released(&record.execution_nonce)
+        && o_bootstrap_base(channel, RuntimeHandoffKind::CodexTui)
+        && writer_refusal(channel).is_none()
 }
 
 pub fn expected_owner(

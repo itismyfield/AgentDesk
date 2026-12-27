@@ -1,8 +1,7 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::db::session_status::{
-    AWAITING_BG, AWAITING_USER, DISCONNECTED, IDLE, is_active_status, is_bg_wait_status,
-    is_terminal_status, is_user_wait_status, normalize_session_status, presence_status,
+    AWAITING_BG, IDLE, TURN_ACTIVE, is_active_status, normalize_session_status, presence_status,
 };
 
 const REMOTE_HEARTBEAT_GRACE_SECS: i64 = 90;
@@ -39,31 +38,13 @@ impl SessionActivityResolver {
         last_heartbeat: Option<&str>,
     ) -> EffectiveSessionState {
         let now = Utc::now();
-        let status = normalize_session_status(raw_status, 0);
-        if is_terminal_status(status) {
-            return EffectiveSessionState {
-                status,
-                is_working: false,
-            };
-        }
-
-        let effective_status =
-            if is_active_status(status) && heartbeat_is_recent(last_heartbeat, now) {
-                crate::db::session_status::TURN_ACTIVE
-            } else if is_bg_wait_status(status) {
-                AWAITING_BG
-            } else if is_user_wait_status(status) {
-                if status == IDLE { IDLE } else { AWAITING_USER }
-            } else if status == DISCONNECTED {
-                DISCONNECTED
-            } else {
-                IDLE
-            };
-
+        let status = match normalize_session_status(raw_status, 0) {
+            TURN_ACTIVE if !heartbeat_is_recent(last_heartbeat, now) => IDLE,
+            status => status,
+        };
         EffectiveSessionState {
-            status: effective_status,
-            is_working: effective_status == crate::db::session_status::TURN_ACTIVE
-                || effective_status == AWAITING_BG,
+            status,
+            is_working: matches!(status, TURN_ACTIVE | AWAITING_BG),
         }
     }
 }

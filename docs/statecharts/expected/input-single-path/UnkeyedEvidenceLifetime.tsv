@@ -1,3 +1,0 @@
-input-single-path/UnkeyedEvidenceLifetimeDeparture.cfg	UnkeyedEvidenceLifetime	BootProofWhileUnsettled	-
-input-single-path/UnkeyedEvidenceLifetimeFixed.cfg	UnkeyedEvidenceLifetime	-	-
-input-single-path/UnkeyedEvidenceLifetimeKeep.cfg	UnkeyedEvidenceLifetime	BootProofWhileUnsettled,GoneAfterLaterCommit	EventuallyForgotten

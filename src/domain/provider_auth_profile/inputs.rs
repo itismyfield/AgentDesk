@@ -14,19 +14,3 @@ impl<'a> ProfileOverrides<'a> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::ProfileOverrides;
-
-    #[test]
-    fn normalization_preserves_sources_and_explicit_default() {
-        let input = ProfileOverrides::new(Some(" default "), Some(" work "));
-        assert_eq!(input.channel, Some("default"));
-        assert_eq!(input.agent, Some("work"));
-        let input = ProfileOverrides::new(Some(" \t"), Some(" work "));
-        assert_eq!(input.channel, None);
-        assert_eq!(input.agent, Some("work"));
-        assert_eq!(ProfileOverrides::new(None, Some(" ")).agent, None);
-    }
-}

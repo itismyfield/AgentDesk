@@ -1,6 +1,6 @@
 import re
 
-from .service_server_backflow import USE_TREE, _use_paths
+from ..common import USE_TREE, _use_paths
 
 CORE = {
     ("services", name)

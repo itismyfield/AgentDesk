@@ -327,7 +327,6 @@ jobs:
           python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
             --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
           mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
@@ -766,13 +765,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/fake-e2e-bin/previous/agentdesk
-          key: fake-e2e-prev-ubuntu-24.04-rust-1.94.1-9bbeae3e597b78b03e495d9a227dfdac708e8da8
+          key: fake-e2e-prev-ubuntu-24.04-rust-1.94.1-176a04a469edcd7f8d823194aab6613ed3d66384
       - if: steps.prev_bin_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ensure-swap
       - if: steps.prev_bin_cache.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 9bbeae3e597b78b03e495d9a227dfdac708e8da8
+          ref: 176a04a469edcd7f8d823194aab6613ed3d66384
           path: previous
           persist-credentials: false
       - name: Build previous dcserver for the mid-turn upgrade

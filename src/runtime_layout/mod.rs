@@ -94,14 +94,10 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     migrate_legacy_skill_links(root)
 }
 
-pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
-    skill_sync::sync_managed_skills(root)
-}
+pub use skill_sync::sync_managed_skills;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn copy_skill_dir_resolving_symlinks_for_test(src: &Path, dest: &Path) -> Result<(), String> {
-    skill_sync::copy_skill_dir_resolving_symlinks(src, dest)
-}
+pub use skill_sync::copy_skill_dir_resolving_symlinks as copy_skill_dir_resolving_symlinks_for_test;
 
 pub fn distributed_workspace_names(root: &Path) -> Result<Vec<String>, String> {
     skill_sync::discover_workspaces(root)
@@ -156,7 +152,7 @@ fn load_memory_backend_from_yaml(root: &Path) -> Option<MemoryConfig> {
 }
 
 fn normalize_provider_name(value: &str) -> Option<String> {
-    crate::services::provider::ProviderKind::from_str(value).map(|kind| kind.as_str().to_string())
+    crate::domain::provider::ProviderKind::from_str(value).map(|kind| kind.as_str().to_string())
 }
 
 fn same_canonical_path(a: &Path, b: &Path) -> bool {
@@ -335,14 +331,6 @@ pub fn remove_dir_all_if_present(path: &Path) -> std::io::Result<bool> {
 #[cfg(test)]
 mod warn_once_tests {
     use super::*;
-
-    #[test]
-    fn once_should_fire_only_for_first_caller() {
-        let once = std::sync::Once::new();
-        assert!(once_should_fire(&once));
-        assert!(!once_should_fire(&once));
-        assert!(!once_should_fire(&once));
-    }
 
     #[test]
     fn once_should_fire_fires_exactly_once_across_threads() {

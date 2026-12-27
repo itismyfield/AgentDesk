@@ -5,6 +5,7 @@ use crate::services::discord::queue_io::input_owner::pending_recovery::recover;
 use crate::services::discord::router::message_handler::{
     OwnerTurn, install_root_recovery_launch, start_idle_for_test,
 };
+use crate::services::discord::session_termination::probe_after_close;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::execution_closing;
@@ -84,16 +85,14 @@ async fn waited(node: &Node) {
 }
 
 async fn queue_original(node: &Node) {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let mailbox = node.shared.mailbox(channel());
     let provider = ProviderKind::Claude;
     let persistence =
         crate::services::discord::queue_persistence_context(&node.shared, &provider, channel());
     let (path, namespace) = v2_queue(&persistence, channel()).unwrap();
     mailbox.v2_adopt(path, namespace).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":71,"channel_id":CHANNEL,"source_message_ids":[71],
-        "queued_generation":1,"text":"original input"}))
-    .unwrap();
+    let original: PendingQueueItem = queue_item(CHANNEL, 71, 7, 1, "original input");
     let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
 }
 

@@ -244,21 +244,28 @@ async fn first_assignment_admits_a_session_already_on_that_core() {
 
 #[tokio::test]
 async fn a_live_channel_does_not_block_other_default_assignments() {
-    let mut candidate = fixture();
-    let hc = &mut candidate.config.herdr_core;
-    hc.default_endpoint = hc.channels.remove("41");
-    candidate
-        .cores
-        .insert(42, candidate.cores[&CHANNEL].clone());
     let mut empty = fixture();
     empty.cores.clear();
     empty.config.herdr_core.channels.clear();
-    for old in [empty, on_core("rex")] {
+    for (old, mut candidate, host) in [
+        (
+            empty.clone(),
+            remap(fixture(), "/fixture/new.sock"),
+            "herdr_core",
+        ),
+        (empty, fixture(), "rex"),
+        (on_core("rex"), fixture(), "rex"),
+    ] {
+        let hc = &mut candidate.config.herdr_core;
+        hc.default_endpoint = hc.channels.remove("41");
+        candidate
+            .cores
+            .insert(42, candidate.cores[&CHANNEL].clone());
         let mut live = located(HostedState::Bound);
         let HostedRecord::Known(record) = &mut live else {
             unreachable!()
         };
-        record.location.as_mut().unwrap().host = "rex".into();
+        record.location.as_mut().unwrap().host = host.into();
         let store = Store::new(Some(old.clone()));
         let rows = Rows::new(vec![row(live)]);
         let selected = select(candidate.clone(), &store, &rows, false)
@@ -375,7 +382,10 @@ fn known(loaded: Loaded) -> (BootSessionHosts, Option<&'static str>) {
 fn migration_file_store_round_trips_core_and_recognizes_newer_schema() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = tempfile::tempdir().unwrap();
-    let store = FileApprovalStore(Some(temp.path().to_owned()));
+    let store = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
     let candidate = fixture();
     let path = temp.path().join("current.json");
     let mut old: serde_json::Value = serde_json::from_slice(&snapshot(1, &candidate)).unwrap();
@@ -400,7 +410,10 @@ fn migration_file_store_round_trips_core_and_recognizes_newer_schema() {
 async fn migration_refuses_unknown_engine_in_snapshot() {
     let user = fixture();
     let temp = tempfile::tempdir().unwrap();
-    let file = FileApprovalStore(Some(temp.path().to_owned()));
+    let file = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
     let path = temp.path().join("current.json");
     let mut persisted: serde_json::Value = serde_json::from_slice(&snapshot(1, &user)).unwrap();
     persisted["projection"]["hosts"]["unknown"] = serde_json::json!({});
@@ -420,7 +433,10 @@ async fn migration_refuses_unknown_engine_in_snapshot() {
 async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_generation() {
     for cleanup in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let store = FileApprovalStore(Some(temp.path().to_owned()));
+        let store = FileApprovalStore(
+            Some(temp.path().to_owned()),
+            crate::services::discord::runtime_store::atomic_write,
+        );
         let old = fixture();
         store.save(&old).unwrap();
         let candidate = remap(old.clone(), "/fixture/new.sock");
@@ -463,7 +479,10 @@ async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_gene
 async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
     for (retry_changed, live) in [(true, false), (false, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
-        let store = FileApprovalStore(Some(temp.path().to_owned()));
+        let store = FileApprovalStore(
+            Some(temp.path().to_owned()),
+            crate::services::discord::runtime_store::atomic_write,
+        );
         let old = fixture();
         store.save(&old).unwrap();
         let proposed = remap(old.clone(), "/fixture/new.sock");
@@ -523,7 +542,10 @@ async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
 #[tokio::test]
 async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repair() {
     let temp = tempfile::tempdir().unwrap();
-    let store = FileApprovalStore(Some(temp.path().to_owned()));
+    let store = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
     let candidate = fixture();
     std::fs::write(temp.path().join("current.json"), snapshot(1, &candidate)).unwrap();
     std::fs::write(
@@ -551,4 +573,32 @@ async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repai
     }
     assert!(action.contains("Restore") && action.contains("repair or remove"));
     assert!(action.contains("restart"));
+}
+
+#[tokio::test]
+async fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
+    use crate::config::session_hosts::{core_endpoint, force_selected_for_test};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host::{self, PolicyHost};
+
+    let approved = fixture();
+    let mut candidate = approved.clone();
+    candidate.cores.remove(&CHANNEL);
+    candidate
+        .held
+        .insert(CHANNEL, "channel is not registered".into());
+    let store = Store::new(Some(approved.clone()));
+    let rows = Rows::new(vec![row(located(HostedState::Bound))]);
+    let selection = select(candidate, &store, &rows, false).await;
+    assert_eq!(
+        selection.hosts().core_endpoint(CHANNEL),
+        approved.core_endpoint(CHANNEL)
+    );
+    let _boot = force_selected_for_test(selection);
+    let _relation = force_relation_for_test(CHANNEL, Relation::NotChild);
+    assert!(core_endpoint(CHANNEL).is_none());
+    assert!(matches!(
+        thread_host::parent_policy(CHANNEL),
+        PolicyHost::Unknown(_)
+    ));
 }

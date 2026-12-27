@@ -2,7 +2,7 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use super::model::{PromptManifest, PromptManifestLayer, required};
-use super::retention::current_retention_config;
+use super::retention::current_retention_caps;
 use crate::db::normalized_opt;
 
 pub async fn save_prompt_manifest(
@@ -50,16 +50,19 @@ pub async fn save_prompt_manifest(
         .execute(&mut *tx)
         .await?;
 
-    let retention_for_write = current_retention_config();
+    let (adk_cap, user_cap) = current_retention_caps();
     for layer in &manifest.layers {
         let layer_name = required("layer_name", &layer.layer_name)?;
         let mut full_content = layer.full_content.clone();
         let mut redacted_preview = layer.redacted_preview.clone();
-        let truncated = layer.content_visibility.apply_retention(
-            retention_for_write,
-            &mut full_content,
-            &mut redacted_preview,
-        );
+        let cap = match layer.content_visibility {
+            super::PromptContentVisibility::AdkProvided => adk_cap,
+            super::PromptContentVisibility::UserDerived => user_cap,
+        };
+        let truncated =
+            layer
+                .content_visibility
+                .apply_retention(cap, &mut full_content, &mut redacted_preview);
 
         sqlx::query(
             "INSERT INTO prompt_manifest_layers (

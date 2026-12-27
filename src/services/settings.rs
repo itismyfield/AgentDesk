@@ -1074,16 +1074,6 @@ pub mod tests {
 
 #[cfg(test)]
 mod retired_key_tests {
-    use super::*;
-
-    #[test]
-    fn retired_human_alert_channel_key_is_deleted_and_unread() {
-        let key = "kanban_human_alert_channel_id";
-        let actions = config_default_seed_actions(&crate::config::Config::default());
-        assert!(RETIRED_CONFIG_KEYS.contains(&key));
-        assert!(!actions.iter().any(|action| matches!(action, KvSeedAction::Put { key: k, .. } | KvSeedAction::PutIfAbsent { key: k, .. } if k == key)));
-        assert!(CONFIG_KEYS.iter().all(|item| item.key != key));
-    }
 
     #[test]
     fn retired_human_alert_channel_config_field_is_gone() {

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -10,11 +10,12 @@ use crate::domain::host_observation::HostKind;
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
     #[serde(
+        rename = "herdr",
         default,
         skip_serializing,
         deserialize_with = "crate::config::ignore_retired"
     )]
-    pub herdr: (),
+    pub retired: (),
     #[serde(
         default,
         skip_serializing,
@@ -87,10 +88,22 @@ pub struct ChannelEndpoint {
     pub session_name: String,
 }
 
+impl ChannelEndpoint {
+    pub fn location_fields(&self) -> (&str, &str, &str, &Path) {
+        (
+            self.host.as_str(),
+            &self.execution_node,
+            &self.key,
+            &self.socket_path,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BootSessionHosts {
     pub(super) config: SessionHostsConfig,
     pub(super) cores: BTreeMap<u64, ChannelEndpoint>,
+    pub(super) held: BTreeMap<u64, String>,
     pub(super) local_node: Option<String>,
 }
 
@@ -138,8 +151,13 @@ pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     read(BOOT.get())
 }
 
+pub(crate) fn assignment_held(channel: u64) -> bool {
+    with_boot(|boot| boot.is_some_and(|boot| boot.held.contains_key(&channel)))
+}
+
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.core_endpoint(channel)).cloned())
+        .filter(|_| !assignment_held(channel))
 }
 
 pub fn local_cores() -> Vec<ChannelEndpoint> {

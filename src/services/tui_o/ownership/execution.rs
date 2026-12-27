@@ -125,15 +125,6 @@ impl View {
             })
     }
 
-    pub(crate) fn held(reason: String) -> Self {
-        Self {
-            permit: Err(reason),
-            candidate: Candidate::new(crate::services::tui_o::channel_policy::Adoption::Held),
-            retained: None,
-            temporary: false,
-            remote_owner: None,
-        }
-    }
     pub fn refuses_execution(&self) -> bool {
         self.permit.is_err() && !self.temporary && self.remote_owner.is_none()
     }
@@ -176,7 +167,7 @@ impl ReadError {
         }
     }
 
-    fn identity(reason: impl ToString) -> Self {
+    pub(in crate::services::tui_o) fn identity(reason: impl ToString) -> Self {
         Self {
             reason: reason.to_string(),
             temporary: false,
@@ -330,7 +321,7 @@ pub async fn read_observation_on(
         executor,
         generation,
         session_ref,
-        gate: Arc::new(OwnershipGate::for_execution(generation)),
+        gate: OwnershipGate::for_execution(generation).shared(),
     })))
 }
 

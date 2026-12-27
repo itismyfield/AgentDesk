@@ -31,14 +31,10 @@ pub struct RuntimeSettingsConfig {
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_turn_enabled: (),
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_codex_turn_enabled: (),
-    #[serde(skip_serializing)]
-    pub herdr_cancel_enabled: Option<bool>,
-    #[serde(skip_serializing)]
-    pub herdr_terminate_enabled: Option<bool>,
+    #[serde(rename = "herdr_cancel_enabled", skip_serializing)]
+    pub retired_cancel: Option<bool>,
+    #[serde(rename = "herdr_terminate_enabled", skip_serializing)]
+    pub retired_terminate: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_cancel_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,12 +53,10 @@ pub(super) fn read<'de, D: serde::Deserializer<'de>>(
         }
         old.take().filter(|enabled| !enabled)
     };
-    r.session_cancel_enabled = r
-        .session_cancel_enabled
-        .or(veto(&mut r.herdr_cancel_enabled));
+    r.session_cancel_enabled = r.session_cancel_enabled.or(veto(&mut r.retired_cancel));
     r.session_terminate_enabled = r
         .session_terminate_enabled
-        .or(veto(&mut r.herdr_terminate_enabled));
+        .or(veto(&mut r.retired_terminate));
     Ok(r)
 }
 
@@ -210,3 +204,124 @@ pub(crate) fn tui_binding_ids(
             Some(id.get())
         })
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TuiOConfig {
+    pub writer: WriterChannelsConfig,
+    pub tool_cards: ToolCardsConfig,
+    pub turn: TurnConfig,
+    pub alert_channel_id: Option<u64>,
+}
+
+impl TuiOConfig {
+    pub fn or_default(section: Option<&TuiOConfig>) -> &TuiOConfig {
+        static DEFAULT: std::sync::LazyLock<TuiOConfig> =
+            std::sync::LazyLock::new(Default::default);
+        section.unwrap_or(&DEFAULT)
+    }
+
+    pub(crate) fn resolved(&self) -> TuiOConfig {
+        let mut resolved = self.clone();
+        resolved.writer.all_tui = Some(self.writer.all_tui());
+        resolved.writer.late_adopt = Some(self.writer.late_adopt());
+        resolved.turn.all_owned = Some(self.turn.all_owned());
+        resolved
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolCardsConfig {
+    pub enabled: bool,
+}
+
+impl Default for ToolCardsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WriterChannelsConfig {
+    pub channels: std::collections::BTreeSet<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_tui: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late_adopt: Option<bool>,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub dormant_channels: std::collections::BTreeSet<u64>,
+}
+
+impl WriterChannelsConfig {
+    pub(crate) fn all_tui(&self) -> bool {
+        self.all_tui.unwrap_or(self.channels.is_empty())
+    }
+
+    pub fn late_adopt(&self) -> bool {
+        self.late_adopt.unwrap_or(true)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TurnConfig {
+    pub channels: std::collections::BTreeSet<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_owned: Option<bool>,
+}
+
+impl TurnConfig {
+    pub fn off() -> Self {
+        Self {
+            channels: std::collections::BTreeSet::new(),
+            all_owned: Some(false),
+        }
+    }
+
+    pub(crate) fn all_owned(&self) -> bool {
+        self.all_owned.unwrap_or(self.channels.is_empty())
+    }
+
+    pub fn selects_any(&self) -> bool {
+        self.all_owned() || !self.channels.is_empty()
+    }
+
+    pub fn selects(&self, channel: u64) -> bool {
+        channel != 0 && (self.all_owned() || self.channels.contains(&channel))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyAcpConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_translate_endpoint: Option<String>,
+}
+
+impl AgyAcpConfig {
+    pub(crate) fn is_default(&self) -> bool {
+        !self.enabled && self.thinking_translate_endpoint.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Site {
+    Unassigned,
+    #[default]
+    Home,
+    Foreign {
+        home: String,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct BootWriter {
+    pub selected: &'static std::collections::BTreeSet<u64>,
+    pub dormant: &'static std::collections::BTreeSet<u64>,
+    pub late_adopt: bool,
+}
+
+pub type BootWriterReader = fn() -> Option<BootWriter>;

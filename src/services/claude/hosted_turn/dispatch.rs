@@ -25,6 +25,7 @@ pub(crate) fn execute_on<T: Seat>(
     child: Option<ChildLaunchPlan>,
     ports: &dyn HostedTurnPorts,
     sender: Sender<StreamMessage>,
+    settle: impl FnOnce(bool),
     source: impl FnOnce(
         &HostedTurn<'_>,
         &Handle,
@@ -40,30 +41,33 @@ pub(crate) fn execute_on<T: Seat>(
         turn.row,
         "child execution predecessor changed",
     )?;
-    let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    before_start::prepare_interrupt(
+    before_start::observed_execution(
         ProviderKind::Claude,
         &turn.owner,
         turn.cancel.as_deref(),
         crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR,
-    )?;
-    before_start::observed_execution(turn.cancel.as_deref(), || {
-        if matches!(turn.row, Some(HostedRecord::Unknown(_))) {
-            return Err("hosted turn: unreadable hosted record".into());
-        }
-        let (attached, lineage) = source(&turn, &runtime, child)?;
-        if attached.bound {
-            runtime.block_on(bind_once_logged(
-                &turn,
-                &attached.nonce,
-                attached.child.as_deref(),
-            ));
-        }
-        if attached.resumed {
-            let _ = sender.send(StreamMessage::ProviderProcessResumed {
-                session_id: attached.session_id.clone(),
-            });
-        }
-        prompt_and_read(&turn, &runtime, attached, lineage, sender, ports)
-    })
+        || {
+            if matches!(turn.row, Some(HostedRecord::Unknown(_))) {
+                return Err("hosted turn: unreadable hosted record".into());
+            }
+            let (attached, lineage) = source(&turn, &runtime, child)?;
+            if attached.bound {
+                runtime.block_on(bind_once_logged(
+                    &turn,
+                    &attached.nonce,
+                    attached.child.as_deref(),
+                ));
+            }
+            if attached.resumed {
+                let _ = sender.send(StreamMessage::ProviderProcessResumed {
+                    session_id: attached.session_id.clone(),
+                });
+            }
+            if turn.prompt.is_empty() {
+                return Ok(());
+            }
+            prompt_and_read(&turn, &runtime, attached, lineage, sender, ports)
+        },
+        settle,
+    )
 }

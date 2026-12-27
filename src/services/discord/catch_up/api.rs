@@ -57,6 +57,35 @@ impl CatchUpFetchRequest {
     }
 }
 
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{detail}")]
+pub(super) struct FetchError {
+    pub(super) channel_unavailable: bool,
+    detail: String,
+}
+
+impl From<serenity::Error> for FetchError {
+    fn from(error: serenity::Error) -> Self {
+        let channel_unavailable = matches!(&error,
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+                if matches!((response.status_code.as_u16(), response.error.code), (403, 50001) | (404, 10003)));
+        Self {
+            channel_unavailable,
+            detail: error.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<String> for FetchError {
+    fn from(detail: String) -> Self {
+        Self {
+            channel_unavailable: false,
+            detail,
+        }
+    }
+}
+
 pub(super) trait CatchUpDiscordApi: Sync {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         None
@@ -74,7 +103,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>>;
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>>;
 
     fn cleanup_recovered_catch_up_hourglass(
         &self,
@@ -96,17 +125,13 @@ pub(super) trait CatchUpDiscordApi: Sync {
         intervention: Intervention,
         observed: ClaimObservation,
     ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
-        Box::pin(async move {
-            let observed = Some(observed);
-            queue_io::mailbox_enqueue_observed_intervention(
-                shared,
-                provider,
-                channel_id,
-                intervention,
-                observed,
-            )
-            .await
-        })
+        Box::pin(queue_io::mailbox_enqueue_observed_intervention(
+            shared,
+            provider,
+            channel_id,
+            intervention,
+            Some(observed),
+        ))
     }
 
     fn reply_to_expired<'a>(
@@ -129,7 +154,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         pool: Option<&'a sqlx::PgPool>,
         record: crate::db::relay_dead_letter::RelayDeadLetterRecord,
     ) -> BoxFuture<'a, Option<crate::db::relay_dead_letter::TooOldRecordOutcome>> {
-        Box::pin(async move { crate::db::relay_dead_letter::record_too_old(pool, record).await })
+        Box::pin(crate::db::relay_dead_letter::record_too_old(pool, record))
     }
 
     fn utility_bot_user_ids<'a>(
@@ -186,20 +211,20 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
     ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
-        Box::pin(async move {
-            resolve_runtime_channel_binding_status(self.http, provider, channel_id).await
-        })
+        Box::pin(resolve_runtime_channel_binding_status(
+            self.http, provider, channel_id,
+        ))
     }
 
     fn fetch_messages(
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             admitted(channel_id.messages(self.http, request.into_get_messages()))
                 .await
-                .map_err(|err| err.to_string())
+                .map_err(FetchError::from)
         })
     }
 }

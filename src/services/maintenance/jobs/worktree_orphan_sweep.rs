@@ -8,7 +8,8 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use crate::services::git::worktree_cleanup::{
-    Preservation, PreservedCounts, Removal, RemovalResult, cleanup, log_preserved, record_preserved,
+    Preservation, PreservedCounts, Removal, RemovalFailure, RemovalResult, cleanup, log_preserved,
+    record_preserved,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -212,7 +213,12 @@ fn cleanup_managed_candidate(path: &Path) -> RemovalResult {
             &repo_root.to_string_lossy(),
             &path.to_string_lossy(),
         );
-        return result.preserved.map_or(Ok(()), Err);
+        return result.preserved.map_or(Ok(()), |reason| {
+            Err(RemovalFailure {
+                reason,
+                removal_failed: result.failed != 0,
+            })
+        });
     }
     let reason = if !git_pointer_missing(path) {
         "git_pointer_unreadable"
@@ -222,7 +228,7 @@ fn cleanup_managed_candidate(path: &Path) -> RemovalResult {
         "backstop_age"
     };
     log_preserved(path, reason);
-    Err(reason)
+    Err(reason.into())
 }
 
 pub async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
@@ -331,9 +337,9 @@ pub(super) fn record_removal(
 ) {
     match outcome {
         Ok(Ok(())) => *removed += 1,
-        Ok(Err(reason)) => {
-            *preserved.entry(reason).or_default() += 1;
-            *errors += u64::from(reason.ends_with("_remove_failed"));
+        Ok(Err(failure)) => {
+            *preserved.entry(failure.reason).or_default() += 1;
+            *errors += u64::from(failure.removal_failed);
         }
         Err(_) => {
             record_preserved(preserved, path, "worker_failed");
@@ -622,8 +628,9 @@ mod resumable_keep_set_query_pg_tests {
 #[cfg(test)]
 mod blocking_directory_walk_tests {
     use super::{
-        BLOCKING_CALL_SITE_OBSERVER, SweepReport, cleanup_managed_candidate_off_runtime,
-        collect_child_directories_off_runtime, record_removal, remove_orphan_worktree,
+        BLOCKING_CALL_SITE_OBSERVER, RemovalFailure, SweepReport,
+        cleanup_managed_candidate_off_runtime, collect_child_directories_off_runtime,
+        record_removal, remove_orphan_worktree,
     };
     use std::sync::mpsc;
     use std::time::Duration;
@@ -676,7 +683,8 @@ mod blocking_directory_walk_tests {
         assert_eq!(
             cleanup_managed_candidate_off_runtime(candidate)
                 .await
-                .unwrap(),
+                .unwrap()
+                .map_err(|failure| failure.reason),
             Err("backstop_age")
         );
         assert_ne!(observed_thread(observer), runtime_thread);
@@ -687,7 +695,10 @@ mod blocking_directory_walk_tests {
         let mut report = SweepReport::default();
         record_removal(
             std::path::Path::new("/managed/worktree"),
-            Ok(Err("git_remove_failed")),
+            Ok(Err(RemovalFailure {
+                reason: "git_remove_failed",
+                removal_failed: true,
+            })),
             &mut report.managed_removed,
             &mut report.errors,
             &mut report.preserved,
@@ -931,10 +942,13 @@ mod git_pointer_fallback_tests {
         let marker = dir.join("file");
         std::fs::write(&marker, b"keep").unwrap();
 
-        assert_eq!(cleanup(&dir, Removal::Plain), Err("cwd_query_failed"));
+        assert_eq!(
+            cleanup(&dir, Removal::Plain).map_err(|failure| failure.reason),
+            Err("cwd_query_failed")
+        );
         assert_eq!(std::fs::read(marker).unwrap(), b"keep");
         assert_eq!(
-            cleanup(&tmp.path().join("missing"), Removal::Plain),
+            cleanup(&tmp.path().join("missing"), Removal::Plain).map_err(|failure| failure.reason),
             Err("path_unavailable")
         );
     }
@@ -1016,8 +1030,9 @@ mod git_pointer_fallback_tests {
         crate::logging::test_capture::pin_callsite_interest();
         let events = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::registry().with(Capture(Arc::clone(&events)));
-        let result =
-            tracing::subscriber::with_default(subscriber, || remove_orphan_worktree_blocking(path));
+        let result = tracing::subscriber::with_default(subscriber, || {
+            remove_orphan_worktree_blocking(path).map_err(|failure| failure.reason)
+        });
         let captured = std::mem::take(&mut *events.lock().unwrap());
         (result, captured)
     }
@@ -1091,7 +1106,7 @@ mod git_pointer_fallback_tests {
             let file = path.join("untracked");
             std::fs::write(&file, b"user work").unwrap();
             assert_eq!(
-                remove_orphan_worktree_blocking(&path),
+                remove_orphan_worktree_blocking(&path).map_err(|failure| failure.reason),
                 Err("git_remove_failed")
             );
             assert_eq!(std::fs::read(file).unwrap(), b"user work");
@@ -1109,7 +1124,7 @@ mod git_pointer_fallback_tests {
             git(&path, &["tag", "keep-fixture"]);
             std::fs::write(&file, b"modified").unwrap();
             assert_eq!(
-                remove_orphan_worktree_blocking(&path),
+                remove_orphan_worktree_blocking(&path).map_err(|failure| failure.reason),
                 Err("git_remove_failed")
             );
             assert_eq!(std::fs::read(&file).unwrap(), b"modified");
@@ -1118,7 +1133,7 @@ mod git_pointer_fallback_tests {
             let repo = path.with_file_name("repo");
             git(&repo, &["worktree", "lock", path.to_str().unwrap()]);
             assert_eq!(
-                remove_orphan_worktree_blocking(&path),
+                remove_orphan_worktree_blocking(&path).map_err(|failure| failure.reason),
                 Err("git_remove_failed")
             );
             assert!(path.is_dir());
@@ -1138,12 +1153,18 @@ mod git_pointer_fallback_tests {
                 .stdout(Stdio::null())
                 .spawn_reaping()
                 .unwrap();
-            assert_eq!(remove_orphan_worktree_blocking(&path), Err("live_cwd"));
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path).map_err(|failure| failure.reason),
+                Err("live_cwd")
+            );
             assert!(nested.is_dir());
 
             let alias = path.with_file_name("claude-alias");
             symlink(&path, &alias).unwrap();
-            assert_eq!(remove_orphan_worktree_blocking(&alias), Err("live_cwd"));
+            assert_eq!(
+                remove_orphan_worktree_blocking(&alias).map_err(|failure| failure.reason),
+                Err("live_cwd")
+            );
             assert!(alias.is_symlink());
             assert!(nested.is_dir());
             drop(child);
@@ -1166,7 +1187,7 @@ mod git_pointer_fallback_tests {
             git(&path, &["commit", "--allow-empty", "-qm", "unreferenced"]);
             assert!(git(&path, &["for-each-ref", "--contains=HEAD"]).is_empty());
             assert_eq!(
-                remove_orphan_worktree_blocking(&path),
+                remove_orphan_worktree_blocking(&path).map_err(|failure| failure.reason),
                 Err("unreachable_head")
             );
             assert!(path.is_dir());
@@ -1180,7 +1201,7 @@ mod git_pointer_fallback_tests {
             git(&path, &["commit", "--allow-empty", "-qm", "private commit"]);
             git(&path, &["update-ref", "refs/worktree/keep", "HEAD"]);
             assert_eq!(
-                remove_orphan_worktree_blocking(&path),
+                remove_orphan_worktree_blocking(&path).map_err(|failure| failure.reason),
                 Err("unreachable_head")
             );
             assert!(path.is_dir());

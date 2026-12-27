@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::client::transport::{
-    LOCAL_POST_READ, get_local_with, post_local_with, put_local_file, put_local_with,
+    LOCAL_POST_READ, Sent, get_local_with, local_request, post_local_with,
 };
 use super::utils::{encode_url_component, read_json, reply_error};
 
@@ -159,7 +159,13 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
             );
             let opened =
                 File::open(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-            put_local_file(base, &path, (opened, &media), read, (AGENT, &agent))
+            local_request(
+                base,
+                &path,
+                Sent::File(opened, &media),
+                read,
+                Some((AGENT, &agent)),
+            )
         }
         ProjectCommand::Item(ItemCommand::Redo {
             project,
@@ -196,12 +202,12 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 .map(|reason| json!({"reason": reason, "text": text, "condition": condition}));
             let revision = &shown["item"]["revision"];
             let body = json!({"expected_item_revision": revision, "waiting": waiting});
-            put_local_with(
+            local_request(
                 base,
                 &format!("{path}/waiting"),
-                &body,
+                Sent::Put(&body),
                 read,
-                (AGENT, &agent),
+                Some((AGENT, &agent)),
             )
         }
         ProjectCommand::Ask {

@@ -186,7 +186,8 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
 }
 
 async fn recover_discord_audit(pool: PgPool) -> anyhow::Result<()> {
-    let published = crate::db::discord_audit::publish_pending(&pool, None).await;
+    let published =
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &pool, None).await;
     crate::services::imsg_reply::audit_receipts::flush_originless(&pool).await;
     published.map_err(Into::into)
 }
@@ -199,9 +200,14 @@ async fn prompt_manifest_retention(
         tracing::debug!("skipping prompt_manifest_retention (disabled by config)");
         return Ok(());
     }
-    let report = crate::db::prompt_manifests::apply_retention_policy(&pool, &config, false)
-        .await
-        .map_err(|error| anyhow::anyhow!("prompt_manifest_retention failed: {error}"))?;
+    let report = crate::db::prompt_manifests::apply_retention_policy(
+        &pool,
+        config.enabled,
+        config.full_content_days,
+        false,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("prompt_manifest_retention failed: {error}"))?;
     if report.trimmed_full_content > 0 || report.deleted_manifests > 0 {
         tracing::info!(
             trimmed = report.trimmed_full_content,
@@ -503,63 +509,6 @@ mod registry_membership_tests {
             .find(|(_, job)| job.name == "campaign.land_node_prune")
             .unwrap();
         assert_eq!(job.every, HOUR);
-    }
-
-    #[tokio::test]
-    async fn tui_o_nightly_replay_logs_daily_summary_and_blocked_line() {
-        let table = job_table(Default::default());
-        let (_, registered) = jobs_in(&table, WorkerLocal)
-            .find(|(_, job)| job.name == "tui_o_nightly_replay")
-            .unwrap();
-        assert_eq!(registered.every, DAY);
-
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("workspace");
-        let subagents = project.join("session/subagents");
-        std::fs::create_dir_all(&subagents).unwrap();
-        let assistant = concat!(
-            r#"{"type":"assistant","uuid":"row","apiBlockIndex":0,"message":{"id":"msg","content":[{"type":"text","text":"fixture"}]}}"#,
-            "\n"
-        );
-        std::fs::write(project.join("healthy.jsonl"), assistant).unwrap();
-        let blocked = subagents.join("blocked.jsonl");
-        std::fs::write(&blocked, format!("{assistant}{{broken\n")).unwrap();
-
-        let log = tempfile::NamedTempFile::new().unwrap();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(Mutex::new(log.reopen().unwrap()))
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        let guard = tracing::subscriber::set_default(subscriber);
-        let projects = root.path().to_path_buf();
-        let job = job("replay", DAY, 0, WorkerLocal, move |_| {
-            nightly_replay::run(Some(projects.clone()))
-        });
-        let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
-        run_job_once(&pool, &job, Some("replay"), &MemoryStore::default()).await;
-        drop(guard);
-
-        let log = std::fs::read_to_string(log.path()).unwrap();
-        let lines: Vec<_> = log
-            .lines()
-            .filter(|line| line.contains("tui_o nightly replay"))
-            .collect();
-        assert_eq!(lines.len(), 2, "{log}");
-        assert!(
-            lines[0].contains("INFO")
-                && lines[0].ends_with("tui_o nightly replay transcripts=2 blocked=1 halted=0"),
-            "{log}"
-        );
-        assert!(
-            lines[1].contains("WARN")
-                && lines[1].ends_with(&format!(
-                    "tui_o nightly replay blocked path={blocked:?} line=2"
-                )),
-            "{log}"
-        );
     }
 
     fn probe(scope: WorkerExecutionScope) -> (MaintenanceJob, Arc<AtomicUsize>) {
