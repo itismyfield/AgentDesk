@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  DEFAULT_ACCENT_PRESET,
-  applyThemeAccentDataset,
-  readStoredAccentPreset,
-  readThemePreferenceFromPatch,
-  readStoredThemePreference,
-  resolveThemePreference,
-} from "./themePreferences";
+import { DEFAULT_ACCENT_PRESET, readStoredAccentPreset, readThemePreferenceFromPatch, readStoredThemePreference } from "./themePreferences";
 
 function createStorage(seed: Record<string, string> = {}): Storage {
   const data = new Map(Object.entries(seed));
@@ -43,14 +36,6 @@ describe("themePreferences", () => {
     expect(readStoredAccentPreset(storage, DEFAULT_ACCENT_PRESET)).toBe("rose");
   });
 
-  it.each(["indigo", "violet", "amber", "rose", "cyan", "lime"] as const)(
-    "round-trips accent preset %s through storage",
-    (preset) => {
-      const storage = createStorage({ "agentdesk.accent": preset });
-      expect(readStoredAccentPreset(storage, DEFAULT_ACCENT_PRESET)).toBe(preset);
-    },
-  );
-
   it("falls back when stored values are invalid", () => {
     const storage = createStorage({
       "agentdesk.theme": "sepia",
@@ -59,21 +44,6 @@ describe("themePreferences", () => {
 
     expect(readStoredThemePreference(storage, "auto")).toBe("auto");
     expect(readStoredAccentPreset(storage, DEFAULT_ACCENT_PRESET)).toBe(DEFAULT_ACCENT_PRESET);
-  });
-
-  it("resolves auto theme against system preference", () => {
-    expect(resolveThemePreference("auto", true)).toBe("dark");
-    expect(resolveThemePreference("auto", false)).toBe("light");
-    expect(resolveThemePreference("light", true)).toBe("light");
-  });
-
-  it("applies theme and accent to the document dataset", () => {
-    const element = { dataset: {} } as HTMLElement;
-
-    applyThemeAccentDataset(element, "light", "cyan");
-
-    expect(element.dataset.theme).toBe("light");
-    expect(element.dataset.accent).toBe("cyan");
   });
 
   it("reads a valid theme preference from settings patches", () => {

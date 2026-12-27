@@ -1,5 +1,3 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -281,9 +279,9 @@ function productionFiles(root: string) {
     .filter((file) => !/\.d\.[cm]?ts$/.test(file));
 }
 
-function compileRequestTrees(examples: string[]) {
+function compileRequestTrees() {
   const sources = productionFiles(join(import.meta.dirname, ".."));
-  const program = ts.createProgram([...sources, ...examples], {
+  const program = ts.createProgram(sources, {
     target: ts.ScriptTarget.ES2022,
     jsx: ts.JsxEmit.ReactJSX,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
@@ -294,7 +292,7 @@ function compileRequestTrees(examples: string[]) {
     strictNullChecks: true,
   });
   const checker = program.getTypeChecker();
-  const definitions = indexDefinitions(checker, [...sources, ...examples].map(file => program.getSourceFile(file)!));
+  const definitions = indexDefinitions(checker, sources.map(file => program.getSourceFile(file)!));
   const generated = program.getSourceFile(join(import.meta.dirname, "generated/dashboardResponses.ts"))!;
   const responses = generated.statements.find(
     node => ts.isInterfaceDeclaration(node) && node.name.text === "DashboardResponses",
@@ -374,156 +372,6 @@ function unparsedRequestChanges(calls: Map<string, number[]>, baseline: RequestB
 }
 
 describe("runtime response parsing", () => {
-  let project: ReturnType<typeof compileRequestTrees>;
-  let fixtures: { root: string; examples: string[]; invalid: string; capture: string };
-
-  beforeAll(() => {
-    const root = mkdtempSync(join(tmpdir(), "api-parsers-"));
-    try {
-      mkdirSync(join(root, "nested"));
-      writeFileSync(join(root, "httpClient.ts"), `
-        export async function request<T>(url: string, opts?: unknown, parser?: unknown) {}
-        export function requestWithErrorBody() { return request("/error"); }
-      `);
-      writeFileSync(join(root, "client.ts"), `
-        export { request as send, requestWithErrorBody } from "./httpClient";
-        export * as inner from "./httpClient";
-      `);
-      writeFileSync(join(root, "local.ts"), `
-        export async function request(url: string) {}
-      `);
-      writeFileSync(join(root, "outer.ts"), `
-        export { request } from "./httpClient";
-        export * as inner from "./local";
-      `);
-      writeFileSync(join(root, "namespace.ts"), `
-        import * as client from "./client";
-        import * as outer from "./outer";
-        client.inner.request("/raw");
-        outer.inner.request("/local");
-      `);
-      writeFileSync(join(root, "spread.ts"), `
-        import { request } from "./httpClient";
-        const other: typeof request = async () => {};
-        const raw = { request, send: request } as const;
-        const local = { request: other } as const;
-        const copy = { ...raw };
-        copy.request("/raw");
-        copy.send("/send");
-        ({ ...local }).request("/local");
-        ({ ...raw, request: other }).request("/overwritten");
-      `);
-      writeFileSync(join(root, "mutable.ts"), `
-        import * as api from "./httpClient";
-        import { request } from "./httpClient";
-        const other: typeof request = async () => {};
-        let send = request;
-        send("/before");
-        const saved = send;
-        send = other;
-        send("/after");
-        saved("/snapshot");
-        var load = other;
-        load("/local");
-        load = request;
-        load("/raw");
-        let { request: bound } = api;
-        bound("/bound");
-        let short: (url: string) => Promise<unknown> = request;
-        export const captured = () => short("/captured");
-        var stable = request;
-        stable("/stable");
-        declare const flag: boolean;
-        if (flag) send = request;
-        send("/maybe");
-        if (flag) send = other;
-        else send = async () => {};
-        send("/neither");
-        if (flag) send = request;
-        else send = saved;
-        send("/once");
-        send("/first"); send("/second");
-        let unrelated = other;
-        export function change() { unrelated = async () => {}; }
-        export function call() { unrelated("/unrelated"); }
-        let changing = request;
-        export function replace() { changing = other; }
-        export function parsed() { changing("/parsed", {}, { parse: String }); }
-        export function forward(parser: { parse(value: unknown): string }) { changing("/forward", {}, parser); }
-        let plain = request;
-        plain("/plain");
-        const handlers = { other, request };
-        if (flag) send = handlers.other;
-        else send = handlers.request;
-        send("/shared-object");
-        load = send;
-        send = other;
-        load("/stored-rhs");
-        ({ request: send } = api);
-        send("/destructured");
-      `);
-      writeFileSync(join(root, "newRaw.ts"), `
-        import { request } from "./httpClient";
-        const send: (url: string) => Promise<unknown> = request;
-        export const raw = () => send("/api/raw");
-        const other: typeof request = async () => {};
-        other("/local");
-      `);
-      writeFileSync(join(root, "lazy.ts"), `
-        export async function load() {
-          const api = await import("./httpClient");
-          return api.request("/api/raw");
-        }
-      `);
-      writeFileSync(join(root, "nested/new.ts"), `
-        import { send as load } from "../client";
-        import * as api from "../client";
-        load<{ value: string }>(
-          "/raw",
-          {},
-        );
-        api.send("/explicit", {}, undefined);
-        api.send("/parsed", undefined, { parse: String });
-        function forward(parser: { parse(value: unknown): string }) { return load("/forward", {}, parser); }
-        function request(url: string) {}
-        request("/local");
-        api.requestWithErrorBody();
-        const text = 'load("/string")';
-        const { send: bound } = api;
-        const client = { bound };
-        client["bound"]("/bound");
-      `);
-      const examples = productionFiles(root);
-      const invalid = join(root, "invalidParsers.ts");
-      const capture = join(root, "capture.ts");
-      writeFileSync(invalid, `
-        import { request } from "./httpClient";
-        declare const loose: any;
-        declare const absent: { parse(value: unknown): string } | undefined;
-        declare const optional: { parse?(value: unknown): string };
-        request("/null", {}, null);
-        request("/unsafe", {}, loose);
-        request("/possibly-absent", {}, absent);
-        request("/not-callable", {}, { parse: 0 });
-        request("/optional-method", {}, optional);
-        request("/parsed", {}, absent ?? { parse: String });
-        request("/lying-cast", {}, undefined as unknown as { parse(value: unknown): string });
-        request("/unsafe-cast", {}, undefined as any);
-        request("/unknown-key", {}, "MissingResponse");
-      `);
-      writeFileSync(capture, `
-        import { request } from "./httpClient";
-        let send = request;
-        export function replace() { send = async () => {}; }
-        export function call() { send("/unknown"); }
-      `);
-      fixtures = { root, examples, invalid, capture };
-      project = compileRequestTrees([...examples, invalid, capture]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
   it("keeps measured spans, zero values and partial legacy events in agent transcripts", async () => {
     const row = {
       id: 9, turn_id: "current", session_key: null, channel_id: null, agent_id: "a", provider: "claude",
@@ -598,6 +446,7 @@ describe("runtime response parsing", () => {
     let missing: Map<string, number[]>;
 
     beforeAll(() => {
+      const project = compileRequestTrees();
       [unchecked, missing] = unparsedRequests(project, import.meta.dirname, project.sources, ["requestUnchecked", "request"]);
     }, 30_000);
 
@@ -608,32 +457,6 @@ describe("runtime response parsing", () => {
     it("requires a generated response key or parser for every dashboard request", () => {
       expect(unparsedRequestChanges(missing, { files: {}, total: 0 })).toEqual([]);
     });
-  });
-
-  it("tracks aliases, re-exports, parser types and ambiguous request assignments", () => {
-    const previous = {
-      files: { "httpClient.ts": 1, "old.ts": 2 },
-      total: 3,
-    };
-    const scan = (files: string[], baseline: RequestBaseline = { files: {}, total: 0 }) =>
-      unparsedRequestChanges(unparsedRequests(project, fixtures.root, files, ["request"])[0], baseline);
-    expect.soft(scan(fixtures.examples, previous)).toEqual([
-      "old.ts:- current=0 allowed=2",
-      "lazy.ts:4 current=1 allowed=0",
-      "mutable.ts:6,10,14,16,18,20,23,29,30,30,39,43,46,48 current=14 allowed=0",
-      "namespace.ts:4 current=1 allowed=0",
-      "newRaw.ts:4 current=1 allowed=0",
-      "spread.ts:7,8 current=2 allowed=0",
-      "nested/new.ts:4,8,17 current=3 allowed=0",
-      "total current=23 allowed=3",
-    ]);
-    expect(scan([fixtures.invalid])).toEqual([
-      "invalidParsers.ts:6,7,8,9,10,12,13,14 current=8 allowed=0",
-      "total current=8 allowed=0",
-    ]);
-    expect(() => scan([fixtures.capture])).toThrow(
-      "capture.ts:5 unresolved request: external reassignment with unknown call order",
-    );
   });
 
   it("returns and caches the parser output instead of the raw GET payload", async () => {

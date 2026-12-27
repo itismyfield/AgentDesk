@@ -295,6 +295,7 @@ runtime:
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95
   rate_limit_stale_sec: 600
+  work_line_pct: null
   session_context_recent_pairs: null
   followup_prompt_ready_timeout_secs: null
   queue_owner_pre_key_hold_enabled: null

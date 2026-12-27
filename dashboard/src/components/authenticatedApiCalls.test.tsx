@@ -149,7 +149,7 @@ describe("dashboard widgets under token authentication", () => {
       </MemoryRouter>,
     );
     expectBearer("GET /api/rate-limits");
-    expect(view.textContent).toContain("Claude · work");
+    await vi.waitFor(() => expect(view.textContent).toContain("Claude · work"));
     expect(view.textContent).toContain("Codex");
     expect(view.textContent).toContain("Antigravity");
     expect(view.textContent).toContain("92%");

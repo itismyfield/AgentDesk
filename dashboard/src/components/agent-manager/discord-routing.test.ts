@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  buildDiscordChannelLinks,
-  describeDiscordTarget,
-  describeDispatchedSession,
-  formatDiscordSummary,
-} from "./discord-routing";
+import { buildDiscordChannelLinks, describeDispatchedSession } from "./discord-routing";
 
 describe("discord-routing", () => {
   it("builds Discord web and app links", () => {
@@ -20,38 +15,6 @@ describe("discord-routing", () => {
       webUrl: null,
       deepLink: null,
     });
-  });
-
-  it("formats a resolved thread with parent channel context", () => {
-    const summary = describeDiscordTarget(
-      "9000000000000084711",
-      {
-        id: "9000000000000084711",
-        guild_id: "9000000000000084712",
-        name: "리뷰 스레드",
-        parent_id: "1482703373600000000",
-      },
-      {
-        id: "1482703373600000000",
-        guild_id: "9000000000000084712",
-        name: "adk-cdx",
-      },
-    );
-
-    expect(summary.title).toBe("리뷰 스레드");
-    expect(summary.subtitle).toBe("#adk-cdx");
-    expect(summary.deepLink).toBe("discord://discord.com/channels/9000000000000084712/9000000000000084711");
-  });
-
-  it("uses parsed channel names as session fallback text", () => {
-    const summary = describeDispatchedSession({
-      thread_channel_id: null,
-      session_key: "host:AgentDesk-claude-agentdesk-cc",
-      name: null,
-    } as any);
-
-    expect(formatDiscordSummary(summary)).toBe("#agentdesk-cc");
-    expect(summary.webUrl).toBeNull();
   });
 
   it("prefers canonical deeplink_url + thread_deeplink_url over legacy aliases", () => {

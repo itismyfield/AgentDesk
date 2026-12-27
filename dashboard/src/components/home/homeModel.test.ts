@@ -228,6 +228,32 @@ describe("home routines and usage", () => {
     ]);
   });
 
+  it("orders whole accounts by live general weekly resets with quota left (#9307)", () => {
+    const fetched_at = 1_798_248_377;
+    const account = (profile_id: string, reset: number | null, used = 35) => ({
+      provider: "claude", profile_id, stale: false, fetched_at,
+      buckets: [{ name: "7d", limit: 100, used, remaining: 100 - used, reset }],
+    });
+    const soon = fetched_at + 300;
+    const later = account("later", soon + 300);
+    const next = account("next", soon);
+    const short = { ...next.buckets[0], name: "5h", used: 100, remaining: 0 };
+    const raw = [
+      { ...account("stale", soon - 1), stale: true },
+      account("missing", null), account("expired", fetched_at), account("full", soon - 1, 100),
+      account("pending", fetched_at + 604800, 0),
+      { ...later, buckets: [...later.buckets, { ...later.buckets[0], name: "7d Fable", reset: soon - 1 }] },
+      { ...account("default", soon - 1), source_profile_id: "later" },
+      { ...next, provider: "codex", buckets: [short, ...next.buckets] },
+    ];
+    const rows = buildUsageRows(raw, false, fetched_at * 1000);
+    expect(rows.map((row) => row.group)).toEqual([
+      "Codex · next", "Codex · next", "Claude · later · in use", "Claude · later · in use",
+      "Claude · stale", "Claude · missing", "Claude · expired", "Claude · full", "Claude · pending",
+    ]);
+    expect(rows[0]).toMatchObject({ label: "5h", pct: 100 });
+  });
+
   it("identifies each account when one provider has multiple usage profiles", () => {
     const bucket = { name: "5h", limit: 100, used: 35, remaining: 65, reset: 0 };
     const rows = buildUsageRows([
