@@ -835,7 +835,12 @@ pub(crate) mod tests {
         );
 
         tokio::time::pause();
-        sampling_pool_while(&runtime, pressure_snapshot, tokio::time::sleep(SAMPLE_PERIOD / 2)).await;
+        sampling_pool_while(
+            &runtime,
+            pressure_snapshot,
+            tokio::time::sleep(SAMPLE_PERIOD / 2),
+        )
+        .await;
         tokio::time::resume();
         let sampled = health_json(Some(&runtime), pressure_snapshot, boot_id);
         assert_eq!(sampled["pool_samples"].as_array().map(Vec::len), Some(1));
