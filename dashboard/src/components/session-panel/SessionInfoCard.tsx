@@ -1,22 +1,12 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
 import type { DispatchedSession } from "../../types";
 import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
-import { Button } from "../../kit/free/button-clean";
-import { CodeBlock } from "../../kit/free/code-block-clean";
 import { ContextCompaction } from "../../kit/pro/context-compaction";
-import {
-  analyzeReplyInvitation,
-  classifyRawOutputStop,
-  computePromptCacheStatus,
-  formatPromptCacheLabel,
-  formatStopBadgeLabel,
-} from "../../lib/agentObservability";
+import { computePromptCacheStatus, formatPromptCacheLabel } from "../../lib/agentObservability";
 import { useNow } from "../../lib/useNow";
-import { Cap, Chip } from "../common/KitPrimitives";
 import type { Translator } from "../agent-manager/types";
-import { fetchSessionOutput, normalizeTimestamp, sessionStateText, type SessionOutputSnapshot } from "./SessionPanelModel";
+import { normalizeTimestamp, sessionStateText } from "./SessionPanelModel";
 
 export function inferSessionContextLimit(model: string | null | undefined): number {
   const normalized = (model ?? "").toLowerCase();
@@ -29,37 +19,16 @@ export function inferSessionContextLimit(model: string | null | undefined): numb
 export function SessionInfoCard({ id, session: s, tr, isKo }: {
   id: string; session: DispatchedSession; locale?: string; tr: Translator; isKo: boolean;
 }) {
-  const [output, setOutput] = useState<SessionOutputSnapshot | null | undefined>(undefined);
-  const [loadingOutput, setLoadingOutput] = useState(false);
-
-  const loadOutput = useCallback((signal?: AbortSignal) => {
-    setLoadingOutput(true);
-    fetchSessionOutput(s.id, 80, signal)
-      .then((res) => { if (!signal?.aborted) setOutput(res); })
-      .catch(() => { if (!signal?.aborted) setOutput(null); })
-      .finally(() => { if (!signal?.aborted) setLoadingOutput(false); });
-  }, [s.id]);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    loadOutput(ctrl.signal);
-    return () => ctrl.abort();
-  }, [loadOutput]);
-
   const nowMs = useNow(s.provider === "claude" ? 5_000 : 60_000);
   const lastSeen = normalizeTimestamp(s.last_seen_at), connected = normalizeTimestamp(s.connected_at);
   const at = (time: number) => new Date(time).toLocaleString(isKo ? "ko-KR" : "en-US");
   const providerLabel = getProviderMeta(s.provider).label;
-  const outputText = output?.available ? output.recent_output.trim() : "";
   const cacheStatus = computePromptCacheStatus({
     provider: s.provider,
     lastActivityMs: lastSeen ?? connected,
     isWorking: s.status === "working" || s.status === "turn_active",
-    recentOutput: outputText || null,
     nowMs,
   });
-  const stopDiag = classifyRawOutputStop(outputText, tr, nowMs);
-  const replyInvite = !stopDiag && s.status !== "working" && s.status !== "turn_active" ? analyzeReplyInvitation(outputText) : null;
   const rows = ([
     [tr("상태", "State"), `${sessionStateText(s, tr)} (${s.status})`],
     ["Provider", providerLabel],
@@ -75,31 +44,6 @@ export function SessionInfoCard({ id, session: s, tr, isKo }: {
 
   return (
     <div id={id} className="flex min-w-0 flex-col gap-3 border-t border-(--line-soft) px-3 py-3 text-[13px] leading-5 sm:px-4">
-      {(stopDiag || replyInvite) ? (
-        <div data-testid={`session-diagnosis-${s.id}`} className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          {stopDiag ? (
-            <>
-              <Chip tone="warn">{formatStopBadgeLabel(stopDiag, tr)}</Chip>
-              <span className="min-w-0 flex-1 text-(--fg-dim)">
-                {tr("AI 서비스 한도에 닿았다는 신호가 최근 출력에 있어요.", "Provider usage limit detected in recent output.")}
-              </span>
-            </>
-          ) : replyInvite ? (
-            <>
-              <Chip tone={replyInvite.asksUser ? "warn" : "info"}>
-                {replyInvite.nudge === "go-ahead"
-                  ? tr("진행 확인 대기", "Awaiting go-ahead")
-                  : replyInvite.asksUser
-                    ? tr("답변 대기", "Awaiting reply")
-                    : tr("다음 단계 안내", "Next step noted")}
-              </Chip>
-              <span className="min-w-0 flex-1 truncate text-(--fg)" title={replyInvite.quote}>
-                “{replyInvite.quote}”
-              </span>
-            </>
-          ) : null}
-        </div>
-      ) : null}
       <dl className="m-0 grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         {rows.map(([label, value, valueClass]) => (
           <div key={label} className="contents">
@@ -132,16 +76,6 @@ export function SessionInfoCard({ id, session: s, tr, isKo }: {
           />
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-col gap-1.5 border-t border-(--line-soft) pt-2.5" data-testid={`session-output-${s.id}`}>
-        <div className="flex items-center justify-between gap-2">
-          <Cap>{tr("실시간 출력 미리보기 (최근 80줄)", "Live output preview (last 80 lines)")}</Cap>
-          <Button variant="ghost" size="sm" className="shrink-0 [&_.aui-button-clean__label]:whitespace-nowrap" icon={<RefreshCw size={13} aria-hidden />} loading={loadingOutput} onClick={() => loadOutput()}>{tr("새로고침", "Refresh")}</Button>
-        </div>
-        {output === undefined ? <Cap>{tr("출력을 불러오는 중...", "Loading output...")}</Cap>
-          : output === null ? <Cap>{tr("출력을 불러오지 못했어요.", "Could not load session output.")}</Cap>
-          : outputText ? <CodeBlock code={outputText} filename={output.backend || "session"} showLineNumbers wrap maxHeight={240} />
-          : <Cap>{output.unavailable_reason ? tr(`연결된 터미널 출력 없음 (${output.unavailable_reason})`, `No attached output (${output.unavailable_reason})`) : tr("표시할 최근 출력이 없어요.", "No recent output.")}</Cap>}
-      </div>
     </div>
   );
 }

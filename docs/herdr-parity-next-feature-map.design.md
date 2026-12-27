@@ -10,10 +10,10 @@
 | 같음 | 시험 | 19 | 22 |
 | 같음 | 코드 | 26 | 28 |
 | 다름 | 실측 | 0 | 0 |
-| 다름 | 시험 | 3 | 3 |
-| 다름 | 코드 | 6 | 5 |
+| 다름 | 시험 | 2 | 2 |
+| 다름 | 코드 | 5 | 4 |
 | 미확인 | - | 8 | 8 |
-| 해당 없음 | - | 5 | 4 |
+| 해당 없음 | - | 7 | 6 |
 | 합계 | | 76 | 76 |
 
 ## 1. 읽는 법
@@ -100,8 +100,8 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 40 | 추가 관찰 항목 / Claude `/compact` | 쉬는 세션에 한 번 넣고, 끝날 때까지 다음 글을 붙잡는다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/commands/tui_passthrough/compact.rs:104`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1198` |
 | 41 | 추가 관찰 항목 / `/status`·`/health` 및 `/skill` 진단 | 닿지 않는 터미널 서버를 이름과 함께 알린다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/admin_host_guard.rs:9`. 시험 `/health` `src/server/routes/health_api/runtime_profile.rs:251` |
 | 42 | 추가 관찰 항목 / `/queue` 및 공통 목록 | 대기열과 세션 정보를 보여 준다 | 같음(코드) | 같음(코드) | 터미널을 부르지 않는다. 코드 `src/services/discord/commands/diagnostics/mod.rs:54` |
-| 43 | 추가 관찰 항목 / API `/agents/{id}/turn`·diag·세션 `/output` | 터미널 화면을 읽어 보여 준다 | 다름(시험) · 화면을 읽지 않고 `session_output_not_attached`로 답한다 | 다름(시험) · hc와 같다 | 코드 `src/services/dispatched_sessions/output.rs:164`. 시험 `src/services/session_host/registry/tests.rs:169` |
-| 44 | 추가 관찰 항목 / watch-agent-turn | 화면을 이어 읽어 턴이 끝났는지 본다 | 다름(코드) · 읽을 화면이 없다 | 다름(코드) · 읽을 화면이 없다 | 43번의 답을 그대로 쓴다 |
+| 43 | 추가 관찰 항목 / API 세션 `/output`과 `/agents/{id}/turn`·diag의 화면 | 터미널 화면을 읽어 보여 준다 | 해당 없음 · 지웠다. hc와 rex에서는 언제나 빈 답이었다 | 해당 없음 · hc와 같다 | #7583에서 `/output`과 `/agents/{id}/turn`의 `recent_output`·`recent_output_source` 칸을 지웠다. `/agents/{id}/turn`과 diag의 상태 조회는 남는다. 코드 `src/services/agents/turn.rs:236` |
+| 44 | 추가 관찰 항목 / watch-agent-turn | 화면을 이어 읽어 턴이 끝났는지 본다 | 해당 없음 · 읽던 화면 API를 지웠다 | 해당 없음 · hc와 같다 | 43번. 턴이 끝났는지는 `/agents/{id}/turn`의 `status`로 본다. 저장소 밖 스킬 문서는 따로 고쳐야 한다 |
 | 45 | 추가 관찰 항목 / API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux` | 요청한 세션이 쉬고 있으면 끝낸다 | 같음(코드) | 같음(코드) | 31번과 같은 경로다. 코드 `src/services/dispatched_sessions/idle_candidates.rs:288` |
 | 46 | 추가 관찰 항목 / provider auth login | 로그인 창은 채널 세션과 상관없이 별도 tmux 세션으로 연다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 코드 `src/server/routes/provider_auth_profiles.rs:427` |
 | 47 | 추가 관찰 항목 / 퇴역한 `GET /api/sessions?restart_gate=1` projection | 은퇴. tmux 표시를 지웠다 | 해당 없음 · 은퇴 | 해당 없음 · 은퇴 | 지운 커밋 `9b3828bab0`(#10482) |
@@ -145,7 +145,6 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 56 | 쉬는 Claude 세션이 ultra로 다시 열린다. Herdr는 다음 기동부터 쓴다 | 10번과 같다 | 있음(U4) | 충족 | 10번과 함께 본다 |
 | 15 | 창 배치가 Herdr의 workspace·tab·pane이 아니라 세션 목록이다 | 앱이 달라 같게 만들 수 없다 | 없음 | 미충족 | 사용자가 이 차이를 받아들이는지 답하면 끝난다 |
 | 32 | 배포 점검은 `claude-hc`와 `codex-hc`로 바꿨다. rex는 자동 점검하지 않는다 | 하루 순환은 E-66 agy 전용이다 | 없음 | hc 시험 충족, rex 미확인 | 두 시험 채널을 hc로 옮긴 뒤 E-50·E-51 실측을 확인한다 |
-| 43·44 | 세션 화면을 보여 주는 API와 도구가 빈 답을 낸다 | AgentDesk는 화면을 읽지 않기로 했다(U3) | 방침만 있음. 이 결과를 두고 답한 기록은 없다 | 미충족 | 이 API를 없앨지, provider 기록으로 채울지 사용자가 고른다 |
 | 61 | 답하는 도중 세션이 끝나면 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 결함이다. `src/services/discord/turn_finalizer/active_supply.rs:322`가 호스트 이름이 `herdr`인 시도만 고르는데, 12-24(`b63ce3d638`)부터 hc·rex의 시도에는 실제 호스트 이름이 적힌다. 코드로 확인했고 재현하지는 않았다 | 없음 | 미충족 | 고친 뒤 두 호스트에서, 답하는 도중 시험 채널의 Claude와 Codex를 끝낸다. 종료 안내가 1번 오고 다음 글이 같은 대화로 이어지는지 본다 |
 | 63 | hc의 주소에는 한글 채널 이름을 쓸 수 없거나 이름이 겹칠 수 있다 | 주소의 검증은 유지한다. 새 세션의 `where` 라벨에 원래 이름을 보낸다(제어 문자 포함 시 라벨 생략) | WHERE 코드 반영, 창 제목 변경은 보류(U7) | 부분 충족(코드), 실물 미확인 | 새 hc 세션의 WHERE와 창 제목을 각각 확인한다. 기존 주소나 세션 선택 계약을 바꾸지 않는다 |
 | 74 | 사람이 hc·rex에서 띄운 Codex는 묶을 수 없다 | 이번에는 Claude만 hc·rex로 넓혔다 | 없음. 사용자가 Codex도 되게 해 달라고 했다(U6) | 미충족 | #11414에서 만들고, hc와 rex에서 띄운 Codex를 묶어 글의 답이 스레드에 한 번 오는지 본다 |
