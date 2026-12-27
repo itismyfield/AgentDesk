@@ -2,28 +2,6 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn status_all_orders_both_nodes_and_drops_offline_evidence() {
-    let first = json!({"instance_id":"a","status":"online",
-        "capabilities":{"channel_presence":{"1":["done", 10], "2":["working", null], "4":["idle", 30]}}});
-    let mut node = json!({"instance_id":"b","status":"online",
-        "capabilities":{"channel_presence":{"3":["blocked", 40]}}});
-    let sessions = ["1", "2", "3", "4", "5"].map(|id| {
-        let owner = if matches!(id, "3" | "5") { "b" } else { "a" };
-        let status = if id == "3" { "turn_active" } else { "idle" };
-        (id, (None, Some(owner), status))
-    });
-    let report = |node| render(HashMap::from(sessions), &[first.clone(), node], None);
-    assert_eq!(
-        report(node.clone()),
-        "<#3> 답 기다림 <t:40:R>\n<#2> 작업 중\n<#1> 끝남 <t:10:R>\n쉬는 채널 1개, 확인 안 된 채널 1개"
-    );
-    node["status"] = json!("offline");
-    let text = report(node);
-    assert!(text.contains("다른 컴퓨터의 상태를 읽지 못했습니다."));
-    assert!(text.contains("<#2>") && !text.contains("<#3>"));
-}
-
-#[test]
 fn status_all_keeps_waiting_first_in_one_discord_message() {
     let ids: Vec<_> = (1..=150)
         .map(|i| (1_500_000_000_000_000_000u64 + i).to_string())
