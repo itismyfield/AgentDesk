@@ -4622,13 +4622,17 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 stop,
                 CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
             );
-            if compact && sent {
+            let codex_prompt = asked.is_some() && *provider == Codex;
+            if (compact || codex_prompt) && sent {
                 assert_eq!(core.world().sessions[0].keys.len(), 1);
                 let again = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
                 assert!(matches!(
                     again.0,
                     CommandStop::Hosted(HostedStop::AlreadyRequested)
                 ));
+                assert_eq!(core.world().sessions[0].keys.len(), 1);
+            }
+            if compact && sent {
                 case.append_claude_row(codex_event("task_complete", "turn-b"));
                 case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg",
                     "payload":{"type":"task_started","turn_id":"direct"}}));
