@@ -13,11 +13,6 @@ from typing import Iterable
 from ..common import Finding, is_allowlisted, line_of, read_text, rel_posix, strip_rust_comments
 from . import CheckSpec
 
-ALLOWED_PARENTS = (
-    "src/services/git",
-    "src/services/git.rs",
-    "src/services/git_runner.rs",
-)
 PATTERN = re.compile(
     r"Command::new\(\s*\"git\"\s*\)"
     r"|\.new\(\s*\"git\"\s*\)\s*\.\s*args",
@@ -30,7 +25,7 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
     findings: list[Finding] = []
     for path in production_rust_files():
         rel = rel_posix(path)
-        if rel.startswith(ALLOWED_PARENTS) or rel in allowlist:
+        if rel.startswith("src/services/git") or rel in allowlist:
             continue
         raw = read_text(path)
         if "git" not in raw and "/*" not in raw:
