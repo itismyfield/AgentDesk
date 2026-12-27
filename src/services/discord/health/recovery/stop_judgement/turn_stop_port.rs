@@ -8,28 +8,10 @@ use super::ProviderChannelStop;
 use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::health_port::{
-    PendingQueueView, RuntimeTurnStopResult, TurnStopJudgement, TurnStopPort,
+    PendingQueueView, RuntimeTurnStopResult, TurnStopPort,
 };
 use crate::services::discord::health::{self, HealthRegistry, PendingQueueSnapshot};
 use crate::services::discord::{SharedData, host_teardown_gate};
-
-impl TurnStopJudgement for ProviderChannelStop {
-    fn host_refused(&self) -> bool {
-        ProviderChannelStop::host_refused(self)
-    }
-
-    fn idle(&self) -> bool {
-        ProviderChannelStop::idle(self)
-    }
-
-    fn unobserved_reason(&self) -> Option<&'static str> {
-        ProviderChannelStop::unobserved_reason(self)
-    }
-
-    fn session(&self) -> Option<String> {
-        ProviderChannelStop::session(self)
-    }
-}
 
 impl PendingQueueView for PendingQueueSnapshot {
     fn queue_depth(&self) -> usize {
