@@ -35,7 +35,6 @@ pub(super) struct Inspection {
     prompt: String,
     anchors: usize,
     started: Option<chrono::DateTime<chrono::Utc>>,
-    original: bool,
 }
 
 impl Inspection {
@@ -48,7 +47,7 @@ impl Inspection {
             session,
             started.as_deref(),
             self.anchors,
-            self.original,
+            self.started.is_some(),
         );
         if historical {
             messages[0].push_str(" · 현재 세션 없음 · 최근 저장본");
@@ -75,7 +74,6 @@ where
                     prompt: saved.system_prompt,
                     anchors: saved.anchor_count as usize,
                     started: Some(saved.started_at),
-                    original: true,
                 });
             }
             Ok(None) => {}
@@ -89,7 +87,6 @@ where
         prompt,
         anchors,
         started: None,
-        original: false,
     })
 }
 

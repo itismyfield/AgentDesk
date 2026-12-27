@@ -16,8 +16,7 @@ use super::{
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
-    retry_prompt_codec::RetryPromptContext,
+    Intervention, MAX_INTERVENTIONS_PER_CHANNEL, retry_prompt_codec::RetryPromptContext,
 };
 
 const CURRENT_BOT_ID: u64 = 9_001;
@@ -619,22 +618,14 @@ async fn queued_sources(
 }
 
 fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
-    Intervention {
-        author_id: serenity::UserId::new(HUMAN_ID),
-        author_is_bot: false,
-        message_id,
-        queued_generation: super::runtime_store::process_generation(),
-        source_message_ids: vec![message_id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("already queued {index}"),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+    use crate::services::turn_orchestrator::test_support::queue_input;
+    queue_input(
+        message_id.get(),
+        HUMAN_ID,
+        super::runtime_store::process_generation(),
+        format!("already queued {index}"),
+        Instant::now,
+    )
 }
 
 #[tokio::test(flavor = "current_thread")]

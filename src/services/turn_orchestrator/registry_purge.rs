@@ -213,9 +213,7 @@ mod tests {
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
-    use super::super::{
-        ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
-    };
+    use super::super::{ChannelMailboxRegistry, Intervention, QueuePersistenceContext};
     use super::MailboxPurgeOutcome;
     use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -228,22 +226,8 @@ mod tests {
     }
 
     pub(super) fn make_intervention(message_id: u64, text: &str) -> Intervention {
-        Intervention {
-            author_id: UserId::new(7),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: 1,
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+        use crate::services::turn_orchestrator::test_support::queue_input;
+        queue_input(message_id, 7, 1, text, Instant::now)
     }
 
     fn test_persistence(token_hash: &str) -> QueuePersistenceContext {

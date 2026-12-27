@@ -3111,22 +3111,14 @@ mod tests {
         message: MessageId,
         text: String,
     ) -> crate::services::turn_orchestrator::Intervention {
-        crate::services::turn_orchestrator::Intervention {
-            author_id: serenity::UserId::new(7),
-            author_is_bot: false,
-            message_id: message,
-            queued_generation: shared.restart.current_generation,
-            source_message_ids: vec![message],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
+        use crate::services::turn_orchestrator::test_support::queue_input;
+        queue_input(
+            message.get(),
+            7,
+            shared.restart.current_generation,
             text,
-            mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+            std::time::Instant::now,
+        )
     }
 
     fn offline_http() -> Arc<serenity::Http> {
@@ -3144,17 +3136,15 @@ mod tests {
         message: MessageId,
         text: &str,
     ) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         use crate::services::turn_orchestrator::{
             PendingQueueItem, queued_head::v2::source_admission::Admitted,
         };
         let mailbox = shared.mailbox(channel);
         let context = shared.queue_persistence_context(&shared.provider);
         mailbox.v2_ensure_channel(&context, channel).await.unwrap();
-        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
-            "author_id":7,"message_id":message.get(),"channel_id":channel.get(),
-            "source_message_ids":[message.get()],"queued_generation":5,"text":text
-        }))
-        .unwrap();
+        let original: PendingQueueItem =
+            queue_item(channel.get(), message.get(), 7, 5, text.to_string());
         let admitted = mailbox
             .v2_admit_ticket(original, format!("fixture-{message}"))
             .await
