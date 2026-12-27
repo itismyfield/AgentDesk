@@ -25,12 +25,12 @@ macro_rules! routine_select {
     };
 }
 macro_rules! claim_select {
-    ($($extra:literal)?) => {
+    () => {
         concat!(
             "SELECT '' AS run_id, id AS routine_id, agent_id, fallback_agent_id, max_retries,
              COALESCE(script_ref, '') AS script_ref, r.name, ", display_name!(), " AS display_name,
              execution_strategy, checkpoint, discord_thread_id, timeout_secs, NOW() AS lease_expires_at,
-             NULL::bigint AS screen_generation", $($extra,)? " FROM routines r", display_join!()
+             NULL::bigint AS screen_generation"
         )
     };
 }
@@ -278,7 +278,7 @@ impl RoutineStore {
     ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<ClaimedRoutineRun> = sqlx::query_as(concat!(
-            claim_select!(),
+            claim_select!(), " FROM routines r", display_join!(),
             r#"
             WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
               AND provider IS NOT DISTINCT FROM $4

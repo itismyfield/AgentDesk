@@ -70,7 +70,7 @@ impl RoutineStore {
         }
         let mut tx = self.pool.begin().await?;
         let candidates: Vec<ClaimedRoutineRun> = sqlx::query_as(concat!(
-            claim_select!(),
+            claim_select!(), " FROM routines r", display_join!(),
             r#"
             WHERE status = 'enabled'
               AND next_due_at IS NOT NULL
