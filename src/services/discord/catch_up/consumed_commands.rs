@@ -5,10 +5,10 @@ use std::sync::{Arc, LazyLock};
 
 use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
+use serenity::{ChannelId, MessageId, MessageReferenceKind};
 
 use super::super::{MailboxEnqueueOutcome, runtime_store};
-use super::handled_command::{TextCommandEvidence, is_text_command, text_command_evidence};
+use super::handled_command::{TextCommandEvidence, is_text_command};
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
@@ -89,10 +89,6 @@ pub(super) fn read(provider: &ProviderKind, channel_id: ChannelId) -> ConsumedCo
 }
 
 impl ConsumedCommands {
-    pub(super) fn settles(&self, text: &str, message_id: u64) -> bool {
-        is_text_command(text) && self.ids.contains(&message_id)
-    }
-
     pub(super) fn evidence(
         &self,
         text: &str,
@@ -100,10 +96,27 @@ impl ConsumedCommands {
         scanned: &[serenity::Message],
         bot_user_id: Option<u64>,
     ) -> TextCommandEvidence {
-        if self.settles(text, message_id.get()) {
+        if !is_text_command(text) {
+            return TextCommandEvidence::Unconsumed;
+        }
+        if self.ids.contains(&message_id.get()) {
             return TextCommandEvidence::Consumed;
         }
-        text_command_evidence(text, message_id, scanned, bot_user_id)
+        let Some(bot_user_id) = bot_user_id else {
+            return TextCommandEvidence::ReplierUnknown;
+        };
+        let replied = scanned.iter().any(|reply| {
+            reply.author.id.get() == bot_user_id
+                && reply.message_reference.as_ref().is_some_and(|reference| {
+                    reference.kind == MessageReferenceKind::Default
+                        && reference.message_id == Some(message_id)
+                })
+        });
+        if replied {
+            TextCommandEvidence::Consumed
+        } else {
+            TextCommandEvidence::Unconsumed
+        }
     }
 
     pub(super) async fn guard(
@@ -119,13 +132,13 @@ impl ConsumedCommands {
         test_gate::pause(test_gate::Stage::BeforeLock, message_id).await;
         let lock = channel_lock(&self.provider, self.channel_id);
         let _held = lock.lock().await;
-        if read(&self.provider, self.channel_id).settles(text, message_id.get()) {
+        if read(&self.provider, self.channel_id)
+            .ids
+            .contains(&message_id.get())
+        {
             return MailboxEnqueueOutcome {
-                enqueued: false,
-                merged: false,
                 refusal_reason: Some(EnqueueRefusalReason::ClaimedSinceObservation),
-                persistence_error: None,
-                owner_pending: false,
+                ..Default::default()
             };
         }
         #[cfg(test)]
