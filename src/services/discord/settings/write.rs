@@ -236,37 +236,20 @@ fn save_runtime_bot_settings_checked(
                 entry.remove("agent");
             }
         }
-        if settings.allowed_channel_ids.is_empty() {
-            entry.remove("allowed_channel_ids");
-        } else {
-            entry.insert(
-                "allowed_channel_ids".to_string(),
-                json!(settings.allowed_channel_ids),
-            );
-        }
-        if settings.require_mention_channel_ids.is_empty() {
-            entry.remove("require_mention_channel_ids");
-        } else {
-            entry.insert(
-                "require_mention_channel_ids".to_string(),
-                json!(settings.require_mention_channel_ids),
-            );
-        }
-        if settings.allowed_user_ids.is_empty() {
-            entry.remove("allowed_user_ids");
-        } else {
-            entry.insert(
-                "allowed_user_ids".to_string(),
-                json!(settings.allowed_user_ids),
-            );
-        }
-        if settings.allowed_bot_ids.is_empty() {
-            entry.remove("allowed_bot_ids");
-        } else {
-            entry.insert(
-                "allowed_bot_ids".to_string(),
-                json!(settings.allowed_bot_ids),
-            );
+        for (field, ids) in [
+            ("allowed_channel_ids", &settings.allowed_channel_ids),
+            (
+                "require_mention_channel_ids",
+                &settings.require_mention_channel_ids,
+            ),
+            ("allowed_user_ids", &settings.allowed_user_ids),
+            ("allowed_bot_ids", &settings.allowed_bot_ids),
+        ] {
+            if ids.is_empty() {
+                entry.remove(field);
+            } else {
+                entry.insert(field.to_owned(), json!(ids));
+            }
         }
         if settings.allowed_tools.is_empty() {
             entry.remove("allowed_tools");
