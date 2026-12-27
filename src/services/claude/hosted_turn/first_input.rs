@@ -14,10 +14,7 @@ mod submitted {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use submitted::Submitted;
-#[cfg(any(test, feature = "test-support"))]
-pub use submitted::Submitted;
 
 pub(crate) type Written<T> = Result<Option<Submitted<T>>, SubmissionError>;
 

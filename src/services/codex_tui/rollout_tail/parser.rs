@@ -592,4 +592,5 @@ fn compact_json_or_string(value: &Value) -> String {
 mod hosted_replay;
 
 #[cfg(all(test, unix))]
+#[path = "parser/herdr_terminal_tests.rs"]
 pub(super) mod hosted_terminal_tests;

@@ -73,6 +73,7 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
+#[path = "../hosted_turn/handoff/resume.rs"]
 mod resume;
 use crate::services::claude_tui::transcript_tail::previous_transcript_path;
 use resume::{Decision, operator_claude_cwd};

@@ -1,6 +1,4 @@
 {
-  "src/services/claude/hosted_turn.rs": 1,
-  "src/services/claude/hosted_turn/first_input.rs": 1,
   "src/services/discord/queue_io/input_owner/ingress.rs": 1,
   "src/services/provider.rs": 1,
   "src/services/tui_o/channel_policy/adoption.rs": 1,
