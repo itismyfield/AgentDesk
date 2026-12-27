@@ -15,9 +15,7 @@ impl SettledFrontier {
 
         match outcome {
             Duplicate => match arm {
-                Some(
-                    ActiveTurn | Dispatched | V2Delivered | InjectedObserved | InjectedUnconfirmed,
-                ) => self.settle(message_id),
+                Some(ActiveTurn | Dispatched | V2Delivered) => self.settle(message_id),
                 Some(Queued | AbsorbedActiveTurn) | None => self.seal(message_id),
             },
             SystemKind | SelfAuthored | TooOld | Settled | Empty | NotAllowed => {
