@@ -35,7 +35,7 @@ pub fn boot_snapshot() -> Option<BootChannels> {
 }
 
 pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
-    let evaluate = |snapshot: Option<&channel_policy::BootChannels>| {
+    with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return Vec::new();
         };
@@ -51,8 +51,7 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
-    };
-    with_boot_channels(evaluate)
+    })
 }
 
 fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
@@ -120,15 +119,11 @@ type ChannelLookups = std::collections::BTreeMap<String, ChannelLookup>;
 static CHANNEL_LOOKUPS: std::sync::LazyLock<std::sync::Mutex<ChannelLookups>> =
     std::sync::LazyLock::new(Default::default);
 
-fn with_lookups<R>(evaluate: impl FnOnce(&mut ChannelLookups) -> R) -> R {
-    fn actual<R>(evaluate: impl FnOnce(&mut ChannelLookups) -> R) -> R {
-        evaluate(
-            &mut CHANNEL_LOOKUPS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        )
-    }
-    let access = actual;
+fn with_lookups<R, F: FnOnce(&mut ChannelLookups) -> R>(evaluate: F) -> R {
+    let access = |evaluate: F| {
+        let mut lookups = CHANNEL_LOOKUPS.lock().unwrap_or_else(|error| error.into_inner());
+        evaluate(&mut lookups)
+    };
     #[cfg(any(test, feature = "test-support"))]
     let access = |evaluate| test_override::with_lookups_override(evaluate, access);
     access(evaluate)
