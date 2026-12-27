@@ -1,6 +1,5 @@
 pub mod first_input;
 pub mod handoff;
-pub mod hold_record;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::first_model_answer_for_test;
 
@@ -324,13 +323,9 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 
 pub(crate) fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
-    unlink_path(&path).map(|removed| (path, removed))
-}
-
-pub(crate) fn unlink_path(path: &Path) -> Result<bool, String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok((path, true)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok((path, false)),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -799,9 +794,7 @@ pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
 pub mod start_offset;
 mod terminal_replay;
-pub use terminal_replay::{
-    EndedTurn, Terminal, TurnOutput, TurnRead, ended_turn, replay_hosted_turn,
-};
+pub use terminal_replay::{EndedTurn, ended_turn, replay_hosted_turn};
 
 #[cfg(test)]
 mod provider_terminal_tests;
