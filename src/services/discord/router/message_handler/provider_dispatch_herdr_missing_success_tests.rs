@@ -30,9 +30,12 @@ fn lone_shell_unreleased_hold_preserves_input_pg() {
 
 #[test]
 fn a_restarted_codex_input_receives_its_first_stop_pg() {
-    for entry in [Entry::Restarted, Entry::RestartedThread] {
-        repaired_front_delivers_once(ProviderKind::Codex, entry);
-    }
+    repaired_front_delivers_once(ProviderKind::Codex, Entry::Restarted);
+}
+
+#[test]
+fn a_restarted_codex_thread_input_receives_its_first_stop_pg() {
+    repaired_front_delivers_once(ProviderKind::Codex, Entry::RestartedThread);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +46,33 @@ enum Entry {
     BlockedHold,
     Restarted,
     RestartedThread,
+}
+
+async fn stored_turn(shared: &SharedData, pool: &PgPool) -> String {
+    let recorded: (Option<String>, Option<Value>) = sqlx::query_as(
+        "SELECT active_turn_nonce, hosted_execution FROM sessions WHERE channel_id=$1",
+    )
+    .bind(CHANNEL.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    let owner = owners.channel(CHANNEL).await.unwrap();
+    let store = owner.lock().await;
+    let attempts: Vec<_> = store
+        .settlement()
+        .attempts()
+        .map(|(_, input)| {
+            let held = input.attribution.as_ref();
+            let episode = held.and_then(|held| held.owning_episode.as_ref());
+            (
+                input.phase.name(),
+                episode.map(|episode| episode.turn_nonce.clone()),
+                held.map(|held| json!(held.key.attempt.target)),
+            )
+        })
+        .collect();
+    format!("session={recorded:?} attempts={attempts:?}")
 }
 
 fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Runtime) {
@@ -56,11 +86,12 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
     let boot = cutover::boot_snapshot().unwrap();
     let events = crate::services::tui_prompt_dedupe::binding_events::test_root();
     let install = fx.rig.thread_installer(NODE, KEY, SESSION);
-    let previous = intake.shared.clone();
+    let running = fx.rt.block_on(stored_turn(&intake.shared, &fx.pool));
+    eprintln!("before restart: {running}");
+    let previous = Arc::downgrade(&intake.shared);
     drop(intake);
     drop(original);
     let before = fx.rig.sends().len();
-    let record = fx.record();
     let guards = move || {
         (
             test_override::force_boot(boot.clone()),
@@ -81,31 +112,24 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
         .build()
         .unwrap();
     runtime.block_on(async {
+        crate::test_support::wait::poll_within(
+            async || match previous.strong_count() {
+                0 => Ok(()),
+                held => Err(format!("{held} references")),
+            },
+            LIMIT,
+            "the stopped server releases its state",
+        )
+        .await
+        .unwrap();
         let root = discord::runtime_store::agentdesk_root().unwrap();
-        let shared = StoredRuntime::at(&root).restart(previous).await;
-        let recorded: Option<String> =
-            sqlx::query_scalar("SELECT active_turn_nonce FROM sessions WHERE channel_id=$1")
-                .bind(CHANNEL.to_string())
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-        let owners = shared.restart.native_channel_owners.get().unwrap();
-        let owner = owners.channel(CHANNEL).await.unwrap();
-        let attempts: Vec<_> = owner
-            .lock()
-            .await
-            .settlement()
-            .attempts()
-            .map(|(_, input)| {
-                let held = input.attribution.as_ref();
-                let episode = held.and_then(|held| held.owning_episode.as_ref());
-                (
-                    input.phase.name(),
-                    episode.map(|episode| episode.turn_nonce.clone()),
-                    held.map(|held| json!(held.key.attempt.target)),
-                )
-            })
-            .collect();
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+        let next = Arc::get_mut(&mut shared).unwrap();
+        next.provider = ProviderKind::Codex;
+        next.token_hash = TOKEN.into();
+        StoredRuntime::at(&root).attach(&shared);
+        let restored = stored_turn(&shared, &fx.pool).await;
+        eprintln!("after restart: {restored}");
         let (logs, _capture) = capture_stop_events();
         let channel = ChannelId::new(CHANNEL);
         let (stop, _) = begin_slash_stop(&shared, &ProviderKind::Codex, channel).await;
@@ -118,7 +142,7 @@ fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Ru
             if send["keys"] == json!(["esc"]) || send["keys"] == json!(["escape"]));
         assert!(
             sent && once,
-            "sends={sends:?} recorded={recorded:?} attempts={attempts:?} row={record:?} logs={:?}",
+            "sends={sends:?} {restored} logs={:?}",
             logs.lock().unwrap()
         );
     });
