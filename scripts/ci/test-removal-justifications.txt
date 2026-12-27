@@ -200,7 +200,6 @@ agentdesk services::discord::runtime_bootstrap::gateway_runtime::slash_command_t
 agentdesk services::discord::runtime_bootstrap::missing_marker_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_halt_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_marker_turn_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-agentdesk services::discord::tui_prompt_relay::claude_idle_runtime::tests::* | removed | #9307 옛 tmux 복구기가 세션 이름으로 채널을 추론하던 전용 시험 두 개다. 해당 복구기의 마지막 호출부는 #10482에서 삭제됐다.
 agentdesk services::discord::tui_prompt_relay::herdr_source::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_stop_activation_http_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_terminate_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
