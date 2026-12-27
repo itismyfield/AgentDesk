@@ -634,6 +634,27 @@ async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
 }
 
 #[tokio::test]
+async fn self_rule_auto_save_asks_remaining_on_new_revision_pg() {
+    let (world, before) = mixed().await;
+    let pool = &world.site.pool;
+    let id = question(pool).await;
+    let auto = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(auto["revision"], 2);
+    assert_eq!(auto["definition"].pointer(GATE), Some(&json!(2)));
+    assert_eq!(load(pool, id).await.unwrap().unwrap().options.len(), 3);
+    select_as_owner(pool, id, 1).await;
+    tick(&world).await;
+    let saved = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(saved["revision"], 3);
+    assert_eq!(saved["definition"].pointer(GATE), Some(&json!(4)));
+    assert_eq!(
+        saved["definition"]["stages"][2],
+        before["definition"]["stages"][2]
+    );
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn self_rule_keep_releases_agent_save_pg() {
     let (world, turn) = failed().await;
     let proposal = json!({"proposals":[{"path":GATE,"value":0,"reason":"낮춤"}]});

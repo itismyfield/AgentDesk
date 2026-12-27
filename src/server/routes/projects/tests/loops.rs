@@ -796,6 +796,47 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 }
 
 #[tokio::test]
+async fn manual_repin_delivers_the_new_body_while_another_item_runs_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    assert_eq!(world.write(&first).await["item"]["body"], world.body);
+    world.status("code", "issue-7", "done").await;
+
+    world.add("code", "other", "병행 작업").await;
+    let other = world.turn().await;
+    world
+        .until(&other.run(), "run", |run| run["state"] == "started")
+        .await;
+    let path = "/projects/code/items/issue-7";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let body = "수정된 설계 요청";
+    let patch = json!({"expected_revision":revision,"body":body});
+    world.site.done("PATCH", path, patch).await;
+    world
+        .site
+        .done(
+            "POST",
+            &format!("{path}/repin"),
+            json!({"reason":"새 본문 반영"}),
+        )
+        .await;
+
+    let next = world.turn().await;
+    let input = world.write(&next).await;
+    assert_eq!(input["item"]["id"], "issue-7");
+    assert_eq!(input["item"]["body"], body);
+    assert_eq!(
+        world.site.get(&other.run()).await["run"]["state"],
+        "started"
+    );
+    world.write(&other).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     let mut world = World::open().await;
     world.channels(json!({"codex":"4343"})).await;
@@ -1162,6 +1203,33 @@ async fn a_finish_stop_during_a_tool_poll_wakes_the_runner_again_pg() {
     world.until("/projects/code", "project", stopped).await;
     let run = format!("/project-runs/{}", run["id"].as_str().unwrap());
     assert_eq!(world.site.get(&run).await["run"]["outcome"], "passed");
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_moved_run_keeps_the_tools_of_the_workspace_it_began_in_pg() {
+    let split = |source: &mut Value| {
+        let mut far = source["workspaces"]["lab"].clone();
+        far["tools_dir"] = json!("/nonexistent/far");
+        source["workspaces"]["far"] = far;
+    };
+    let world = World::with(split).await;
+    let server = world.serve(SOON);
+    world.answers("write-first", &pending(json!({"session": "first"})));
+    world.project("code", headless()).await;
+    let far = |body: &mut Value| body["project"]["workspace_id"] = json!("far");
+    world.shaped("tools", headless(), far).await;
+    world.add("code", "first", "초안").await;
+    let started = |runs: &Value| runs[0]["state"] == "started";
+    world.until("/project-runs", "runs", started).await;
+    let path = "/projects/code/items/first";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let to = json!({"to_project": "tools", "expected_revision": revision, "reason": "옮긴다"});
+    world.site.done("POST", &format!("{path}/move"), to).await;
+    let calls = world.calls("write-first").len();
+    world.reached("write-first", calls + 2).await;
+    world.lift("write-first.answer");
+    assert_eq!(world.steps("tools", "first").await, PASSED);
     world.close(server).await;
 }
 
