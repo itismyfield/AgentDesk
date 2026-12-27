@@ -123,11 +123,6 @@ impl Candidate {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn lock_for_test(&self) -> MutexGuard<'_, Adoption> {
-        self.lock()
-    }
-
     pub(crate) fn lock(&self) -> MutexGuard<'_, Adoption> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

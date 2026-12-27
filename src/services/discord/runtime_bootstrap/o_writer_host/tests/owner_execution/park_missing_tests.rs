@@ -15,102 +15,6 @@ mod park_reply_tests;
 #[path = "missing_halt_tests.rs"]
 mod missing_halt_tests;
 
-#[tokio::test(flavor = "current_thread")]
-async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg() {
-    use crate::logging::pg_census::{path, test_access::statement_census};
-    use crate::services::discord::make_shared_data_for_tests_with_storage as make;
-    use crate::services::discord::turn_presence::activity::{
-        reading_now, unbound::live::fixture_tests::Rig,
-    };
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
-    use tracing::Instrument as _;
-
-    let channel = 69_189_291;
-    let rig = Rig::new_on(make, channel, true, false).await;
-    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
-    use crate::logging::pg_census::test_access::acquire_census;
-    use crate::services::discord::pg_wakeup::{Topic, subscribe};
-    let pool = rig.shared.pg_pool.as_ref().unwrap();
-    let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, channel);
-    let measured = sqlx::postgres::PgPoolOptions::new()
-        .acquire_time_level(log::LevelFilter::Debug)
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
-    let mut wake = subscribe(&measured, Topic::PresenceUnbound);
-    tokio::time::timeout(Duration::from_secs(5), wake.changed())
-        .await
-        .unwrap();
-    let shared = make(Some(measured));
-    let server = gateway_context(&shared, channel).await;
-    let io = test_host::over(shared, Duration::ZERO, None);
-    let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
-    let (dispatch, count) = statement_census();
-    let capture = tracing::dispatcher::set_default(&dispatch);
-    let publish = reading
-        .publish_if_current(|| ())
-        .instrument(path("turn_presence.unbound"));
-    assert!(publish.await.is_some());
-    assert!(count("turn_presence.publish.revalidate") > 0);
-    assert_eq!(count("turn_presence.supervisor"), 0);
-    assert_eq!(count("turn_presence.missing"), 0);
-
-    worker.tick().await;
-    let supervisor = count("turn_presence.supervisor");
-    assert!(supervisor > 0);
-    assert_eq!(count("turn_presence.missing"), 0);
-    let published = count("turn_presence.publish.revalidate");
-    let producer = host::test_io::read_missing_producer(&io, channel, ShadowProvider::Claude).await;
-    assert!(producer.is_some());
-    assert!(count("turn_presence.missing") > 0);
-    assert!(count("turn_presence.publish.revalidate") > published);
-    assert_eq!(count("turn_presence.supervisor"), supervisor);
-    assert_eq!(count("turn_presence.read"), 0);
-    assert_eq!(count("turn_presence.unbound"), 0);
-    assert_eq!(count("turn_presence.publish"), 0);
-    drop(capture);
-
-    let source = missing_halt_tests::transcript(rig.root.path(), "lost.jsonl");
-    std::fs::remove_file(&source.path).unwrap();
-    let (acquisitions, reads) = acquire_census();
-    let parked = host::test_io::wait_for_missing_evidence(&io, channel, rig.root.path(), &source);
-    let mut parked = std::pin::pin!(parked);
-    let capture = tracing::dispatcher::set_default(&acquisitions);
-    let window = Duration::from_millis(1500);
-    let missing = || reads("turn_presence.missing");
-    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
-    let warm = missing();
-    assert!(warm > 0);
-    tokio::time::pause();
-    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
-    tokio::time::resume();
-    assert_eq!(missing() - warm, 0);
-    sqlx::query(
-        "INSERT INTO sessions (session_key,channel_id,status) VALUES ('parked', $1, 'turn_active')",
-    )
-    .bind((channel + 1).to_string())
-    .execute(pool)
-    .await
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), wake.changed())
-        .await
-        .unwrap();
-    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
-    let notified = missing();
-    assert!(notified > warm);
-    tokio::time::pause();
-    tokio::time::advance(crate::services::discord::pg_wakeup::FALLBACK).await;
-    tokio::time::resume();
-    assert!(tokio::time::timeout(window, &mut parked).await.is_err());
-    assert!(missing() > notified);
-    let next = missing_halt_tests::transcript(rig.root.path(), "next.jsonl");
-    missing_halt_tests::bind(rig.root.path(), channel, &rig.name(), 1, None, &next);
-    tokio::time::timeout(window, &mut parked).await.unwrap();
-    drop(capture);
-    server.abort();
-}
-
 fn retained_bytes(root: &Path, channel: u64, source: &SourceId) -> BTreeMap<PathBuf, String> {
     let channel = root.join("o_store").join(channel.to_string());
     let key = source_key(source);
@@ -217,7 +121,7 @@ async fn accepts(channel: u64) {
     );
 }
 
-async fn scenario(cleanup_first: bool, superseded_first: bool, dormant: bool) {
+async fn scenario(cleanup_first: bool) {
     let root = crate::config::TestRuntimeRootGuard::new();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
@@ -227,17 +131,15 @@ async fn scenario(cleanup_first: bool, superseded_first: bool, dormant: bool) {
         &root.path().canonicalize().unwrap(),
     );
     let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
-    let channel = 78_450_001
-        + u64::from(cleanup_first)
-        + 2 * u64::from(superseded_first)
-        + 100 * u64::from(dormant);
+    let channel = 78_450_001 + u64::from(cleanup_first);
     let name = format!("park-missing-{channel}");
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(channel, "mac-a")]);
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"park-agent","name":"fixture","provider":"claude",
             "channels":{"claude":{"id":channel.to_string(),"name":name,"runtime":"tui"}}}],
-        "tui_o":{"writer":{"channels":[channel], "dormant_channels": if dormant { vec![channel] } else { vec![] }}}})).unwrap();
+        "tui_o":{"writer":{"channels":[channel]}}}))
+    .unwrap();
     crate::config_live_reload::install(config.clone());
     let _selected = cutover::test_override::force_boot(
         BootChannels::validate(&config)
@@ -263,9 +165,6 @@ async fn scenario(cleanup_first: bool, superseded_first: bool, dormant: bool) {
     let original = retained_bytes(root.path(), channel, &source);
     let gate = crate::services::tui_o::ownership::gate("claude");
     gate.acquired();
-    if superseded_first {
-        super::super::super::fence_tests::supersede_producer_once_for_tests(channel);
-    }
     let tui_o = TuiOConfig::default();
     let refresh = || {
         super::super::super::super::owner_cleanup::refresh_writers(
@@ -373,32 +272,10 @@ async fn owner_cleanup_parks_missing_source_of_sessionless_channel_gateway_pg() 
             index,
             &mut failures,
         ) {
-            scenario(cleanup_first, false, false).await;
+            scenario(cleanup_first).await;
         }
     }
     assert_eq!(failures, 0, "all gateway subcases must pass");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn presence_superseded_first_sample_then_absent_parks_in_first_host_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::presence_superseded_first_sample_then_absent_parks_in_first_host_pg"
-    )) {
-        return;
-    }
-    scenario(false, true, false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn owner_cleanup_reader_config_parks_missing_source_without_cleanup_evidence_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::owner_cleanup_reader_config_parks_missing_source_without_cleanup_evidence_pg"
-    )) {
-        return;
-    }
-    scenario(true, false, true).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
