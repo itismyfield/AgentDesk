@@ -31,11 +31,6 @@ WRITE_HINT = re.compile(
     r"|tokio::fs::write\s*\(|File::create\s*\(",
 )
 
-ALLOWED_PARENTS = (
-    "src/runtime_layout",
-    "src/services/runtime_layout",
-)
-
 
 def _run(allowlist: set[str]) -> Iterable[Finding]:
     from ..common import production_rust_files
@@ -43,7 +38,7 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
     findings: list[Finding] = []
     for path in production_rust_files():
         rel = rel_posix(path)
-        if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
+        if rel.startswith("src/runtime_layout"):
             continue
         raw = read_text(path)
         if "/*" not in raw and not any(fragment in raw for fragment in ALIAS_FRAGMENTS):

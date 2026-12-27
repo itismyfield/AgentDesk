@@ -1,7 +1,7 @@
 use crate::domain::memory::MemoryBackendKind;
 use crate::domain::memory::ResolvedMemorySettings;
 use crate::runtime_layout;
-use crate::services::discord::settings::direct_role_binding;
+use crate::services::channel_roles::{RoleProjection, direct_role_binding};
 use crate::services::memory::*;
 use axum::{Json, Router, extract::State, routing::post};
 use poise::serenity_prelude::ChannelId;
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-fn fixture(root: &Path, group: Option<&str>) -> crate::services::discord::settings::RoleBinding {
+fn fixture(root: &Path, group: Option<&str>) -> RoleProjection {
     let mut config = serde_yaml::to_value(crate::config::Config::default()).unwrap();
     config["agents"] = serde_yaml::from_str(&format!(
         "- id: ch-td\n  name: Test\n  channels:\n    claude:\n      id: '4242'\n      workspace: /fixture/ch-td\n{}",
@@ -125,11 +125,10 @@ async fn scoped_calls_with_group_change(
         load_session_anchor_prompt(request(true)).await;
         load_session_anchor_prompt(request(false)).await;
         if let Some(group) = changed_group {
-            let mut changed_binding = binding.clone();
-            changed_binding.memory.memory_group = Some(group.to_owned());
+            let mut changed_memory = binding.memory.clone();
+            changed_memory.memory_group = Some(group.to_owned());
             load_session_anchor_prompt(SessionAnchorRequest {
-                settings: &changed_binding.memory,
-                role_id: Some(changed_binding.role_id.as_str()),
+                settings: &changed_memory,
                 ..request(false)
             })
             .await;

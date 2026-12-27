@@ -6,6 +6,10 @@ pub use crate::config::runtime_settings::TurnConfig;
 static CONFIRMED: OnceLock<RwLock<BTreeSet<u64>>> = OnceLock::new();
 
 pub fn transcript_turns(channel: u64) -> bool {
+    confirmed(channel) && !crate::services::session_host::surface_policy::relayed(channel)
+}
+
+pub(crate) fn confirmed(channel: u64) -> bool {
     CONFIRMED.get().is_some_and(|channels| {
         channels
             .read()
@@ -46,7 +50,7 @@ pub struct TestConfirmation(u64);
 #[cfg(any(test, feature = "test-support"))]
 impl TestConfirmation {
     pub fn new(channel: u64) -> Self {
-        assert!(!transcript_turns(channel));
+        assert!(!confirmed(channel));
         confirm(channel);
         Self(channel)
     }

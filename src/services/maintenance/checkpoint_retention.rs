@@ -1,6 +1,6 @@
 use super::runtime_retention;
 use adk_runtime::services::channel_roles::RegisteredChannelBinding;
-use adk_runtime::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
+use adk_runtime::services::platform::checkpoint_lock::CheckpointLock;
 use std::{
     collections::HashSet,
     fs,
