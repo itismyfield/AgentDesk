@@ -1,7 +1,10 @@
-use super::native_redesign_red::{r3_keyed, r3_reserve};
-use super::{Fixture, SupplyCapture, b2b_active, b2b_shared, supply_rows};
+use super::{
+    Fixture, SupplyCapture, b2b_active, b2b_shared, bound_session_name, r3_keyed, r3_reserve,
+    supply_rows,
+};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::{
     SharedData, shared_state::ChannelOwners,
     turn_completion_events::subscribe_turn_completion_events, turn_finalizer::active_supply::port,
@@ -15,7 +18,6 @@ use crate::services::turn_orchestrator::{
     native_settlement::{AttemptId, AttemptPhase, Disposition, boot::ActivationRoot},
     queued_head::v2_types::AttemptRef,
 };
-use adk_discord::services::discord::native_owners::ChannelOwner;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Write, os::unix::fs::MetadataExt, path::Path, sync::Arc};
@@ -61,7 +63,7 @@ impl Rig {
             offset: 0,
             binding_watermark: None,
         };
-        super::terminal::bound_session_name(shared, channel, &source.target).await;
+        bound_session_name(shared, channel, &source.target).await;
         let (id, key) = r3_reserve(
             shared,
             channel,
@@ -381,8 +383,6 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 }
 
 mod ticketless_run {
-    use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at, stop_shared};
-    use super::super::terminal::{bound_session_name, effect_fixture_on_transcript};
     use super::super::*;
     use super::OwnedRuntimeRoot;
     use crate::db::test_postgres_db::TestPostgresDb;
