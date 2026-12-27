@@ -1088,6 +1088,14 @@ fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg()
             tick(47_000, Activity::Busy, None).await.as_slice(),
             [Action::Typing(_)]
         ));
+        let stop = |context: &[&str]| {
+            json!({"type":"system","subtype":"stop_hook_summary","toolUseID":"stop",
+                "preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":context})
+        };
+        write(&path, &[stop(&["continue"])]);
+        tick(47_100, Activity::Busy, None).await;
+        write(&path, &[stop(&[])]);
+        tick(47_200, Activity::Idle, None).await;
         write(&path, &[end()]);
         report("done");
         tick(48_000, Activity::Idle, None).await;
@@ -1123,6 +1131,16 @@ fn osc7501_permission_does_not_keep_a_finished_background_turn_busy_pg() {
         assert_eq!(read().await.observed.reason, "osc_working");
         write(&path, &[end()]);
         assert_eq!(read().await.observed.activity, Activity::Idle);
+        core.world().sessions[1].ask("permission", "Allow background work?");
+        assert_eq!(read().await.observed.reason, "osc_permission");
+        core.world().sessions[1].report("working");
+        assert_eq!(read().await.observed.activity, Activity::Idle);
+        core.world().sessions[1].report("done");
+        core.world().sessions[1].report("working");
+        core.world().sessions[1].ask("permission", "Allow new work?");
+        assert_eq!(read().await.observed.reason, "osc_permission");
+        core.world().sessions[1].report("working");
+        assert_eq!(read().await.observed.activity, Activity::Busy);
         rig.close().await;
     });
 }
