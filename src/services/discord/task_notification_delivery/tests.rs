@@ -85,9 +85,9 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         ("inner", ok, "✅ 끝남 · 저장소 & 점검"),
         ("inner", failed, "❌ 실패 · 저장소 & 점검 (코드 2)"),
         ("repl", ok, "✅ 끝남 · 저장소 & 점검"),
-        ("lost", ok, "✅ 끝남 · 배경 명령"),
-        ("lost", failed, "❌ 실패 · 배경 명령 (코드 2)"),
-        ("lost", ("killed", "was stopped"), "🛑 멈춤 · 배경 명령"),
+        ("lost", ok, "✅ 끝남 · grep"),
+        ("lost", failed, "❌ 실패 · grep (코드 2)"),
+        ("lost", ("killed", "was stopped"), "🛑 멈춤 · grep"),
     ] {
         let command = "cd /tmp/x &amp;&amp; grep -c \"a b\" log\nwc -l log";
         let summary = format!("Background command \"{command}\" {ending}");
@@ -152,49 +152,51 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
 }
 
 #[test]
-fn completed_command_path_uses_existing_description_or_safe_executable() {
+fn completed_command_shows_its_description_or_only_its_program() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     store_background_calls(root.path(), 4912);
-    for (status, ending, title) in [
-        ("completed", "completed (exit code 0)", "✅ 끝남 · git"),
+    let title = |tool: &str, command: &str, named: bool| {
+        let raw = format!(
+            "<task-notification><task-id>fixture</task-id><tool-use-id>{tool}</tool-use-id><status>completed</status><summary>Background command \"{command}\" completed (exit code 0)</summary><result>done</result></task-notification>"
+        );
+        let event = TaskCardEvent::from_task_prompt(4912, "claude", "fixture", &raw);
+        let event = if named { event.named() } else { event };
+        [event.footer_only_marker_content(), event.payload.render(1)]
+            .map(|content| visible(&content).into_owned())
+    };
+    let path = "/fixtures/private/bin/git status /fixtures/work";
+    let secret = format!("{}=fixture cargo test /fixtures/work", "API_KEY");
+    let mut wrong = Vec::new();
+    for (tool, command, named, expected) in [
+        ("own", path, true, "빌드"),
+        ("lost", path, true, "git"),
         (
-            "failed",
-            "failed with exit code 1",
-            "❌ 실패 · git (코드 1)",
+            "lost",
+            "cd /fixtures/work &amp;&amp; cargo test",
+            true,
+            "cargo",
         ),
-        ("killed", "was stopped", "🛑 멈춤 · git"),
+        (
+            "lost",
+            "RUST_LOG=info /usr/bin/cargo test 2>&amp;1 | tail",
+            true,
+            "cargo",
+        ),
+        ("lost", r"C:\fixtures\bin\git status", true, "git"),
+        ("lost", "/fixtures/private/run.sh", true, "배경 명령"),
+        ("lost", secret.as_str(), true, "배경 명령"),
+        ("lost", "Check CI / PR 3392", false, "Check CI / PR 3392"),
     ] {
-        for (tool, expected) in [
-            ("lost", title.to_owned()),
-            ("own", title.replace("git", "빌드")),
-        ] {
-            let raw = format!(
-                "<task-notification><task-id>fixture</task-id><tool-use-id>{tool}</tool-use-id><status>{status}</status><summary>Background command \"/fixtures/private/bin/git status /fixtures/work\" {ending}</summary><result>done</result></task-notification>"
-            );
-            let event = TaskCardEvent::from_task_prompt(4912, "claude", "fixture", &raw);
-            let named = event.named();
-            assert_eq!(
-                visible(&named.footer_only_marker_content()),
-                format!("-# {expected}")
-            );
-            let content = named.payload.render(1);
-            assert_eq!(
-                content.lines().next().unwrap(),
-                format!(
-                    "{} **{}**",
-                    expected.split_once(' ').unwrap().0,
-                    expected.split_once(' ').unwrap().1
-                )
-            );
-            assert!(!content.contains("/fixtures/"), "{content}");
-            if tool == "lost" {
-                assert_eq!(
-                    visible(&event.footer_only_marker_content()),
-                    format!("-# {expected}")
-                );
-            }
+        let shown = title(tool, command, named);
+        let expected = [
+            format!("-# ✅ 끝남 · {expected}"),
+            format!("✅ **끝남 · {expected}**\n\n> done"),
+        ];
+        if shown != expected {
+            wrong.push((command.to_owned(), shown));
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[derive(Default)]

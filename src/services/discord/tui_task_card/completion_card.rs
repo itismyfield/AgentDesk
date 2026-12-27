@@ -116,17 +116,16 @@ pub fn note_title(note: &TaskNotification) -> (&'static str, String) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let status = note.status.as_deref().unwrap_or("");
-    notice_title(status, summary.trim(), note.background_named)
+    notice_title(note.status.as_deref().unwrap_or(""), summary.trim())
 }
 
-pub fn notice_title(status: &str, summary: &str, named: bool) -> (&'static str, String) {
+pub fn notice_title(status: &str, summary: &str) -> (&'static str, String) {
     let icon = match status.trim() {
         "killed" | "interrupted" | "terminated" => "🛑",
         _ => status_icon(status),
     };
     if !summary.is_empty() {
-        return named_title(icon, summary, named).unwrap_or_else(|| (icon, summary.to_owned()));
+        return named_title(icon, summary).unwrap_or_else(|| (icon, summary.to_owned()));
     }
     let fallback = match icon {
         "✅" => "작업 완료",
@@ -138,7 +137,7 @@ pub fn notice_title(status: &str, summary: &str, named: bool) -> (&'static str, 
     (icon, fallback.into())
 }
 
-fn named_title(icon: &'static str, summary: &str, named: bool) -> Option<(&'static str, String)> {
+fn named_title(icon: &'static str, summary: &str) -> Option<(&'static str, String)> {
     let (kind, quoted) = summary.split_once(" \"")?;
     let (name, ending) = quoted.rsplit_once("\" ")?;
     if name.trim().is_empty() {
@@ -150,11 +149,6 @@ fn named_title(icon: &'static str, summary: &str, named: bool) -> Option<(&'stat
         "Dynamic workflow" => ("워크플로 ", "완료"),
         _ => return None,
     };
-    let short = (kind == "Background command" && !named && name.contains(['/', '\\'])).then(|| {
-        crate::domain::tool_summary::background_command_name(name)
-            .unwrap_or_else(|| "배경 명령".into())
-    });
-    let name = short.as_deref().unwrap_or(name);
     if kind == "Background command"
         && icon == "❌"
         && let Some(code) = ending

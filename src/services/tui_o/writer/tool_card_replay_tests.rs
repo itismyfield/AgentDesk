@@ -813,57 +813,101 @@ async fn background_command_is_named_by_its_stored_call_after_restart() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PollWait {
+    OpenCard,
+    PostedCard,
+    LaterCard,
+    RestartBeforeEdit,
+}
+
 #[tokio::test(start_paused = true)]
-async fn failed_poll_names_only_the_proven_waiting_repl_in_its_card() {
-    for (eval, count, failed, expected) in [
-        (7, 1, true, Some("-# ▸ Poll  Inspect build output  ✗")),
-        (8, 1, true, Some("-# ▸ Poll  ✗")),
-        (7, 2, true, Some("-# ▸ Poll  ✗")),
-        (7, 1, false, None),
-    ] {
-        let harness = Harness::new();
-        harness.gate.acquired();
-        let mut writer = harness.writer();
-        let mut stream = repl_stream(&mut writer, Level::Detail);
-        let edited = |record: CapturedRecord, field: &str, data: serde_json::Value| {
-            let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
-            *value.pointer_mut(field).unwrap() = data;
-            captured(value)
-        };
-        let repl = edited(
-            tool("root", "REPL"),
-            "/message/content/0/input",
-            serde_json::json!({"description":"Inspect build output"}),
-        );
-        let mut dispatch: serde_json::Value = serde_json::from_slice(&result("root").line).unwrap();
-        dispatch["toolUseResult"] = serde_json::json!({"asyncDispatched":true,"evalId":7});
-        let poll = edited(
-            tool("poll", "Poll"),
-            "/message/content/0/input",
-            serde_json::json!({}),
-        );
-        let mut settled: serde_json::Value = serde_json::from_slice(&result("poll").line).unwrap();
-        settled["message"]["content"][0]["is_error"] = failed.into();
-        let envelope = format!(
-            "<event nonce=\"n\" kind=\"repl-eval\" eval=\"{eval}\" status=\"settled\">\n<result>done</result>\n</event>"
-        );
-        settled["toolUseResult"] = serde_json::json!({"content":envelope,"eventCount":count});
-        for record in [repl, captured(dispatch), poll, captured(settled)] {
-            let _ = stream.derive(&record);
-        }
-        let payload = card(&stream.derive(&body("done"))).payload;
-        assert_eq!(
-            payload.lines().find(|line| line.starts_with("-# ▸ Poll")),
-            expected,
-            "{payload}"
-        );
-        if eval == 7 {
-            assert!(
-                payload.contains("-# ▸ REPL  Inspect build output  ✓"),
-                "{payload}"
+async fn failed_poll_names_only_the_proven_waiting_repl() {
+    use PollWait::*;
+    let named = "-# ▸ Poll  Inspect build output  ✗";
+    let bare = "-# ▸ Poll  ✗";
+    let mut wrong = Vec::new();
+    for level in [Level::Detail, Level::Minimal] {
+        for (wait, eval, count, failed, expected) in [
+            (OpenCard, 7, 1, true, Some(named)),
+            (OpenCard, 8, 1, true, Some(bare)),
+            (OpenCard, 7, 2, true, Some(bare)),
+            (OpenCard, 7, 1, false, None),
+            (PostedCard, 7, 1, true, Some(named)),
+            (PostedCard, 8, 1, true, Some(bare)),
+            (PostedCard, 7, 1, false, None),
+            (LaterCard, 7, 1, true, Some(named)),
+            (RestartBeforeEdit, 7, 1, true, Some(named)),
+        ] {
+            let harness = Harness::new();
+            harness.gate.acquired();
+            let mut writer = harness.writer();
+            let mut stream = repl_stream(&mut writer, level);
+            let edited = |record: CapturedRecord, field: &str, data: serde_json::Value| {
+                let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
+                *value.pointer_mut(field).unwrap() = data;
+                captured(value)
+            };
+            let repl = edited(
+                tool("root", "REPL"),
+                "/message/content/0/input",
+                serde_json::json!({"description":"Inspect build output"}),
             );
+            let mut dispatch: serde_json::Value =
+                serde_json::from_slice(&result("root").line).unwrap();
+            dispatch["toolUseResult"] = serde_json::json!({"asyncDispatched":true,"evalId":7});
+            let poll = edited(
+                tool("poll", "Poll"),
+                "/message/content/0/input",
+                serde_json::json!({}),
+            );
+            let mut settled: serde_json::Value =
+                serde_json::from_slice(&result("poll").line).unwrap();
+            settled["message"]["content"][0]["is_error"] = failed.into();
+            let envelope = format!(
+                "<event nonce=\"n\" kind=\"repl-eval\" eval=\"{eval}\" status=\"settled\">\n<result>done</result>\n</event>"
+            );
+            settled["toolUseResult"] = serde_json::json!({"content":envelope,"eventCount":count});
+            let settled = captured(settled);
+            for record in [repl, captured(dispatch)] {
+                let work = stream.derive(&record);
+                publish_repl(&mut writer, &mut stream, work).await;
+            }
+            if wait == LaterCard {
+                flush_repl(&mut writer, &mut stream).await;
+            }
+            let work = stream.derive(&poll);
+            publish_repl(&mut writer, &mut stream, work).await;
+            if matches!(wait, PostedCard | RestartBeforeEdit) {
+                flush_repl(&mut writer, &mut stream).await;
+            }
+            let work = stream.derive(&settled);
+            publish_repl(&mut writer, &mut stream, work).await;
+            if wait == RestartBeforeEdit {
+                drop((stream, writer));
+                writer = harness.writer();
+                stream = repl_stream(&mut writer, level);
+                let work = stream.derive(&settled);
+                publish_repl(&mut writer, &mut stream, work).await;
+            }
+            flush_repl(&mut writer, &mut stream).await;
+            let history = harness.port.history.lock().unwrap();
+            let shown: Vec<_> = history
+                .iter()
+                .flat_map(|message| message.content.lines())
+                .collect();
+            let polls: Vec<_> = shown
+                .iter()
+                .copied()
+                .filter(|line| line.starts_with("-# ▸ Poll"))
+                .collect();
+            let settled_repl = shown.contains(&"-# ▸ REPL  Inspect build output  ✓");
+            if polls != Vec::from_iter(expected) || settled_repl != (eval == 7) {
+                wrong.push((level, wait, eval, count, failed, shown.join(" / ")));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[tokio::test(start_paused = true)]
