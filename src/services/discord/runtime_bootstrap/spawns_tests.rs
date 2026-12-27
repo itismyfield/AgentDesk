@@ -849,3 +849,77 @@ async fn overlapping_provider_gc_retires_each_unused_thread_once_without_refusal
     assert_eq!(children.refused.load(Ordering::SeqCst), 0);
     pool.close().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
+    use crate::db::intake_outbox::owner_fence_pg_tests::{seed, snapshot};
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::krx_services_tests::intake_worker_executor_tests::{PORT, execute_intake_turn_core};
+    use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+    use crate::services::cluster::intake_worker::{
+        IntakeTurnFuture, IntakeTurnPort, IntakeWorkerConfig, WorkerTurn, run_intake_worker_loop,
+        test_executor,
+    };
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    fn execute<'a>(
+        http: &'a Arc<serenity::http::Http>,
+        shared: &'a Arc<SharedData>,
+        token: &'a str,
+        turn: WorkerTurn,
+        uploads: PendingUploads,
+    ) -> IntakeTurnFuture<'a> {
+        Box::pin(async move {
+            execute_intake_turn_core(http, shared, token, turn.into_request()?, uploads).await
+        })
+    }
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (_registry, shared) = health::owner_runtime_for_tests::registered("claude").await;
+    let recorder = test_executor::record();
+    let mut worker = tokio::spawn(run_intake_worker_loop(
+        pool.clone(),
+        shared.clone(),
+        "fence-worker".into(),
+        "claude".into(),
+        "token".into(),
+        (IntakeWorkerConfig::default(), futures::stream::pending()),
+        IntakeTurnPort {
+            execute,
+            resolve_runtime: PORT.resolve_runtime,
+        },
+    ));
+
+    let root = tempfile::tempdir().unwrap();
+    let request = "nonce=cancelled-deploy\n";
+    std::fs::write(root.path().join("restart_pending"), request).unwrap();
+    let restart = prepare_deferred_restart(&shared, root.path(), "cancelled-deploy".into())
+        .await
+        .expect("restart begins");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), &mut worker).await;
+    std::fs::write(root.path().join("restart_cancelled"), request).unwrap();
+    std::fs::remove_file(root.path().join("restart_pending")).unwrap();
+    drop(restart);
+
+    let channel = 93_070_001;
+    let row = seed(&pool, &channel.to_string(), "pending", true).await;
+    poll_within(
+        async || {
+            let status = snapshot(&pool, row).await["status"].clone();
+            if status == "done" {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Err(format!("waiting input is {status}"))
+        },
+        WAIT_CAP,
+        "input waiting after a cancelled restart",
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorder.channels(), [channel]);
+    worker.abort();
+    pool.close().await;
+    db.drop().await;
+}

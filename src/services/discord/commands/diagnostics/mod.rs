@@ -1,5 +1,5 @@
 use super::super::formatting::send_long_message_ctx;
-use super::super::{Context, Error, check_auth};
+use super::super::{Context, Error};
 
 mod reports;
 mod session_details;
@@ -12,13 +12,7 @@ pub(in crate::services::discord) use reports::{
 /// /health — Show runtime health summary
 #[poise::command(slash_command, rename = "health")]
 pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/health");
+    authorize_command!(ctx, "/health");
 
     run_health(ctx).await
 }
@@ -36,13 +30,7 @@ pub(in crate::services::discord) async fn cmd_status(
     ctx: Context<'_>,
     #[description = "Show all visible channels"] all: Option<bool>,
 ) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/status");
+    authorize_command!(ctx, "/status");
     if all == Some(true) {
         ctx.defer_ephemeral().await?;
         let text = status_all::report(ctx)
@@ -69,13 +57,7 @@ pub(in crate::services::discord) async fn cmd_queue(
     ctx: Context<'_>,
     #[description = "Show all channels (omit for current channel only)"] all: Option<bool>,
 ) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/queue");
+    authorize_command!(ctx, "/queue");
 
     let show_all = all.unwrap_or(false);
     let text = build_queue_report(
