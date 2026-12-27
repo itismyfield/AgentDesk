@@ -1,6 +1,6 @@
 use crate::config::session_hosts::local_node;
 use crate::services::session_host::{
-    HostKindMarker, herdr_host::HostedIdlePolicy, read_host_kind_marker, registry::execution_host,
+    HostKindMarker, idle_cleanup::HostedIdlePolicy, read_host_kind_marker, registry::execution_host,
 };
 
 pub const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy::live(|record| {
@@ -23,5 +23,5 @@ pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {
 
 pub fn terminate_enabled() -> bool {
     crate::config_live_reload::current()
-        .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
+        .is_some_and(|config| config.runtime.session_terminate_enabled != Some(false))
 }

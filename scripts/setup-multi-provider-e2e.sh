@@ -138,6 +138,6 @@ Next steps:
      shape.)
   3. \`agentdesk restart-dcserver\` so the workers come online.
   4. Smoke a single cell:
-       scripts/e2e/run_tui_relay.py --cell claude-herdr \\
+       scripts/e2e/run_tui_relay.py --cell claude-hc \\
          --channel-id <id of adk-claude-tui-e2e>
 NEXT

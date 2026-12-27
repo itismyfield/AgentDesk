@@ -196,14 +196,14 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
                             for error in guard.audit(sources, [entry], required=())[0]))
 
     def test_child_module_reader_path_and_associated_reader_fail_closed(self):
-        path = 'src/cli/herdr.rs'
+        path = 'src/cli/session_termination.rs'
         code = ('mod node { pub(super) fn run() { crate::config::load(); } }\n'
                 'pub fn entry() { node::run(); }\n')
         entry = self.entry(path, code, 'run')
-        entry.update(kind='standalone', callers={'src/cli/herdr.rs::entry': 1})
+        entry.update(kind='standalone', callers={'src/cli/session_termination.rs::entry': 1})
         self.assertEqual(guard.audit({path: code}, [entry], required=())[0], [])
         errors = guard.audit({path: code + 'fn status() { node::run(); }'}, [entry], required=())[0]
-        self.assertTrue(any('herdr.rs::status: unapproved caller' in error for error in errors), errors)
+        self.assertTrue(any('session_termination.rs::status: unapproved caller' in error for error in errors), errors)
         code = 'impl Reader { fn run() { crate::config::load(); } }\n'
         entry = self.entry(path, code, 'run')
         entry.update(kind='standalone', callers={})
