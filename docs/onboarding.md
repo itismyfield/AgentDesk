@@ -70,15 +70,15 @@
 
 | 단계 | 한 일 | 본 것 | 판정 |
 |---|---|---|---|
-| 1. 시작과 초안 재개 | 빈 홈에서 `init`을 실행하고 `onboarding`으로 이어갔다. | `init`은 없는 명령이다(종료 1). `onboarding`은 `none`(3), 비서만 입력하면 `provider_bots`(2), 다시 열면 `checking`(3)이었다. | HTTP로도 초안에서 같은 비서를 확인했다. |
+| 1. 시작과 초안 재개 | 빈 홈에서 `agentdesk onboarding`으로 시작한다. | `init`은 없는 명령이다(종료 1). `onboarding`은 `none`(3), 비서만 입력하면 `provider_bots`(2), 다시 열면 `checking`(3)이었다. | HTTP로도 초안에서 같은 비서를 확인했다. `b1dad914ae`에서 실행 순서를 고쳤다. |
 | 2. 권유 프로그램 | 선택 항목을 설치하지 않았다. | gh, cua-driver, ego lite, Tailscale 모두 `required=false`였다. | 네 항목 없이 엔진 검사까지 진행했다. |
 | 3. 로그인 | CLI 사본을 두기 전후에 두 공급자를 각각 검사했다. | 처음에는 둘 다 `not_found`였다. 이후 Claude 2.1.358은 첫 설정, Codex 0.180.0은 `codex login`을 안내했다. | 둘 다 `installed=true`, `logged_in=false`였다. |
-| 4. 엔진 설치 | hc와 rex가 모두 없는 상태에서 설치를 요청했다. | `step=install`, `selected=null`이었다. rex는 앱 다운로드 주소를 반환했다. hc 자동 설치는 격리 홈 밖에 임시 폴더를 만들려다 멈췄다. | hc 0.1.23을 격리 홈에 수동 설치했다. |
+| 4. 엔진 설치 | hc와 rex가 모두 없는 상태에서 설치를 요청했다. | `step=install`, `selected=null`이었다. rex는 앱 다운로드 주소를 반환했다. hc 자동 설치는 격리 홈 밖에 임시 폴더를 만들려다 멈췄다. | hc 0.1.23을 격리 홈에 수동 설치했다. `b1dad914ae`에서 임시 경로 지정을 고쳤다. macOS 재확인은 남았다. |
 | 5. 설치 재시도 | HTTP에서 다운로드를 차단한 뒤 CLI에서 hc 다운로드를 허용했다. | HTTP 200 본문의 `error`에 DNS 실패와 수동 명령이 나왔다. 재조회해도 `install`이었다. CLI에서는 임시 폴더 오류로 바뀌었다. | HTTP 상태 코드만으로 설치 성공을 판단할 수 없다. |
 | 6. rex 기동 | 기존 앱의 서명된 서버 번들 사본만 격리 홈에 두고 서버를 직접 시작했다. | 정지 시 `recheck`와 `unanswered`, 기동 후 `chosen`과 `selected=rex`였다. | rex 1.0.1 동작을 확인했다. 새 앱 설치와 로그인 항목은 미확인이다. |
 | 7. 채널과 기본값 | 시험 프로필의 일반 채널 두 개를 초안에 넣고 엔진 조합을 바꿨다. | 단독으로 응답한 hc 또는 rex가 선택됐다. 둘 다 응답하면 `ask`였고 사전 선택은 hc였다. | 봇 연결과 채널 저장은 미확인이다. |
 | 8. 기억 건너뛰기 | 설정 완료 전에 CLI와 HTTP에서 각각 건너뛰기를 요청했다. | CLI는 `field=draft`(2), HTTP는 200과 `connected=false`, `error=null`을 반환했다. | HTTP로 건너뛸 수 있었다. CLI의 저장 후 단계는 미확인이다. |
-| 9. 서버 재기동 | 같은 격리 홈과 임시 PostgreSQL로 다시 시작했다. | 초안이 남았고 `completed=false`, `partial_apply=false`였다. 대시보드와 온보딩 API가 응답했지만 시작 안내는 온보딩을 쓸 수 없다고 했다. | HTTP 기동을 확인했다. 저장한 엔진의 유지 여부는 미확인이다. |
+| 9. 서버 재기동 | 같은 격리 홈과 임시 PostgreSQL로 다시 시작했다. | 초안이 남았고 `completed=false`, `partial_apply=false`였다. 대시보드와 온보딩 API가 응답했지만 시작 안내는 온보딩을 쓸 수 없다고 했다. | `c51dbdb395`에서 기동 안내를 고쳤다. 저장한 엔진의 유지 여부는 미확인이다. |
 | 10. Claude 첫 답 | 첫 번째 시험 채널과 hc를 쓸 예정이었다. | 격리 홈에 첫 설정과 로그인이 없었다. | 질문 미전송, 첫 답 글 번호 없음. |
 | 11. Codex 첫 답 | 두 번째 시험 채널과 rex를 쓸 예정이었다. | 격리 홈에서 `codex login status`는 `Not logged in`이었다. | 질문 미전송, 첫 답 글 번호 없음. |
 | 12. AnchorMind | 건너뛴 뒤 다시 시작해 연결 상태를 읽었다. | `connected=false`였다. | 외부 기억 연결과 새 세션 조회는 미검증이다. |
@@ -89,7 +89,7 @@
 
 `$W`는 `mktemp -d /private/tmp/i11359-mini.XXXXXX`로 만든 전용 홈이다. 실행 환경은 `env -i`로 비우고 `HOME=$W`, `TMPDIR=$W/tmp`, `AGENTDESK_ROOT_DIR=$W/root`, `AGENTDESK_CONFIG=$W/root/config/walk.yml`을 지정했다. XDG 경로, `HC_SOCKET=$W/run/hc.sock`, `REX_SERVER=$W/run/rex/rex.sock`도 이 홈 아래에 뒀다. 시험 프로세스는 macOS 샌드박스에서 실행해 사용자 홈, 기존 앱, 키체인과 launchctl 접근 및 격리 홈 밖 쓰기를 차단했다. 아래 포트는 이번 실행에서만 쓴 번호다.
 
-1. `cp "$HOME/.adk/release/bin/agentdesk" "$W/bin/agentdesk"` 후 사본으로 `agentdesk --version`, `agentdesk build-info`, `agentdesk init`, `agentdesk onboarding --help`, `agentdesk onboarding`을 실행했다.
+1. `cp "$HOME/.adk/release/bin/agentdesk" "$W/bin/agentdesk"` 후 사본으로 `agentdesk --version`, `agentdesk build-info`, `agentdesk onboarding --help`, `agentdesk onboarding`을 실행했다.
 2. `agentdesk onboarding --input -`에 `{"draft":{"agents":[{"id":"assistant","prompt":"한국어로 답합니다.","kind":"secretary"}]}}`를 보내고 `agentdesk onboarding`을 다시 실행했다. 같은 표준 입력 명령으로 `{"install":"rex"}`와 `{"memory":{"choice":"skip"}}`을 따로 보냈다.
 3. PostgreSQL 17.11의 `initdb -D "$W/pg" -U walk --locale=C -E UTF8 --auth-local=trust --auth-host=reject --no-sync` 후 `postgres -D "$W/pg" -h '' -k "$W/run" -p 63679 -c shared_buffers=16MB -c max_connections=40`을 실행했다. DB는 전용 유닉스 소켓만 열었다. 별도 설정에 이 주소와 HTTP 수신 주소 `127.0.0.1:63678`을 지정하고 `agentdesk dcserver`를 직접 실행했다.
 4. `GET /api/health`, `GET /`과 `/api/onboarding/` 아래의 `GET status`, `GET draft`, `GET engines`, `GET memory`, `POST check-provider`를 요청했다. `POST install-engine`에 rex, hc 순으로 요청하고 `GET engines`로 재확인했다.
@@ -104,12 +104,12 @@
 
 | 재현 순서 | 관측과 원인 | 코드 위치 |
 |---|---|---|
-| 빈 홈에서 `agentdesk init`을 실행한다. | `unrecognized subcommand 'init'`이 나온다. 배포본의 첫 설정 명령은 `agentdesk onboarding`이다. | `src/cli/args.rs:28`, `src/cli/run.rs:195` |
-| 격리 홈 밖 쓰기를 차단하고 `{"install":"hc"}`를 제출한다. | `TMPDIR`을 지정해도 설치 스크립트의 `mktemp -d`가 macOS 사용자 임시 경로를 골라 거절됐다. 같은 환경에서 경로를 명시한 `mktemp -d "$TMPDIR/isolated.XXXXXX"`는 성공했다. | `src/services/session_host/registry.rs:74,115,280`, 당시 외부 `core/install.sh:39,101–103` |
+| 빈 홈에서 `agentdesk init`을 실행한다. | `unrecognized subcommand 'init'`이 나온다. 첫 설정 명령은 이미 `agentdesk onboarding`이다(`3d18fc923e`). `init`은 점검 때 시도한 명령이라 추가하지 않고 `b1dad914ae`에서 실행 순서에서 뺐다. | `src/cli/args.rs:28`, `src/cli/run.rs:195` |
+| 격리 홈 밖 쓰기를 차단하고 `{"install":"hc"}`를 제출한다. | `TMPDIR`을 지정해도 설치 스크립트의 `mktemp -d`가 macOS 사용자 임시 경로를 골라 거절됐다. 같은 환경에서 경로를 명시한 `mktemp -d "$TMPDIR/isolated.XXXXXX"`는 성공했다. `b1dad914ae`에서 hc 설치 시 지정한 `TMPDIR` 아래에 임시 폴더를 만들도록 했다. | `src/services/session_host/registry.rs:74,115,280`, 당시 외부 `core/install.sh:39,101–103` |
 | macOS에서 rex 설치를 요청한다. | CLI는 종료 1, HTTP는 200과 수동 설치 안내를 반환한다. 서버 실행 파일만 복사하면 서명 검사에서 `invalid Info.plist`가 나왔다. `Rex Server.rex` 번들 전체를 복사하면 검사를 통과했다. | `src/services/session_host/registry.rs:85,284`, `src/server/routes/onboarding.rs:73` |
 | 바이너리만 복사하고 빌드 폴더를 볼 수 없는 홈에서 `GET /`을 요청한다. | 404였다. 배포 정적 파일까지 복사한 뒤 200과 HTML 1,758바이트를 받았다. API는 복사 전에도 응답했다. | `src/server/dashboard_provision.rs:86–92,157–179` |
-| 샌드박스에서 수신을 막고 `agentdesk dcserver`를 실행한다. | `listening` 출력 뒤 `HTTP server error: Operation not permitted`가 나왔다. 실제 포트를 열기 전에 수신 안내를 출력한다. 격리 포트의 루프백 통신을 허용하고 다시 확인했다. | `src/cli/dcserver.rs:808–822`, `src/server/mod.rs:194–202` |
-| 봇 없이 DB와 HTTP를 설정해 기동하고 시작 안내 직후 상태를 조회한다. | 약 15초 뒤 `onboarding mode unavailable`이 나왔지만 `GET /`과 `GET /api/onboarding/status`는 200이었다. 기동 판정에 쓰는 `/api/health`만 봇 부재로 503과 `no_providers_registered`를 반환했다. | `src/cli/dcserver.rs:863–873`, `src/cli/dcserver/startup.rs:105–116`, `src/services/discord/health/snapshot/provider_status.rs:8–14` |
+| 샌드박스에서 수신을 막고 `agentdesk dcserver`를 실행한다. | `listening` 출력 뒤 `HTTP server error: Operation not permitted`가 나왔다. `c51dbdb395`에서 포트를 연 뒤에만 수신 안내를 출력하도록 고쳤다. 격리 포트의 루프백 통신을 허용하고 다시 확인했다. | `src/cli/dcserver.rs:808–822`, `src/server/mod.rs:194–202` |
+| 봇 없이 DB와 HTTP를 설정해 기동하고 시작 안내 직후 상태를 조회한다. | 약 15초 뒤 `onboarding mode unavailable`이 나왔지만 `GET /`과 `GET /api/onboarding/status`는 200이었다. 기동 판정에 쓰는 `/api/health`만 봇 부재로 503과 `no_providers_registered`를 반환했다. `c51dbdb395`에서 온보딩 안내 기준을 `/api/onboarding/status` 응답으로 바꿨다. | `src/cli/dcserver.rs:863–873`, `src/cli/dcserver/startup.rs:105–116`, `src/services/discord/health/snapshot/provider_status.rs:8–14` |
 | 빈 홈에 포트와 DB 설정만 먼저 넣고 CLI 초안을 다시 검사한다. | HTTP 상태가 `fresh`여도 CLI는 설정 파일이 있어 `confirm_rerun_overwrite`를 추가로 요구했다. | `src/services/onboarding/init.rs:11–13`, `src/services/onboarding/steps.rs:98,394` |
 | 저장 전 CLI와 HTTP에 같은 기억 건너뛰기 선택을 보낸다. | CLI는 초안 완료를 요구한다. HTTP는 이 단계에서도 선택을 받아들인다. | `src/services/onboarding/steps.rs:364`, `src/server/routes/onboarding.rs:87–89`, `src/services/onboarding/memory.rs:69–80` |
 
