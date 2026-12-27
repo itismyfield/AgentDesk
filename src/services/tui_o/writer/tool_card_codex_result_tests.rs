@@ -84,12 +84,17 @@ fn turn(second: i64) -> CapturedRecord {
 }
 
 fn script(second: i64, id: &str) -> CapturedRecord {
+    let input = if id == "first" {
+        "await run(command)"
+    } else {
+        "await tools.exec_command({cmd:'git status'});"
+    };
     timed(
         second,
         "response_item",
         json!({
             "type":"custom_tool_call","id":format!("native-{id}"),"call_id":id,"name":"exec",
-            "input":format!("await tools.exec_command({{cmd: \"{id}\"}});")
+            "input":input
         }),
     )
 }
@@ -166,11 +171,19 @@ fn a_failed_command_marks_the_script_that_started_it() {
             work.extend(derive.derive(&record));
         }
         let posted = cards(&work);
-        let marks: Vec<_> = posted
+        let lines: Vec<_> = posted
             .iter()
             .flat_map(|card| card.payload.lines())
-            .filter_map(|line| line.chars().last())
             .collect();
-        assert_eq!(marks, expected, "{name}: {posted:?}");
+        let [first, second] = expected;
+        let detail = if first == '✗' { "  exit 1" } else { "" };
+        assert_eq!(
+            lines,
+            [
+                format!("-# ▸ Bash{detail}  {first}"),
+                format!("-# ▸ Bash  Bash · git status  {second}"),
+            ],
+            "{name}"
+        );
     }
 }

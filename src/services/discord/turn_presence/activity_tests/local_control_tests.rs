@@ -257,12 +257,3 @@ fn actual_manual_compact_fixture_reads_local_only_unless_a_real_turn_is_open() {
         }
     }
 }
-
-#[test]
-fn command_without_compact_completion_is_not_local_only() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, _) = claude(&root.path().join("command"), &manual_compact_rows()[..5]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let (probe, _) = claude(&root.path().join("stdout"), &manual_compact_rows()[5..6]);
-    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
-}

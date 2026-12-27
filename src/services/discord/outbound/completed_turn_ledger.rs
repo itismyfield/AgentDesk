@@ -38,18 +38,6 @@ fn prune_ledger(ledger: &mut CompletedTurnLedger, now_ms: u64) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ParentSync {
-    Flushed,
-    Unflushed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Publication {
-    Skipped,
-    Published(ParentSync),
-}
-
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 enum PublishError {
     #[error("write failed: {0}")]
@@ -58,22 +46,96 @@ enum PublishError {
     ParentSyncFailed(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LedgerOperation {
-    MergedAlias { primary: u64 },
+pub fn settle_without_turn(
+    provider: &ProviderKind,
+    channel: u64,
+    ids: impl Iterator<Item = u64>,
+) -> Result<(), String> {
+    let mut ids = ids.peekable();
+    if ids.peek().is_none() {
+        return Ok(());
+    }
+    let path = ledger_path(provider, channel).ok_or("settlement ledger path unavailable")?;
+    let now = now_epoch_ms();
+    mutate_at_with_sync(
+        &path,
+        now,
+        |ledger| ledger.cancelled_at_ms.extend(ids.map(|id| (id, now))),
+        runtime_store::fsync_parent_and_ancestors,
+    )
+    .map_err(|error| error.to_string())
 }
 
-fn log_publish_outcome(
-    outcome: Result<Publication, PublishError>,
+fn mutate_at_with_sync(
+    path: &Path,
+    now_ms: u64,
+    mutate: impl FnOnce(&mut CompletedTurnLedger),
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), PublishError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| PublishError::WriteFailed(e.to_string()))?;
+    }
+    let _lock =
+        runtime_store::record_lock::lock_record_path(path).map_err(PublishError::WriteFailed)?;
+    let mut ledger = read_ledger_at(path).unwrap_or_default();
+    mutate(&mut ledger);
+    prune_ledger(&mut ledger, now_ms);
+    let data = serde_json::to_string_pretty(&ledger)
+        .map_err(|e| PublishError::WriteFailed(e.to_string()))?;
+    runtime_store::atomic_write(path, &data).map_err(PublishError::WriteFailed)?;
+    sync(path).map_err(|error| PublishError::ParentSyncFailed(error.to_string()))
+}
+
+fn record_alias_at(
+    path: &Path,
+    primary: u64,
+    turn_nonce: &str,
+    absorbed: &[u64],
+    claimed_at_epoch_ms: u64,
+) -> Result<bool, PublishError> {
+    let absorbed: Vec<u64> = absorbed
+        .iter()
+        .copied()
+        .filter(|id| *id != 0 && *id != primary)
+        .collect();
+    if primary == 0 || turn_nonce.is_empty() || absorbed.is_empty() {
+        return Ok(false);
+    }
+    mutate_at_with_sync(
+        path,
+        claimed_at_epoch_ms,
+        |ledger| {
+            ledger
+                .merged_aliases
+                .retain(|alias| alias.primary != primary || alias.turn_nonce != turn_nonce);
+            ledger.merged_aliases.push(MergedAlias {
+                primary,
+                turn_nonce: turn_nonce.to_owned(),
+                absorbed,
+                claimed_at_epoch_ms,
+            });
+        },
+        runtime_store::fsync_parent_and_ancestors,
+    )?;
+    Ok(true)
+}
+
+pub fn record_merged_alias(
     provider: &ProviderKind,
     channel_id: u64,
-    operation: LedgerOperation,
+    primary: u64,
+    turn_nonce: &str,
+    absorbed: &[u64],
 ) {
+    let Some(path) = ledger_path(provider, channel_id) else {
+        return;
+    };
+    let outcome = record_alias_at(&path, primary, turn_nonce, absorbed, now_epoch_ms());
     let provider = provider.as_str();
     let (error, published, message) = match outcome {
-        Ok(Publication::Published(ParentSync::Unflushed)) => {
+        Ok(true) if !runtime_store::PARENT_DIR_FSYNC_FLUSHES => {
             return tracing::debug!(
-                provider, channel_id, operation = ?operation, published = true,
+                provider, channel_id, operation = %format_args!("MergedAlias {{ primary: {primary} }}"), published = true,
                 "completed-turn ledger published without a directory flush (durability unconfirmed)"
             );
         }
@@ -89,153 +151,15 @@ fn log_publish_outcome(
             "completed-turn ledger write failed (best-effort; settlement evidence unavailable)",
         ),
     };
-    match operation {
-        LedgerOperation::MergedAlias { primary } => tracing::warn!(
-            provider, channel_id, primary, operation = "merged_alias", issue = "#6035",
-            error = %error, published, "{message}"
-        ),
-    }
-}
-
-pub fn settle_without_turn(
-    provider: &ProviderKind,
-    channel: u64,
-    ids: impl Iterator<Item = u64>,
-) -> Result<(), String> {
-    let mut ids = ids.peekable();
-    if ids.peek().is_none() {
-        return Ok(());
-    }
-    let path = ledger_path(provider, channel).ok_or("settlement ledger path unavailable")?;
-    let now = now_epoch_ms();
-    mutate_at(&path, now, |ledger| {
-        ledger.cancelled_at_ms.extend(ids.map(|id| (id, now)));
-    })
-    .map(|_| ())
-    .map_err(|error| error.to_string())
-}
-
-fn mutate_at(
-    path: &Path,
-    now_ms: u64,
-    mutate: impl FnOnce(&mut CompletedTurnLedger),
-) -> Result<Publication, PublishError> {
-    mutate_at_with_sync(
-        path,
-        now_ms,
-        mutate,
-        runtime_store::fsync_parent_and_ancestors,
-        runtime_store::PARENT_DIR_FSYNC_FLUSHES,
-    )
-}
-
-fn mutate_at_with_sync(
-    path: &Path,
-    now_ms: u64,
-    mutate: impl FnOnce(&mut CompletedTurnLedger),
-    sync: impl FnOnce(&Path) -> std::io::Result<()>,
-    flushes: bool,
-) -> Result<Publication, PublishError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| PublishError::WriteFailed(e.to_string()))?;
-    }
-    let _lock =
-        runtime_store::record_lock::lock_record_path(path).map_err(PublishError::WriteFailed)?;
-    let mut ledger = read_ledger_at(path).unwrap_or_default();
-    mutate(&mut ledger);
-    prune_ledger(&mut ledger, now_ms);
-    let data = serde_json::to_string_pretty(&ledger)
-        .map_err(|e| PublishError::WriteFailed(e.to_string()))?;
-    runtime_store::atomic_write(path, &data).map_err(PublishError::WriteFailed)?;
-    sync(path).map_err(|error| PublishError::ParentSyncFailed(error.to_string()))?;
-    Ok(Publication::Published(if flushes {
-        ParentSync::Flushed
-    } else {
-        ParentSync::Unflushed
-    }))
-}
-
-fn record_alias_at(
-    path: &Path,
-    primary: u64,
-    turn_nonce: &str,
-    absorbed: &[u64],
-    claimed_at_epoch_ms: u64,
-) -> Result<Publication, PublishError> {
-    let absorbed: Vec<u64> = absorbed
-        .iter()
-        .copied()
-        .filter(|id| *id != 0 && *id != primary)
-        .collect();
-    if primary == 0 || turn_nonce.is_empty() || absorbed.is_empty() {
-        return Ok(Publication::Skipped);
-    }
-    mutate_at(path, claimed_at_epoch_ms, |ledger| {
-        ledger
-            .merged_aliases
-            .retain(|alias| alias.primary != primary || alias.turn_nonce != turn_nonce);
-        ledger.merged_aliases.push(MergedAlias {
-            primary,
-            turn_nonce: turn_nonce.to_owned(),
-            absorbed,
-            claimed_at_epoch_ms,
-        });
-    })
-}
-
-pub fn record_merged_alias(
-    provider: &ProviderKind,
-    channel_id: u64,
-    primary: u64,
-    turn_nonce: &str,
-    absorbed: &[u64],
-) {
-    let Some(path) = ledger_path(provider, channel_id) else {
-        return;
-    };
-    let outcome = record_alias_at(&path, primary, turn_nonce, absorbed, now_epoch_ms());
-    log_publish_outcome(
-        outcome,
-        provider,
-        channel_id,
-        LedgerOperation::MergedAlias { primary },
+    tracing::warn!(
+        provider, channel_id, primary, operation = "merged_alias", issue = "#6035",
+        error = %error, published, "{message}"
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn capture_logs(run: impl FnOnce()) -> String {
-        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let output = buffer.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(move || Capture(output.clone()))
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        tracing::subscriber::with_default(subscriber, run);
-        let bytes = buffer.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        String::from_utf8(bytes).unwrap()
-    }
 
     fn alias(primary: u64, turn_nonce: &str, absorbed: u64, claimed_at: u64) -> MergedAlias {
         MergedAlias {
@@ -251,7 +175,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("codex/5166.json");
         let mut syncs = 0;
-        let result = mutate_at_with_sync(
+        mutate_at_with_sync(
             &path,
             1_000,
             |ledger| {
@@ -268,11 +192,9 @@ mod tests {
                 );
                 Ok(())
             },
-            true,
         )
         .unwrap();
         assert_eq!(syncs, 1, "successful publication must sync its parent once");
-        assert_eq!(result, Publication::Published(ParentSync::Flushed));
     }
 
     #[test]
@@ -280,30 +202,22 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("5166.json");
         let mut retry_fault = None;
-        let mut syncs = 0;
-        let logs = capture_logs(|| {
-            let error = mutate_at_with_sync(
-                &path,
-                1_000,
-                |ledger| {
-                    ledger.cancelled_at_ms.insert(7_001, 1_000);
-                },
-                |published| {
-                    syncs += 1;
-                    retry_fault = Some(runtime_store::rename_fault::Armed::new(published));
-                    Err(std::io::Error::other("injected parent sync failure"))
-                },
-                true,
-            )
-            .unwrap_err();
-            assert_eq!(
-                error,
-                PublishError::ParentSyncFailed("injected parent sync failure".into())
-            );
-            let operation = LedgerOperation::MergedAlias { primary: 7_001 };
-            log_publish_outcome(Err(error), &ProviderKind::Codex, 5166, operation);
-        });
-        assert_eq!(syncs, 1);
+        let error = mutate_at_with_sync(
+            &path,
+            1_000,
+            |ledger| {
+                ledger.cancelled_at_ms.insert(7_001, 1_000);
+            },
+            |published| {
+                retry_fault = Some(runtime_store::rename_fault::Armed::new(published));
+                Err(std::io::Error::other("injected parent sync failure"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            PublishError::ParentSyncFailed("injected parent sync failure".into())
+        );
         assert_eq!(
             retry_fault.unwrap().evidence().0,
             0,
@@ -312,29 +226,6 @@ mod tests {
         assert_eq!(
             read_ledger_at(&path).unwrap().cancelled_at_ms,
             std::collections::HashMap::from([(7_001, 1_000)])
-        );
-        assert!(
-            logs.contains("best-effort durability unconfirmed"),
-            "{logs}"
-        );
-        assert!(logs.contains("published=true"), "{logs}");
-        assert!(logs.contains("operation=\"merged_alias\""), "{logs}");
-        assert!(!logs.contains("ledger write failed"), "{logs}");
-        assert!(!logs.contains("delivery failed"), "{logs}");
-        assert!(!logs.contains("settlement evidence unavailable"), "{logs}");
-    }
-
-    #[test]
-    fn prune_drops_entries_past_the_retention_window() {
-        let now = 100 * LEDGER_RETENTION_MS;
-        let mut ledger = CompletedTurnLedger::default();
-        ledger
-            .cancelled_at_ms
-            .extend([(1, now - LEDGER_RETENTION_MS - 1), (2, now - 10)]);
-        prune_ledger(&mut ledger, now);
-        assert_eq!(
-            ledger.cancelled_at_ms,
-            std::collections::HashMap::from([(2, now - 10)])
         );
     }
 

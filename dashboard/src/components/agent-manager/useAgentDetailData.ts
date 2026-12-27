@@ -23,9 +23,8 @@ interface RestSessionSnapshot {
 
 interface WsOverlayEntry {
   seq: number;
-  eventType: "dispatched_session_new" | "dispatched_session_update" | "dispatched_session_disconnect";
   id: string | null;
-  sessionKey: string | null;
+  session_key: string | null;
   session?: DispatchedSession;
 }
 
@@ -177,48 +176,31 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
-    const trimOverlayCap = () => {
-      while (wsOverlayRef.current.size > MAX_WS_OVERLAY_ENTRIES) {
-        const oldest = wsOverlayRef.current.keys().next().value;
-        if (oldest === undefined) break;
-        wsOverlayRef.current.delete(oldest);
-      }
-    };
     const onWs = (e: Event) => {
       const detail = (e as CustomEvent<WSEvent>).detail;
-      if (!detail) return;
-      if (detail.type === "dispatched_session_new" || detail.type === "dispatched_session_update") {
-        const raw = detail.payload as DispatchedSession | undefined;
-        const id = trimOrNull(raw?.id);
-        const sessionKey = trimOrNull(raw?.session_key);
-        if (!raw || (!id && !sessionKey)) return;
-        const seq = ++mutationSeqRef.current;
-        wsOverlayRef.current.set(seq, {
-          seq,
-          eventType: detail.type,
-          id,
-          sessionKey,
-          session: raw,
-        });
-        trimOverlayCap();
-        setOverlayTick((n) => n + 1);
-        return;
+      const eventType = detail?.type;
+      if (
+        eventType !== "dispatched_session_new" &&
+        eventType !== "dispatched_session_update" &&
+        eventType !== "dispatched_session_disconnect"
+      ) return;
+      const payload = detail.payload as { id?: string | number; session_key?: string } | undefined;
+      const id = trimOrNull(payload?.id);
+      const sessionKey = trimOrNull(payload?.session_key);
+      if (!payload || (!id && !sessionKey)) return;
+      const seq = ++mutationSeqRef.current;
+      const overlay = wsOverlayRef.current;
+      overlay.set(seq, {
+        seq,
+        id,
+        session_key: sessionKey,
+        session: eventType === "dispatched_session_disconnect" ? undefined : payload as DispatchedSession,
+      });
+      if (overlay.size > MAX_WS_OVERLAY_ENTRIES) {
+        const oldest = overlay.keys().next().value;
+        if (oldest !== undefined) overlay.delete(oldest);
       }
-      if (detail.type === "dispatched_session_disconnect") {
-        const payload = detail.payload as { id?: string | number; session_key?: string } | undefined;
-        const id = trimOrNull(payload?.id);
-        const sessionKey = trimOrNull(payload?.session_key);
-        if (!payload || (!id && !sessionKey)) return;
-        const seq = ++mutationSeqRef.current;
-        wsOverlayRef.current.set(seq, {
-          seq,
-          eventType: "dispatched_session_disconnect",
-          id,
-          sessionKey,
-        });
-        trimOverlayCap();
-        setOverlayTick((n) => n + 1);
-      }
+      setOverlayTick((n) => n + 1);
     };
     window.addEventListener("pcd-ws-event", onWs);
     return () => window.removeEventListener("pcd-ws-event", onWs);
@@ -229,19 +211,13 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
     if (restSnapshot === undefined) return undefined;
     if (restSnapshot === null) return null;
 
-    const rawAgent: RawSessionInput[] = restSnapshot.agentSessions.map((s) => {
-      const hasOwnerField = s.agent_id !== undefined;
-      const explicitOwner = hasOwnerField
-        ? trimOrNull(s.agent_id)
-        : agentId;
-      return {
-        ...s,
-        id: trimOrNull(s.id) ?? trimOrNull(s.session_key) ?? "",
-        linked_agent_id: explicitOwner,
-        inferred_linked_agent: false,
-        __authoritySeq: 0,
-      };
-    });
+    const rawAgent: RawSessionInput[] = restSnapshot.agentSessions.map((s) => ({
+      ...s,
+      id: trimOrNull(s.id) ?? trimOrNull(s.session_key) ?? "",
+      linked_agent_id: s.agent_id === undefined ? agentId : trimOrNull(s.agent_id),
+      inferred_linked_agent: false,
+      __authoritySeq: 0,
+    }));
 
     const rawGlobal: RawSessionInput[] = restSnapshot.globalSessions.map((s) => ({
       ...s,
@@ -253,31 +229,23 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
     const overlayEntries = Array.from(wsOverlayRef.current.values());
     const upsertEntries = overlayEntries.filter(
       (entry): entry is WsOverlayEntry & { session: DispatchedSession } =>
-        entry.eventType !== "dispatched_session_disconnect" && entry.session !== undefined,
+        entry.session !== undefined,
     );
     const wsUpserts: RawSessionInput[] = upsertEntries.map((entry) => ({
       ...entry.session,
       status_raw: entry.session.status_raw ?? entry.session.status,
-      id: trimOrNull(entry.session.id) ?? trimOrNull(entry.session.session_key) ?? "",
+      id: entry.id ?? entry.session_key ?? "",
       inferred_linked_agent: false,
       __authoritySeq: entry.seq,
     }));
 
     let mergedRaw = mergeRawSessions([...rawAgent, ...rawGlobal, ...wsUpserts]);
 
-    const disconnects = overlayEntries.filter((entry) => entry.eventType === "dispatched_session_disconnect");
-    if (disconnects.length > 0) {
+    if (overlayEntries.some((entry) => !entry.session)) {
+      const newestFirst = overlayEntries.reverse();
       mergedRaw = mergedRaw.map((session) => {
-        let maxUpsertSeq = 0;
-        for (const up of upsertEntries) {
-          if (up.seq > maxUpsertSeq && matchesSessionTarget(session, { id: up.id, session_key: up.sessionKey })) {
-            maxUpsertSeq = up.seq;
-          }
-        }
-        const disconnected = disconnects.some(
-          (disc) => disc.seq > maxUpsertSeq && matchesSessionTarget(session, { id: disc.id, session_key: disc.sessionKey }),
-        );
-        return disconnected ? { ...session, status: "disconnected" as const } : session;
+        const latest = newestFirst.find((entry) => matchesSessionTarget(session, entry));
+        return latest && !latest.session ? { ...session, status: "disconnected" as const } : session;
       });
     }
 

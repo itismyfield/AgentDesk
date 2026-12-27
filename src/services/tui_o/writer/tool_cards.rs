@@ -119,11 +119,12 @@ impl ToolCardRun {
         if self.scripts.start_turn(value) {
             self.edits.forget_settled();
         }
-        if let Some(id) = self.scripts.observe(value, self.observed_at) {
+        if let Some((id, code)) = self.scripts.observe(value, self.observed_at) {
             if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
                 row.status = '✗';
+                row.meta.exit_code = Some(code);
             }
-            self.edits.fail_settled(&id);
+            self.edits.fail_settled(&id, code);
         }
         self.settle_repls(value);
         if self
@@ -135,12 +136,6 @@ impl ToolCardRun {
         } else {
             Vec::new()
         }
-    }
-
-    pub(super) fn script_failed(&self, value: &Value) -> Option<bool> {
-        let id = value.pointer("/payload/call_id")?.as_str()?;
-        let script = self.scripts.calls.iter().find(|script| script.id == id)?;
-        script.failed.then_some(true)
     }
 
     pub(super) fn tools(&self, provider: ShadowProvider, value: &Value) -> Vec<ToolMeta> {
@@ -189,10 +184,7 @@ impl ToolCardRun {
                     claude_poll: claude && name == "Poll",
                     described: !repl && description.is_some_and(|text| !text.trim().is_empty()),
                     repl_parent: self.repl_calls.parent(id),
-                    minimal: false,
-                    repl_eval: None,
-                    repl_error: None,
-                    repl_calls: Vec::new(),
+                    ..ToolMeta::default()
                 }
             })
             .collect()
@@ -348,17 +340,20 @@ impl ToolCardRun {
     }
 
     pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
-        let status = match failed {
-            Some(true) => '✗',
-            Some(false) => '✓',
-            None => '·',
+        let script = self.scripts.calls.iter().find(|s| s.id == id);
+        let code = script.and_then(|s| s.exit_code);
+        let status = match (failed, code) {
+            (Some(true), _) | (_, Some(_)) => '✗',
+            (Some(false), _) => '✓',
+            _ => '·',
         };
         if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id)
             && row.meta.repl_eval.is_none()
         {
             row.status = status;
+            row.meta.exit_code = code;
         }
-        self.edits.resolve(id, status);
+        self.edits.resolve(id, status, code);
     }
 
     pub(super) fn close_turn(&mut self) -> Vec<Derived> {
@@ -408,7 +403,7 @@ struct Scripts {
 struct Script {
     id: String,
     ended: Option<DateTime<Utc>>,
-    failed: bool,
+    exit_code: Option<i64>,
 }
 
 impl Scripts {
@@ -423,7 +418,7 @@ impl Scripts {
         started
     }
 
-    fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<String> {
+    fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<(String, i64)> {
         let payload = &value["payload"];
         let id = payload["call_id"].as_str();
         let known = self
@@ -434,7 +429,7 @@ impl Scripts {
             ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
                 id: id?.into(),
                 ended: None,
-                failed: false,
+                exit_code: None,
             }),
             ("custom_tool_call_output", Some(script)) => {
                 script.ended.get_or_insert(at.unwrap_or_default());
@@ -445,11 +440,12 @@ impl Scripts {
         None
     }
 
-    fn command_failed(&mut self, payload: &Value) -> Option<String> {
+    fn command_failed(&mut self, payload: &Value) -> Option<(String, i64)> {
         let item = &payload["item"];
+        let code = item["exit_code"].as_i64()?;
         if item["type"] != "CommandExecution"
             || !item["id"].as_str()?.starts_with("exec-")
-            || item["exit_code"].as_i64()? == 0
+            || code == 0
             || payload["turn_id"].as_str() != self.turn.as_deref()
         {
             return None;
@@ -467,8 +463,8 @@ impl Scripts {
             })
             .or(self.calls.len().checked_sub(1))?;
         let script = &mut self.calls[owner];
-        script.failed = true;
-        script.ended.map(|_| script.id.clone())
+        script.exit_code = Some(code);
+        script.ended.map(|_| (script.id.clone(), code))
     }
 }
 
@@ -570,7 +566,7 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
 
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
     let mut tools = ActivityTools::default();
-    tools.push(name, input, cwd, status);
+    tools.push(name, input, cwd, status, None);
     tools.render()
 }
 
@@ -582,35 +578,33 @@ impl ActivityTools {
         self.0.len() >= MAX_CALLS
     }
 
-    pub(crate) fn push(&mut self, name: &str, input: &str, cwd: Option<&str>, status: char) {
+    pub(crate) fn push(
+        &mut self,
+        name: &str,
+        input: &str,
+        cwd: Option<&str>,
+        status: char,
+        exit_code: Option<i64>,
+    ) {
         let summary = safe_tool_summary(name, input, cwd);
         let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
         let meta = ToolMeta {
-            id: String::new(),
             label: tool_class(name),
             summary,
-            repl_summary: None,
             skill,
             detail,
-            claude_poll: false,
-            described: false,
-            repl_parent: None,
-            minimal: false,
-            repl_eval: None,
-            repl_error: None,
-            repl_calls: Vec::new(),
+            exit_code,
+            ..ToolMeta::default()
         };
         self.0.push((meta, status));
     }
 
     pub(crate) fn render(&self) -> String {
-        render_payload(
-            self.0.iter().map(|(meta, status)| Line {
-                meta,
-                status: *status,
-            }),
-            false,
-        )
+        let rows = self.0.iter().map(|(meta, status)| Line {
+            meta,
+            status: *status,
+        });
+        render_payload(rows, false)
     }
 }
 
@@ -786,11 +780,10 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
                 count += 1;
             }
         }
-        let count_label = if count > 1 {
-            format!(" ×{count}")
-        } else {
-            String::new()
-        };
+        let mut label = layout.label(row).replace('_', "\\_");
+        if count > 1 {
+            label.push_str(&format!(" ×{count}"));
+        }
         let summary = summary
             .filter(|text| !text.chars().any(char::is_control) && !text.contains("://"))
             .map(|text| format!("  {text}"))
@@ -798,13 +791,19 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
         let calls = match &folded {
             Some(calls) if row.is_repl() && summary.is_empty() => format!("  {calls}"),
             Some(calls) if row.is_repl() => format!(" {calls}"),
+            _ if row.status == '✗' && summary.is_empty() => {
+                let parent = row.meta.repl_parent.as_ref();
+                let owner = rows.iter().find(|p| Some(&p.meta.id) == parent);
+                let name = owner.and_then(|p| p.meta.repl_summary.as_ref());
+                match (name, row.meta.exit_code) {
+                    (Some(name), _) => format!("  {name}"),
+                    (_, Some(code)) => format!("  exit {code}"),
+                    _ => String::new(),
+                }
+            }
             _ => String::new(),
         };
-        lines.push(format!(
-            "-# ▸ {}{count_label}{summary}{calls}  {}",
-            layout.label(row).replace('_', "\\_"),
-            row.status
-        ));
+        lines.push(format!("-# ▸ {label}{summary}{calls}  {}", row.status));
         at += count;
     }
     lines.join("\n")

@@ -516,6 +516,20 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
         let attachments = harness.port.attachments.lock().unwrap();
         let posted: Vec<_> = attachments.iter().map(|sent| sent.1.as_slice()).collect();
         let plot = b"\x89PNG\r\n\x1a\nnew";
+        let posts = harness.port.posts();
+        let captions: Vec<_> = posts
+            .iter()
+            .filter(|p| p.starts_with("-# 🖼️ "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            captions,
+            [
+                "-# 🖼️ 도구 이미지",
+                r"-# 🖼️ view\_image · view\_image",
+                r"-# 🖼️ view\_image · view\_image"
+            ]
+        );
         assert_eq!(posted, [&b"\xff\xd8\xff"[..], &upload[..], &plot[..]]);
     }
 }
@@ -625,7 +639,10 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     assert_eq!(attachments.len(), 2);
     assert!(attachments[0].0.ends_with(".png"));
     assert!(attachments[1].0.ends_with(".jpeg"));
-    assert_eq!(harness.port.posts().last().unwrap(), "next body");
+    assert_eq!(
+        harness.port.posts(),
+        ["-# 🖼️ 도구 이미지", "-# 🖼️ 도구 이미지", "next body"]
+    );
 }
 
 #[tokio::test]
@@ -821,7 +838,7 @@ fn proven_inner_tool_result_images_and_answer_survive_every_card_level() {
             ]})),
             record(serde_json::json!({
                 "type":"assistant","uuid":"inner","apiBlockIndex":0,"isVirtual":true,
-                "message":{"id":"inner","content":[{"type":"tool_use","id":"inner","name":"Bash","input":{}}]}
+                "message":{"id":"inner","content":[{"type":"tool_use","id":"inner","name":"Bash","input":{"description":"Plot totals"}}]}
             })),
             image_row("inner", &[PNG]),
             result("root", serde_json::json!("PRIVATE_RESULT"), false),
@@ -834,9 +851,12 @@ fn proven_inner_tool_result_images_and_answer_survive_every_card_level() {
         }
         assert_eq!(
             work.iter()
-                .filter(|part| matches!(part, Derived::Image(..)))
-                .count(),
-            1
+                .filter_map(|part| match part {
+                    Derived::Image(piece, _) => Some(piece.payload.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["-# 🖼️ Plot totals"]
         );
         assert!(work.iter().any(
             |part| matches!(part, Derived::Piece(piece) if piece.payload == "visible answer")

@@ -73,7 +73,7 @@ impl EvidencePort for Unregistered {
 }
 
 fn spawn_bound(
-    writer: Writer,
+    writer: ChannelWriter<FakePort, Arc<FakeLease>, impl AlarmSink + 'static>,
     bindings: Arc<impl BindingEvents>,
     port: &Arc<Unregistered>,
 ) -> (watch::Sender<bool>, Actor) {
@@ -129,6 +129,7 @@ impl BindingEvents for IdleBindings {
 
 #[tokio::test(start_paused = true)]
 async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
+    use crate::services::tui_o::alarm::tests::{router, sent};
     use crate::services::tui_o::store::restart_end::{self, RestartEnd};
     use sha2::{Digest, Sha256};
 
@@ -170,15 +171,31 @@ async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
     .unwrap();
     bindings.log.commit(startup);
     let port = Arc::new(Unregistered::default());
-    let (stop, task) = spawn_bound(harness.writer(), bindings.clone(), &port);
+    let (alarms, recorder, health) = router(Some(channel + 1));
+    let writer = ChannelWriter::new(
+        harness.channel(),
+        harness.gate.clone(),
+        harness.port.clone(),
+        harness.lease.clone(),
+        alarms,
+    );
+    let (stop, task) = spawn_bound(writer, bindings.clone(), &port);
     polls(6).await;
     assert!(port.offers.load(Ordering::SeqCst) > 0);
     assert_eq!(port.snapshots.load(Ordering::SeqCst), 0);
 
+    let current = || health.current_at(std::time::Instant::now());
+    assert_eq!(current(), [format!("tui_o:halted:{channel}")]);
+    let notices = sent(&recorder);
+    assert!(matches!(notices.as_slice(), [(_, text)]
+        if text.contains(&format!("on channel {channel}:"))
+            && text.contains("restart history temporarily unavailable")));
+
     bindings.block_history.store(false, Ordering::SeqCst);
     await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
     assert!(port.snapshots.load(Ordering::SeqCst) > 0);
-    assert_eq!(harness.alarms.taken(), []);
+    assert!(current().is_empty());
+    assert_eq!(sent(&recorder), notices);
     halt(stop, task).await;
 }
 

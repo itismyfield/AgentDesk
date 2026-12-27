@@ -76,17 +76,8 @@ async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes()
     let meta = |id: &str, parent: Option<&str>| ToolMeta {
         id: id.into(),
         label: if parent.is_some() { "Bash" } else { "REPL" }.into(),
-        summary: None,
-        repl_summary: None,
-        skill: None,
-        detail: None,
-        claude_poll: false,
-        described: false,
         repl_parent: parent.map(str::to_owned),
-        minimal: false,
-        repl_eval: None,
-        repl_error: None,
-        repl_calls: Vec::new(),
+        ..ToolMeta::default()
     };
     let harness = Harness::new();
     harness.gate.acquired();
