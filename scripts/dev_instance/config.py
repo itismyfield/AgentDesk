@@ -321,8 +321,8 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
     return {
         "tmux": {"socket": str(root / "runtime/tmux/socket"),
                  "tmpdir": str(root / "runtime/tmux"), "prefix": "AdkTest-" + instance_id},
-        "herdr": {"socket": str(root / "runtime/herdr/socket"),
-                  "home": str(root / "herdr-home"), "session": "adk-test-" + instance_id,
+        "hc": {"socket": str(root / "runtime/hc/socket"),
+                  "home": str(root / "hc-home"), "session": "adk-test-" + instance_id,
                   "endpoint_key": "test-" + instance_id},
     }
 
@@ -335,7 +335,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     ids = [int(channel) for channel in channels]
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
-    hc = declared_hosts(root, instance_id)["herdr"]
+    hc = declared_hosts(root, instance_id)["hc"]
     agents = []
     bots = {}
     for provider, channel in zip(PROVIDERS, channels):

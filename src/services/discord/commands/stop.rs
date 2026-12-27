@@ -63,7 +63,7 @@ impl StopReply {
             #[cfg(unix)]
             CommandStop::Hosted(stop) => {
                 let seen = stop.observation();
-                serde_json::json!({"outcome": "herdr", "intent": seen.intent,
+                serde_json::json!({"outcome": "hosted", "intent": seen.intent,
                     "delivery": seen.delivery, "reason": seen.reason,
                     "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
             }
@@ -167,17 +167,17 @@ fn holder_reply(answer: &serde_json::Value) -> String {
             .unwrap_or("")
     };
     let fixed = match (field("outcome"), field("delivery")) {
-        ("herdr", "sent") => "holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.",
-        ("herdr", "indeterminate") => {
+        ("hosted", "sent") => "holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.",
+        ("hosted", "indeterminate") => {
             "holder 노드가 중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요."
         }
-        ("herdr", "not_sent") => {
+        ("hosted", "not_sent") => {
             return format!(
                 "holder 노드가 중지 키를 보내지 않았어요 ({}).",
                 field("reason")
             );
         }
-        ("herdr", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
+        ("hosted", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
         ("unconfirmed", _) => turn_stop::observed_stop_text(false),
         ("native_pending", _) => turn_stop::observed_stop_text(true),
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",

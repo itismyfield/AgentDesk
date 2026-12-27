@@ -18,7 +18,7 @@ use super::traits::{Captured, InteractiveSessionHost};
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
-    herdr_core::HcHost, rex::RexHost, traits::ServerProbe,
+    hc::HcHost, rex::RexHost, traits::ServerProbe,
 };
 use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};

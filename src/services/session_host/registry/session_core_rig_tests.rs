@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::super::herdr_core::HcHost;
+use super::super::hc::HcHost;
 use super::super::model::{CreateSpec, HostKind, HostSessionRef};
 use super::super::rex::RexHost;
 use super::super::session_temp_path;

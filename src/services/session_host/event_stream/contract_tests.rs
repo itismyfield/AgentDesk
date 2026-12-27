@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::herdr_core::HcHost;
+use super::super::hc::HcHost;
 use super::super::model::{
     CreateError, CreateSpec, CreatedSession, HostError, HostKey, HostKind, HostLiveness,
     HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,

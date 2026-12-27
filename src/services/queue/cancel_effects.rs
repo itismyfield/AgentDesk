@@ -252,7 +252,7 @@ pub(super) mod hosted {
         Released, RetiredExclusion, checked_purge::CheckedPurge,
     };
 
-    pub(in crate::services::queue) const HOSTED_TERMINATE: &str = "herdr-terminate";
+    pub(in crate::services::queue) const HOSTED_TERMINATE: &str = "hosted-terminate";
 
     pub(in crate::services::queue) struct HostedForceEffects {
         pub(in crate::services::queue) failed: Option<String>,
