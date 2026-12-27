@@ -1,3 +1,0 @@
-deploy-restart/PeerDeployRestart.cfg	PeerDeployRestart	-	-
-deploy-restart/PeerDeployRestartAnyProof.cfg	PeerDeployRestart	AckRequiresOwnProof	-
-deploy-restart/PeerDeployRestartMain.cfg	PeerDeployRestart	-	DeployConfirmed

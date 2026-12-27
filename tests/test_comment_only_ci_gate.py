@@ -1050,7 +1050,6 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertCountEqual(gate.RUNTIME_GUIDES, [asset for asset in assets if asset.startswith("prompts/")])
         contract_or_embedded_docs = (
             "docs/data/api-endpoints.json", "docs/discord-slash-autocomplete.md", "docs/relay-state-contract.md",
-            "docs/statecharts/input-single-path/start-failure.classification.md",
             "docs/user-feature-map.md", "docs/user-feature-map.rows.yaml",
             "docs/source-of-truth.md", "docs/test-infra.design.md", "docs/e2e/multi-provider-e2e.md",
             "README.md", "skills/manifest.json", "skills/decision-forum/SKILL.md",

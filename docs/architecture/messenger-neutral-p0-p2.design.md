@@ -649,7 +649,7 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 - **ChannelId 무수정의 컴파일 논증:** 기존 SDK 타입/import/impl/serde/DB 식을 바꾸지 않고 새 bridge에서만 변환한다. type alias 교체 주장은 배제했다. 구현 target check 전이므로 아직 컴파일 PASS 증거는 없다.
 - **두 송신 trait의 누락·의미 변화:** 6+19 전 메서드 행을 대응했고 송신 7/실행·관측 12를 구분했다. nonce 단독/조합 fallback, PartialContinuationFailure 전 필드, rollback incomplete, deferred 권한 재검증을 보존한다. 단일 trait이라는 문자 그대로의 DoD와의 차이는 미해결 결정이다.
 - **각 조각의 독립 안전:** compatibility adapter→caller→제거 순서, constructor 쌍/동일 Arc/순수 impl 폐쇄를 지정했다. 아직 컴파일하지 않은 계획이며 P0-C는 private field와 cfg(test) 지원 타입 때문에 추가 분할 반례가 남는다.
-- **경계 시각:** completion 버스는 mailbox release 뒤, notice latch는 전송 전, deferred fallback은 range owner 재검증 뒤라는 main 순서를 유지한다. 변경 필요 시 0단계 상태 차트를 먼저 요구한다.
+- **경계 시각:** completion 버스는 mailbox release 뒤, notice latch는 전송 전, deferred fallback은 range owner 재검증 뒤라는 main 순서를 유지한다. 변경 필요 시 0단계에서 상태도를 먼저 그려 보고, 저장소에 넣지 않고 반례와 결론만 이슈에 적는다.
 - **동시성 경합:** locks/atomics/senders를 복제하지 않고 Arc 동일성·Weak 생명주기·Deref map 동일성을 검증한다. 별도 engine 주입에서 1:1 owner 판정이 깨지는 안은 이번 권고에서 제외했다.
 - **옛 형식 복원:** ChannelId/u64 및 snowflake serde/SQL·inflight wire를 그대로 둔다. MessageRef.raw만 추가하며 옛 u64 메시지 저장의 Slack 지원은 아직 미해결이다.
 - **문서 선언만 있는 가드:** 새 backedge 0, cap, 선택 수, cfg/test 쌍은 구현 조각의 실제 gate 결과로 확인한다. 디자인 레그에서 그 gate의 실행을 대신한 것으로 선언하지 않았다.

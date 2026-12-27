@@ -177,10 +177,8 @@ fn person_origin_queue_replays_the_tlc_path() {
     let _root = TestRuntimeRootGuard::new();
     let mut queue = owner(727282);
     let names = ["machine", "first", "second"];
-    let trace: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../../../../docs/statecharts/input-single-path/PersonOriginQueue.trace.json"
-    ))
-    .unwrap();
+    let trace: Vec<Value> =
+        serde_json::from_str(include_str!("person_origin_queue.trace.json")).unwrap();
     let mut delivered = Vec::new();
     let mut own_turns = 0;
     for row in &trace {
