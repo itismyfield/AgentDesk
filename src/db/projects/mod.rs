@@ -22,8 +22,8 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::config::WorkspaceConfig;
 use crate::domain::pipeline::Owner;
+use crate::domain::pipeline::WorkspaceConfig;
 use error::Result;
 pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};

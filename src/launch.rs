@@ -9,7 +9,7 @@ async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
     crate::services::process_boot::schedule_memory_sample();
     let crate::bootstrap::BootstrapState { mut config } = state;
 
-    let pg_pool = crate::db::postgres::connect(&config)
+    let pg_pool = crate::services::settings::startup::connect(&config)
         .await
         .map_err(anyhow::Error::msg)
         .context("Failed to init PostgreSQL")?;
