@@ -1,6 +1,9 @@
+#[cfg(any(unix, test))]
 use crate::services::codex_tui::session::checkpoint::{ScanStats, boundary};
+#[cfg(any(unix, test))]
 use std::io::{BufRead, Read, Seek, SeekFrom};
 
+#[cfg(any(unix, test))]
 pub(super) fn scan_codex_records(
     mut file: std::fs::File,
     start_offset: u64,

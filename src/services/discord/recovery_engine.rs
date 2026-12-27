@@ -10,7 +10,6 @@ pub mod host_reconcile;
 #[cfg(unix)]
 #[path = "recovery_engine/hosted_attach.rs"]
 pub mod hosted_attach;
-#[cfg(any(unix, test))]
 mod idle_transcript_scan;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "recovery_engine/o_cut_recorder.rs"]
