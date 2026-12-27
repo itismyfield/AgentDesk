@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::tui_o::shadow::identity::{
     RecordFact, classify_with_version, codex_async_question,
 };
@@ -29,38 +29,66 @@ impl super::super::rotation::SourceLink {
     }
 }
 
+#[derive(Default)]
+struct OwnTurn {
+    marks: std::collections::HashSet<String>,
+    prompts: OpenPrompts,
+}
+
 fn tail_settled(
     ledger: &LedgerState,
     (channel_id, provider): (u64, ShadowProvider),
     source: &SourceId,
     record: &CapturedRecord,
     version: u32,
+    mut own: Option<&mut OwnTurn>,
 ) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&record.line) else {
         return record.line.iter().all(u8::is_ascii_whitespace);
     };
-    let delivered = |native_key: String, kind, pieces: usize| {
-        let key = UnitKey {
-            channel_id,
-            provider,
-            native_key,
-            kind,
-        };
+    let unit = |native_key: String, kind| UnitKey {
+        channel_id,
+        provider,
+        native_key,
+        kind,
+    };
+    let delivered = |native_key, kind, pieces: usize| {
+        let key = unit(native_key, kind);
         (0..pieces.max(1) as u32).all(|index| ledger.delivered(&key, index))
     };
     let notices = ledger.input_notices();
-    let id = (source.clone(), record.start, record.end);
-    if (provider == ShadowProvider::Claude && ClaudeRecord::new(&value).refusal())
-        || (claude_notice_input(&value).is_some()
-            && !notices.evidence.contains_key(&id)
-            && !notices.settled.contains_key(&id))
-    {
+    let (row, input) = (ClaudeRecord::new(&value), claude_notice_input(&value));
+    let settled = if let Some(turn) = &mut own {
+        let refused = turn.prompts.refused(row);
+        if refused.is_some() {
+            turn.marks.clear();
+        }
+        let refused = refused.map(|prompt| format!("{prompt}#safety_classifier"));
+        refused.is_none_or(|notice| delivered(notice, UnitKind::Body, 1))
+            && input.is_none_or(|input| {
+                let key = input.uuid.map(|id| unit(id, UnitKind::InputNotice));
+                let prior = |id| notices.evidence.get(id).is_some_and(|e| e.unit_key == key);
+                key.as_ref().is_some_and(|key| {
+                    ledger.input_notice_settled(key) || notices.settled.keys().any(prior)
+                })
+            })
+    } else {
+        let id = (source.clone(), record.start, record.end);
+        !(provider == ShadowProvider::Claude && row.refusal())
+            && (input.is_none()
+                || notices.evidence.contains_key(&id)
+                || notices.settled.contains_key(&id))
+    };
+    if !settled {
         return false;
     }
     classify_with_version(provider, &value, version)
         .into_iter()
         .all(|fact| match fact {
             RecordFact::Unit(key, kind, content) => {
+                if let Some(turn) = &mut own {
+                    turn.marks.insert(format!("{key}#turn"));
+                }
                 delivered(key, kind, split_payload(&content, version).0.len())
             }
             RecordFact::Announced(key, kind) => {
@@ -73,13 +101,17 @@ fn tail_settled(
                     .is_none_or(serde_json::Value::is_null)
                     && ledger.summary_turn_marks().into_iter().all(|mark| {
                         let first = mark.strip_suffix("#turn").unwrap_or(&mark);
-                        delivered(format!("{first}{TURN_SUMMARY_SUFFIX}"), UnitKind::Tool, 1)
+                        own.as_ref().is_some_and(|turn| !turn.marks.contains(&mark))
+                            || delivered(format!("{first}{TURN_SUMMARY_SUFFIX}"), UnitKind::Tool, 1)
                     })
             }
-            RecordFact::Prompt(..)
-            | RecordFact::Assistant
-            | RecordFact::TurnStart(_)
-            | RecordFact::UnplacedResumeChrome => true,
+            RecordFact::TurnStart(_) => {
+                own.iter_mut().for_each(|turn| turn.marks.clear());
+                true
+            }
+            RecordFact::Prompt(..) | RecordFact::Assistant | RecordFact::UnplacedResumeChrome => {
+                true
+            }
         })
 }
 
@@ -190,7 +222,8 @@ impl super::super::OStore {
                             settled &= match &frame {
                                 SpoolFrame::Record(r) if r.start >= owed_from => provider
                                     .is_some_and(|p| {
-                                        tail_settled(&ledger, (channel, p), source, r, version)
+                                        let route = (channel, p);
+                                        tail_settled(&ledger, route, source, r, version, None)
                                     }),
                                 _ => !frame.misplaced_skip(origin),
                             };
@@ -222,25 +255,35 @@ impl ChannelStore {
         &mut self,
         source: &SourceId,
         provider: ShadowProvider,
+        posted_officially: impl Fn(&CapturedRecord) -> bool,
     ) -> bool {
         let Some(cursor) = self.cursor(source).filter(|c| c.retired) else {
             return false;
         };
-        if self.ledger.violation().is_some() || self.ledger.unresolved().is_some() {
+        if self.ledger.violation().is_some() {
             return false;
         }
-        let through = cursor.captured_through;
+        let (key, through) = (source_key(source), cursor.captured_through);
+        if self.settled_tails.get(&key) == Some(&through) {
+            return true;
+        }
         let route = (self.init.channel, provider);
-        let mut end = Some(0);
+        let (mut end, mut own) = (Some(0), OwnTurn::default());
         let read = self.for_each_frame_with_ledger(source, |frame, version, ledger| {
             end = match frame {
                 SpoolFrame::Record(r) if end == Some(r.start) => {
-                    tail_settled(ledger, route, source, &r, version).then_some(r.end)
+                    let settled = posted_officially(&r)
+                        || tail_settled(ledger, route, source, &r, version, Some(&mut own));
+                    settled.then_some(r.end)
                 }
                 _ => None,
             };
         });
-        read.is_ok() && end == Some(through)
+        let settled = read.is_ok() && end == Some(through);
+        if settled {
+            self.settled_tails.insert(key, through);
+        }
+        settled
     }
 
     pub(in crate::services::tui_o) fn outlived_retention(at: SystemTime, now: SystemTime) -> bool {
