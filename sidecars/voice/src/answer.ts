@@ -36,7 +36,8 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
     }
     const { signal, settle } = scope.begin(u, config.model, request, cancellation)
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
-      if (signal.aborted || !scope.accepts(u) || evt.type === 'error') break
+      if (evt.type === 'error') { settle(undefined, evt.status); break }
+      if (signal.aborted || !scope.accepts(u)) break
       if (evt.type === 'text') {
         if (evt.text) timing.firstTextMs ??= performance.now() - start
         text += evt.text

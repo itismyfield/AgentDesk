@@ -88,33 +88,20 @@ class ParseError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True, order=True)
-class Site:
-    path: str
-    line: int
-    kind: str  # "const" | "read" | "helper"
-
-
 @dataclass
 class Variable:
     name: str
-    sites: list[Site] = field(default_factory=list)
+    paths: set[str] = field(default_factory=set)
+    definitions: set[str] = field(default_factory=set)
 
     @property
     def is_project_variable(self) -> bool:
         return self.name.startswith(PROJECT_PREFIXES)
 
-    def primary_site(self) -> Site:
-        consts = sorted(site for site in self.sites if site.kind == "const")
-        if consts:
-            return consts[0]
-        return sorted(self.sites)[0]
-
     def site_paths(self) -> list[str]:
-        """Distinct source files, primary first; line numbers stay out of the doc."""
+        primary = min(self.definitions or self.paths)
+        return [primary, *sorted(self.paths - {primary})]
 
-        primary = self.primary_site().path
-        return [primary, *sorted({site.path for site in self.sites} - {primary})]
 
 def rel_posix(path: Path) -> str:
     return path.relative_to(REPO_ROOT).as_posix()
@@ -166,10 +153,6 @@ def blank_test_modules(text: str, *, keep_comments: bool = True) -> str:
     return "".join(result)
 
 
-def offset_to_line(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
 def collect_variables(files: list[Path], sources: dict[Path, str] | None = None) -> dict[str, Variable]:
     variables: dict[str, Variable] = {}
     # Constant identifiers are resolved per file first (a const is almost
@@ -178,8 +161,11 @@ def collect_variables(files: list[Path], sources: dict[Path, str] | None = None)
     global_consts: dict[str, str] = {}
     texts: dict[Path, str] = {}
 
-    def add(name: str, site: Site) -> None:
-        variables.setdefault(name, Variable(name)).sites.append(site)
+    def add(name: str, path: str, *, definition: bool = False) -> None:
+        variable = variables.setdefault(name, Variable(name))
+        variable.paths.add(path)
+        if definition:
+            variable.definitions.add(path)
 
     for path in files:
         source = sources.get(path.resolve()) if sources is not None else None
@@ -188,9 +174,8 @@ def collect_variables(files: list[Path], sources: dict[Path, str] | None = None)
         consts: dict[str, str] = {}
         rel = rel_posix(path)
         for match in _CONST_DEF_RE.finditer(text):
-            line = offset_to_line(text, match.start())
             consts[match.group("ident")] = match.group("name")
-            add(match.group("name"), Site(rel, line, "const"))
+            add(match.group("name"), rel, definition=True)
         per_file_consts[path] = consts
         for ident, name in consts.items():
             global_consts.setdefault(ident, name)
@@ -201,40 +186,29 @@ def collect_variables(files: list[Path], sources: dict[Path, str] | None = None)
             continue
         rel = rel_posix(path)
         for match in _LITERAL_READ_RE.finditer(text):
-            line = offset_to_line(text, match.start())
-            add(match.group("name"), Site(rel, line, "read"))
+            add(match.group("name"), rel)
         for match in _CONST_READ_RE.finditer(text):
             ident = match.group("ident")
             name = per_file_consts[path].get(ident) or global_consts.get(ident)
             if name is None:
                 continue
-            line = offset_to_line(text, match.start())
-            add(name, Site(rel, line, "read"))
+            add(name, rel)
         for match in _HELPER_READ_RE.finditer(text):
             if match.group("helper") in _HELPER_EXCLUDE:
                 continue
-            line = offset_to_line(text, match.start())
-            add(match.group("name"), Site(rel, line, "helper"))
+            add(match.group("name"), rel)
         for match in _HELPER_CONST_READ_RE.finditer(text):
             if match.group("helper") in _HELPER_EXCLUDE:
                 continue
             ident = match.group("ident")
             name = per_file_consts[path].get(ident) or global_consts.get(ident)
             if name is not None:
-                line = offset_to_line(text, match.start())
-                add(name, Site(rel, line, "helper"))
-        for match in _ENV_FILTER_DEFAULT_RE.finditer(text):
-            line = offset_to_line(text, match.start())
-            add(
-                ENV_FILTER_DEFAULT_VARIABLE,
-                Site(rel, line, "helper"),
-            )
+                add(name, rel)
+        if _ENV_FILTER_DEFAULT_RE.search(text):
+            add(ENV_FILTER_DEFAULT_VARIABLE, rel)
         for match in _ENV_FILTER_NAMED_RE.finditer(text):
-            line = offset_to_line(text, match.start())
-            add(match.group("name"), Site(rel, line, "helper"))
+            add(match.group("name"), rel)
 
-    for variable in variables.values():
-        variable.sites = sorted(set(variable.sites))
     return variables
 
 

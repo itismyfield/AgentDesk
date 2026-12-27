@@ -51,7 +51,6 @@ adk-engine = { path = "crates/adk-engine" }
 adk-failure-policy = { path = "crates/adk-failure-policy" }
 adk-runtime = { path = "crates/adk-runtime" }
 adk-test-support = { path = "crates/adk-test-support", optional = true }
-adk-store = { path = "crates/adk-store" }
 filetime = { version = "0.2", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 # HTTP server
