@@ -34,7 +34,7 @@ use crate::services::claude::hosted_turn::{
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::codex_tui::busy_inject::Veto;
-use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun};
+use crate::services::codex_tui::host_input::{InputRefusal, InputRun, LEGACY_INPUT, PlanRun};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, TuiInputAction, plan_prompt_submit, with_composer_mutation_lock,
 };
@@ -120,7 +120,7 @@ pub(crate) trait CodexSeat: Seat + CodexPane {
         plan: &[TuiInputAction],
         first: bool,
         cancel: Option<&CancelToken>,
-    ) -> PlanRun;
+    ) -> Result<PlanRun, SubmissionError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -798,42 +798,32 @@ fn write_guarded(
     start: Option<HostedTurnStart>,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
-    let mut denied = false;
+    let mut denied = None;
     let first = start.is_none();
     let run = observed_input(
         cancel,
         nonce,
         || start,
         || {
-            let permit = match checked
+            checked
                 .as_ref()
                 .map(|checked| checked.begin_effect())
                 .transpose()
-            {
-                Ok(permit) => permit,
-                Err(_) => {
-                    denied = true;
-                    return PlanRun {
-                        run: InputRun::Refused(
-                            crate::services::codex_tui::host_input::InputRefusal::Conflict,
-                        ),
-                        composer_mutated: false,
-                        enter_attempted: false,
-                    };
-                }
-            };
-            let result = target.type_in(at, plan, first, cancel);
-            drop(permit);
-            result
+                .map_err(|_| owned_hold("clear_epoch_changed"))
+                .and_then(|_permit| target.type_in(at, plan, first, cancel))
+                .unwrap_or_else(|error| {
+                    denied = Some(error);
+                    PlanRun::untouched(InputRun::Refused(InputRefusal::Conflict))
+                })
         },
     );
     if let Some(scope) = epoch_scope {
         scope.finish_start();
     }
     let run = run?;
-    if denied {
+    if let Some(error) = denied {
         release_closed_hold(logical, nonce);
-        return Err(owned_hold("clear_epoch_changed"));
+        return Err(error);
     }
     let run = match run {
         crate::services::provider::hosted_before_start::InputRun::Ran(run) => run,
