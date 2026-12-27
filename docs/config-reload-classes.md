@@ -123,8 +123,6 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.queue_owner_pre_key_hold_enabled` | live | `src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry) |
 | `runtime.dispatch_rate_limit_gate_enabled` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled |
 | `runtime.dispatch_rate_limit_gate_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct |
-| `runtime.herdr_turn_enabled` | live | `src/config.rs` ignore_retired (retired, ignored with one warning) |
-| `runtime.herdr_codex_turn_enabled` | live | `src/config.rs` ignore_retired (retired, ignored with one warning) |
 | `runtime.herdr_cancel_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_cancel_enabled is set) |
 | `runtime.herdr_terminate_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_terminate_enabled is set) |
 | `runtime.session_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` session_cancel_enabled (current()) |

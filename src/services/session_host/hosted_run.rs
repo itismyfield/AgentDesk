@@ -97,7 +97,7 @@ impl HostedRun for CoreExecution {
     }
 
     fn cancel_wait(&self) -> Duration {
-        super::herdr_gate::CORE_MUTATION_WAIT
+        super::host_action_gate::CORE_MUTATION_WAIT
     }
 
     fn pin_cancel(&self, wait: Duration) -> bool {

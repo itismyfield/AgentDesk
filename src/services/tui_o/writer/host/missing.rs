@@ -159,8 +159,7 @@ impl ClaudeMissing {
         &self,
         events: &'a [BindingEvent],
     ) -> Option<(&'a [BindingEvent], &'a [BindingEvent])> {
-        let floor = usize::try_from(self.floor).ok()?;
-        (floor <= events.len()).then(|| events.split_at(floor))
+        events.split_at_checked(usize::try_from(self.floor).ok()?)
     }
 
     fn launch<'a>(&self, event: &'a BindingEvent) -> Option<&'a BindingTarget> {
@@ -620,15 +619,8 @@ fn read_records(
 fn binding<I: HostIo>(host: &Hosted<'_, I>) -> Option<Binding> {
     Some(
         records(host)?
-            .into_iter()
-            .filter_map(|event| match event.record {
-                BindingRecord::Bound {
-                    new: BindingTarget::Source(source),
-                    ..
-                }
-                | BindingRecord::Resolved { source, .. } => Some((source, event.execution_nonce)),
-                _ => None,
-            })
-            .next_back(),
+            .iter()
+            .rev()
+            .find_map(|event| Some((bound_source(event)?.clone(), event.execution_nonce.clone()))),
     )
 }

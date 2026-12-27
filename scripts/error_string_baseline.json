@@ -9,7 +9,7 @@
     "contains": 3,
     "starts_with": 1
   },
-  "src/services/claude/herdr_turn/handoff.rs": {
+  "src/services/claude/hosted_turn/handoff.rs": {
     "starts_with": 1
   },
   "src/services/discord/agent_handoff.rs": {

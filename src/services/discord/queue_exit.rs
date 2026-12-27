@@ -24,8 +24,7 @@ pub async fn apply_queue_exit_feedback(
 
     super::queue_io::clear_exited_early(shared, channel_id, &queue_exit_events).await;
 
-    queue_overflow_dlq::record_queue_overflow_dead_letters(shared, channel_id, &queue_exit_events);
-    queue_overflow_dlq::maybe_notify_queue_overflow(shared, channel_id, &queue_exit_events);
+    queue_overflow_dlq::handle_queue_overflow(shared, channel_id, &queue_exit_events);
 
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         let ts = chrono::Local::now().format("%H:%M:%S");
