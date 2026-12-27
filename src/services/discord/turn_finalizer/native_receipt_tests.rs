@@ -4371,7 +4371,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use crate::services::claude_tui::activity;
     use crate::services::discord::admin_host_guard::tests::start_writer_session;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
     use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
