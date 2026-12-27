@@ -15,18 +15,7 @@ use tokio::sync::watch;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BindingCause {
-    Startup,
-    Resume,
-    Clear,
-    Compact,
-    Continuation,
-    Fork,
-    SameSessionVerified,
-    Unknown,
-}
+pub use crate::domain::session_identity::BindingCause;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -379,16 +368,6 @@ fn judged_from_p5(event: &p5::BindingEvent, reclaims: bool) -> Result<BindingEve
 }
 
 fn bound(event: &p5::BindingEvent, reclaims: bool, new: BindingTarget) -> BindingRecord {
-    let cause = match event.cause {
-        p5::BindingCause::Startup => BindingCause::Startup,
-        p5::BindingCause::Resume => BindingCause::Resume,
-        p5::BindingCause::Clear => BindingCause::Clear,
-        p5::BindingCause::Compact => BindingCause::Compact,
-        p5::BindingCause::Continuation => BindingCause::Continuation,
-        p5::BindingCause::Fork => BindingCause::Fork,
-        p5::BindingCause::SameSessionVerified => BindingCause::SameSessionVerified,
-        p5::BindingCause::Unknown => BindingCause::Unknown,
-    };
     let evidence = BindingEvidence {
         hook_event: event.evidence.hook_event.clone().unwrap_or_default(),
         received_at: event.evidence.received_at,
@@ -397,7 +376,7 @@ fn bound(event: &p5::BindingEvent, reclaims: bool, new: BindingTarget) -> Bindin
     BindingRecord::Bound {
         old: event.old.clone(),
         new,
-        cause,
+        cause: event.cause,
         parent_hint: event.parent_hint.clone(),
         evidence,
     }

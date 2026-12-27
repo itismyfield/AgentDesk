@@ -189,7 +189,7 @@ pub(super) async fn target_at(
     {
         return Err("pane cwd·agent·session_id가 채널 현재 값과 다릅니다".into());
     }
-    let pane = registry::recorded(record).ok_or("pane endpoint 미확인")?;
+    let pane = registry::execution_host(record).ok_or("pane endpoint 미확인")?;
     if pending {
         if pane.presence() != Some(HostPresence::Present) {
             return Err("실행 중인 pane 미확인".into());

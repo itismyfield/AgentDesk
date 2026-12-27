@@ -106,15 +106,15 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         provider: &ProviderKind,
         settings: &DiscordBotSettings,
     ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-        session_runtime::validate_rest_channel_routing(
+        session_runtime::validate_rest_channel_routing_with_parent(
             http,
-            None,
             provider,
             settings,
             ChannelId::new(channel),
             None,
         )
         .await
+        .map(|_| ())
     }
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
@@ -291,15 +291,15 @@ async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
         let before = count.total.load(Ordering::SeqCst);
         let parent_before = count.for_channel(42002);
         assert_eq!(
-            session_runtime::validate_rest_channel_routing(
+            session_runtime::validate_rest_channel_routing_with_parent(
                 &http,
-                None,
                 &ProviderKind::Claude,
                 &settings,
                 ChannelId::new(channel),
                 None,
             )
-            .await,
+            .await
+            .map(|_| ()),
             if channel == 42003 {
                 Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
             } else {
@@ -341,24 +341,24 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
         let (partial_http, partial_count, partial_server) = mock_discord_with_failures(1).await;
         let (failed_http, failed_count, failed_server) =
             mock_discord_with_failures(usize::MAX).await;
-        let partial = session_runtime::validate_rest_channel_routing(
+        let partial = session_runtime::validate_rest_channel_routing_with_parent(
             &partial_http,
-            None,
             &ProviderKind::Claude,
             &settings,
             ChannelId::new(42002),
             hint,
         )
-        .await;
-        let failed = session_runtime::validate_rest_channel_routing(
+        .await
+        .map(|_| ());
+        let failed = session_runtime::validate_rest_channel_routing_with_parent(
             &failed_http,
-            None,
             &ProviderKind::Claude,
             &settings,
             ChannelId::new(42002),
             hint,
         )
-        .await;
+        .await
+        .map(|_| ());
         assert_eq!(
             partial, failed,
             "a first failure must not be mixed with later successful reads (hint={hint:?})"
@@ -424,34 +424,34 @@ async fn rest_queue_routing_uses_fresh_policy_with_empty_or_stale_gateway_cache(
         "stale-codex"
     );
     let (http, count, server) = mock_discord().await;
-    for cache in [None, Some(&empty), Some(&populated)] {
+    for _ in [None, Some(&empty), Some(&populated)] {
         for (channel, expected_gets) in [(42001, 2), (42004, 1)] {
             let before = count.total.load(Ordering::SeqCst);
             assert_eq!(
-                session_runtime::validate_rest_channel_routing(
+                session_runtime::validate_rest_channel_routing_with_parent(
                     &http,
-                    cache,
                     &ProviderKind::Claude,
                     &settings,
                     ChannelId::new(channel),
                     None,
                 )
-                .await,
+                .await
+                .map(|_| ()),
                 Ok(()),
                 "fresh REST names must determine routing after startup and despite stale cache"
             );
             assert_eq!(count.total.load(Ordering::SeqCst) - before, expected_gets);
         }
         assert_eq!(
-            session_runtime::validate_rest_channel_routing(
+            session_runtime::validate_rest_channel_routing_with_parent(
                 &http,
-                cache,
                 &ProviderKind::Codex,
                 &settings,
                 ChannelId::new(42001),
                 None,
             )
-            .await,
+            .await
+            .map(|_| ()),
             Err(settings::BotChannelRoutingGuardFailure::ProviderMismatch),
             "stale cached parent names cannot admit a different provider"
         );
