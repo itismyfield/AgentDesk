@@ -140,13 +140,12 @@ async fn contended_collector_publication_yields_to_busy_source_then_recovers() {
                 go.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
             }))
         });
-        with_busy_source(
+        source_busy(
             &crate::services::provider::ProviderKind::Claude,
             channel,
             &session,
             &binding,
             holder_root,
-            |_| {},
         )
     });
     ready

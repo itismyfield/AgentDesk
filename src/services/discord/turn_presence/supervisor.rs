@@ -139,33 +139,22 @@ pub async fn observe_source_busy(
         return None;
     }
     let presence = lock(&PRESENCE).get(&channel)?.clone();
-    let effects = Arc::new(LiveEffects {
-        shared: shared.clone(),
-        provider: provider.clone(),
-    });
-    let waiting = effects.mailbox(channel).await;
-    let mut actions = Vec::new();
-    let busy = super::activity::with_busy_source(
+    let busy = super::activity::source_busy(
         provider,
         channel,
         tmux,
         binding,
         #[cfg(any(test, feature = "test-support"))]
         _root,
-        |reading| {
-            actions = apply(
-                &mut lock(&presence),
-                channel,
-                Instant::now(),
-                reading,
-                waiting,
-                effects.agent_id(channel),
-            );
-        },
     )?;
-    let supervisor = Supervisor::new(effects);
-    for action in actions {
-        supervisor.act(channel, &presence, action).await;
+    if busy {
+        let effects = Arc::new(LiveEffects {
+            shared: shared.clone(),
+            provider: provider.clone(),
+        });
+        Supervisor::new(effects)
+            .tick_channel(channel, &presence, Instant::now())
+            .await;
     }
     Some(busy)
 }
@@ -463,73 +452,77 @@ impl<E: Effects> Supervisor<E> {
 
     pub(in crate::services::discord) async fn tick(&self, now: Instant) {
         for (&channel, presence) in &self.channels {
-            if !self.effects.supervises(channel) {
-                continue;
-            }
-            if self.effects.effect_read_pending(channel) {
-                tracing::debug!(
+            self.tick_channel(channel, presence, now).await;
+        }
+    }
+
+    async fn tick_channel(&self, channel: u64, presence: &Arc<Mutex<Presence>>, now: Instant) {
+        if !self.effects.supervises(channel) {
+            return;
+        }
+        if self.effects.effect_read_pending(channel) {
+            tracing::debug!(
+                channel,
+                "[turn_presence] observation deferred to an effect read"
+            );
+            return;
+        }
+        #[cfg(unix)]
+        if self
+            .quiet_unbound
+            .unchanged(channel, now, self.effects.mailbox(channel))
+            .await
+        {
+            return;
+        }
+        #[cfg(unix)]
+        let wake_gen = self.quiet_unbound.generation();
+        #[cfg(unix)]
+        let quiet = Some((&self.quiet_unbound, now));
+        #[cfg(not(unix))]
+        let quiet = None;
+        let reading = self.effects.read(channel, quiet).await;
+        let waiting = self.effects.mailbox(channel).await;
+        let published = reading
+            .publish_if_current(|| {
+                let mut presence = lock(presence);
+                let actions = apply(
+                    &mut presence,
                     channel,
-                    "[turn_presence] observation deferred to an effect read"
+                    now,
+                    &reading,
+                    waiting,
+                    self.effects.agent_id(channel),
                 );
-                continue;
-            }
-            #[cfg(unix)]
-            if self
-                .quiet_unbound
-                .unchanged(channel, now, self.effects.mailbox(channel))
-                .await
-            {
-                continue;
-            }
-            #[cfg(unix)]
-            let wake_gen = self.quiet_unbound.generation();
-            #[cfg(unix)]
-            let quiet = Some((&self.quiet_unbound, now));
-            #[cfg(not(unix))]
-            let quiet = None;
-            let reading = self.effects.read(channel, quiet).await;
-            let waiting = self.effects.mailbox(channel).await;
-            let published = reading
-                .publish_if_current(|| {
-                    let mut presence = lock(presence);
-                    let actions = apply(
-                        &mut presence,
+                if reading.observed.activity == Activity::Idle {
+                    self.effects.idle(
                         channel,
-                        now,
-                        &reading,
-                        waiting,
-                        self.effects.agent_id(channel),
+                        reading
+                            .closed_boundary()
+                            .is_ok_and(|boundary| boundary.aborted),
                     );
-                    if reading.observed.activity == Activity::Idle {
-                        self.effects.idle(
-                            channel,
-                            reading
-                                .closed_boundary()
-                                .is_ok_and(|boundary| boundary.aborted),
-                        );
-                    }
-                    actions
-                })
-                .await;
-            let Some(actions) = published else {
-                tracing::debug!(channel, "[turn_presence] superseded reading not published");
-                continue;
-            };
-            self.watch_target(channel, presence, &reading).await;
-            for action in actions {
-                self.act(channel, presence, action).await;
-            }
-            #[cfg(unix)]
-            if matches!(waiting, (false, None, _))
-                && (reading.observed.activity == Activity::Idle
-                    || matches!(
-                        reading.observed.reason,
-                        "watcher_unbound" | "session_identity_unresolved"
-                    ))
-                && let Some(stamp) = reading.unbound
-            {
-                self.quiet_unbound.record(channel, now, wake_gen, stamp);
-            }
+                }
+                actions
+            })
+            .await;
+        let Some(actions) = published else {
+            tracing::debug!(channel, "[turn_presence] superseded reading not published");
+            return;
+        };
+        self.watch_target(channel, presence, &reading).await;
+        for action in actions {
+            self.act(channel, presence, action).await;
+        }
+        #[cfg(unix)]
+        if matches!(waiting, (false, None, _))
+            && (reading.observed.activity == Activity::Idle
+                || matches!(
+                    reading.observed.reason,
+                    "watcher_unbound" | "session_identity_unresolved"
+                ))
+            && let Some(stamp) = reading.unbound
+        {
+            self.quiet_unbound.record(channel, now, wake_gen, stamp);
         }
     }
 
