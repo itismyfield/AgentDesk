@@ -25,7 +25,7 @@ pub(crate) fn execute_on<T: Seat>(
     child: Option<ChildLaunchPlan>,
     ports: &dyn HostedTurnPorts,
     sender: Sender<StreamMessage>,
-    settle: impl FnOnce(),
+    settle: impl FnOnce(bool),
     source: impl FnOnce(
         &HostedTurn<'_>,
         &Handle,
@@ -62,6 +62,9 @@ pub(crate) fn execute_on<T: Seat>(
                 let _ = sender.send(StreamMessage::ProviderProcessResumed {
                     session_id: attached.session_id.clone(),
                 });
+            }
+            if turn.prompt.is_empty() {
+                return Ok(());
             }
             prompt_and_read(&turn, &runtime, attached, lineage, sender, ports)
         },

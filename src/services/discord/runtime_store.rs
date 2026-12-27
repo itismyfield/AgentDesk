@@ -10,7 +10,6 @@ use crate::services::channel_roles::{
 
 pub mod channel_prefs;
 pub mod channel_store_path;
-pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
 mod durable_ancestors;
 pub mod durable_publish;
@@ -556,9 +555,10 @@ pub fn save_last_message_id(provider: &str, channel_id: u64, message_id: u64) {
     };
     let dir = root.join(provider);
     let path = dir.join(format!("{}.txt", channel_id));
-    let Ok(guard) =
-        checkpoint_lock::CheckpointLock::acquire(&last_message_id_lock_path(&path), true)
-    else {
+    let Ok(guard) = crate::services::platform::checkpoint_lock::CheckpointLock::acquire(
+        &last_message_id_lock_path(&path),
+        true,
+    ) else {
         tracing::warn!(
             provider = provider,
             channel_id = channel_id,
