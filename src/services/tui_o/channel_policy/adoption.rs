@@ -122,7 +122,7 @@ impl Candidate {
         channel: u64,
         runtime_root: Option<PathBuf>,
     ) -> Option<LateReservationGuard> {
-        self.late_origin.then(|| LateReservationGuard {
+        (self.late_origin && self.child_surface().is_none()).then(|| LateReservationGuard {
             candidate: self.clone(),
             channel,
             runtime_root,
