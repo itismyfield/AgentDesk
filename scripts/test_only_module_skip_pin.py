@@ -15,7 +15,7 @@ import importlib.util
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 try:
@@ -128,27 +128,15 @@ def reject_feature_gates_under_negated_mounts(
         )
 
 
-def cfg_test_files(
-    files: Iterable[Path],
-    read_text_fn: Callable[[Path], str] = lambda path: path.read_text(encoding="utf-8"),
-) -> set[Path]:
-    """Files that only test-only declarations mount, whatever their names."""
-    declarations = {
-        path.resolve(): _INVENTORY._module_file_declarations(path.resolve(), read_text_fn(path))
-        for path in files
-    }
-    excluded: set[Path] = set()
-    while True:
-        test: set[Path] = set()
-        production: set[Path] = set()
-        for parent, children in declarations.items():
-            for child in children:
-                target = test if parent in excluded or child.requires_test else production
-                target.update(child.child_paths)
-        updated = declarations.keys() & (test - production)
-        if updated == excluded:
-            return excluded
-        excluded = updated
+def whole_test_files(sources: Mapping[Path, str]) -> set[Path]:
+    basename_skips = {path for path in sources if is_basename_test_file(path.name)}
+    production_files = [path for path in sources if path not in basename_skips]
+    if not production_files:
+        return basename_skips
+    texts = {path.resolve(): text for path, text in sources.items()}
+    return basename_skips | _INVENTORY.test_only_module_files(
+        production_files=production_files, all_files=sources, read_text_fn=texts.__getitem__
+    )
 
 
 def _lexical_rust_files(root: Path, scan_root: Path) -> list[Path]:

@@ -123,11 +123,11 @@ from typing import Iterator, Mapping, Sequence
 try:
     from ci import tmux_boundary
     from rust_production import _production_text
-    from test_only_module_skip_pin import cfg_test_files, is_basename_test_file
+    from test_only_module_skip_pin import whole_test_files
 except ModuleNotFoundError:
     from scripts.ci import tmux_boundary
     from scripts.rust_production import _production_text
-    from scripts.test_only_module_skip_pin import cfg_test_files, is_basename_test_file
+    from scripts.test_only_module_skip_pin import whole_test_files
 
 
 TMUX_BOUNDARY_PATTERNS = tmux_boundary.TMUX_BOUNDARY_PATTERNS
@@ -578,11 +578,6 @@ def host_terminate_count(text: str) -> int:
     code, tokens = _host_terminate_tokens(text)
     found = len(HOST_TERMINATE_IDENT_PATTERN.findall(code))
     return found + _literal_count(_host_terminate_tree(tokens))
-
-
-def whole_test_files(sources: Mapping[Path, str]) -> set[Path]:
-    mounted = cfg_test_files(sources, sources.__getitem__)
-    return {path for path in sources if is_basename_test_file(path.name) or path.resolve() in mounted}
 
 
 def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:

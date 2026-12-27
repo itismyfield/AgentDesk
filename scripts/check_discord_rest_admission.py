@@ -7,7 +7,7 @@ import re
 import sys
 
 from rust_production import _production_text
-from test_only_module_skip_pin import cfg_test_files
+from test_only_module_skip_pin import whole_test_files
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPERS = {"admitted"}
@@ -55,14 +55,13 @@ def unadmitted(source: str, bot_token: bool) -> list[tuple[int, str]]:
 
 
 def scan(root: Path) -> list[str]:
-    files = sorted((root / "src").rglob("*.rs"))
-    excluded = cfg_test_files(files)
+    sources = {path: path.read_text() for path in sorted((root / "src").rglob("*.rs"))}
+    excluded = whole_test_files(sources)
     found = []
-    for path in files:
+    for path, raw in sources.items():
         name = path.relative_to(root).as_posix()
-        if path.resolve() in excluded or name.startswith("src/cli/"):
+        if path in excluded or name.startswith("src/cli/"):
             continue
-        raw = path.read_text()
         bot_token = '"Bot {' in raw
         if unadmitted(raw, bot_token):
             calls = unadmitted(_production_text(path), bot_token)
