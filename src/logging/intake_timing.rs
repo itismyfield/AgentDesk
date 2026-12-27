@@ -95,6 +95,7 @@ struct Trace {
     tx_controls: AtomicU64,
     acquires: AtomicU64,
     acquire_us: AtomicU64,
+    acquire_errors: AtomicU64,
     busy: AtomicBool,
     cancelled: AtomicBool,
     done: AtomicBool,
@@ -150,12 +151,13 @@ impl Trace {
         let us = self.acquire_us.load(Ordering::Acquire);
         let _ = write!(
             line,
-            " db_ops={} tx_controls={} acquires={} acquire_total_ms={}.{}",
+            " db_ops={} tx_controls={} acquires={} acquire_total_ms={}.{} acquire_errors={}",
             self.db_ops.load(Ordering::Acquire),
             self.tx_controls.load(Ordering::Acquire),
             self.acquires.load(Ordering::Acquire),
             us / 1000,
             us % 1000 / 100,
+            self.acquire_errors.load(Ordering::Acquire),
         );
         line
     }
@@ -328,6 +330,7 @@ pub fn begin(message: u64, event_started: Instant) -> Span {
                     tx_controls: AtomicU64::new(0),
                     acquires: AtomicU64::new(0),
                     acquire_us: AtomicU64::new(0),
+                    acquire_errors: AtomicU64::new(0),
                     busy: AtomicBool::new(false),
                     cancelled: AtomicBool::new(false),
                     done: AtomicBool::new(false),
@@ -409,12 +412,20 @@ pub fn not_sent() {
     }
 }
 
-pub fn finish_message(message: u64, refused: Option<Outcome>) {
+pub fn finish_message(message: u64, refused: Option<(Outcome, &str)>) {
     let Some(open) = installed() else { return };
     let Some(trace) = open.take(message) else {
         return;
     };
-    let outcome = refused.map_or(Outcome::Submitted, |outcome| trace.unsent(outcome));
+    let outcome = refused.map_or(Outcome::Submitted, |(outcome, reason)| {
+        if [sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed]
+            .iter()
+            .any(|pool| reason.contains(&pool.to_string()))
+        {
+            trace.acquire_errors.fetch_add(1, Ordering::AcqRel);
+        }
+        trace.unsent(outcome)
+    });
     close(&trace, None, outcome);
 }
 

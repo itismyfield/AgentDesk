@@ -62,6 +62,18 @@ pub(crate) fn field<'a>(line: &'a str, name: &str) -> &'a str {
 const MESSAGE: u64 = 1_439_000_000_000_000_007;
 
 #[test]
+fn a_message_refused_without_a_database_connection_counts_the_failed_acquire() {
+    let lines = Lines::default();
+    let _default = tracing::dispatcher::set_default(&dispatch(&lines, true));
+    let _span = begin(MESSAGE, Instant::now());
+    let reason = "owner read: pool timed out while waiting for an open connection";
+    finish_message(MESSAGE, Some((Outcome::Failed, reason)));
+    let found = lines.timing();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(field(&found[0], "acquire_errors"), "1", "{found:?}");
+}
+
+#[test]
 fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
     let lines = Lines::default();
     let dispatch = dispatch(&lines, true);
@@ -117,6 +129,7 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
     assert_eq!(field(line, "tx_controls"), "1", "{line}");
     assert_eq!(field(line, "acquires"), "1", "{line}");
     assert_eq!(field(line, "acquire_total_ms"), "12.5", "{line}");
+    assert_eq!(field(line, "acquire_errors"), "0", "{line}");
     for secret in ["secret", "SELECT", &MESSAGE.to_string()] {
         assert!(!line.contains(secret), "{secret} leaked: {line}");
     }

@@ -673,9 +673,12 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
             break;
         }
         use crate::logging::intake_timing::{Outcome, finish_message};
-        let refused = result.as_ref().err().map(|error| match error.proof() {
-            Refusal::BeforeKey(_) => Outcome::NotSent,
-            Refusal::Unknown => Outcome::Failed,
+        let refused = result.as_ref().err().map(|error| {
+            let outcome = match error.proof() {
+                Refusal::BeforeKey(_) => Outcome::NotSent,
+                Refusal::Unknown => Outcome::Failed,
+            };
+            (outcome, error.as_str())
         });
         finish_message(message, refused);
         stalled = result.is_err();
