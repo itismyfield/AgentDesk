@@ -24,15 +24,11 @@ pub enum InputLocation {
 pub enum DriveBlock {
     HeadInjection,
     EffortRestart,
-    #[cfg(unix)]
     OutstandingClaim,
-    #[cfg(unix)]
     RetryWait,
-    #[cfg(unix)]
     TurnRunning,
 }
 
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub struct FrontState {
     pub source: (u64, u64),

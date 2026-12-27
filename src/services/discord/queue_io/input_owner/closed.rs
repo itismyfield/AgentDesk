@@ -6,16 +6,9 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 
 pub async fn owned(shared: &SharedData, channel: ChannelId) -> bool {
-    #[cfg(unix)]
-    return super::ingress::installed(&shared.mailbox(channel)).await == Ok(true);
-    #[cfg(not(unix))]
-    {
-        let _ = (shared, channel);
-        false
-    }
+    super::ingress::installed(&shared.mailbox(channel)).await == Ok(true)
 }
 
-#[cfg(unix)]
 pub async fn wake_waiting_owner(shared: &Arc<SharedData>, channel: ChannelId) {
     let Some(mailbox) = shared.mailbox_peek(channel) else {
         return;
@@ -29,9 +22,6 @@ pub async fn wake_waiting_owner(shared: &Arc<SharedData>, channel: ChannelId) {
         (shared.router_ports.owner_wake)(shared, channel);
     }
 }
-
-#[cfg(not(unix))]
-pub async fn wake_waiting_owner(_: &Arc<SharedData>, _: ChannelId) {}
 
 pub fn closed(
     shared: &Arc<SharedData>,
