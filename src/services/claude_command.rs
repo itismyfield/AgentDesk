@@ -58,7 +58,7 @@ enum ExecutionPurpose {
     VersionProbe,
     Simple,
     Agents,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Future,
 }
 
