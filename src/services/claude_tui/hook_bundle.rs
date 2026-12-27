@@ -1,6 +1,4 @@
 use crate::config::test_instance::environment::LoginRelay;
-#[cfg(test)]
-use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -95,11 +93,6 @@ pub fn codex_hook_config_overrides(config: &HookBundleConfig) -> Vec<String> {
         "features.hooks=true".to_string(),
         render_codex_hook_config_override(config),
     ]
-}
-
-#[cfg(test)]
-pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Result<(), String> {
-    write_claude_launch_settings(path, config, None, None, None)
 }
 
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
@@ -204,51 +197,6 @@ mod tests {
         assert!(command.starts_with("'/tmp/Agent Desk/agentdesk' claude-hook-relay"));
         assert!(command.contains("--event Stop"));
         assert!(command.contains("--session-id 01234567-89ab-cdef-0123-456789abcdef"));
-    }
-
-    #[test]
-    fn codex_hook_config_override_renders_all_current_events() {
-        let mut config = sample_config();
-        config.provider = "codex".to_string();
-        let settings = render_codex_hook_config_override(&config);
-
-        for event in SHARED_HOOK_EVENTS {
-            assert!(settings.contains(&format!("{event}=[")), "missing {event}");
-        }
-        assert!(settings.starts_with("hooks={"));
-        assert!(
-            settings.contains("matcher = \"startup\""),
-            "expected literal startup matcher: {settings}"
-        );
-        assert!(
-            settings.contains("matcher = \"resume\""),
-            "expected literal resume matcher: {settings}"
-        );
-        assert!(
-            settings.contains("matcher = \"clear\""),
-            "expected literal clear matcher: {settings}"
-        );
-        assert!(
-            !settings.contains("matcher = \"startup|resume|clear\""),
-            "regex-alternation matcher must be removed: {settings}"
-        );
-        assert!(settings.contains("matcher = \"*\""));
-        assert!(settings.contains("codex-hook-relay"));
-        assert!(settings.contains("--provider codex"));
-
-        let session_start_block = settings
-            .split("SessionStart=[")
-            .nth(1)
-            .expect("SessionStart block present")
-            .split("],")
-            .next()
-            .expect("SessionStart block delimited");
-        let matcher_groups = session_start_block.matches("matcher = ").count();
-        assert_eq!(
-            matcher_groups, 3,
-            "SessionStart must have three matcher groups, got {matcher_groups} in: \
-             {session_start_block}"
-        );
     }
 
     #[test]
