@@ -348,7 +348,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn bind(&self) -> Result<(), String> {
+    async fn bind(&self) -> Result<(), NoKey> {
         bind_channel_pending(
             &self.shared,
             &self.bindings(),
@@ -377,6 +377,54 @@ impl Fixture {
     fn transcript(&self) {
         let session = self.ticket.key.session().unwrap();
         write_transcript(&self.path, session);
+    }
+
+    async fn follower(&self, channel: u64, source: &Source) -> (AttemptId, AttemptRef) {
+        let message = self.ticket.owning_episode.as_ref().unwrap().user_message_id + 1;
+        let original: PendingQueueItem = serde_json::from_value(json!({
+            "author_id": 7, "message_id": message, "channel_id": channel,
+            "source_message_ids": [message], "queued_generation": 1, "text": "busy request"
+        }))
+        .unwrap();
+        let attempt = serde_json::from_value(json!({
+            "nonce": "busy-attempt", "provider": "claude", "target": source.target,
+            "source": {"kind": "existing", "session_id": source.session_id,
+                "transcript": source.transcript, "file": source.file, "offset": source.offset}
+        }))
+        .unwrap();
+        let id_channel = ChannelId::new(channel);
+        let mailbox = self.shared.mailbox(id_channel);
+        let persistence = persistence_context(&self.shared, &ProviderKind::Claude, id_channel);
+        mailbox
+            .v2_ensure_channel(&persistence, id_channel)
+            .await
+            .unwrap();
+        let item = original.clone();
+        let key = mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().unwrap();
+                assert!(owner.enqueue(&item)?);
+                owner.reserve(
+                    attempt,
+                    PreparedPayload {
+                        frame: "busy request".into(),
+                        digest: hex::encode(Sha256::digest(b"busy request")),
+                        attribution: Intent::Follower.attribution(&[message.to_string()]),
+                        followers: Vec::new(),
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        let owner = self.owners().channel(channel).await.unwrap();
+        let (id, permit) = owner
+            .lock()
+            .await
+            .prepare_first_key(&mailbox, &key, &original, 1)
+            .await
+            .unwrap();
+        drop(permit.consume(&key).unwrap());
+        (id, key)
     }
 
     async fn intent(&self) -> Option<BindingIntent> {
@@ -1012,6 +1060,74 @@ async fn finish_with_o(f: &Fixture) {
     assert!(f.intent().await.is_none());
 }
 
+struct FirstReadDone(tokio::sync::Notify);
+
+impl std::task::Wake for FirstReadDone {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+}
+
+async fn pause_after_first_route_read(
+    bind: &mut std::pin::Pin<Box<impl Future>>,
+    source_lock: &str,
+) {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+    let read = Arc::new(FirstReadDone(tokio::sync::Notify::new()));
+    let waker = std::task::Waker::from(read.clone());
+    session_host::with_session_temp_source_authority(source_lock, || {
+        let mut context = std::task::Context::from_waker(&waker);
+        assert!(bind.as_mut().poll(&mut context).is_pending());
+    });
+    await_within(read.0.notified(), WAIT_CAP).await;
+}
+
+#[tokio::test]
+async fn native_8691_racing_parent_bind_admits_its_own_channel_and_only_delays_another() {
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, Refusal};
+
+    let f = Fixture::new().await;
+    let channel = f.ticket.channel_id;
+    f.pin().await;
+    f.keyed().await;
+    f.transcript();
+    let mut source = f.stage().await;
+    source.offset = std::fs::metadata(&f.path).unwrap().len();
+    let ordinal = f.intent().await.unwrap().pin.binding_seq;
+    let (next, _) = f.follower(channel, &source).await;
+    let foreign = channel + 1;
+    let (other, _) = f.follower(foreign, &source).await;
+    let (physical, _) =
+        SourceBinding::for_source(&f.id.namespace, channel, &source, ordinal).unwrap();
+    let lock = f.owners().activation_root().source_lock_key(&physical);
+
+    let bind = |channel, id| f.owners().bind_source(channel, id, source.clone(), ordinal);
+    let mut next_bind = Box::pin(bind(channel, &next));
+    let mut other_bind = Box::pin(bind(foreign, &other));
+    pause_after_first_route_read(&mut next_bind, &lock).await;
+    pause_after_first_route_read(&mut other_bind, &lock).await;
+    f.bind().await.unwrap();
+
+    next_bind.await.unwrap();
+    let error = Failure::veto(other_bind.await.unwrap_err());
+    assert_eq!(
+        error.proof(),
+        Refusal::BeforeKey(Cause::SourceAuthorityBusy)
+    );
+    let owner = f.owner.lock().await;
+    for id in [&f.id, &next] {
+        assert!(matches!(
+            owner.settlement().attempt(id).unwrap().phase,
+            AttemptPhase::Bound { .. }
+        ));
+    }
+    assert_eq!(
+        owner.source_route(&physical).unwrap().binding.channel,
+        channel
+    );
+}
+
 #[tokio::test]
 async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receipts_and_completes() {
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -1056,44 +1172,8 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
         AttemptPhase::Keyed { source: None, .. }
     ));
 
-    let message = f.ticket.owning_episode.as_ref().unwrap().user_message_id + 1;
-    let original: PendingQueueItem = serde_json::from_value(json!({
-        "author_id": 7, "message_id": message, "channel_id": channel,
-        "source_message_ids": [message], "queued_generation": 1, "text": "busy request"
-    }))
-    .unwrap();
-    let attempt = serde_json::from_value(json!({
-        "nonce": "busy-attempt", "provider": "claude", "target": source.target,
-        "source": {"kind": "existing", "session_id": source.session_id,
-            "transcript": source.transcript, "file": source.file, "offset": source.offset}
-    }))
-    .unwrap();
     let mailbox = f.mailbox();
-    let item = original.clone();
-    let key = mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            assert!(owner.enqueue(&item)?);
-            owner.reserve(
-                attempt,
-                PreparedPayload {
-                    frame: "busy request".into(),
-                    digest: hex::encode(Sha256::digest(b"busy request")),
-                    attribution: Intent::Follower.attribution(&[message.to_string()]),
-                    followers: Vec::new(),
-                },
-            )
-        })
-        .await
-        .unwrap();
-    let (busy, permit) = f
-        .owner
-        .lock()
-        .await
-        .prepare_first_key(&mailbox, &key, &original, 1)
-        .await
-        .unwrap();
-    drop(permit.consume(&key).unwrap());
+    let (busy, key) = f.follower(channel, &source).await;
     f.owners()
         .bind_source(channel, &busy, source.clone(), ordinal)
         .await

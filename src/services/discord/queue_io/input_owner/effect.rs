@@ -108,7 +108,12 @@ pub(super) async fn run_with_owner(
             });
         }
     };
-    let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
+    let completion = match outcome.result.unwrap_or_else(Completion::WriteUncertain) {
+        Completion::NotSent(reason) if reason.cause == Cause::SourceAuthorityBusy => {
+            Completion::Held(reason)
+        }
+        completion => completion,
+    };
     if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
