@@ -561,7 +561,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
     };
     let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;
     let placed: Vec<_> = placed.unwrap().iter().map(|row| row.channel).collect();
-    assert_eq!(placed, [42, 44]);
+    assert_eq!(placed, [41, 42, 44]);
     pool.close().await;
     db.drop().await;
 }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg() {
     for (kind, channel) in [(HostKind::HerdrCore, 75832301), (HostKind::Rex, 75832302)] {
         let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        let _writer = rig.ready_writer();
         rig.answers();
         rig.turn().unwrap();
         let record = rig.record();
@@ -55,7 +56,17 @@ fn fresh_launch(rig: &Rig, old: &str, forced: bool) {
     let fresh = rig.conversation();
     assert_ne!(fresh, old);
     let world = rig.core(HostKind::HerdrCore).world();
-    let script = world.sessions.last().unwrap().argv[2].as_str().unwrap();
+    let path = crate::services::session_host::session_temp_path(
+        &rig.record().owner.logical_key,
+        crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
+    );
+    let script = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        world.sessions.last().unwrap().argv[2]
+            .as_str()
+            .unwrap()
+            .contains(path.as_str())
+    );
     assert!(script.contains("--session-id") && script.contains(&fresh));
     assert!(!script.contains("--resume"));
 }

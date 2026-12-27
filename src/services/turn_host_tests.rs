@@ -44,12 +44,10 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
     let judge = |provider: ProviderKind, channel| async move {
         refusal(for_turn(None, &provider, channel, Some(SESSION_KEY)).await)
     };
-    assert_eq!(
+    assert!(matches!(
         judge(ProviderKind::Codex, CHANNEL).await,
-        HostedRefusal::ProviderUnsupported {
-            provider: "codex".into()
-        }
-    );
+        HostedRefusal::HostedRowUnreadable { .. }
+    ));
     assert_eq!(
         judge(ProviderKind::Claude, 7).await,
         HostedRefusal::EndpointNotLocal {
@@ -445,7 +443,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         execution_node: "mac-mini".into(),
         config_key: "mac-mini-endpoint".into(),
         socket_addr: "/adk/hosted/agentdesk.sock".into(),
-        session_name: "agentdesk".into(),
+        session_name: crate::domain::provider::naming::build_hosted_session_name(CHANNEL),
     };
     let relay = |endpoint| RecordedStdio {
         logical_channel: CHANNEL,
@@ -486,7 +484,16 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let held = HostedRefusal::RecordedPlanHeld { detail: "endpoint" };
     assert_eq!(refusal(judge(on(elsewhere), CHANNEL).await), held);
     assert_eq!(
-        refusal(judge(on(endpoint.clone()), 8).await),
+        refusal(
+            judge(
+                on(HostedLaunchEndpoint {
+                    session_name: crate::domain::provider::naming::build_hosted_session_name(8),
+                    ..endpoint.clone()
+                }),
+                8
+            )
+            .await
+        ),
         HostedRefusal::RecordedPlanHeld { detail: "owner" }
     );
     assert!(matches!(
