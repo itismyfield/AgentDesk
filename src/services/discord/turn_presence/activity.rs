@@ -240,6 +240,12 @@ impl Reading {
         stamp.closed.as_ref().map_err(|no| *no)
     }
 
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn turn_ended(&self) -> bool {
+        let ended = || self.observed.activity == Activity::Idle && self.closed_boundary().is_ok();
+        self.publish_if_current(ended).await == Some(true)
+    }
+
     pub fn source(&self) -> Option<&str> {
         self.stamp
             .as_ref()
@@ -461,7 +467,7 @@ pub async fn reading_now(
 pub type Supervised<'a> = Option<(&'a unbound::live::Quiet, tokio::time::Instant)>;
 #[cfg(not(unix))]
 pub type Supervised<'a> = Option<&'a ()>;
-pub(super) async fn reading_now_supervised(
+pub(in crate::services::discord) async fn reading_now_supervised(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
