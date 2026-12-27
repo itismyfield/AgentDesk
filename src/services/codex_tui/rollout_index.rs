@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 pub mod summary_context;
@@ -63,10 +63,7 @@ struct IndexState {
     seq: u64,
 }
 
-fn cache() -> &'static Mutex<IndexState> {
-    static CACHE: OnceLock<Mutex<IndexState>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(IndexState::default()))
-}
+static CACHE: LazyLock<Mutex<IndexState>> = LazyLock::new(Default::default);
 
 pub fn rollout_files_under(root: &Path) -> Vec<PathBuf> {
     rollout_files_matching(root, |_| true)
@@ -166,11 +163,7 @@ fn strict_session_meta_from_header(
 }
 
 pub(crate) fn strict_parent_session(path: &Path, session_id: &str) -> std::io::Result<()> {
-    strict_parent_session_file(&std::fs::File::open(path)?, session_id)
-}
-
-fn strict_parent_session_file(file: &std::fs::File, session_id: &str) -> std::io::Result<()> {
-    let meta = strict_session_meta_from_header(file)?
+    let meta = strict_session_meta_from_header(std::fs::File::open(path)?)?
         .ok_or_else(|| std::io::Error::other("parent session_meta unavailable"))?;
     if meta.is_subagent() || meta.id.as_deref() != Some(session_id) {
         return Err(std::io::Error::other("parent session identity mismatch"));
@@ -225,16 +218,11 @@ struct TreeSignature {
 
 fn discover_tree_signature(root: &Path) -> Option<TreeSignature> {
     let mut stack = vec![root.to_path_buf()];
-    let mut visited_any = false;
     let mut dirs: Vec<PathBuf> = Vec::new();
     while let Some(path) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&path) else {
-            if !visited_any {
-                return None;
-            }
             continue;
         };
-        visited_any = true;
         dirs.push(path);
         for entry in entries.flatten() {
             let child = entry.path();
@@ -242,9 +230,6 @@ fn discover_tree_signature(root: &Path) -> Option<TreeSignature> {
                 stack.push(child);
             }
         }
-    }
-    if !visited_any {
-        return None;
     }
     let value = signature_from_dirs(&dirs)?;
     Some(TreeSignature { value, dirs })
@@ -282,106 +267,59 @@ fn signature_from_dirs(dirs: &[PathBuf]) -> Option<u64> {
 }
 
 fn recent_rollout_membership_changed(index: &RootIndex) -> bool {
-    for dir in rollout_membership_probe_dirs(index) {
-        let Some(current) = rollout_membership_in_dir(&dir) else {
+    let mut dirs = index.dirs.clone();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             return true;
         };
-        let mut cached_files = index
+        let mut current = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = path.is_dir();
+            if is_dir || (path.is_file() && is_rollout_jsonl(&path)) {
+                current.push((path, is_dir));
+            }
+        }
+        let mut cached: Vec<_> = index
             .files
             .keys()
-            .filter(|path| path.parent() == Some(dir.as_path()))
-            .cloned()
-            .collect::<Vec<_>>();
-        cached_files.sort();
-        let mut cached_child_dirs = index
-            .dirs
-            .iter()
-            .filter(|path| path.parent() == Some(dir.as_path()))
-            .cloned()
-            .collect::<Vec<_>>();
-        cached_child_dirs.sort();
-        if current.rollout_files != cached_files || current.child_dirs != cached_child_dirs {
+            .map(|path| (path, false))
+            .chain(index.dirs.iter().map(|path| (path, true)))
+            .filter(|(path, _)| path.parent() == Some(dir.as_path()))
+            .map(|(path, is_dir)| (path.clone(), is_dir))
+            .collect();
+        cached.sort();
+        current.sort();
+        if current != cached {
             return true;
         }
     }
     false
 }
 
-fn rollout_membership_probe_dirs(index: &RootIndex) -> Vec<PathBuf> {
-    let mut dirs = index.dirs.clone();
-    dirs.sort();
-    dirs.dedup();
-    dirs
-}
-
-struct DirMembership {
-    child_dirs: Vec<PathBuf>,
-    rollout_files: Vec<PathBuf>,
-}
-
-fn rollout_membership_in_dir(dir: &Path) -> Option<DirMembership> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut child_dirs = Vec::new();
-    let mut rollout_files = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            child_dirs.push(path);
-        } else if path.is_file() && is_rollout_jsonl(&path) {
-            rollout_files.push(path);
-        }
-    }
-    child_dirs.sort();
-    rollout_files.sort();
-    Some(DirMembership {
-        child_dirs,
-        rollout_files,
-    })
-}
-
 pub fn cached_indexed_rollouts(root: &Path) -> Vec<IndexedRollout> {
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
-    let previous: Option<RootIndex> = {
-        let state = lock_cache();
-        state.roots.get(&canonical_root).cloned()
-    };
-
-    let warm_signature = previous
-        .as_ref()
-        .and_then(|index| signature_from_dirs(&index.dirs));
-    let cold_signature = if previous.is_none()
-        || previous
-            .as_ref()
-            .is_some_and(|index| warm_signature != Some(index.signature))
-    {
-        discover_tree_signature(root)
-    } else {
-        None
-    };
-
-    let Some(signature_state) = cold_signature.or_else(|| {
-        warm_signature.map(|value| TreeSignature {
-            value,
-            dirs: previous
-                .as_ref()
-                .map(|index| index.dirs.clone())
-                .unwrap_or_default(),
+    let previous = lock_cache().roots.get(&canonical_root).cloned();
+    let warm = previous.as_ref().and_then(|index| {
+        Some(TreeSignature {
+            value: signature_from_dirs(&index.dirs)?,
+            dirs: index.dirs.clone(),
         })
-    }) else {
+    });
+    let signature_state = match (&previous, &warm) {
+        (Some(index), Some(tree)) if index.signature == tree.value => warm,
+        _ => discover_tree_signature(root).or(warm),
+    };
+    let Some(signature_state) = signature_state else {
         return scan_indexed_rollouts(root, None);
     };
 
-    let mut signature_hit = previous
-        .as_ref()
-        .is_some_and(|index| index.signature == signature_state.value);
-    if signature_hit
-        && previous
-            .as_ref()
-            .is_some_and(recent_rollout_membership_changed)
-    {
-        signature_hit = false;
-    }
+    let signature_hit = previous.as_ref().is_some_and(|index| {
+        index.signature == signature_state.value && !recent_rollout_membership_changed(index)
+    });
     let previous_files = previous.map(|index| index.files);
 
     let results = match (signature_hit, previous_files) {
@@ -518,7 +456,7 @@ fn injected_header_reader(path: &Path) -> Option<impl Read> {
 }
 
 fn lock_cache() -> std::sync::MutexGuard<'static, IndexState> {
-    cache()
+    CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -575,11 +513,6 @@ pub fn lock_cache_for_tests() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::MutexGuard;
-
-    fn lock_test() -> MutexGuard<'static, ()> {
-        lock_cache_for_tests()
-    }
 
     fn write_rollout(root: &Path, relative: &str, id: &str, cwd: &Path) -> PathBuf {
         let path = root.join(relative);
@@ -597,7 +530,7 @@ mod tests {
 
     #[test]
     fn nested_header_read_failure_restores_the_outer_scan() {
-        let _guard = lock_test();
+        let _guard = lock_cache_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let a = write_rollout(root, "one/rollout-a.jsonl", "a", root);
@@ -655,7 +588,7 @@ mod tests {
 
     #[test]
     fn torn_header_does_not_hide_a_complete_rollout_or_prove_a_parent() {
-        let _guard = lock_test();
+        let _guard = lock_cache_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
         let good = write_rollout(dir.path(), "rollout-good.jsonl", "good", cwd.path());
@@ -695,7 +628,7 @@ mod tests {
 
     #[test]
     fn same_leaf_rollout_membership_probe_discovers_addition_with_restored_dir_mtime() {
-        let _guard = lock_test();
+        let _guard = lock_cache_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
         write_rollout(dir.path(), "2026/05/rollout-a.jsonl", "s1", cwd.path());
