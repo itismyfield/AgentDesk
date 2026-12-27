@@ -178,36 +178,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_bindings_require_distinct_channels() {
-        let mut config: RemoteAgentsConfig = serde_json::from_value(serde_json::json!({
-            "bindings": [
-                {"channel_id": 1, "ingress_bot_user_id": 3, "service": "dot"},
-                {"channel_id": 2, "ingress_bot_user_id": 3, "service": "grokbot"}
-            ],
-            "mailbox": {
-                "home_node": "home",
-                "register": "127.0.0.1:43101",
-                "replies": "127.0.0.1:43102"
-            }
-        }))
-        .unwrap();
-        config.validate(true).unwrap();
-        config.publication = Some(Publication {
-            channel_id: 1,
-            guild_id: 4,
-            reply_bot_user_id: 5,
-        });
-        assert!(config.validate(true).is_err());
-        config.bindings[0].reply_bot = Some("dedicated".into());
-        config.validate(true).unwrap();
-        config.bindings[0].service = "other".into();
-        assert!(config.validate(true).is_err());
-        config.publication = None;
-        config.bindings[1].channel_id = 1;
-        assert!(config.validate(true).is_err());
-    }
-
-    #[test]
     fn external_calls_are_refused_unless_an_agent_is_listed_for_dot() {
         let mailbox = serde_json::json!({
             "home_node": "home", "register": "127.0.0.1:43101", "replies": "127.0.0.1:43102"

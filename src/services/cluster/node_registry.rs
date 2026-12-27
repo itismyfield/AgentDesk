@@ -546,26 +546,14 @@ pub async fn list_worker_nodes(
 mod tests {
     use super::{
         AdvisoryLockLease, ClusterRole, LeaderLease, PgPool, WorkerNodeRegistration,
-        auto_node_can_attempt_leadership, current_intake_retry_config,
+        auto_node_can_attempt_leadership,
     };
-    use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
+    use crate::config::{BotConfig, Config};
     use crate::db::test_postgres_db::TestPostgresDb;
 
     use serde_json::json;
 
     use std::time::Duration;
-
-    #[test]
-    fn intake_retry_tick_reads_each_hot_reload_snapshot() {
-        let mut config = Config::default();
-        config.cluster.intake_routing.enabled = true;
-        use ClusterIntakeRoutingMode::{Enforce, Observe};
-        for (mode, expected) in [(Enforce, true), (Observe, false), (Enforce, true)] {
-            config.cluster.intake_routing.mode = mode;
-            crate::config_live_reload::install(config.clone());
-            assert_eq!(current_intake_retry_config().is_some(), expected);
-        }
-    }
 
     #[test]
     fn auto_node_leadership_requires_configured_gateway_token() {

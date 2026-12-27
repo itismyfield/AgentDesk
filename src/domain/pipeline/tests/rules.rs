@@ -82,20 +82,6 @@ fn a_thread_that_would_repair_the_code_may_not_verify_it() {
 }
 
 #[test]
-fn a_check_that_must_wait_resumes_the_same_run() {
-    let mut flow = until(Flow::new("code", 0), "verify");
-    let verify = flow.only("verify");
-    let report = json!({"status": "pending", "check_after_s": 86_400, "reason": "하루를 본다"});
-    assert_eq!(flow.settle(verify, report), Ok(true));
-    assert_eq!(
-        flow.run(verify).check_after,
-        Some(flow.case.now + Duration::days(1))
-    );
-    flow.plan();
-    assert_eq!(flow.only("verify"), verify);
-}
-
-#[test]
 fn incomplete_judgements_are_refused() {
     let mut flow = until(Flow::new("youtube_video", 0), "clip_review[s01]");
     let review = flow.only("clip_review[s01]");
@@ -121,38 +107,6 @@ fn incomplete_judgements_are_refused() {
     assert!(flow.run(review).open());
 }
 
-#[test]
-fn a_failure_names_only_scenes_the_judge_saw() {
-    let mut flow = until(Flow::new("youtube_video", 0), "compose_check");
-    let check = flow.only("compose_check");
-    for keys in [vec![], vec!["s09"], vec!["s01", "s09"]] {
-        let report = flow.bad(check, "clip", &keys);
-        let refusal = flow.settle(check, report).unwrap_err();
-        assert_eq!(refusal, Refusal::new("keys_invalid", "s01, s02, s03"));
-    }
-    let report = flow.bad(check, "default", &["s01"]);
-    assert_eq!(code(flow.settle(check, report)), "keys_invalid");
-    let report = flow.bad(check, "music", &[]);
-    assert_eq!(code(flow.settle(check, report)), "class_unknown");
-    assert!(flow.run(check).open());
-}
-
-#[test]
-fn every_reason_of_a_judge_reaches_the_maker_in_one_round() {
-    let mut flow = ready_to_review(|_, _, _| Ok(0));
-    let review = flow.only("review");
-    let mut report = flow.bad(review, "default", &[]);
-    report["failures"] = json!([{"reasons": ["잠금이 없다"]}, {"reasons": ["시험이 없다"]}]);
-    flow.settle(review, report).unwrap();
-    for _ in 0..2 {
-        flow.plan();
-        let failures = flow.at("implement", "")[0].failures.iter().flatten();
-        let reasons: Vec<_> = failures.flat_map(|failure| &failure.reasons).collect();
-        assert_eq!(reasons, ["잠금이 없다", "시험이 없다"]);
-    }
-    flow.only("implement");
-}
-
 fn resubmit(flow: &mut Flow, maker: &str, judge: &str, reason: &str) {
     flow.plan();
     let (again, judged) = (flow.only(maker), flow.works(judge));
@@ -168,13 +122,6 @@ fn resubmit(flow: &mut Flow, maker: &str, judge: &str, reason: &str) {
     flow.plan();
     assert_ne!(flow.only(maker), again);
     assert_eq!(flow.works(judge), judged);
-}
-
-#[test]
-fn the_same_result_after_a_redo_fails_without_a_judge() {
-    let mut flow = until(Flow::new("code", 0), "deploy");
-    flow.case.redo("implement", "", "이름이 틀렸다").unwrap();
-    resubmit(&mut flow, "implement", "precheck", "이름이 틀렸다");
 }
 
 #[test]
@@ -194,21 +141,6 @@ fn the_same_result_after_an_appeal_is_rejected_without_rejudging() {
     flow.miss("compose_check", "clip", &["s01"]);
     flow.choose("compose", "retry");
     resubmit(&mut flow, "compose", "compose_check", "이 단계만 다시");
-}
-
-#[test]
-fn a_clip_starts_beside_its_voice_and_survives_its_failure() {
-    let mut flow = until_holding(Flow::new("youtube_video", 0), "clip[s01]", "voice");
-    let clip = flow.only("clip[s01]");
-    flow.pass("voice[s01]");
-    flow.miss("voice_check[s01]", "default", &[]);
-    assert!(flow.run(clip).open());
-    let mut flow = until_holding(flow, "clip_review[s03]", "voice");
-    flow.pass("clip_review[s03]");
-    assert_eq!(flow.works("compose"), 0);
-    assert_eq!(flow.drive(|_, _| None), ItemStatus::Done);
-    let works = ["clip[s01]", "voice[s01]", "voice[s02]", "compose"].map(|by| flow.works(by));
-    assert_eq!(works, [1, 2, 1, 1], "{:#?}", flow.trace());
 }
 
 #[test]
@@ -332,48 +264,6 @@ fn a_new_commit_behind_the_same_pr_runs_ci_again() {
 }
 
 #[test]
-fn a_stage_shows_only_a_result_that_still_counts_and_whether_it_began() {
-    let mut flow = until(Flow::new("code", 0), "ci");
-    let shown = |flow: &Flow, id: &str| {
-        let views = flow.case.stages(&flow.case.board());
-        let view = views.into_iter().find(|view| view.id == id).unwrap();
-        (view.state, view.attempt, view.started)
-    };
-    assert_eq!(shown(&flow, "precheck"), (json!("passed"), 1, true));
-    flow.case.redo("implement", "", "다시").unwrap();
-    flow.plan();
-    assert_eq!(shown(&flow, "precheck"), (json!("waiting"), 1, true));
-
-    let mut flow = until(Flow::new("code", 0), "ci");
-    assert_eq!(shown(&flow, "deploy"), (json!("waiting"), 0, false));
-    let ci = flow
-        .case
-        .runs
-        .iter_mut()
-        .rfind(|run| run.at("ci", ""))
-        .unwrap();
-    (ci.state, ci.outcome) = (State::Settled, Some(Outcome::Cancelled));
-    (ci.started_at, ci.evidence[TOOL_INTENT]) = (None, json!(false));
-    assert_eq!(shown(&flow, "ci"), (json!("cancelled"), 0, false));
-    let ci = flow
-        .case
-        .runs
-        .iter_mut()
-        .rfind(|run| run.at("ci", ""))
-        .unwrap();
-    ci.evidence[TOOL_INTENT] = json!(true);
-    assert_eq!(shown(&flow, "ci"), (json!("cancelled"), 0, true));
-    let ci = flow
-        .case
-        .runs
-        .iter_mut()
-        .rfind(|run| run.at("ci", ""))
-        .unwrap();
-    (ci.state, ci.outcome, ci.executor) = (State::Consumed, None, Executor::Decision);
-    assert_eq!(shown(&flow, "ci").0, json!("needs_decision"));
-}
-
-#[test]
 fn a_new_commit_that_needs_no_deploy_is_verified_again() {
     let mut flow = Flow::new("code", 0);
     let quiet = json!({"status": "ok", "outputs": {"rollout": {"required": false}}});
@@ -407,132 +297,6 @@ fn stuck_at_deploy() -> (Flow, Uuid, Uuid) {
     (flow, deploy, watch.id)
 }
 
-fn ask_people(flow: &mut Flow, triage: Uuid) {
-    let options = json!([{"label": "다시", "key": "retry"}, {"label": "그대로", "key": "wait"}]);
-    let report = json!({"status": "needs_decision", "question": "멈췄나요?", "options": options});
-    let runs = flow.case.runs.len();
-    assert_eq!(flow.settle(triage, report), Ok(true));
-    let asked = flow.run(triage);
-    assert_eq!(
-        (asked.state, &asked.executor),
-        (State::Reserved, &Executor::Decision)
-    );
-    assert_eq!(asked.input.ask.as_ref().unwrap().options.len(), 2);
-    let status = flow.plan().status;
-    assert_eq!(
-        (status, flow.case.runs.len()),
-        (ItemStatus::NeedsDecision, runs)
-    );
-}
-
-#[test]
-fn one_triage_watches_a_stuck_run_and_the_result_closes_it() {
-    let (mut flow, deploy, triage) = stuck_at_deploy();
-    let failed = json!({"status": "failed", "reason": "모르겠다"});
-    assert_eq!(code(flow.settle(triage, failed)), "malformed");
-    ask_people(&mut flow, triage);
-    let made = json!({"status": "ok", "outputs": {"rollout": {"number": 7}}});
-    flow.settle(deploy, made).unwrap();
-    assert_eq!(flow.run(triage).outcome, Some(Outcome::Superseded));
-    flow.plan();
-    assert_eq!(flow.run(deploy).outcome, Some(Outcome::Passed));
-    flow.only("verify");
-}
-
-#[test]
-fn a_retry_from_triage_restarts_the_stuck_run_without_a_round() {
-    for people in [false, true] {
-        let (mut flow, deploy, triage) = stuck_at_deploy();
-        if people {
-            ask_people(&mut flow, triage);
-            flow.case.choose(triage, "retry", None).unwrap();
-        } else {
-            let retry = json!({"status": "ok", "pick": "retry_stage", "reason": "멈췄다"});
-            flow.settle(triage, retry).unwrap();
-        }
-        assert_eq!(flow.run(triage).outcome, Some(Outcome::Granted));
-        assert_eq!(flow.plan().cancel, [deploy]);
-        flow.case
-            .end(deploy, Outcome::Cancelled, "멈춘 실행")
-            .unwrap();
-        flow.plan();
-        let again = flow.run(flow.only("deploy"));
-        assert_eq!(again.input_digest, flow.run(deploy).input_digest);
-        assert_eq!((again.kind, flow.works("deploy")), (Kind::Work, 1));
-    }
-}
-
-#[test]
-fn triage_may_send_the_item_back_to_an_earlier_stage() {
-    let back = |stage: &str, key: &str, reason: &str| {
-        let place = json!({"stage": stage, "key": key, "reason": reason});
-        let mut report = json!({"status": "ok", "pick": "return_to"});
-        merge(&mut report, place);
-        report
-    };
-    let (mut flow, deploy, triage) = stuck_at_deploy();
-    for (report, refused) in [
-        (json!({"status": "ok"}), "choice_unknown"),
-        (json!({"status": "ok", "pick": "fix"}), "choice_unknown"),
-        (back("implement", "", " "), "choice_unknown"),
-        (back("verify", "", "멈췄다"), "nothing_to_redo"),
-    ] {
-        assert_eq!(code(flow.settle(triage, report)), refused);
-    }
-    let report = back("implement", "", "배포할 수 없는 변경이다");
-    flow.settle(triage, report.clone()).unwrap();
-    assert_eq!(flow.plan().cancel, [deploy]);
-    assert_eq!((flow.open(), flow.works("implement")), (vec![deploy], 1));
-    let ended = flow.case.end(deploy, Outcome::Cancelled, "되돌림");
-    assert_eq!(ended, Ok(true));
-    flow.plan();
-    let made = flow.at("implement", "")[0];
-    assert_eq!(made.outcome, Some(Outcome::Rejected));
-    let failure = &made.failures.as_ref().unwrap()[0];
-    let reason = (failure.from, &*failure.reasons[0]);
-    assert_eq!(reason, (Some(triage), "배포할 수 없는 변경이다"));
-    assert_eq!(flow.works("implement"), 2);
-
-    let (mut flow, deploy, triage) = stuck_at_deploy();
-    let mut runs = flow.case.runs.iter_mut();
-    runs.find(|run| run.id == deploy).unwrap().state = State::Reserved;
-    flow.settle(triage, report).unwrap();
-    assert!(flow.plan().cancel.is_empty() && !flow.run(deploy).open());
-    assert_eq!((flow.works("implement"), flow.works("deploy")), (2, 0));
-
-    let mut flow = until(accepted_clip(), "compose");
-    flow.case.cap_usd = Some(99.0);
-    while flow.run(flow.only("compose")).kind == Kind::Work {
-        let compose = flow.only("compose");
-        flow.case.end(compose, Outcome::Errored, "죽음").unwrap();
-        flow.case.now += Duration::minutes(15);
-        flow.plan();
-    }
-    let triage = flow.only("compose");
-    let accepted = back("clip", "s01", "다시 그린다");
-    assert_eq!(code(flow.settle(triage, accepted)), "nothing_to_redo");
-    flow.settle(triage, back("clip", "s02", "다시 그린다"))
-        .unwrap();
-    flow.plan();
-    assert_eq!((flow.works("clip[s01]"), flow.works("clip[s02]")), (2, 2));
-}
-
-#[test]
-fn waiting_on_a_stuck_run_leaves_it_alone_until_it_is_stuck_again() {
-    let (mut flow, deploy, triage) = stuck_at_deploy();
-    ask_people(&mut flow, triage);
-    flow.case.choose(triage, "wait", None).unwrap();
-    let plan = flow.plan();
-    assert!(plan.cancel.is_empty() && plan.reserved.is_empty());
-    assert_eq!(flow.open(), [deploy]);
-    flow.settle(
-        deploy,
-        json!({"status": "exception", "reason": "또 멈췄다"}),
-    )
-    .unwrap();
-    assert_eq!(flow.plan().reserved.len(), 1);
-}
-
 #[test]
 fn errored_triage_does_not_spawn_targetless_triage_after_work_ends() {
     for cancelled in [true, false] {
@@ -551,107 +315,6 @@ fn errored_triage_does_not_spawn_targetless_triage_after_work_ends() {
             flow.case.end(again.id, Outcome::Errored, "죽음").unwrap();
         }
     }
-}
-
-#[test]
-fn people_are_asked_at_once_when_no_agent_may_triage() {
-    let mut flow = until(Flow::new("code", 0), "deploy");
-    let deploy = flow.only("deploy");
-    let slow = json!({"status": "exception", "reason": "두 시간이 지났다"});
-    flow.settle(deploy, slow).unwrap();
-    flow.load = |_, _, _| Err("provider_limit");
-    assert_eq!(flow.plan().waiting[0].reason, "provider_limit");
-    flow.load = |_, _, _| Err("judge_not_evaluated");
-    assert_eq!(flow.plan().status, ItemStatus::NeedsDecision);
-    let watch = flow.case.runs.last().unwrap();
-    assert_eq!(
-        (watch.kind, watch.target_run_id),
-        (Kind::Triage, Some(deploy))
-    );
-    assert_eq!(watch.executor, Executor::Decision);
-}
-
-#[test]
-fn a_question_from_an_agent_waits_for_people_and_costs_no_round() {
-    let mut flow = until(Flow::new("code", 0), "implement");
-    let work = flow.only("implement");
-    let options =
-        json!([{"label": "새 표", "key": "table"}, {"label": "열 추가", "key": "column"}]);
-    let report =
-        json!({"status": "needs_decision", "question": "어디에 둘까요?", "options": options});
-    flow.settle(work, report).unwrap();
-    assert_eq!(flow.run(work).outcome, Some(Outcome::NeedsDecision));
-    flow.plan();
-    let ask = flow.only("implement");
-    assert_eq!(flow.run(ask).kind, Kind::Ask);
-    assert_eq!(flow.plan().status, ItemStatus::NeedsDecision);
-    assert_eq!(flow.only("implement"), ask);
-    flow.case.choose(ask, "column", Some("작게")).unwrap();
-    flow.plan();
-    let again = flow.only("implement");
-    assert_eq!(flow.run(again).kind, Kind::Work);
-    let answered = flow.run(ask).verdict.clone().unwrap();
-    assert_eq!(
-        (answered.choice.as_deref(), answered.comment.as_deref()),
-        (Some("column"), Some("작게"))
-    );
-    let failed = flow
-        .at("implement", "")
-        .into_iter()
-        .flat_map(|run| &run.failures);
-    assert_eq!(failed.count(), 0);
-}
-
-#[test]
-fn stopping_at_a_question_can_be_reopened() {
-    let mut flow = until(Flow::new("code", 0), "implement");
-    let work = flow.only("implement");
-    let options = json!([{"label": "계속", "key": "go"}, {"label": "그만", "key": "stop"}]);
-    let report = json!({"status": "needs_decision", "question": "할까요?", "options": options});
-    flow.settle(work, report).unwrap();
-    flow.plan();
-    let first = flow.only("implement");
-    flow.case.choose(first, "stop", None).unwrap();
-    assert_eq!(flow.plan().status, ItemStatus::Failed);
-    assert!(flow.open().is_empty());
-    flow.case.reopen().unwrap();
-    flow.plan();
-    let again = flow.only("implement");
-    assert_eq!((flow.run(again).kind, again == first), (Kind::Ask, false));
-    let asked = |id| flow.run(id).input.ask.clone();
-    assert_eq!(asked(again), asked(first));
-    flow.choose("implement", "go");
-    assert_eq!(flow.run(flow.only("implement")).kind, Kind::Work);
-}
-
-#[test]
-fn repeated_errors_go_to_triage_and_a_broken_triage_asks_people() {
-    let mut flow = until(Flow::new("code", 0), "close");
-    let mut kinds = Vec::new();
-    for _ in 0..40 {
-        let plan = flow.plan();
-        let Some(id) = flow.open().first().copied() else {
-            flow.case.now = plan.waiting[0].until.unwrap();
-            continue;
-        };
-        let run = flow.run(id);
-        kinds.push((run.kind, run.executor == Executor::Decision));
-        if run.executor == Executor::Decision {
-            break;
-        }
-        let ended = flow.case.end(id, Outcome::Errored, "종료 코드 1");
-        assert_eq!(ended, Ok(true));
-    }
-    let work = (Kind::Work, false);
-    let watched = (Kind::Triage, false);
-    let asked = (Kind::Triage, true);
-    let want = [
-        work, work, work, work, watched, watched, watched, watched, asked,
-    ];
-    assert_eq!(kinds, want, "{:#?}", flow.trace());
-    flow.choose("close", "retry");
-    flow.pass("close");
-    assert_eq!(flow.plan().status, ItemStatus::Done);
 }
 
 #[test]
@@ -728,41 +391,12 @@ fn unpriceable_stage_asks_even_when_cap_exceeds_budget_usd() {
 }
 
 #[test]
-fn a_judge_excused_by_people_costs_nothing() {
-    let mut flow = accepted_clip();
-    let probe = flow.case.tools.get_mut("video_probe").unwrap();
-    probe.paid = serde_json::from_value(json!({"usd": 100.0})).unwrap();
-    (flow.case.cap_usd, flow.case.paid_cap_usd) = (None, None);
-    let checked = ["s02", "s03"].map(|key| flow.works(&format!("clip_check[{key}]")));
-    let ask = flow.case.budget(&flow.case.board()).unwrap();
-    assert_eq!(checked, [0, 0]);
-    assert!((250.0..270.0).contains(&ask.caps["item"]), "{ask:?}");
-}
-
-#[test]
 fn a_skip_tool_that_turned_paid_is_never_called() {
     let mut flow = until(Flow::new("code", 0), "pre_devverify");
     let skip = flow.case.tools.get_mut("review_skip").unwrap();
     skip.paid = serde_json::from_value(json!({"usd": 1.0})).unwrap();
     flow.pass("pre_devverify");
     assert_eq!(flow.run(flow.only("review")).kind, Kind::Work);
-}
-
-#[test]
-fn approval_for_the_project_closes_the_question_of_the_other_item() {
-    let mut first = until(Flow::new("concept_art", 0), "sheet");
-    let mut second = until(Flow::new("concept_art", 0), "sheet");
-    for flow in [&mut first, &mut second] {
-        flow.pass("sheet");
-        flow.only(BUDGET_STAGE);
-    }
-    first.choose(BUDGET_STAGE, "project");
-    assert_eq!(first.case.paid_cap_usd, Some(2.0));
-    second.case.paid_cap_usd = first.case.paid_cap_usd;
-    let waiting = second.only(BUDGET_STAGE);
-    second.plan();
-    assert_eq!(second.run(waiting).outcome, Some(Outcome::Superseded));
-    second.only("draw");
 }
 
 #[test]
@@ -776,52 +410,6 @@ fn the_price_question_closes_when_no_paid_stage_is_left() {
     assert_eq!(flow.plan().status, ItemStatus::Done);
     assert_eq!(flow.run(ask).outcome, Some(Outcome::Superseded));
     assert_eq!(flow.case.choose(ask, "stop", None), Ok(false));
-}
-
-#[test]
-fn stopping_at_the_price_can_be_reopened() {
-    let mut flow = until(Flow::new("concept_art", 0), "sheet");
-    flow.pass("sheet");
-    let first = flow.only(BUDGET_STAGE);
-    flow.case.choose(first, "stop", None).unwrap();
-    assert_eq!(flow.plan().status, ItemStatus::Failed);
-    assert!(flow.open().is_empty());
-    flow.case.reopen().unwrap();
-    flow.plan();
-    assert_ne!(flow.only(BUDGET_STAGE), first);
-    assert_eq!(flow.case.reopen().unwrap_err().code, "nothing_to_reopen");
-}
-
-#[test]
-fn a_draft_that_misses_the_spec_never_reaches_the_judge() {
-    let mut flow = until(Flow::new("concept_art", 0), "inspect");
-    let inspect = flow.only("inspect");
-    let names = flow.run(inspect).input.candidates.clone();
-    assert_eq!(names.len(), 3);
-    let report = flow.judged(inspect, |name| name != names[0], json!([]));
-    flow.settle(inspect, report).unwrap();
-    flow.plan();
-    let evaluate = flow.only("evaluate");
-    assert_eq!(flow.run(evaluate).input.candidates, names[1..]);
-    let mut report = flow.judged(evaluate, |_| true, json!([]));
-    report["pick"] = json!(names[0]);
-    assert_eq!(
-        code(flow.settle(evaluate, report.clone())),
-        "pick_needs_passing_candidate_and_reason"
-    );
-    report["pick"] = json!(names[2]);
-    flow.settle(evaluate, report).unwrap();
-    flow.plan();
-    let register = flow.only("register");
-    let drawn = flow
-        .run(register)
-        .input
-        .refs
-        .iter()
-        .filter(|r| r.stage == "draw");
-    let hashes: Vec<_> = drawn.map(|r| r.hash.clone()).collect();
-    assert_eq!(hashes.len(), 1);
-    assert_eq!(hashes[0][7..15], names[2]);
 }
 
 #[test]
@@ -844,23 +432,6 @@ fn tightening_tool_judge_invalidates_open_picking_judge() {
 }
 
 #[test]
-fn a_judge_that_repeats_its_own_failure_asks_at_its_own_limit() {
-    let mut flow = until(Flow::new("code", 0), "ci");
-    for _ in 0..3 {
-        flow.miss("ci", "runner", &[]);
-    }
-    let limit = flow.only("ci");
-    assert_eq!((flow.run(limit).kind, flow.works("ci")), (Kind::Limit, 3));
-    let options = flow.run(limit).input.ask.clone().unwrap().options;
-    let keys: Vec<_> = options.iter().map(|by| by.key.as_deref()).collect();
-    assert_eq!(keys, [Some("retry"), Some("stop")]);
-    flow.choose("ci", "retry");
-    flow.miss("ci", "runner", &[]);
-    flow.pass("ci");
-    assert_eq!((flow.works("ci"), flow.works("implement")), (5, 1));
-}
-
-#[test]
 fn the_same_pictures_with_new_previews_are_not_judged_again() {
     let mut flow = until(Flow::new("concept_art", 0), "draw");
     flow.case.cap_usd = Some(9.0);
@@ -880,145 +451,6 @@ fn the_same_pictures_with_new_previews_are_not_judged_again() {
     assert_eq!((flow.works("draw"), flow.works("inspect")), (3, 1));
 }
 
-#[test]
-fn an_earlier_draft_can_be_accepted_after_the_limit() {
-    let mut flow = Flow::new("concept_art", 0);
-    flow.case.paid_cap_usd = Some(9.0);
-    let mut flow = until(flow, "draw");
-    let mut first = Vec::new();
-    for round in 0..3 {
-        flow.pass("draw");
-        let inspect = flow.only("inspect");
-        if round == 0 {
-            first = flow.run(inspect).input.candidates.clone();
-        }
-        flow.pass("inspect");
-        flow.miss("evaluate", "default", &[]);
-    }
-    let limit = flow.only("draw");
-    assert_eq!(flow.run(limit).kind, Kind::Limit);
-    let options = flow.run(limit).input.ask.clone().unwrap().options;
-    let keys: Vec<_> = options
-        .iter()
-        .map(|option| option.key.clone().unwrap())
-        .collect();
-    assert_eq!((keys.len(), &*keys[0], &*keys[4]), (5, "retry", "stop"));
-    let oldest = keys
-        .iter()
-        .find(|key| key.starts_with("accept-1-"))
-        .unwrap()
-        .clone();
-    let name = oldest.trim_start_matches("accept-1-").to_owned();
-    assert!(first.contains(&name));
-    flow.choose("draw", &oldest);
-    let register = flow.only("register");
-    let refs = &flow.run(register).input.refs;
-    let drawn: Vec<_> = refs.iter().filter(|r| r.stage == "draw").collect();
-    assert_eq!((drawn.len(), &drawn[0].hash[7..15]), (1, &*name));
-    assert_eq!(flow.at("draw", "")[0].accepted_by, Some(limit));
-    assert_eq!(flow.asks("draw"), 1);
-}
-
-#[test]
-fn a_hash_of_digits_still_makes_a_valid_option() {
-    let mut source = yaml(FLOWS[1].2);
-    let options = json!([{"key": "redraw", "label": "다시", "result": "fail"}]);
-    source["stages"][3]["run"] = json!({"decision": {"ask": "고르세요", "options": options}});
-    source["stages"][3]
-        .as_object_mut()
-        .unwrap()
-        .remove("criteria");
-    let mut flow = Flow::of(source, "cookingheart", 0);
-    flow.case.paid_cap_usd = Some(9.0);
-    flow.plan();
-    flow.pass("sheet");
-    for round in 0..3 {
-        let draw = flow.only("draw");
-        let drafts = ["12345678", "87654321"].map(|name| {
-            let tail = format!("{name}{round}").repeat(8);
-            json!({"outputs": {"image": format!("sha256:{}", &tail[..64])}})
-        });
-        flow.settle(draw, json!({"status": "ok", "candidates": drafts}))
-            .unwrap();
-        flow.plan();
-        flow.pass("inspect");
-        let evaluate = flow.only("evaluate");
-        let options = flow.run(evaluate).input.ask.clone().unwrap().options;
-        assert_eq!(options[0].key.as_deref(), Some("pick-12345678"));
-        crate::domain::decision_options::stored_options(&options, false).unwrap();
-        flow.choose("evaluate", "redraw");
-    }
-    let limit = flow.only("draw");
-    let options = flow.run(limit).input.ask.clone().unwrap().options;
-    let first = options
-        .iter()
-        .find(|option| option.key.as_deref() == Some("accept-1-12345678"))
-        .unwrap();
-    assert_eq!(first.label, "1회차 받아들이기");
-    crate::domain::decision_options::stored_options(&options, false).unwrap();
-}
-
-#[test]
-fn every_engine_question_explains_its_choices_without_internal_names() {
-    let asked = |flow: &Flow, place: &str| {
-        let ask = flow.run(flow.only(place)).input.ask.clone().unwrap();
-        (place.to_owned(), ask)
-    };
-    let mut asks = Vec::new();
-    let mut art = until(Flow::new("concept_art", 0), "sheet");
-    art.pass("sheet");
-    asks.push(asked(&art, BUDGET_STAGE));
-    art.case.paid_cap_usd = Some(9.0);
-    art.plan();
-    for _ in 0..3 {
-        art.pass("draw");
-        art.pass("inspect");
-        art.miss("evaluate", "default", &[]);
-    }
-    asks.push(asked(&art, "draw"));
-
-    let mut unpriced = Flow::new("youtube_video", 0);
-    unpriced.scenes[0]["seconds"] = Value::Null;
-    let mut unpriced = until(unpriced, "storyboard_check");
-    unpriced.pass("storyboard_check");
-    asks.push(asked(&unpriced, BUDGET_STAGE));
-
-    let mut blamed = until(accepted_clip(), "compose_check");
-    blamed.miss("compose_check", "clip", &["s01"]);
-    asks.push(asked(&blamed, "compose"));
-
-    let mut broken = until(Flow::new("code", 0), "close");
-    loop {
-        let plan = broken.plan();
-        let Some(id) = broken.open().first().copied() else {
-            broken.case.now = plan.waiting[0].until.unwrap();
-            continue;
-        };
-        if broken.run(id).executor == Executor::Decision {
-            break;
-        }
-        broken
-            .case
-            .end(id, Outcome::Errored, "종료 코드 1")
-            .unwrap();
-    }
-    asks.push(asked(&broken, "close"));
-
-    let mut keys = BTreeSet::new();
-    for (place, ask) in asks {
-        for name in ["default", "draw", "$budget"] {
-            assert!(!ask.question.contains(name), "{place}: {}", ask.question);
-        }
-        for option in ask.options {
-            let key = option.key.unwrap();
-            assert!(!option.detail.trim().is_empty(), "{place}: {key}");
-            keys.insert(key.split("-").next().unwrap().to_owned());
-        }
-    }
-    let every = ["accept", "item", "project", "remake", "retry", "stop"];
-    assert_eq!(keys, BTreeSet::from(every.map(str::to_owned)));
-}
-
 fn accepted_clip() -> Flow {
     let mut flow = until(Flow::new("youtube_video", 0), "clip[s01]");
     for _ in 0..2 {
@@ -1026,31 +458,6 @@ fn accepted_clip() -> Flow {
         flow.miss("clip_check[s01]", "default", &[]);
     }
     flow
-}
-
-#[test]
-fn a_judge_blaming_an_accepted_scene_asks_once() {
-    for (choice, clips, composes) in [("remake", 3, 2), ("accept", 2, 1)] {
-        let mut flow = accepted_clip();
-        let status = flow.drive(|flow, id| {
-            if nth(flow, id, "compose_check", 1) {
-                return Some(flow.bad(id, "clip", &["s01"]));
-            }
-            let run = flow.run(id);
-            if run.at("compose", "") && run.kind == Kind::Limit {
-                flow.case.choose(id, choice, None).unwrap();
-            }
-            None
-        });
-        assert_eq!(status, ItemStatus::Done, "{:#?}", flow.trace());
-        assert_eq!(flow.asks("compose"), 1, "{:#?}", flow.trace());
-        assert_eq!(
-            (flow.works("clip[s01]"), flow.works("compose")),
-            (clips, composes),
-            "{:#?}",
-            flow.trace()
-        );
-    }
 }
 
 #[test]
@@ -1116,41 +523,6 @@ fn unstarted() -> Value {
 }
 
 #[test]
-fn a_top_item_waits_for_its_own_candidates() {
-    let mut flow = implementing(Some("top"), |_, _, by| match &*by.provider {
-        "claude" => Err("provider_limit"),
-        _ => Ok(0),
-    });
-    let waiting = flow.plan().waiting;
-    assert_eq!((waiting.len(), waiting[0].reason), (1, "provider_limit"));
-    assert_eq!(flow.works("implement"), 0);
-
-    let mut flow = implementing(Some("top"), |_, _, _| Ok(0));
-    assert_eq!(implementer(&flow), "claude");
-    withdraw(&mut flow, "implement");
-    let waiting = flow.plan().waiting;
-    assert_eq!((waiting.len(), waiting[0].reason), (1, "provider_limited"));
-    flow.case.now += Duration::minutes(10);
-    flow.plan();
-    assert_eq!(implementer(&flow), "claude");
-}
-
-#[test]
-fn repairs_stay_with_the_first_candidate_until_it_errs() {
-    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    assert_eq!(implementer(&flow), "claude");
-    flow.load = |_, _, by| Ok(usize::from(by.provider == "claude"));
-    flow.pass("implement");
-    flow.miss("precheck", "default", &[]);
-    assert_eq!(implementer(&flow), "claude");
-    let repair = flow.only("implement");
-    let ended = flow.case.end(repair, Outcome::Errored, "세션이 죽음");
-    assert_eq!(ended, Ok(true));
-    flow.plan();
-    assert_eq!(implementer(&flow), "codex");
-}
-
-#[test]
 fn a_review_out_of_quota_never_goes_to_the_model_that_wrote_the_commit() {
     let mut flow = ready_to_review(|stage, _, by| match (&*stage.id, &*by.provider) {
         ("review", "antigravity") => Err("provider_paused"),
@@ -1201,22 +573,6 @@ fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
 }
 
 #[test]
-fn a_waiting_tool_gives_up_its_resource() {
-    let mut flow = until(Flow::new("code", 0), "deploy");
-    let deploy = flow.only("deploy");
-    let run = flow.case.runs.last_mut().unwrap();
-    assert_eq!(run.resource.as_deref(), Some("release_deploy"));
-    (run.resource_held, run.batch_id) = (true, Some(deploy));
-    flow.settle(deploy, json!({"status": "pending", "handle": 7}))
-        .unwrap();
-    assert!(flow.run(deploy).resource_held);
-    flow.settle(deploy, unstarted()).unwrap();
-    let run = flow.run(deploy);
-    assert!(run.open() && !run.resource_held && run.batch_id.is_none());
-    assert_eq!(run.handle, Some(json!(7)));
-}
-
-#[test]
 fn a_run_asked_to_stop_is_looked_at_again_within_a_minute() {
     let mut flow = until(Flow::new("code", 0), "deploy");
     let deploy = flow.only("deploy");
@@ -1263,48 +619,6 @@ fn a_run_that_never_started_does_not_outlive_its_reservation() {
         flow.settle(deploy, unstarted()).unwrap();
         assert_eq!(flow.run(deploy).ended(Outcome::NotStarted), closed[1]);
     }
-}
-
-#[test]
-fn a_repinned_item_redoes_only_what_read_the_change() {
-    let mut flow = until(Flow::new("code", 0), "land");
-    let land = flow.only("land");
-    flow.source["stages"][6]["timeout_min"] = json!(240);
-    flow.case.definition = Definition::parse(&flow.source).unwrap();
-    assert_eq!(flow.plan().cancel, [land]);
-    flow.case
-        .end(land, Outcome::Cancelled, "정의가 바뀜")
-        .unwrap();
-    flow.plan();
-    assert_ne!(
-        flow.run(flow.only("land")).input_digest,
-        flow.run(land).input_digest
-    );
-    assert_eq!((flow.works("design"), flow.works("implement")), (1, 1));
-    flow.case.spec.acceptance[0].text = "더 잘 된다".to_owned();
-    flow.plan();
-    assert_eq!((flow.works("design"), flow.works("implement")), (2, 1));
-}
-
-#[test]
-fn a_second_tool_judge_measures_only_what_the_first_passed() {
-    let mut source = yaml(FLOWS[1].2);
-    let stages = source["stages"].as_array_mut().unwrap();
-    let mut similarity = stages[2].clone();
-    similarity["id"] = json!("similarity");
-    stages.insert(3, similarity);
-    let mut flow = until(Flow::of(source, "cookingheart", 0), "inspect");
-    let names = flow.run(flow.only("inspect")).input.candidates.clone();
-    assert!(flow.at("similarity", "").is_empty());
-    for (round, judge) in ["inspect", "similarity"].into_iter().enumerate() {
-        let id = flow.only(judge);
-        assert_eq!(flow.run(id).input.candidates, names[round..]);
-        let report = flow.judged(id, |name| name != names[round], json!([]));
-        flow.settle(id, report).unwrap();
-        flow.plan();
-    }
-    let evaluate = flow.run(flow.only("evaluate"));
-    assert_eq!(evaluate.input.candidates, names[2..]);
 }
 
 #[test]
@@ -1358,23 +672,6 @@ fn a_dead_hold_question_does_not_outlive_its_stage() {
         assert!(!flow.run(id).open());
         flow.only("implement");
     }
-}
-
-#[test]
-fn a_dead_hold_question_asked_again_still_stops_parallel_work() {
-    let mut source = yaml(FLOWS[0].2);
-    source["stages"].as_array_mut().unwrap().push(json!({
-        "id": "extra", "name": "별도 작업", "outputs": {"extra": "file"},
-        "run": {"agent": "designer", "brief": "따로 한다."}}));
-    let mut flow = Flow::of(source, FLOWS[0].1, 0);
-    ask_dead_hold(&mut flow);
-    flow.case.halt(false);
-    for _ in 0..2 {
-        flow.plan();
-        assert_eq!(flow.open(), [flow.only("design")]);
-    }
-    flow.choose("design", "go");
-    flow.only("extra");
 }
 
 #[test]

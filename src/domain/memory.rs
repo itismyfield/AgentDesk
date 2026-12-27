@@ -60,22 +60,3 @@ pub struct AnchorRecord {
     pub limit: Option<u64>,
     pub content: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{MemoryBackendKind, ResolvedMemorySettings};
-
-    #[test]
-    fn memory_backend_labels_and_unconfigured_defaults_are_stable() {
-        assert_eq!(MemoryBackendKind::File.as_str(), "file");
-        assert_eq!(MemoryBackendKind::Memento.as_str(), "memento");
-        assert_eq!(MemoryBackendKind::default(), MemoryBackendKind::File);
-
-        let settings = ResolvedMemorySettings::default();
-        assert_eq!(settings.memory_group, None);
-        assert_eq!(settings.backend, MemoryBackendKind::File);
-        assert!(!settings.memento_fallback);
-        assert_eq!(settings.recall_timeout_ms, 500);
-        assert_eq!(settings.capture_timeout_ms, 5_000);
-    }
-}

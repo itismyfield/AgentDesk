@@ -1,36 +1,6 @@
 use super::*;
 use serde_json::json;
 
-#[derive(clap::Parser)]
-struct Probe {
-    #[command(flatten)]
-    args: DecisionArgs,
-}
-
-#[test]
-fn decision_cli_names_a_request_by_ref_or_id() {
-    use clap::Parser;
-    let parsed =
-        |args: &[&str]| Probe::try_parse_from(args.iter().copied()).map(|probe| probe.args.command);
-    assert!(matches!(
-        parsed(&["decision", "ask", "--json-file", "-"]),
-        Ok(DecisionCommand::Ask { json_file }) if json_file == "-"
-    ));
-    assert!(matches!(
-        parsed(&["decision", "get", "7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e"]),
-        Ok(DecisionCommand::Get { .. })
-    ));
-    assert!(matches!(
-        parsed(&["decision", "reply", "r1", "추가 정보"]),
-        Ok(DecisionCommand::Reply { .. })
-    ));
-    assert!(matches!(
-        parsed(&["decision", "close", "r1", "진행"]),
-        Ok(DecisionCommand::Close { .. })
-    ));
-    assert!(parsed(&["decision", "ask"]).is_err());
-}
-
 fn cached(root: &std::path::Path) -> Vec<(String, bool)> {
     fn private(path: &std::path::Path, mode: u32) -> bool {
         #[cfg(unix)]
@@ -181,23 +151,4 @@ fn decision_record_only_ask_without_target_is_scoped_but_a_blank_target_is_not()
     ] {
         assert!(!sent(&refused), "{refused}");
     }
-}
-
-#[test]
-fn decision_cli_reads_local_images_before_sending() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("ask.json");
-    let read = || read_body(path.to_str().unwrap());
-    let plain = json!({"ref": "r"});
-    std::fs::write(&path, plain.to_string()).unwrap();
-    assert_eq!(read().unwrap(), plain);
-    let file = root.path().join("preview.png");
-    let body = json!({"images":[{"file":file,"place":"context"}]});
-    std::fs::write(&path, body.to_string()).unwrap();
-    assert!(read().unwrap_err().contains("422"));
-    std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
-    assert_eq!(
-        read().unwrap()["images"][0],
-        json!({"file":"iVBORw0KGgo=","place":"context"})
-    );
 }

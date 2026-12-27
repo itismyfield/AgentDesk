@@ -10,7 +10,6 @@ PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
         "src/services/discord/inject_disposition_test_support.rs",
         "src/services/discord/router/intake_gate/busy_inject_test_support.rs",
         "src/config/test_env.rs",
-        "src/config/test_env/teardown_probe.rs",
         "src/db/fixture_target.rs",
         "src/db/postgres/test_db_reclaim.rs",
         "src/services/cluster/intake_worker/test_executor.rs",
