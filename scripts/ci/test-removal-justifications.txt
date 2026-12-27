@@ -21,8 +21,6 @@
 # Vitest dashboard/src/api/client.test.ts::* | removed | #11789 임시 소스로 응답 검사기 자체를 시험했다. 실제 요청의 응답 계약 검사는 유지한다.
 # Vitest dashboard/theme-ui::* | removed | #11789 CSS 소스, 색상·배치, 번역 문구와 퇴역 화면을 고정했다.
 # Vitest dashboard/src/{api/providers,app/bootstrapQuery}.test.ts::* | removed | #9307 미사용 회의 제공자 필터 시험과 삭제한 getSession 래퍼의 미호출 단언만 제거했다.
-adk-discord services::discord::adk_session::session_key_basis_tests::antigravity_channel_suffix_is_trimmed_from_the_task_label | removed | #11789 6범주 밖. agy 채널 접미사와 작업 표시 문구만 대조한다.
-adk-discord services::discord::discord_io::tests::user_authorization_matches_owner_policy_matrix | removed | #11789 같은 12개 권한 조합을 내부 함수에서 반복한다. 실시간 수신과 누락 복구 양쪽에서 각 기대값을 검증하는 #6251 회귀 시험을 유지한다.
 adk-discord services::discord::herdr_observation_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::herdr_terminate::relay_state_contract_refs::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::herdr_terminate::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
