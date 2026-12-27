@@ -73,6 +73,7 @@ function echo(text: string, history: string[], playing: string) {
 }
 
 const pauseMs = 1000
+const resumeMs = 0
 
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
@@ -119,7 +120,7 @@ export function listen<T>(owner: string, hooks: {
       const isOwner = !!owner && userId === owner
       const [, result] = await Promise.all([
         local.end(pcm).then(async ended => {
-          if (!ended && current()) await new Promise<void>(resolve => { s.timer = setTimeout(resolve, 2000) })
+          if (!ended && current()) await new Promise<void>(resolve => { s.timer = setTimeout(resolve, resumeMs) })
           if (current()) active.delete(userId)
         }),
         local.transcribe(pcm).then(transcript => {

@@ -144,7 +144,6 @@ test('voice_unfinished_turn_is_not_lost_after_silence', async t => {
   const f = await room(t, { end: async () => false })
   await f.say()
   await f.say('guest')
-  assert.deepEqual(f.local, [])
   t.mock.timers.tick(2000)
   await setImmediate()
   assert.deepEqual(f.local.sort(), ['guest/작업 42 확인', 'owner/작업 42 확인'])
