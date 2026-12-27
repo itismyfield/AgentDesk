@@ -48,14 +48,14 @@ VOICE_ENABLED=1 npm --silent run roundtrip
 | 오류 집계 | 확인할 구간 |
 | --- | --- |
 | `negotiation` | 환경 변수, IDENTIFY 예산과 상태 파일, 명령 Gateway, 최초 음성 연결과 DAVE 협상. 최초 연결은 20초까지 기다린다. |
-| `receive` | 사용자별 스트림, Opus 디코딩, 발화 신호 뒤 6초간 디코딩 정지. 실험에서는 입장 후 30초 안에 발화가 끝나지 않아도 실패한다. |
+| `receive` | 사용자별 스트림, Opus 디코딩, 발화 중 6초간 디코딩 정지. 실험에서는 입장 후 30초 안에 발화가 끝나지 않아도 실패한다. |
 | `send` | 재생 요청, 48 kHz 인코딩, DAVE 송신 가능 여부와 패킷 전달 |
-| `reconnect` | 퇴장 확인과 재입장에 20초 초과, 세 차례 복구 소진, 접속 중단 |
+| `reconnect` | 퇴장 확인과 재입장에 20초 초과, 연속 세 차례 복구 소진, 접속 중단 |
 
 ## 연결과 데이터 수명
 
 - `VOICE_ENABLED=1`일 때만 연결한다. [Discord Gateway](https://docs.discord.com/developers/events/gateway)의 IDENTIFY 전송 전에 최근 24시간의 예약 시각을 `~/.local/state/agentdesk-voice/voice.sqlite`의 `identifies`에 기록한다. 이전 JSON 장부를 썼다면 마지막 인증 후 24시간이 지나고 전환한다. 같은 OS 계정의 실험 프로세스 전체에 20회를 적용한다. 다른 호스트나 글 처리기의 사용량은 포함하지 않는다. 한 호스트와 동일한 홈 디렉터리를 유지한다. 잠금 충돌, 기록 오류, 한도 소진 시 새 인증을 보내지 않는다. 명령 Gateway가 끊기면 종료한다.
-- 발화 신호가 있는 사용자별로 6초 동안 디코딩이 멈추면 음성 연결을 끊고 본인의 퇴장 확인 뒤 새로 입장한다. 무음 종료 패킷으로 기한을 연장하지 않는다. 같은 명령 Gateway를 유지하며 한 통화에서 최대 세 번 복구한다. 이후 다시 막히면 오류를 집계하고 종료한다.
+- 사용자별로 발화 중 6초 동안 디코딩이 멈추면 음성 연결을 끊고 본인의 퇴장 확인 뒤 새로 입장한다. 무음 패킷은 기한을 연장하지 않으며, 늦게 온 무음 패킷도 발화가 끝나면 감시를 해제한다. 같은 명령 Gateway에서 연속 세 번까지 복구를 시도한다. 음성 프레임을 디코딩하면 시도 횟수를 초기화한다. 세 번째 복구 뒤에도 디코딩에 성공하지 못하고 다시 막히면 오류를 집계하고 종료한다.
 - `src/events.ts`의 `VoiceCall`과 `VoiceEvent`가 후속 조각의 경계다. `startVoice`의 수신 콜백은 연결 세대별로 `joined`, `frame`, `speechEnd`, `sent`, `playbackStopped`, `left`, `reconnecting`, `error`를 전달한다. 수신 프레임에는 `generation`, `userId`, 16 kHz 모노 signed PCM16LE 버퍼 `pcm16`이 있다. 이벤트 원문은 기록하지 않는다.
 - `play`는 24 kHz 모노 합성 PCM을 직접 48 kHz 스테레오 Opus로 20 ms 단위로 보낸다. 마이크 루프백(16 kHz)은 별도로 처리한다. 합성된 첫 재생 가능 조각부터 보낸다. [Discord 음성 전송 규약](https://docs.discord.com/developers/topics/voice-connections)에 따라 정상 재생 끝에 무음 다섯 프레임을 붙인다. 한 문장을 여러 조각으로 보낼 때는 말하기 신호와 Opus 인코더를 문장 끝까지 이어 쓴다. `stopPlayback`은 재생을 중단하고 `leave`는 연결을 정리한다.
 

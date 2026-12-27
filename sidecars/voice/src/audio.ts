@@ -38,7 +38,7 @@ export function connectAudio(
 ) {
   const { speaking } = link.receiver
   const inputs = new Map<string, {
-    stream?: AudioReceiveStream
+    stream: AudioReceiveStream
     deadline: NodeJS.Timeout
     decoded: boolean
   }>()
@@ -48,21 +48,19 @@ export function connectAudio(
   const watch = () => setTimeout(stalled, 6000)
 
   function start(userId: string) {
-    if (bots.has(userId)) return
-    const input = inputs.get(userId) ?? { stream: undefined, deadline: watch(), decoded: false }
-    if (input.stream) return
+    if (bots.has(userId) || inputs.has(userId)) return
     const stream = link.receiver.subscribe(userId)
-    input.stream = stream
+    const input = { stream, deadline: watch(), decoded: false }
     inputs.set(userId, input)
     emit({ type: 'speechStart', generation, userId })
     let decoder: Decoder | undefined
     let ssrc: number | undefined
     function failed() {
-      if (input.stream === stream) emit({ type: 'error', generation, stage: 'receive', fatal: false })
+      if (inputs.get(userId) === input) emit({ type: 'error', generation, stage: 'receive', fatal: false })
     }
     stream.on('error', failed)
     stream.on('data', (packet: AudioPacket) => {
-      if (input.stream !== stream || !packet.payload.length || packet.payload.equals(silence)) return
+      if (inputs.get(userId) !== input || !packet.payload.length || packet.payload.equals(silence)) return
       let pcm16: Buffer
       try {
         if (!decoder || packet.ssrc !== ssrc) {
@@ -84,12 +82,10 @@ export function connectAudio(
   function end(userId: string) {
     const input = inputs.get(userId)
     if (!input) return
-    input.stream?.destroy()
-    input.stream = undefined
-    if (!input.decoded) return
-    clearTimeout(input.deadline)
     inputs.delete(userId)
-    emit({ type: 'speechEnd', generation, userId })
+    clearTimeout(input.deadline)
+    input.stream.destroy()
+    if (input.decoded) emit({ type: 'speechEnd', generation, userId })
   }
 
   function stop(reason: PlaybackEnd = 'interrupted', keep = false) {
@@ -141,8 +137,7 @@ export function connectAudio(
       speaking.off('end', end)
       for (const input of inputs.values()) {
         clearTimeout(input.deadline)
-        input.stream?.destroy()
-        input.stream = undefined
+        input.stream.destroy()
       }
       inputs.clear()
       stop()
