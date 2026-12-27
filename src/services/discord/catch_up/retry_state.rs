@@ -58,9 +58,6 @@ pub(super) fn consume_catch_up_retry_state_for_scan(
         .catch_up_scan_in_progress
         .get_mut(&channel_id)
         .and_then(|mut slot| slot.1.take());
-    let mut retry_state = reserved
-        .map(|state| merge_catch_up_retry_state(retry_checkpoints.get(&channel_id).copied(), state))
-        .or_else(|| retry_checkpoints.get(&channel_id).copied());
     if let Some(mut hold) = shared
         .catch_up_retry_pending
         .get_mut(&channel_id)
@@ -72,6 +69,10 @@ pub(super) fn consume_catch_up_retry_state_for_scan(
         }
         return CatchUpRetryScanDecision::Proceed(Some(*hold));
     }
+    let handed = retry_checkpoints.get(&channel_id).copied();
+    let retry_state = reserved
+        .map(|state| merge_catch_up_retry_state(handed, state))
+        .or(handed);
     if !pending_retry_channels.contains(&channel_id) {
         return CatchUpRetryScanDecision::Proceed(retry_state);
     }
@@ -85,8 +86,8 @@ pub(super) fn consume_catch_up_retry_state_for_scan(
             None => CatchUpRetryScanDecision::SkipConsumed,
         };
     };
-    retry_state = Some(merge_catch_up_retry_state(retry_state, pending_retry_state));
-    CatchUpRetryScanDecision::Proceed(retry_state)
+    let merged = merge_catch_up_retry_state(retry_state, pending_retry_state);
+    CatchUpRetryScanDecision::Proceed(Some(merged))
 }
 
 pub(super) fn rearm_catch_up_retry_after_fetch_failure(
@@ -221,14 +222,10 @@ pub(super) fn catch_up_retry_prior(
     if map_prior.is_some_and(|state| state.is_exhausted_hold()) {
         return map_prior;
     }
-    match (
-        threaded_prior.filter(|state| !state.is_exhausted_hold()),
-        map_prior,
-    ) {
-        (Some(threaded), Some(mapped)) => Some(merge_catch_up_retry_state(Some(threaded), mapped)),
-        (Some(state), None) | (None, Some(state)) => Some(state),
-        (None, None) => None,
-    }
+    let prior = threaded_prior.filter(|state| !state.is_exhausted_hold());
+    map_prior
+        .map(|state| merge_catch_up_retry_state(prior, state))
+        .or(prior)
 }
 
 pub(super) fn arm_catch_up_retry_preserving_prior(
@@ -306,13 +303,12 @@ impl Drop for CatchUpChannelScan<'_> {
             self.shared.catch_up_scan_in_progress.entry(self.channel_id)
         {
             if !self.discard_retry
-                && let Some(mut retry) = entry.get_mut().1.take()
+                && let Some(retry) = entry.get_mut().1.take()
+                && self
+                    .settled_checkpoint
+                    .is_none_or(|settled| settled <= retry.checkpoint)
             {
-                let settled = self.settled_checkpoint.unwrap_or(retry.checkpoint);
-                if settled <= retry.checkpoint {
-                    retry.checkpoint = retry.checkpoint.max(settled);
-                    arm_catch_up_retry_state(self.shared, self.channel_id, retry);
-                }
+                arm_catch_up_retry_state(self.shared, self.channel_id, retry);
             }
             entry.remove();
         }
@@ -434,11 +430,13 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     message: &poise::serenity_prelude::Message,
 ) -> Option<crate::db::relay_dead_letter::TooOldRecordOutcome> {
     let prior = prior?;
-    let claimed = shared
-        .catch_up_retry_pending
-        .get(&message.channel_id)
-        .is_some_and(|entry| *entry == prior && entry.deferred_rearms == HOLD_IDLE);
-    if !claimed {
+    let claimed = || {
+        shared
+            .catch_up_retry_pending
+            .get(&message.channel_id)
+            .is_some_and(|entry| *entry == prior && entry.deferred_rearms == HOLD_IDLE)
+    };
+    if !claimed() {
         return None;
     }
     let recorded = api
@@ -453,13 +451,8 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
                 reason: "exhausted catch-up hold expired at 24h TTL".to_string(),
             },
         )
-        .await;
-    let recorded = recorded?;
-    if !shared
-        .catch_up_retry_pending
-        .get(&message.channel_id)
-        .is_some_and(|entry| *entry == prior && entry.deferred_rearms == HOLD_IDLE)
-    {
+        .await?;
+    if !claimed() {
         return None;
     }
     tracing::warn!(

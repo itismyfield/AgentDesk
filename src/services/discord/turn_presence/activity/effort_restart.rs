@@ -10,7 +10,7 @@ pub(super) fn version_changed(watch: &mut Watch, ports: &dyn Ports, channel: u64
     let changed = watch.restart_version != next;
     watch.restart_version = next;
     changed
-        || facts(watch).is_some_and(|facts| {
+        || watch.facts().is_some_and(|facts| {
             facts.restart_needs_reload()
                 || (facts.restart_ended()
                     && !facts.restart_proof_current()
@@ -19,7 +19,9 @@ pub(super) fn version_changed(watch: &mut Watch, ports: &dyn Ports, channel: u64
 }
 
 pub(super) fn needs_refresh(watch: &Watch) -> bool {
-    facts(watch).is_some_and(|facts| facts.restart_ended() && !facts.restart_proof_current())
+    watch
+        .facts()
+        .is_some_and(|facts| facts.restart_ended() && !facts.restart_proof_current())
 }
 
 pub(super) fn refresh(
@@ -95,20 +97,12 @@ pub(super) fn worker_facts(
     prepare(Ok(facts), ports, key).map_err(|_| unreadable())
 }
 
-fn facts(watch: &Watch) -> Option<&InputFacts> {
-    match &watch.outcome {
-        Outcome::Source { facts, .. } => Some(facts),
-        Outcome::Tail(reader) => Some(&reader.facts),
-        _ => None,
-    }
-}
-
 pub(super) fn closed(watch: &Watch) -> bool {
-    facts(watch).is_some_and(InputFacts::restart_ended)
+    watch.facts().is_some_and(InputFacts::restart_ended)
 }
 
 pub(super) fn closed_at_eof(watch: &Watch) -> bool {
-    facts(watch).is_some_and(|facts| {
+    watch.facts().is_some_and(|facts| {
         facts.restart_ended()
             && facts.restart_proof_current()
             && facts.caught_up().is_ok_and(|complete| complete)
