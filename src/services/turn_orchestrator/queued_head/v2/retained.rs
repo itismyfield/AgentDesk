@@ -13,7 +13,7 @@ impl InputAttempt {
             .eq(originals.iter().cloned())
     }
 
-    pub(super) fn has_native_intent(&self) -> bool {
+    pub(crate) fn has_native_intent(&self) -> bool {
         self.payload
             .as_ref()
             .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
@@ -54,20 +54,6 @@ impl SnapshotV2 {
 }
 
 impl Owner {
-    #[cfg(unix)]
-    pub(crate) fn adopt_legacy(&mut self) -> Result<(), String> {
-        let mut next = self.snapshot.clone();
-        next.source_bindings.clear();
-        if next
-            .head_injection
-            .as_ref()
-            .is_some_and(|head| head.phase != HeadPhase::Reserved && head.has_native_intent())
-        {
-            next.retain_unconfirmed(None)?;
-        }
-        self.commit(next)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn successor_not_sent(
         &mut self,

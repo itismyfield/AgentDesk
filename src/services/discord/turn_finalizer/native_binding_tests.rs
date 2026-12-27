@@ -130,7 +130,7 @@ fn activate(
     let data = Arc::get_mut(&mut shared).unwrap();
     data.restart.current_generation = generation;
     let namespace = format!("claude/{}", data.token_hash);
-    let active = ActivationRoot::activate(singleton, root, &namespace, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(singleton, root, &namespace).unwrap();
     assert!(
         data.restart
             .native_channel_owners
@@ -866,8 +866,7 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 
 #[tokio::test]
 async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg() {
-    use crate::services::discord::turn_finalizer::native_prepare::adopt_legacy;
-    use crate::services::turn_orchestrator::{queued_head::v2::Owner, v2_queue};
+    use crate::services::turn_orchestrator::{native_settlement::StoreError, v2_queue};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let base = runtime.path().canonicalize().unwrap();
@@ -897,16 +896,23 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
         channel,
     )
     .unwrap();
-    let active = ActivationRoot::activate_with(&root, &base, &scope, adopt_legacy).unwrap();
-    assert!(active.channels().unwrap().is_empty());
-    let restored = Owner::adopt(queue_path, scope).unwrap();
-    assert!(restored.front().is_none());
+    let before = std::fs::read(&queue_path).unwrap();
+    assert!(matches!(
+        ActivationRoot::activate(&root, &base, &scope),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(std::fs::read(&queue_path).unwrap(), before);
     assert!(
-        restored
-            .snapshot
-            .retained_inputs
-            .iter()
-            .any(|held| held.holds_custody(original.message_id))
+        !base
+            .join("runtime/native-settlement")
+            .join(scope.replace('/', "~"))
+            .join("activation")
+            .exists()
+    );
+    let queue: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(
+        queue["head_injection"]["original"]["message_id"],
+        original.message_id
     );
 }
 
@@ -1174,139 +1180,26 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
 
 mod activation {
     use super::*;
-    use crate::services::discord::turn_finalizer::native_prepare::adopt_legacy;
-    use crate::services::tui_input::human_frame::history::v2::{Registry, native::RestoredRecord};
-    use crate::services::turn_orchestrator::{
-        DecisionHeld, native_settlement::StoreError, queued_head::v2::Owner, v2_queue,
-    };
-    use std::{cell::OnceCell, fs};
+    use crate::services::turn_orchestrator::native_settlement::StoreError;
+    use std::fs;
 
-    async fn legacy_turn(
-        base: &Path,
-        shared: &Arc<SharedData>,
-        channel: u64,
-    ) -> (PathBuf, RestoredRecord) {
-        let (logical, nonce, session, path) = launch(base, channel);
-        let (mailbox, key, _) = reserve(
-            shared,
-            channel,
-            json!({"host":"herdr_core","owner":logical,"root":"test-socket","execution_nonce":nonce}),
-            &session,
-            &path,
-        )
-        .await;
-        let id = ChannelId::new(channel);
-        let (queue, namespace) =
-            v2_queue(&persistence_context(shared, &ProviderKind::Claude, id), id).unwrap();
-        let input = mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().unwrap();
-                drop(owner.arm_bootstrap(&key, 1)?);
-                Ok(serde_json::to_value(owner.snapshot.head_injection.as_ref().unwrap()).unwrap())
-            })
-            .await
-            .unwrap();
-        let history = Registry::at(base.join("runtime").join(format!("prior-{channel}.json")));
-        let key = json!({"identity":input["identity"], "attempt":input["attempt"]});
-        let intent =
-            serde_json::from_value(input["payload"]["attribution"]["native_intent"].clone())
-                .unwrap();
-        history.prepare(&namespace, &input).unwrap();
-        history
-            .prepare_native_intent(&namespace, &key, channel, &intent)
-            .unwrap();
-        let ticket = history.native_ticket(&namespace, &key).unwrap();
-        history.note_native_any_key(&namespace, &ticket).unwrap();
-        (
-            queue,
-            history.native_boot_record(&namespace, &ticket).unwrap(),
-        )
-    }
-
-    #[tokio::test]
-    async fn native_9837_later_busy_channel_preserves_rollback_and_retry() {
+    #[test]
+    fn native_9837_activation_refuses_a_damaged_custody_copy() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let base = runtime.path().canonicalize().unwrap();
-        let _bindings = BindingRoot::enter(Some(&base));
         let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let mut inputs = std::collections::BTreeMap::new();
-        for channel in [91, 92] {
-            let (queue, record) = legacy_turn(&base, &shared, channel).await;
-            let bytes = fs::read(&queue).unwrap();
-            inputs.insert(channel, (queue, bytes, record));
-        }
-        let namespace = format!("claude/{}", shared.token_hash);
-        drop(shared);
-        let first = OnceCell::new();
-        let result = ActivationRoot::activate_with(&root, &base, &namespace, |active| {
-            active.adopt_legacy_queues(|channel| *first.get_or_init(|| channel) != channel)
-        });
-        assert!(matches!(result, Err(StoreError::Unconfirmed(_))));
-        let (queue, before, record) = &inputs[first.get().unwrap()];
-        assert_eq!(fs::read(queue).unwrap(), *before);
-        assert!(
-            !base
-                .join("runtime/native-settlement")
-                .join(namespace.replace('/', "~"))
-                .join("activation")
-                .exists()
-        );
-        let active = ActivationRoot::activate_with(&root, &base, &namespace, |active| {
-            active.adopt_legacy_queues(|_| false)
-        })
-        .unwrap();
-        assert!(active.channels().unwrap().is_empty());
-        let restored = Owner::adopt(queue.clone(), namespace).unwrap();
-        let ticket = &record.settlement.ticket;
-        let message = ticket.owning_episode.as_ref().unwrap().user_message_id;
-        assert_eq!(
-            restored.decision_held(message, ""),
-            DecisionHeld::Unconfirmed
-        );
-    }
-
-    #[tokio::test]
-    async fn native_9837_activation_refuses_a_damaged_custody_copy() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let base = runtime.path().canonicalize().unwrap();
-        let _bindings = BindingRoot::enter(Some(&base));
-        let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let (queue, record) = legacy_turn(&base, &shared, 91).await;
-        drop(shared);
-        let ticket = &record.settlement.ticket;
-        let message = ticket.owning_episode.as_ref().unwrap().user_message_id;
-        let key = json!({
-            "provider":"claude", "channel_id":ticket.channel_id,
-            "anchor_id":message, "anchorless":null
-        });
-        let dir = base
-            .join("runtime/discord_custody/claude")
-            .join(hex::encode(Sha256::digest(key.to_string().as_bytes())))
-            .join("rev-1");
-        fs::create_dir_all(&dir).unwrap();
-        let bytes = serde_json::to_vec(&record).unwrap();
-        let copy = "0-native_input.json";
-        fs::write(dir.join(copy), &bytes).unwrap();
-        let activate = |sha256: String| {
-            let manifest = json!({"complete":true, "entries":[{
-                "kind":"native_input", "copy":copy, "sha256":sha256
-            }]});
-            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-            ActivationRoot::activate_with(&root, &base, &record.namespace, adopt_legacy)
-        };
+        let namespace = "claude/old-record";
+        let custody = base.join("runtime/discord_custody/claude/revision");
+        fs::create_dir_all(&custody).unwrap();
+        let copy = custody.join("0-native_input.json");
+        fs::write(&copy, "legacy original").unwrap();
         assert!(matches!(
-            activate("0".repeat(64)),
-            Err(StoreError::Reservation(reason)) if reason.contains("digest mismatch")
+            ActivationRoot::activate(&root, &base, namespace),
+            Err(StoreError::Corrupt(_))
         ));
-        let active = activate(hex::encode(Sha256::digest(&bytes))).unwrap();
-        assert!(active.channels().unwrap().is_empty());
-        let restored = Owner::adopt(queue, record.namespace.clone()).unwrap();
-        assert_eq!(
-            restored.decision_held(message, ""),
-            DecisionHeld::Unconfirmed
-        );
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "legacy original");
+        let directory = base.join("runtime/native-settlement/claude~old-record");
+        assert!(!directory.join("activation").exists());
     }
 
     #[test]
@@ -1317,10 +1210,28 @@ mod activation {
         let dir = base.join("runtime/native-settlement/claude~finder");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(".DS_Store"), b"finder").unwrap();
-        let activate =
-            || ActivationRoot::activate_with(&root, &base, "claude/finder", adopt_legacy).unwrap();
+        let activate = || ActivationRoot::activate(&root, &base, "claude/finder").unwrap();
         drop(activate().open(91).unwrap());
         assert_eq!(activate().channels().unwrap(), [91]);
+        let manifest = fs::read_to_string(dir.join("activation")).unwrap();
+        let (payload, _): (String, String) = serde_json::from_str(&manifest).unwrap();
+        let lineage = serde_json::from_str::<serde_json::Value>(&payload).unwrap()["lineage"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let stage = dir.join(lineage);
+        fs::create_dir(&stage).unwrap();
+        let pending = stage.join("91.queue");
+        fs::write(&pending, b"unpublished queue").unwrap();
+        assert!(matches!(
+            ActivationRoot::activate(&root, &base, "claude/finder"),
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(fs::read(&pending).unwrap(), b"unpublished queue");
+        assert_eq!(
+            fs::read_to_string(dir.join("activation")).unwrap(),
+            manifest
+        );
     }
 }
 
