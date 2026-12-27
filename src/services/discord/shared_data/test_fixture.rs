@@ -11,6 +11,8 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     agy_compact: |_, _, _, _, _| unexpected_port("agy_compact"),
     #[cfg(unix)]
+    open_conversation: |_, _, _, _, _| unexpected_port("open_conversation"),
+    #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     owned_original: |_, _, _, _| unexpected_port("owned_original"),

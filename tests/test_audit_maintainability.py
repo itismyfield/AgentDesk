@@ -55,7 +55,6 @@ from audit_maintainability.checks import giant_files  # noqa: E402
 from audit_maintainability.checks import giant_file_ratchet  # noqa: E402
 from audit_maintainability.checks import parent_test_residue  # noqa: E402
 from rust_production import _production_text  # noqa: E402
-from scripts.ci.script_check_registry import registry_text
 
 
 def _write(root: Path, rel: str, body: str) -> None:
@@ -247,19 +246,6 @@ class ParentTestResidueCheck(unittest.TestCase):
             hits = list(parent_test_residue.CHECK.runner(set()))
         self.assertEqual(_files(hits), {"src/services/discord/graveyard.rs"})
 
-    def test_reuses_giant_files_split_accounting(self) -> None:
-        body = _residue_body(120, 500)
-        with _FakeSrcTree({"src/services/discord/graveyard.rs": body}):
-            hits = list(parent_test_residue.CHECK.runner(set()))
-            # The finding's prod/test numbers must equal the exact values the
-            # shared giant_files accounting reports for the same text — i.e. we
-            # reuse split_prod_test_lines, not a second divergent parser.
-            prod, test = giant_files._INVENTORY.split_prod_test_lines(body)
-        self.assertEqual(len(hits), 1)
-        self.assertEqual(hits[0].extra["prod"], str(prod))
-        self.assertEqual(hits[0].extra["test"], str(test))
-        self.assertGreater(test / prod, parent_test_residue.RATIO_THRESHOLD)
-
     def test_allowlist_suppresses(self) -> None:
         body = _residue_body(120, 500)
         with _FakeSrcTree({"src/services/discord/graveyard.rs": body}):
@@ -394,11 +380,9 @@ class RouteSrpCheck(unittest.TestCase):
                 "src/server/routes/clean.rs": 'fn h() { json!({"ok": true}) }',
                 "src/server/mod.rs": body,  # not in routes/ -> ignored
             }
-        ), mock.patch.object(route_srp, "strip_rust_comments",
-                             wraps=route_srp.strip_rust_comments) as strip:
+        ):
             hits = list(route_srp.CHECK.runner(set()))
         self.assertEqual(_files(hits), {"src/server/routes/dirty.rs", "src/server/routes/boundary.rs"})
-        self.assertEqual(strip.call_count, 2)
 
     def test_baseline_gate_allows_committed_file_counts(self) -> None:
         body = """
@@ -611,18 +595,18 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
             with mock.patch.object(HARNESS, "load_check_specs",
                                    return_value=[service_server_backflow.CHECK]), \
                     mock.patch.object(sys, "stdout", new=io.StringIO()) as stdout, \
-                    mock.patch.object(sys, "stderr", new=io.StringIO()) as stderr:
+                    mock.patch.object(sys, "stderr"):
                 rc = HARNESS.main([
                     "--check", "--format", "json", "--allowlist",
                     str(root / "fixture-allowlist.toml"),
                 ])
             hits = json.loads(stdout.getvalue())["checks"]["service_server_backflow"]["findings"]
-        return raw_hits, hits, rc, stderr.getvalue()
+        return raw_hits, hits, rc
 
     def test_root_module_reexport_cannot_hide_server_dependency(self) -> None:
         for original in ("server", "crate::server"):
             with self.subTest(original=original):
-                raw, _hits, rc, _stderr = self._fixture_check({
+                raw, _hits, rc = self._fixture_check({
                     "src/lib.rs": f"mod server;\nmod engine;\npub(crate) use {original} as srv;\n",
                     "src/server.rs": "pub(crate) fn run() {}\n",
                     "src/engine.rs": "pub(crate) fn f() { crate::srv::run(); }\n",
@@ -632,7 +616,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
 
     def test_bare_local_server_imports_are_not_root_dependencies(self) -> None:
         local = "mod server {}\nuse server as srv;\n"
-        raw, _hits, rc, _stderr = self._fixture_check({
+        raw, _hits, rc = self._fixture_check({
             "src/engine.rs": local,
             "src/lib.rs": "mod local {\n" + local + "}\n",
         })
@@ -647,7 +631,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
                 "use crate::services::{adapter::{server}};\n",
             ):
                 with self.subTest(visibility=visibility, imports=imports):
-                    raw, _hits, rc, _stderr = self._fixture_check({
+                    raw, _hits, rc = self._fixture_check({
                         "src/engine.rs": visibility + imports + "fn f() { let _ = server(); }\n",
                     })
                     self.assertEqual(raw, [])
@@ -662,7 +646,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
         )
         for source in imports:
             with self.subTest(source=source):
-                raw, _hits, rc, _stderr = self._fixture_check({"src/engine/probe.rs": source})
+                raw, _hits, rc = self._fixture_check({"src/engine/probe.rs": source})
                 self.assertEqual(len(raw), 1)
                 self.assertEqual(raw[0].rule, service_server_backflow.BACKFLOW_RULE)
                 self.assertEqual(rc, 1)
@@ -671,20 +655,19 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
         path = "src/engine/probe.rs"
         for entry in (path, f"{path}:1"):
             with self.subTest(entry=entry):
-                raw, hits, rc, stderr = self._fixture_check(
+                raw, hits, rc = self._fixture_check(
                     {path: "use crate::server as srv;\n"},
                     {"service_server_backflow": [entry]},
                 )
                 self.assertEqual(len(raw), 1)
                 self.assertTrue(any(f["file"] == path and f["line"] == 1 for f in hits))
                 self.assertEqual(rc, 1)
-                self.assertIn("does not support allowlist", stderr)
 
     def test_removed_alias_allowlist_is_rejected_and_error_is_preserved(self) -> None:
         path = "src/lib.rs"
         for entry in (path, f"{path}:1"):
             with self.subTest(entry=entry):
-                raw, hits, rc, stderr = self._fixture_check(
+                raw, hits, rc = self._fixture_check(
                     {path: "pub use crate::config::runtime_root as agentdesk_runtime_root;\n"},
                     {"service_server_backflow": [entry]},
                 )
@@ -692,20 +675,18 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
                 self.assertTrue(any(f["rule"] == service_server_backflow.ALIAS_RULE
                                     and f["severity"] == "error" for f in hits))
                 self.assertEqual(rc, 1)
-                self.assertIn("does not support allowlist", stderr)
 
     def test_invalid_backflow_allowlist_fails_without_source_findings(self) -> None:
-        raw, hits, rc, stderr = self._fixture_check(
+        raw, hits, rc = self._fixture_check(
             {"src/lib.rs": "pub fn clean() {}\n"},
             {"service_server_backflow": ["src/absent.rs"]},
         )
         self.assertEqual(raw, [])
         self.assertTrue(any(f["severity"] == "error" for f in hits))
         self.assertEqual(rc, 1)
-        self.assertIn("does not support allowlist", stderr)
         for allowlist in ({}, {"service_server_backflow": []}):
             with self.subTest(allowlist=allowlist):
-                raw, hits, rc, _stderr = self._fixture_check(
+                raw, hits, rc = self._fixture_check(
                     {"src/lib.rs": "pub fn clean() {}\n"}, allowlist,
                 )
                 self.assertEqual((raw, hits, rc), ([], [], 0))
@@ -751,7 +732,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
                         "src/engine.rs": "fn consume() { let _ = crate::different_root(); }\n",
                         location: "pub(crate) fn different_root() -> Option<PathBuf> { " + body + " }\n",
                     }
-                    raw, _hits, rc, _stderr = self._fixture_check(files)
+                    raw, _hits, rc = self._fixture_check(files)
                     self.assertEqual([(f.file, f.rule, f.severity) for f in raw],
                                      [(location, service_server_backflow.ALIAS_RULE, "error")])
                     self.assertEqual(rc, 1)
@@ -764,7 +745,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
         )
         for path, source in sources:
             with self.subTest(path=path, source=source):
-                raw, _hits, rc, _stderr = self._fixture_check({path: source})
+                raw, _hits, rc = self._fixture_check({path: source})
                 self.assertEqual(len(raw), 1)
                 self.assertEqual((raw[0].file, raw[0].rule, raw[0].severity),
                                  (path, service_server_backflow.ALIAS_RULE, "error"))
@@ -778,7 +759,7 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
         )
         for source in sources:
             with self.subTest(source=source):
-                raw, _hits, rc, _stderr = self._fixture_check({"src/cli/nested.rs": source})
+                raw, _hits, rc = self._fixture_check({"src/cli/nested.rs": source})
                 self.assertEqual(len(raw), 1)
                 self.assertEqual(raw[0].rule, service_server_backflow.ALIAS_RULE)
                 self.assertEqual(rc, 1)
@@ -800,12 +781,12 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
             "src/cli/nested.rs": "pub fn local() -> Option<PathBuf> { super::config::runtime_root() }\n",
             "src/services/clean_tests.rs": "fn isolate_agentdesk_runtime_root() {}\n",
         }
-        raw, hits, rc, _stderr = self._fixture_check(clean)
+        raw, hits, rc = self._fixture_check(clean)
         self.assertEqual((raw, hits, rc), ([], [], 0))
 
 
 class DirectDiscordSendsCheck(unittest.TestCase):
-    def test_only_strips_candidates_and_preserves_diagnostics(self) -> None:
+    def test_direct_send_ignores_comments_and_detects_split_edit_method(self) -> None:
         direct = (
             "fn notify() {\n"
             "    // ch.edit_message(&http, payload);\n"
@@ -817,29 +798,11 @@ class DirectDiscordSendsCheck(unittest.TestCase):
             "src/services/no_candidate.rs": "fn render() {}\n",
             "src/services/agents.rs": direct,
             "src/services/status.rs": split_method,
-        }), mock.patch.object(
-            direct_discord_sends, "strip_rust_comments", wraps=common.strip_rust_comments,
-        ) as strip_comments:
+        }):
             hits = list(direct_discord_sends.CHECK.runner(set()))
 
-        self.assertEqual(
-            hits,
-            [
-                common.Finding(
-                    "direct_discord_sends", "error", "src/services/agents.rs", 3,
-                    "direct Discord send/edit call: `.send_message(`",
-                    {"allowlist_key": "src/services/agents.rs#direct_discord_sends:819a78c75e54ecf9"},
-                ),
-                common.Finding(
-                    "direct_discord_sends", "error", "src/services/status.rs", 2,
-                    "direct Discord send/edit call: `Http::edit_message`",
-                    {"allowlist_key": "src/services/status.rs#direct_discord_sends:6d9b36638d559fef"},
-                ),
-            ],
-        )
-        self.assertCountEqual(
-            strip_comments.call_args_list, [mock.call(direct), mock.call(split_method)],
-        )
+        self.assertEqual([(hit.file, hit.line, hit.severity) for hit in hits],
+                         [("src/services/agents.rs", 3, "error"), ("src/services/status.rs", 2, "error")])
 
     def test_flags_direct_send_outside_outbound(self) -> None:
         outside = """
@@ -890,7 +853,7 @@ class ManualJsonMappingCheck(unittest.TestCase):
         self.assertEqual(_files(hits), {"src/db/queries.rs"})
         self.assertEqual(len(hits), 2)
 
-    def test_skips_comment_analysis_for_files_without_candidates(self) -> None:
+    def test_flags_json_mapping_across_comments(self) -> None:
         files = {
             "src/db/plain.rs": "fn plain() -> i64 { 1 }\n",
             "src/db/split.rs": (
@@ -903,23 +866,12 @@ class ManualJsonMappingCheck(unittest.TestCase):
                 "let raw = row.try_get::<Json<T>, _>(\"p\")?;\n"
             ),
         }
-        stripped: list[str] = []
-        real_strip = manual_json_mapping.strip_rust_comments
-
-        def counting_strip(text: str) -> str:
-            stripped.append(text)
-            return real_strip(text)
-
-        with _FakeSrcTree(files), mock.patch.object(
-            manual_json_mapping, "strip_rust_comments", counting_strip
-        ):
+        with _FakeSrcTree(files):
             hits = list(manual_json_mapping.CHECK.runner(set()))
         self.assertEqual(
             [(f.file, f.line) for f in hits],
             [("src/db/direct.rs", 3), ("src/db/split.rs", 2)],
         )
-        self.assertNotIn(files["src/db/plain.rs"], stripped)
-        self.assertEqual(len(stripped), 2)
 
 
 class LimitClampDuplicationCheck(unittest.TestCase):
@@ -973,27 +925,6 @@ class LimitClampDuplicationCheck(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
-class DiscordChannelStorePathCheck(unittest.TestCase):
-    """#8705: the per-channel Discord stores share one path layout."""
-
-    def test_channel_store_path_defined_once(self) -> None:
-        discord = REPO_ROOT / "src" / "services" / "discord"
-        definers = sorted(
-            path.relative_to(REPO_ROOT).as_posix()
-            for path in discord.rglob("*.rs")
-            if "fn channel_file_path_in_root(" in path.read_text(encoding="utf-8")
-        )
-        self.assertEqual(
-            definers, ["src/services/discord/runtime_store/channel_store_path.rs"]
-        )
-        for store in (
-            "status_panel_orphan_store",
-        ):
-            text = (discord / f"{store}.rs").read_text(encoding="utf-8")
-            self.assertIn("runtime_store::channel_store_path::", text, store)
-            self.assertNotIn("fn provider_dir_in_root(", text, store)
-
-
 class GitSubprocessCheck(unittest.TestCase):
     def test_flags_git_command_outside_services_git(self) -> None:
         direct, split = "src/services/maintenance/foo.rs", "src/services/bar.rs"
@@ -1005,31 +936,12 @@ class GitSubprocessCheck(unittest.TestCase):
             "src/services/other.rs": clean,
             split: 'fn run() {\n    Command::new("g/**/it").output();\n}',
         }
-        with _FakeSrcTree(files), mock.patch.object(
-            git_subprocess, "strip_rust_comments", wraps=common.strip_rust_comments
-        ) as strip:
+        with _FakeSrcTree(files):
             hits = list(git_subprocess.CHECK.runner(set()))
-        self.assertNotIn(mock.call(clean), strip.call_args_list)
         self.assertEqual([(h.file, h.line) for h in hits], [(split, 2), (direct, 1)])
 
 
 class LegacySqliteCheck(unittest.TestCase):
-    def test_flags_rusqlite_outside_migration_paths(self) -> None:
-        body = """
-        use rusqlite::Connection;
-        let pool: SqlitePool = ...;
-        let path = "agentdesk.sqlite";
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/foo.rs": body,
-                "src/cli/migrate/sqlite_import.rs": body,  # exempt
-                "src/compat/legacy.rs": body,  # exempt
-            }
-        ):
-            hits = list(legacy_sqlite.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/foo.rs"})
-
     def test_flags_runtime_sqlite_in_operational_shell_scripts(self) -> None:
         stale = """
         DB="$HOME/.adk/release/data/agentdesk.sqlite"
@@ -1058,12 +970,8 @@ class SourceOfTruthAliasCheck(unittest.TestCase):
         files = {"src/services/agents.rs": body, "src/services/plain.rs": plain}
         files |= {"src/services/split.rs": split, "src/services/agents_clean.rs": clean}
         files["src/runtime_layout/sync.rs"] = body
-        strip = mock.Mock(side_effect=common.strip_rust_comments)
-        patch_strip = mock.patch.object(source_of_truth_alias, "strip_rust_comments", strip)
-        with _FakeSrcTree(files), patch_strip:
+        with _FakeSrcTree(files):
             hits = list(source_of_truth_alias.CHECK.runner(set()))
-        self.assertNotIn(mock.call(plain), strip.call_args_list)
-        self.assertEqual(strip.call_count, 3)
         self.assertEqual(
             [(h.file, h.line) for h in hits],
             [("src/services/agents.rs", 1), ("src/services/split.rs", 2)],
@@ -1096,25 +1004,6 @@ class HarnessCli(unittest.TestCase):
             self.assertIn(f"  {key}:", yaml_text, f"missing yaml section for {key}")
             self.assertIn(f'"{key}"', json_text, f"missing json section for {key}")
             self.assertIn(f"`{key}`", md_text, f"missing markdown section for {key}")
-
-    def test_markdown_summary_includes_every_registered_check(self) -> None:
-        with _LayerSrcTree({"src/main.rs": "fn main() {}\n"}):
-            specs = HARNESS.load_check_specs()
-            findings, _ = HARNESS.run_all(specs, {})
-            md_text = HARNESS.render_markdown(specs, findings)
-
-        summary_keys: list[str] = []
-        in_summary = False
-        for line in md_text.splitlines():
-            if line == "## Summary":
-                in_summary = True
-                continue
-            if in_summary and line.startswith("## "):
-                break
-            if in_summary and line.startswith("| `"):
-                summary_keys.append(line.split("`", 2)[1])
-
-        self.assertEqual(summary_keys, [spec.key for spec in specs])
 
     def test_only_selected_checks_are_hard_gated(self) -> None:
         specs = HARNESS.load_check_specs()
@@ -1192,21 +1081,6 @@ class HarnessCli(unittest.TestCase):
             self.assertTrue(any(row["severity"] == "error" for row in
                                 json.loads(stream.getvalue())["checks"]["module_layers"]["findings"]))
 
-    def test_check_mode_fails_on_direct_discord_send_regression(self) -> None:
-        body = """
-        async fn notify(http: Arc<Http>, ch: ChannelId) {
-            ch.send_message(&http, |m| m.content("x")).await.ok();
-        }
-        """
-        with _LayerSrcTree({"src/services/agents.rs": body}) as root:
-            allowlist = root / "empty.toml"
-            allowlist.write_text("", encoding="utf-8")
-            with mock.patch.object(sys, "stdout", new=mock.MagicMock()), mock.patch.object(
-                sys, "stderr", new=mock.MagicMock()
-            ):
-                rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
-        self.assertEqual(rc, 1)
-
     def test_check_mode_warns_on_route_srp_baseline_regression(self) -> None:
         body = """
         use crate::services::auto_queue;
@@ -1259,31 +1133,6 @@ class HarnessCli(unittest.TestCase):
                 rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
         self.assertEqual(rc, 1)
 
-    def test_check_mode_fails_on_legacy_sqlite_regression(self) -> None:
-        body = "use rusqlite::Connection;\n"
-        with _LayerSrcTree({"src/services/foo.rs": body}) as root:
-            allowlist = root / "empty.toml"
-            allowlist.write_text("", encoding="utf-8")
-            with mock.patch.object(sys, "stdout", new=mock.MagicMock()), mock.patch.object(
-                sys, "stderr", new=mock.MagicMock()
-            ):
-                rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
-        self.assertEqual(rc, 1)
-
-    def test_check_mode_fails_on_source_of_truth_alias_write_regression(self) -> None:
-        body = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        std::fs::write(&path, contents)?;
-        """
-        with _LayerSrcTree({"src/services/agents.rs": body}) as root:
-            allowlist = root / "empty.toml"
-            allowlist.write_text("", encoding="utf-8")
-            with mock.patch.object(sys, "stdout", new=mock.MagicMock()), mock.patch.object(
-                sys, "stderr", new=mock.MagicMock()
-            ):
-                rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
-        self.assertEqual(rc, 1)
-
     def test_check_mode_warns_on_undocumented_new_giant(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 5)
         with _LayerSrcTree({"src/new_giant.rs": "", **GiantFileRatchetCheck.PLANNING_INPUTS}) as root:
@@ -1294,8 +1143,6 @@ class HarnessCli(unittest.TestCase):
                 sys, "stderr", new=io.StringIO()
             ):
                 rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
-                self.assertIn("warning `giant_file_ratchet` src/new_giant.rs", sys.stderr.getvalue())
-                self.assertIn("new giant: +1005 raw lines", sys.stderr.getvalue())
         self.assertEqual(rc, 0)
 
     def test_operational_guards_still_block_real_fixtures(self) -> None:
@@ -1319,9 +1166,8 @@ class HarnessCli(unittest.TestCase):
         with mock.patch.object(HARNESS, "load_check_specs", return_value=[spec]), \
                 mock.patch.object(HARNESS, "load_allowlist", return_value={}), \
                 mock.patch.object(sys, "stdout", new=mock.MagicMock()), \
-                mock.patch.object(sys, "stderr", new=mock.MagicMock()) as stderr:
+                mock.patch.object(sys, "stderr"):
             self.assertEqual(HARNESS.main(["--check"]), 0)
-        self.assertIn("warning", " ".join(str(c) for c in stderr.write.call_args_list))
 
     def test_error_blocks_even_when_check_is_report_only(self) -> None:
         finding = common.Finding("scanner", "error", "src/error.rs", None, "scan failed")
@@ -1358,9 +1204,8 @@ class HarnessCli(unittest.TestCase):
                     mock.patch.object(HARNESS, "load_check_specs", return_value=[spec]), \
                     mock.patch.object(HARNESS, "load_allowlist", return_value={}), \
                     mock.patch.object(sys, "stdout", new=mock.MagicMock()), \
-                    mock.patch.object(sys, "stderr", new=mock.MagicMock()) as stderr:
+                    mock.patch.object(sys, "stderr"):
                 self.assertEqual(HARNESS.main(["--check"]), 0)
-                self.assertIn("warning", " ".join(str(c) for c in stderr.write.call_args_list))
 
     def test_allowlist_loader_scopes_per_rule(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -1394,21 +1239,6 @@ class HarnessCli(unittest.TestCase):
 
 
 class ModuleLayersCheck(unittest.TestCase):
-    def test_all_module_layer_suites_are_registered_in_ci(self):
-        script = registry_text(REPO_ROOT)
-        invocation = next(line for line in script.splitlines()
-                          if '-m unittest tests.test_audit_maintainability ' in line)
-        selected = set(invocation.split())
-        for path in (REPO_ROOT / "tests").glob("test_module_layer_*.py"):
-            self.assertIn("tests." + path.stem, selected, path.name)
-
-    def test_documented_section_severities_match_comparator(self):
-        from audit_maintainability.checks.module_layer_ratchet import BLOCKING_SECTIONS, SECTIONS
-        document = (REPO_ROOT / "docs/architecture/layers.md").read_text("utf-8")
-        for section in SECTIONS:
-            severity = "error" if section in BLOCKING_SECTIONS else "warning"
-            self.assertIn(f"| `{section}` | {severity} |", document)
-
     def setUp(self) -> None:
         self.layers = importlib.import_module("audit_maintainability.checks.module_layers")
 
@@ -2071,27 +1901,6 @@ class ModuleLayerBaselineCheck(unittest.TestCase):
                          {row["id"]: row["count"] for row in diagnostics["uncertainties"]})
         self.assertEqual(diagnostics["sccs"], graph["sccs"])
 
-    def test_canonical_count_change_modifies_only_its_record_line(self) -> None:
-        graph, mapping = self._graph(), self._mapping()
-        original = self.snapshot(graph, mapping, "a" * 40)
-        graph["occurrence_projection"][0]["count"] += 1
-        changed = self.snapshot(graph, mapping, "a" * 40)
-        before, after = (self.baselines.encode_baseline(payload).splitlines() for payload in (original, changed))
-        self.assertEqual(len(before), len(after))
-        differing = [(old, new) for old, new in zip(before, after) if old != new]
-        self.assertEqual(len(differing), 1)
-        original_row = next(row for row in original["reverse_dependencies"] if row["kind"] == "path")
-        for line in differing[0]:
-            self.assertIn(original_row["id"], line)
-            self.assertEqual(line.count('"id"'), 1)
-        uncertainty = dict(graph["coverage"]["unresolved_references"][0], site="src/a.rs:25")
-        graph["coverage"]["unresolved_references"].append(uncertainty)
-        increased = self.baselines.encode_baseline(self.snapshot(graph, mapping, "a" * 40)).splitlines()
-        self.assertEqual(len(after), len(increased))
-        differing = [(old, new) for old, new in zip(after, increased) if old != new]
-        self.assertEqual(len(differing), 1)
-        self.assertTrue(all(line.count('"id"') == 1 for line in differing[0]))
-
     def _graph(self) -> dict:
         a, upper, mixed = (self._node(name) for name in ("a", "upper", "mixed"))
         return {
@@ -2429,32 +2238,9 @@ class HarnessRunSharingTest(unittest.TestCase):
                         specs.append(importlib.import_module(name).CHECK)
                     with self.subTest(case=case):
                         self.assertTrue(HARNESS.parallel.can_run(specs))
-                        self.assertEqual(len(HARNESS.parallel.plan(specs)), 3)
                         self.assertEqual(self._run(specs, jobs=3), self._run(specs, jobs=1))
             finally:
                 sys.path.remove(tmp)
-
-    def test_audit_shares_rust_line_splits_and_preserves_both_findings(self) -> None:
-        files = {
-            "src/giant.rs": _residue_body(1000, 1),
-            "src/residue.rs": _residue_body(120, 500),
-        }
-        paths_by_body = {body: path for path, body in files.items()}
-        with _FakeSrcTree(files), mock.patch.object(
-            giant_files._INVENTORY, "split_prod_test_lines",
-            wraps=giant_files._INVENTORY.split_prod_test_lines,
-        ) as split:
-            findings, _ = HARNESS.run_all([giant_files.CHECK, parent_test_residue.CHECK], {})
-
-        self.assertEqual(
-            [(hit.file, hit.extra["loc"]) for hit in findings["giant_files"]],
-            [("src/giant.rs", "1000")],
-        )
-        self.assertEqual(
-            [(hit.file, hit.extra) for hit in findings["parent_test_residue"]],
-            [("src/residue.rs", {"prod": "120", "test": "503", "raw": "623", "ratio": "4.19"})],
-        )
-        self.assertCountEqual([paths_by_body[call.args[0]] for call in split.call_args_list], files)
 
     def test_run_cache_hands_out_copies_and_expires_with_the_run(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 1)

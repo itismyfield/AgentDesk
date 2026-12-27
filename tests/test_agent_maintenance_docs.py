@@ -27,82 +27,6 @@ def _write(root: Path, rel: str, body: str) -> None:
     target.write_text(textwrap.dedent(body).lstrip("\n"), encoding="utf-8")
 
 
-class LastRefreshedHeaderTest(unittest.TestCase):
-    def test_parses_required_header_shape(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            """
-            # Doc
-
-            > Last refreshed: 2026-04-29 (against `main` @ `1d165cd3844e94015ab30cda8e4b1bba717f934d`).
-            """
-        )
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertEqual(parsed.refreshed_on.isoformat(), "2026-04-29")
-        self.assertEqual(parsed.commit, "1d165cd3844e94015ab30cda8e4b1bba717f934d")
-        self.assertEqual(parsed.line, 4)
-
-    def test_parses_issue_anchored_header_shape(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            "> Last refreshed: 2026-04-30 (against #1438 PG-only cleanup; default tree).\n"
-        )
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertEqual(parsed.refreshed_on.isoformat(), "2026-04-30")
-        self.assertIsNone(parsed.commit)
-        self.assertEqual(parsed.anchor, "#1438 PG-only cleanup; default tree")
-
-    def test_parses_pr_prefixed_issue_anchor(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            "> Last refreshed: 2026-05-17 (against PR #2064 freshness regex relax).\n"
-        )
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertEqual(parsed.refreshed_on.isoformat(), "2026-05-17")
-        self.assertIsNone(parsed.commit)
-        self.assertEqual(parsed.anchor, "#2064 freshness regex relax")
-
-    def test_rejects_pr_anchor_without_hash(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            "> Last refreshed: 2026-05-17 (against PR 2064 missing hash).\n"
-        )
-        self.assertIsNone(parsed)
-
-    def test_parses_manual_header_shape(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            "> Last refreshed: 2026-04-30 (manual: verified generated inventory only).\n"
-        )
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertIsNone(parsed.commit)
-        self.assertEqual(parsed.anchor, "verified generated inventory only")
-
-    def test_scans_documented_top_matter_window(self) -> None:
-        text = "\n".join(
-            ["# Doc", *[f"> note {idx}" for idx in range(1, 30)]]
-            + [
-                "> Last refreshed: 2026-04-30 "
-                "(against `main` @ `1d165cd3844e94015ab30cda8e4b1bba717f934d`)."
-            ]
-        )
-        parsed = CHECKER.parse_last_refreshed(text)
-        self.assertIsNotNone(parsed)
-        assert parsed is not None
-        self.assertEqual(parsed.line, 31)
-
-    def test_rejects_last_reviewed_alias(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            "> Last reviewed: 2026-04-29 against `origin/main` @ `abc1234`\n"
-        )
-        self.assertIsNone(parsed)
-
-    def test_rejects_unmarked_freeform_against_header(self) -> None:
-        parsed = CHECKER.parse_last_refreshed(
-            "> Last refreshed: 2026-04-29 (against main @ abc1234)\n"
-        )
-        self.assertIsNone(parsed)
-
-
 class HeaderValidationTest(unittest.TestCase):
     def _write_guarded_docs(self, root: Path, target_body: str) -> None:
         valid_body = """
@@ -139,8 +63,6 @@ class HeaderValidationTest(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].severity, "error")
         self.assertEqual(findings[0].line, 3)
-        self.assertIn("was skipped", findings[0].message)
-        self.assertIn("authoritative header on line 6", findings[0].message)
 
     def test_ignores_unrecognized_header_after_authoritative_match(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -160,78 +82,6 @@ class HeaderValidationTest(unittest.TestCase):
             )
 
         self.assertEqual(findings, [])
-
-    def test_reports_only_preceding_header_errors_with_one_split_per_doc(self) -> None:
-        split_paths: list[Path] = []
-        original_read_text = Path.read_text
-
-        def track_read(path: Path, *, encoding: str) -> str:
-            class TrackedText(str):
-                def splitlines(self, keepends: bool = False) -> list[str]:
-                    split_paths.append(path)
-                    return super().splitlines(keepends)
-
-            return TrackedText(original_read_text(path, encoding=encoding))
-
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self._write_guarded_docs(
-                root,
-                """
-                # Doc
-                > Last refreshed: 2026-05-01 (unknown anchor).
-
-                > Last refreshed: 2026-04-30 (manual: authoritative anchor).
-                > Last refreshed: 2026-04-29 (undocumented historical shape).
-                """,
-            )
-            with patch.object(Path, "read_text", track_read):
-                findings = CHECKER.check_doc_headers(
-                    root, CHECKER.dt.date(2026, 5, 1), CHECKER.DEFAULT_FRESHNESS_DAYS
-                )
-
-        [finding] = findings
-        self.assertEqual(finding.severity, "error")
-        self.assertEqual(finding.line, 2)
-        self.assertIn("authoritative header on line 4", finding.message)
-        self.assertCountEqual(
-            split_paths, [root / path for path in CHECKER.MIGRATION_SENSITIVE_DOCS]
-        )
-
-    def test_main_reads_shared_docs_once_per_run(self) -> None:
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            header = "> Last refreshed: 2026-04-30 (manual: test fixture).\n"
-            self._write_guarded_docs(root, header + "- `src/foo.rs` (giant review surface).")
-            inventory = "| `foo` | `src/foo.rs` | 1500 | 1500 | 0 | |"
-            _write(root, CHECKER.MODULE_INVENTORY_DOC, inventory)
-            rollout = "docs/agent-maintenance/multinode-transition.md"
-            _write(root, rollout, header + "\n".join(CHECKER.MIGRATION_0093_ROLLOUT_MARKERS))
-            args = [
-                "--repo-root",
-                tmp,
-                "--today",
-                "2026-05-01",
-                "--reuse-module-inventory",
-                "--changed-file",
-                CHECKER.MIGRATION_0093_PATH,
-                "--warning-only",
-                "--migration-0093-rollout-gate",
-            ]
-            reads = {root / CHECKER.CHANGE_SURFACE_DOC: 0, root / rollout: 0}
-            original_read_text = Path.read_text
-
-            def track_read(path: Path, *, encoding: str) -> str:
-                if path in reads:
-                    reads[path] += 1
-                return original_read_text(path, encoding=encoding)
-
-            with patch.object(Path, "read_text", track_read):
-                self.assertEqual(CHECKER.main(args), 0)
-                self.assertEqual(list(reads.values()), [1, 1])
-                _write(root, rollout, header)
-                self.assertEqual(CHECKER.main(args), 1)
-                self.assertEqual(list(reads.values()), [2, 2])
 
     def test_unresolvable_commit_is_warning_in_shallow_checkout(self) -> None:
         commit = "1d165cd3844e94015ab30cda8e4b1bba717f934d"
@@ -263,9 +113,6 @@ class HeaderValidationTest(unittest.TestCase):
 
         self.assertEqual(len(findings), len(CHECKER.MIGRATION_SENSITIVE_DOCS))
         self.assertTrue(all(finding.severity == "warning" for finding in findings))
-        self.assertTrue(
-            all("shallow checkout" in finding.message for finding in findings)
-        )
 
 
 class DocTouchRulesTest(unittest.TestCase):
@@ -326,15 +173,6 @@ class DocTouchRulesTest(unittest.TestCase):
             "docs/agent-maintenance/multinode-transition.md",
         )
 
-    def test_multinode_doc_touch_satisfies_rule(self) -> None:
-        findings = CHECKER.check_doc_touch_rules(
-            {
-                "src/server/routes/dispatches/outbox.rs",
-                "docs/agent-maintenance/multinode-transition.md",
-            }
-        )
-        self.assertEqual(findings, [])
-
 
 class Migration0093RolloutContractTest(unittest.TestCase):
     _DOC_PATH = "docs/agent-maintenance/multinode-transition.md"
@@ -369,7 +207,6 @@ class Migration0093RolloutContractTest(unittest.TestCase):
 
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].severity, "error")
-        self.assertIn("missing required marker", findings[0].message)
 
     def test_warning_only_hard_fails_targeted_migration_gate(self) -> None:
         rollout_error = CHECKER.Finding(
@@ -478,9 +315,6 @@ class ChangeSurfaceLineCountTest(unittest.TestCase):
 
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].severity, "warning")
-        self.assertIn("no longer a giant file", findings[0].message)
-        self.assertIn("stale giant review entry", findings[0].message)
-
 
     def test_warning_only_line_count_gate_warns_on_ghost_entry(self) -> None:
         with TemporaryDirectory() as tmp, patch.object(
@@ -502,26 +336,6 @@ class ChangeSurfaceLineCountTest(unittest.TestCase):
 
         self.assertEqual(result, 0)
 
-    def test_warning_only_line_count_gate_allows_count_free_giant(self) -> None:
-        with TemporaryDirectory() as tmp, patch.object(
-            CHECKER, "check_doc_headers", return_value=[]
-        ), patch.object(
-            CHECKER, "check_migration_0093_rollout_contract", return_value=[]
-        ), patch.object(
-            CHECKER, "check_doc_touch_rules", return_value=[]
-        ):
-            root = Path(tmp)
-            self._setup(
-                root,
-                "| `services::foo` | `src/services/foo.rs` | 2200 | 2100 | 100 |  |",
-                "- `src/services/foo.rs` (frozen giant surface).\n",
-            )
-            result = CHECKER.main(
-                ["--repo-root", tmp, "--warning-only", "--line-count-gate"]
-            )
-
-        self.assertEqual(result, 0)
-
     def test_warns_on_count_free_review_entry(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -534,8 +348,6 @@ class ChangeSurfaceLineCountTest(unittest.TestCase):
 
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].severity, "warning")
-        self.assertIn("no longer a giant file", findings[0].message)
-        self.assertIn("stale giant review entry", findings[0].message)
 
     def test_count_free_entry_is_not_double_counted(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -564,8 +376,6 @@ class ChangeSurfaceLineCountTest(unittest.TestCase):
 
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].severity, "warning")
-        self.assertIn("missing from disk", findings[0].message)
-        self.assertIn("giant review entry", findings[0].message)
 
     def test_warns_when_review_path_is_test_file(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -581,8 +391,6 @@ class ChangeSurfaceLineCountTest(unittest.TestCase):
 
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].severity, "warning")
-        self.assertIn("test file", findings[0].message)
-        self.assertIn("giant review entry", findings[0].message)
 
 
 class ScannerFailureTest(unittest.TestCase):

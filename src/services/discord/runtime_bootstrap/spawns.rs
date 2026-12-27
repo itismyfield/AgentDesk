@@ -234,6 +234,28 @@ fn periodic_catch_up_interval() -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
+#[cfg(unix)]
+pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
+    use crate::services::agy_acp::dialect::Dialect;
+    use crate::services::discord::outbound::o_writer_io::agy::recovery;
+    let streams = Dialect::named(shared.provider.as_str()).is_some_and(Dialect::streams);
+    let Some(http) = shared.serenity_http_or_token_fallback().filter(|_| streams) else {
+        return;
+    };
+    recovery::adopt_restarted_turns(shared, Some(&http)).await;
+    let shared = shared.clone();
+    let name = format!("{}:recorded_recovery", shared.provider.as_str());
+    crate::services::resident_loops::spawn_resident(name, async move {
+        let mut wait = std::time::Duration::from_secs(1);
+        while shared.http.cached_serenity_ctx.get().is_none() {
+            recovery::recover_pending(&http, &shared, None).await;
+            super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(periodic_catch_up_interval());
+        }
+    });
+}
+
 pub(super) fn run_bot_spawn_periodic_catch_up(
     http: Arc<serenity::Http>,
     shared: &Arc<SharedData>,

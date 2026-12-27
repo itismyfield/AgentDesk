@@ -1,40 +1,103 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use sqlx::PgPool;
 use tokio::task::spawn_blocking;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
+use super::surface_policy::mode;
+use super::terminal_choice::{
+    Mode, Moving as Pending, Restored, changes, switch_mode, withheld, withhold_modes,
+};
 use super::thread_host::{
-    PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, registration,
+    PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
     switch_resume, switching,
 };
-use super::thread_launch::host_of;
+use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
-use crate::config::session_hosts::boot::{local_cores, local_node};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
+    TerminalMove, begin_terminal_move, end_terminal_move, surfaces, terminal_moves, terminals,
 };
 use crate::services::provider::ProviderKind;
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
-    let Some(node) = local_node().filter(|_| !local_cores().is_empty()) else {
-        return Ok(());
+    let restored = match local_node().filter(|_| !local_cores().is_empty()) {
+        Some(node) => restore(pool, node).await,
+        None => Ok(()),
     };
+    withhold_modes(restored.as_ref().err().cloned());
+    restored
+}
+
+pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
+    match withheld() {
+        true => restore_choices(pool).await?,
+        false => reread(pool, local_node(), Some(channel)).await?,
+    }
+    mode(channel).map(drop)
+}
+
+async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
+    loop {
+        let seen = changes();
+        let mut saved = Restored::default();
+        for (channel, read) in surfaces(pool).await? {
+            let mode = read.map(|surface| {
+                saved.ranges.insert(channel, surface.ranges);
+                surface.mode
+            });
+            saved.modes.insert(channel, mode);
+        }
+        let mut moves = HashMap::new();
+        for (channel, moved) in terminal_moves(pool).await? {
+            match moved {
+                Ok(moved) => drop(moves.insert(channel, moved)),
+                Err(error) => drop(saved.modes.insert(channel, Err(error))),
+            }
+        }
+        if let Some(node) = &node {
+            read_moves(pool, node, only, moves, &mut saved).await?;
+        }
+        if saved.install(seen) {
+            return Ok(());
+        }
+    }
+}
+
+fn registered(name: &str) -> Option<HostKind> {
+    hosted_kinds().find(|kind| kind.as_str() == name)
+}
+
+async fn restore(pool: &PgPool, node: String) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
-    let registered = |name: &str| hosted_kinds().find(|kind| kind.as_str() == name);
     let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
     install_choices(saved.filter_map(known).collect());
-    let live = live_sessions(pool, &node).await?;
-    for (channel, moved) in terminal_moves(pool).await? {
+    reread(pool, Some(node), None).await
+}
+
+async fn read_moves(
+    pool: &PgPool,
+    node: &str,
+    only: Option<u64>,
+    mut moves: HashMap<u64, TerminalMove>,
+    saved: &mut Restored,
+) -> Result<(), String> {
+    let live = live_sessions(pool, node).await?;
+    moves.retain(|channel, _| only.is_none_or(|only| only == *channel));
+    saved.settled = only.filter(|channel| !moves.contains_key(channel));
+    saved.resting = only.filter(|channel| live.iter().all(|(at, ..)| at != channel));
+    for (channel, moved) in moves {
         let original = moved.resume.as_ref().and_then(|m| m.original.as_ref());
         if original.is_some_and(|at| at.node != node) {
             continue;
@@ -42,11 +105,15 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         let Some(host) = registered(&moved.host) else {
             continue;
         };
-        let stayed = |(at, now, _): &(u64, HostKind, _)| *at == channel && *now != host;
-        if live.iter().any(stayed) && original.is_none() {
+        let stayed = |(at, now, record): &(u64, HostKind, Box<HostedExecution>)| {
+            let elsewhere = moved.mode.is_some_and(|mode| mode != running_mode(record));
+            *at == channel && (*now != host || elsewhere)
+        };
+        if original.is_some() || !live.iter().any(stayed) {
+            let (resume, mode) = (moved.resume, moved.mode);
+            saved.moving.insert(channel, Pending { host, resume, mode });
+        } else if only.is_none() {
             end_terminal_move(pool, channel, None).await?;
-        } else {
-            begin_switch(channel, host, moved.resume);
         }
     }
     Ok(())
@@ -65,7 +132,7 @@ async fn live_sessions(
             && let Some(host) = host_of(&record)
             && let Ok(channel) = record.owner.channel_id.parse()
         {
-            note_live(channel, Some(host));
+            note_live(channel, Some((host, running_mode(&record))));
             live.push((channel, host, record));
         }
     }
@@ -76,20 +143,31 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
     let Some(host) = switching(channel).filter(|_| switch_resume(channel).is_some()) else {
         return Ok(());
     };
+    let mode = switch_mode(channel);
     let moved = TerminalMove {
         host: host.as_str().into(),
         resume: None,
+        mode,
     };
     begin_terminal_move(pool, channel, &moved).await?;
     if switching(channel) != Some(host) {
         return end_terminal_move(pool, channel, None).await;
     }
-    begin_switch(channel, host, None);
+    begin_move(channel, host, None, mode);
     Ok(())
+}
+
+pub type Opening = BoxFuture<'static, Result<bool, String>>;
+pub type Opener = Box<dyn FnOnce() -> Opening + Send>;
+
+enum Goal<'a> {
+    Engine(&'a str, Option<ChannelEndpoint>),
+    Mode(Mode),
 }
 
 pub struct Switch {
     pub outcome: Arc<Outcome>,
+    open: Option<Opener>,
     pool: PgPool,
     told: Option<String>,
     _order: tokio::sync::OwnedMutexGuard<()>,
@@ -98,6 +176,8 @@ pub struct Switch {
 pub struct Outcome {
     channel: u64,
     host: HostKind,
+    pub mode: Option<Mode>,
+    lost: AtomicBool,
     begun: AtomicBool,
     pub waiting: AtomicBool,
 }
@@ -109,15 +189,27 @@ impl Moving {
         let outcome = &self.0.outcome;
         let channel = outcome.channel;
         if ended {
-            begin_switch(channel, outcome.host, self.1);
+            begin_move(channel, outcome.host, self.1, outcome.mode);
             outcome.begun.store(true, Ordering::Release);
+            let Some(open) = self.0.open else {
+                return;
+            };
+            match timeout(SETTLE_WAIT, tokio::spawn(open())).await {
+                Ok(Ok(Ok(lost))) => outcome.lost.store(lost, Ordering::Release),
+                Ok(failed) => tracing::warn!(channel, ?failed, "the new mode did not open"),
+                Err(_) => tracing::warn!(channel, "the new mode is still opening"),
+            }
             return;
         }
         let pool = &self.0.pool;
-        let undone = match (switching(channel), registration(channel)) {
-            (Some(host), resume @ Some(_)) => {
-                let host = host.as_str().into();
-                begin_terminal_move(pool, channel, &TerminalMove { host, resume }).await
+        let undone = match switching(channel) {
+            Some(host) if registration(channel).is_some() => {
+                let moved = TerminalMove {
+                    host: host.as_str().into(),
+                    resume: switch_resume(channel),
+                    mode: None,
+                };
+                begin_terminal_move(pool, channel, &moved).await
             }
             _ => end_terminal_move(pool, channel, None).await,
         };
@@ -127,37 +219,78 @@ impl Moving {
     }
 }
 
+type At<'a> = (Option<&'a PgPool>, &'a ProviderKind, u64);
+
 impl Switch {
     pub async fn admit(
-        (pool, provider, channel): (Option<&PgPool>, &ProviderKind, u64),
+        at: At<'_>,
         engine: &str,
+        conversation: Option<String>,
+    ) -> Result<Self, String> {
+        let core = (local_cores().into_iter()).find(|core| core.host.label() == engine);
+        Self::admit_to(at, Goal::Engine(engine, core), conversation).await
+    }
+
+    pub async fn admit_mode(
+        at: At<'_>,
+        mode: Mode,
+        conversation: Option<String>,
+        open: Opener,
+    ) -> Result<Self, String> {
+        let mut switch = Self::admit_to(at, Goal::Mode(mode), conversation).await?;
+        switch.open = Some(open);
+        Ok(switch)
+    }
+
+    async fn admit_to(
+        (pool, provider, channel): At<'_>,
+        goal: Goal<'_>,
         conversation: Option<String>,
     ) -> Result<Self, String> {
         if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             let provider = provider.as_str();
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }
-        let core = (local_cores().into_iter())
-            .find(|core| core.host.label() == engine)
-            .ok_or_else(|| format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요"))?;
+        let (engine, chosen, wanted) = match goal {
+            Goal::Engine(engine, core) => {
+                let missing = || format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요");
+                (engine, Some(core.ok_or_else(missing)?), None)
+            }
+            Goal::Mode(wanted) => ("", None, Some(wanted)),
+        };
         let _order = order(channel).await;
         let now = match parent_policy(channel) {
             PolicyHost::Hosted { endpoint, .. } => endpoint,
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
             PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
         };
-        if now.host == core.host {
-            return Err(format!("이미 {engine}에서 실행해요"));
+        match (wanted, &chosen) {
+            (_, Some(core)) if now.host == core.host => {
+                return Err(format!("이미 {engine}에서 실행해요"));
+            }
+            _ if switch_mode(channel).is_some() => {
+                return Err("모드 전환이 아직 끝나지 않았어요".into());
+            }
+            (Some(_), _) if switching(channel).is_some() => {
+                return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
+            }
+            (Some(wanted), _) if mode(channel)? == wanted => {
+                return Err(format!("이미 {}예요", wanted.label()));
+            }
+            _ => {}
         }
-        if now.execution_node != core.execution_node {
+        let here = chosen.as_ref().map(|core| core.execution_node.clone());
+        if here.or_else(local_node).as_ref() != Some(&now.execution_node) {
             return Err(format!("이 채널은 {}에서 실행해요", now.execution_node));
         }
+        let core = chosen.unwrap_or(now);
         let pool = pool.ok_or("저장소를 열 수 없어요")?;
         let live = live_sessions(pool, &core.execution_node).await?;
         let running = (live.into_iter())
             .find(|(at, _, record)| *at == channel && record.owner.provider == provider.as_str())
+            .filter(|(_, _, record)| !record.is_recorded())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
-        let (host, socket, engine) = (core.host, core.socket_path, engine.to_owned());
+        let (host, socket, engine) = (core.host, core.socket_path, core.host.label());
         let provider = provider.clone();
         let looked = spawn_blocking(move || {
             let told = running.map_or(Ok(None), |running| told(&running, &provider))?;
@@ -173,9 +306,12 @@ impl Switch {
             outcome: Arc::new(Outcome {
                 channel,
                 host,
+                mode: wanted,
+                lost: AtomicBool::default(),
                 begun: AtomicBool::default(),
                 waiting: AtomicBool::default(),
             }),
+            open: None,
             pool: pool.clone(),
             told: looked.await.map_err(|error| error.to_string())??,
             _order,
@@ -190,6 +326,7 @@ impl Switch {
         let moved = TerminalMove {
             host: self.outcome.host.as_str().into(),
             resume,
+            mode: self.outcome.mode,
         };
         begin_terminal_move(&self.pool, self.outcome.channel, &moved).await?;
         Ok(Moving(self, moved.resume))
@@ -197,9 +334,38 @@ impl Switch {
 }
 
 impl Outcome {
+    pub fn subject(&self) -> &'static str {
+        match self.mode {
+            Some(_) => "모드를",
+            None => "터미널 엔진을",
+        }
+    }
+
+    fn mode_response(&self, wanted: Mode) -> String {
+        if switching(self.channel).is_some() {
+            return "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into();
+        }
+        match mode(self.channel) {
+            Ok(now) if now == wanted && self.lost.load(Ordering::Acquire) => format!(
+                "{}(으)로 바꿨어요. 이전 대화를 이어 갈 수 없어 새 대화로 시작해요.",
+                wanted.label()
+            ),
+            Ok(now) if now == wanted => format!("{}(으)로 바꿨어요.", wanted.label()),
+            Ok(now) => format!(
+                "⚠ {}을(를) 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
+                wanted.label(),
+                now.label()
+            ),
+            Err(_) => "⚠ 저장된 모드를 확인하지 못했어요.".into(),
+        }
+    }
+
     pub async fn response(&self) -> Option<String> {
         if !self.begun.load(Ordering::Acquire) {
             return None;
+        }
+        if let Some(wanted) = self.mode {
+            return Some(self.mode_response(wanted));
         }
         let engine = self.host.label();
         if !self.waiting.load(Ordering::Acquire) && switching(self.channel) == Some(self.host) {

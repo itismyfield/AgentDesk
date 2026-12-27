@@ -422,6 +422,16 @@ fn write_launch_script(
     Ok(())
 }
 
+pub fn official_env() -> impl Iterator<Item = (String, String)> {
+    [
+        ("CLAUDE_CODE_RESUME_PROMPT", "_"),
+        ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "0"),
+        ("CLAUDE_CODE_THINKING_DISPLAY", "summarized"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+}
+
 #[cfg(test)]
 #[path = "session/auto_compact_launch_tests.rs"]
 mod auto_compact_launch_tests;

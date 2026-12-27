@@ -10,6 +10,8 @@ use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
 use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
+#[cfg(unix)]
+use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
 
 mod adk_thread;
@@ -595,6 +597,7 @@ pub(super) async fn handle_text_message(
             recorded: recorded_candidate,
             headless: false,
             compact: false,
+            opening: false,
         };
         let clear_view = async |reason| {
             crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
@@ -647,6 +650,8 @@ pub(super) async fn handle_text_message(
             Running::Recorded(turn) => {
                 Ok(agy_recorded::Start::intake(wait_for_completion, |entry| turn.run(entry)).await?)
             }
+            #[cfg(unix)]
+            Running::Opened => Ok(IntakeExecution::Executed),
             Running::Streaming(completion) => {
                 if wait_for_completion {
                     completion.await.map_err(|error| error.to_string())??;
@@ -885,6 +890,7 @@ pub(super) struct TurnStart<'a> {
     pub recorded: Option<agy_recorded::Candidate>,
     pub headless: bool,
     pub compact: bool,
+    pub opening: bool,
 }
 
 pub(super) struct PromptContext {
@@ -912,6 +918,8 @@ pub(super) enum Unprepared {
 pub(super) enum Running {
     #[cfg(unix)]
     Recorded(Box<RecordedTurn>),
+    #[cfg(unix)]
+    Opened,
     Streaming(tokio::task::JoinHandle<Result<(), String>>),
 }
 
@@ -983,8 +991,9 @@ impl TurnStart<'_> {
         #[cfg(unix)]
         let agy_resume = match self.recorded.as_mut() {
             Some(candidate) if !session.expired && !session.cleared => {
+                let known = session.session_id.is_some();
                 candidate
-                    .prompt_selector(shared, session.key.as_deref())
+                    .prompt_selector(shared, session.key.as_deref(), known)
                     .await
             }
             _ => None,
@@ -1042,7 +1051,7 @@ impl TurnStart<'_> {
         let uploads = super::input_payload::prepare_uploads(self.uploads, pool)
             .await
             .map_err(Unprepared::Uploads)?;
-        let (prompt, system) = if self.compact {
+        let (mut prompt, system) = if self.compact {
             ("/compact".to_owned(), String::new())
         } else {
             let prompt = TurnContext {
@@ -1105,6 +1114,9 @@ impl TurnStart<'_> {
             );
             (prompt, system)
         };
+        if self.opening {
+            prompt.clear();
+        }
         if let Some(latency) = latency {
             latency.mark_prep_done();
         }
@@ -1144,7 +1156,11 @@ impl TurnStart<'_> {
             provider,
             &derive_adk_session_info(Some(self.text), name, Some(&session.path)),
             &session.path,
-            if recorded { "idle" } else { "working" },
+            if recorded || self.opening {
+                "idle"
+            } else {
+                "working"
+            },
             name.and_then(adk_session::parse_thread_channel_id_from_name)
                 .or_else(|| {
                     self.parent
@@ -1228,10 +1244,18 @@ impl TurnStart<'_> {
         let mode = ExecutionMode::for_request(provider, channel.get(), tmux);
         let existing =
             || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);
+        let fast_mode = native_fast_mode_override_for_turn(
+            provider,
+            channel_fast_mode_setting(shared, session.fast_mode_channel).await,
+        );
+        let compact_token_limit =
+            adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
         #[cfg(not(unix))]
         let host: TurnHost = existing().await;
         #[cfg(unix)]
-        let (recorded, host): (_, TurnHost) = if *provider == ProviderKind::Antigravity {
+        let (recorded, host): (_, TurnHost) = if self.recorded.is_some()
+            || uses_relay(provider, channel.get())
+        {
             let handoff = match self.recorded {
                 Some(candidate) => {
                     candidate.stamp_target(&mut turn);
@@ -1240,6 +1264,8 @@ impl TurnStart<'_> {
                         system: &system,
                         model: model.as_deref(),
                         effort: effort.as_deref(),
+                        fast: fast_mode,
+                        compact_token_limit,
                         cwd: &session.path,
                         allowed_tools: &allowed_tools,
                         cancel: &cancel,
@@ -1260,18 +1286,20 @@ impl TurnStart<'_> {
             (None, existing().await)
         };
         #[cfg(unix)]
-        let announces = !(self.headless && recorded.is_some());
+        let announces = !self.opening && !(self.headless && recorded.is_some());
         #[cfg(not(unix))]
         let announces = true;
         let turn_id = crate::db::turns::discord_turn_id(channel.get(), turn.user_msg_id);
-        emit_planned_session_strategy(
-            shared,
-            channel,
-            &turn_id,
-            key,
-            ((&strategy, &cancel), &host, provider, tmux),
-        )
-        .await;
+        if !self.opening {
+            emit_planned_session_strategy(
+                shared,
+                channel,
+                &turn_id,
+                key,
+                ((&strategy, &cancel), &host, provider, tmux),
+            )
+            .await;
+        }
         if announces {
             let nonce = turn.turn_nonce.as_deref();
             adk_session::record_turn_start_origin(shared, key, provider, channel, nonce).await;
@@ -1280,6 +1308,15 @@ impl TurnStart<'_> {
         }
         #[cfg(unix)]
         if let Some(handoff) = recorded {
+            if self.opening {
+                return match handoff
+                    .open(agy_recorded::AgyProjection(shared.clone()))
+                    .await
+                {
+                    Ok(()) => Ok(Running::Opened),
+                    Err(error) => Err(SetupRefused { turn, error, owner }),
+                };
+            }
             return Ok(Running::Recorded(Box::new(RecordedTurn {
                 channel,
                 handoff,
@@ -1288,12 +1325,6 @@ impl TurnStart<'_> {
                 shared: shared.clone(),
             })));
         }
-        let fast_mode = native_fast_mode_override_for_turn(
-            provider,
-            channel_fast_mode_setting(shared, session.fast_mode_channel).await,
-        );
-        let compact_token_limit =
-            adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
         let timing = crate::logging::intake_timing::carry();
         #[cfg(unix)]
         let native_context = turn.stored();
@@ -1307,6 +1338,18 @@ impl TurnStart<'_> {
             let pool = producer_shared.pg_pool.as_ref();
             let key = session.key.as_deref();
             let run = || {
+                if session.expired
+                    && owner.is_none()
+                    && !provider_dispatch::cold_dispatch_is_current(
+                        &host,
+                        pool,
+                        &provider,
+                        channel.get(),
+                        key,
+                    )
+                {
+                    return Err("NotSent(\"expired_session_host_changed\")".into());
+                }
                 let turn = provider_dispatch::StreamingTurn {
                     #[cfg(unix)]
                     native_context: Some(native_context),
@@ -1346,6 +1389,23 @@ impl TurnStart<'_> {
             }
             succeeded
         });
+        #[cfg(unix)]
+        if self.opening {
+            if producer.await.is_ok_and(|opened| opened) {
+                return Ok(Running::Opened);
+            }
+            let failed = rx.try_iter().find_map(|message| match message {
+                crate::services::agent_protocol::StreamMessage::Error { message, .. } => {
+                    Some(message)
+                }
+                _ => None,
+            });
+            return Err(SetupRefused {
+                turn,
+                error: SetupError::Failed(failed.unwrap_or("the screen did not open".into())),
+                owner: None,
+            });
+        }
         Ok(Running::Streaming(writer_turn::finish(
             shared.clone(),
             cancel,

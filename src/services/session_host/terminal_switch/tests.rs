@@ -4,13 +4,16 @@ use tokio::task::block_in_place;
 
 use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
+use super::super::terminal_choice::saved_mode;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
-use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
+use crate::services::discord::runtime_store::channel_prefs::{
+    change_surface, end_terminal_move, settle_move,
+};
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
 
@@ -456,4 +459,158 @@ async fn a_session_whose_resume_command_rex_only_detected_moves_with_its_saved_c
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         assert_eq!(policy_host(channel), Some(HostKind::HerdrCore));
     }
+}
+
+fn unopened() -> Opener {
+    Box::new(|| Box::pin(async { Err("the server stopped".into()) }))
+}
+
+async fn changing(rig: &Rig, mode: Mode, resume: Option<EffortResume>, open: Opener) -> Moving {
+    let at = (Some(&rig.pool), &rig.provider, rig.channel);
+    let switch = Switch::admit_mode(at, mode, Some(rig.conversation()), open).await;
+    let switch = switch.unwrap_or_else(|why| panic!("{why}"));
+    let moved = || moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
+    switch.begin(resume.or_else(moved)).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_host_mode_switch_carries_the_conversation() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_421..) {
+        let rig = Rig::start(HostKind::Rex, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let conversation = rig.conversation();
+        let (heard, opened) = tokio::sync::oneshot::channel();
+        let pool = rig.pool.clone();
+        let open: Opener = Box::new(move || {
+            Box::pin(async move {
+                let _ = heard.send((mode(channel), switch_resume(channel)));
+                settle_move(&pool, channel, Some("rex")).await?;
+                Ok(false)
+            })
+        });
+        let moving = changing(&rig, Mode::Stream, None, open).await;
+        let outcome = moving.0.outcome.clone();
+        rig.end(HostKind::Rex);
+        moving.settle(true).await;
+        let (opened_in, resume) = opened.await.unwrap();
+        assert_eq!(opened_in, Ok(Mode::Stream), "{provider:?}");
+        let carried = resume.as_ref().map(|resume| &resume.native_session);
+        assert_eq!(carried, Some(&conversation), "{provider:?}");
+        let done = "공식 통신 방식(으)로 바꿨어요.";
+        assert_eq!(outcome.response().await.as_deref(), Some(done));
+        assert_eq!(mode(channel), Ok(Mode::Stream), "{provider:?}");
+
+        let moving = changing(&rig, Mode::Tui, resume, unopened()).await;
+        moving.settle(true).await;
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        let now = (switch_mode(channel), mode(channel), policy_host(channel));
+        assert_eq!(now, (None, Ok(Mode::Tui), Some(HostKind::Rex)));
+        assert_eq!(sessions(&rig), [vec![], vec![(false, 1), (true, 1)]]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mode_switch_restarts_at_each_durable_boundary() {
+    let restart = async |rig: &Rig| {
+        end_switch(rig.channel, false);
+        note_live(rig.channel, None);
+        restore_choices(&rig.pool).await.unwrap();
+        (switch_mode(rig.channel), mode(rig.channel).unwrap())
+    };
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_431..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let conversation = rig.conversation();
+
+        drop(changing(&rig, Mode::Stream, None, unopened()).await);
+        assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]], "{provider:?}");
+
+        let moving = changing(&rig, Mode::Stream, None, unopened()).await;
+        rig.end(HostKind::HerdrCore);
+        drop(moving);
+        let resumed = (Some(Mode::Stream), Mode::Stream);
+        assert_eq!(restart(&rig).await, resumed, "{provider:?}");
+        let resume = switch_resume(channel);
+        let carried = resume.as_ref().map(|resume| &resume.native_session);
+        assert_eq!(carried, Some(&conversation), "{provider:?}");
+        let at = (Some(&rig.pool), &provider, channel);
+        let again = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+        assert!(again.await.is_err(), "{provider:?}");
+        assert_eq!(switch_mode(channel), Some(Mode::Stream), "{provider:?}");
+
+        let arrived = settle_move(&rig.pool, channel, Some("herdr_core")).await;
+        arrived.unwrap();
+        assert_eq!(restart(&rig).await, (None, Mode::Stream), "{provider:?}");
+
+        changing(&rig, Mode::Tui, resume, unopened())
+            .await
+            .settle(true)
+            .await;
+        let resumed = (Some(Mode::Tui), Mode::Tui);
+        assert_eq!(restart(&rig).await, resumed, "{provider:?}");
+        rig.core(HostKind::HerdrCore).world().crash = true;
+        assert!(rig.turn().is_err(), "{provider:?}");
+        rig.core(HostKind::HerdrCore).world().down = false;
+        assert_eq!(restart(&rig).await, resumed, "{provider:?}");
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
+        assert_eq!(saved_mode(channel), Some(Mode::Tui), "{provider:?}");
+        let opened = [vec![(false, 2), (false, 0), (true, 1)], vec![]];
+        assert_eq!(sessions(&rig), opened, "{provider:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mode_boot_corruption_is_channel_scoped() {
+    let channel = 7_583_441;
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
+    rig.answers();
+    let [ranges, switch, whole] = [1, 2, 3].map(|n| channel + n);
+    let stream = async |channel| {
+        let saved = change_surface(&rig.pool, channel, |it| it.mode = Some(Mode::Stream));
+        saved.await.unwrap();
+    };
+    for channel in [ranges, switch, whole] {
+        stream(channel).await;
+    }
+    let write = async |key: String, value: &str| {
+        let write = "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
+        let write = sqlx::query(write).bind(key).bind(value);
+        write.execute(&rig.pool).await.unwrap();
+    };
+    let broken = r#"{"mode":"stream","applied":"stream","ranges":[{"from":"x"}]}"#;
+    write(format!("channel_pref:tuimode:{ranges}"), broken).await;
+    write(format!("channel_pref:terminal_move:{switch}"), "{").await;
+
+    restore_choices(&rig.pool).await.unwrap();
+    assert!(mode(ranges).is_err() && mode(switch).is_err());
+    assert_eq!(mode(whole), Ok(Mode::Stream));
+    assert_eq!(rig.turn(), Ok(()));
+
+    let repaired = r#"{"mode":"stream","applied":"stream"}"#;
+    write(format!("channel_pref:tuimode:{ranges}"), repaired).await;
+    restore_mode(&rig.pool, ranges).await.unwrap();
+    assert_eq!(mode(ranges), Ok(Mode::Stream));
+    assert!(mode(switch).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_execution_reads_mode_committed_by_previous_owner() {
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
+    let channel = rig.channel;
+    assert_eq!(mode(channel), Ok(Mode::Tui));
+    let committed = change_surface(&rig.pool, channel, |surface| {
+        surface.mode = Some(Mode::Stream);
+        surface.applied = Mode::Stream;
+    });
+    committed.await.unwrap();
+    restore_mode(&rig.pool, channel).await.unwrap();
+    assert_eq!(mode(channel), Ok(Mode::Stream));
 }
