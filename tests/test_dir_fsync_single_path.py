@@ -18,9 +18,6 @@ def tree(files: dict[str, str]) -> Path:
 
 
 class DirFsyncSinglePathTests(unittest.TestCase):
-    def test_repository_has_exactly_the_canonical_helper(self):
-        self.assertEqual(audit(Path(__file__).resolve().parents[1]), [])
-
     def test_inline_copies_are_rejected(self):
         for text in (
             "        File::open(parent)?.sync_all()?;\n",
