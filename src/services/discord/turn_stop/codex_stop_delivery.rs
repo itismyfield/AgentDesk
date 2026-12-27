@@ -129,8 +129,9 @@ pub(super) async fn stop_restarted(
 ) -> RestartedStop {
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::discord::turn_presence::activity as presence;
-    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
+    use crate::services::tui_o::writer::input_facts::InputFacts;
     use RestartedStop::{Idle, Refused, Stop};
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Refused("no_pool");
@@ -230,9 +231,11 @@ pub(super) async fn stop_restarted(
         Some(c) => (c.fence().episode().is_some(), c.user_receipt().await),
         None => (false, None),
     };
-    let reader = provider.clone();
+    let owners = shared.restart.native_channel_owners.get();
+    let waits = *provider == ProviderKind::Claude
+        && input_waits(owners, (provider, &shared.token_hash), channel).await != Ok(false);
+    let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
-        let provider = reader;
         let Some(path) = source.path.to_str() else {
             return Refused("path");
         };
@@ -252,7 +255,20 @@ pub(super) async fn stop_restarted(
                         let from = presence::host_work_from(id, &nonce).unwrap_or(0);
                         let begun = reported == Some(Osc7501State::Working)
                             && now.opener().is_some_and(|row| row < from);
-                        return Err(if begun { Refused("foreground") } else { Idle });
+                        if begun {
+                            return Err(Refused("foreground"));
+                        }
+                        let owed = InputFacts::owed_in(SourceBinding {
+                            channel_id: id,
+                            provider: kind,
+                            source: source.clone(),
+                        });
+                        return Err(match owed {
+                            _ if !turn.still_current() => Refused("identity"),
+                            Ok(0) if !waits => Idle,
+                            Ok(_) => Refused("queued_input"),
+                            Err(_) => Refused("input_facts"),
+                        });
                     }
                     if !recorded {
                         return Err(Refused("no_claim"));
@@ -354,12 +370,6 @@ pub(super) async fn stop_restarted(
         && let Err(detail) = claim.record(result).await
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
-    }
-    if matches!(sent, Idle) && *provider == ProviderKind::Claude {
-        let owners = shared.restart.native_channel_owners.get();
-        if input_waits(owners, (provider, &shared.token_hash), channel).await != Ok(false) {
-            return Refused("queued_input");
-        }
     }
     sent
 }

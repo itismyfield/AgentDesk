@@ -281,6 +281,12 @@ impl InputFacts {
         self.queued.owed() > 0
     }
 
+    pub fn owed_in(binding: SourceBinding) -> Result<usize, String> {
+        let mut facts = Self::open(binding)?;
+        facts.read_through(facts.source_len()?)?;
+        Ok(facts.owed_inputs())
+    }
+
     pub fn owed_inputs(&self) -> usize {
         self.queued.owed()
     }
