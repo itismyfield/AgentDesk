@@ -105,7 +105,6 @@ mod hard_stop_completion_event_tests {
     use tracing_subscriber::fmt::MakeWriter;
 
     use super::super::HealthRegistry;
-    use crate::config::TestEnvVarGuard;
     use crate::services::discord::SharedData;
     use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -183,8 +182,6 @@ mod hard_stop_completion_event_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn provider_known_cancelled_finish_prefers_mailbox_owner_over_stale_sibling_session() {
-        let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-        let _env = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", tempdir.path());
         let provider = ProviderKind::Claude;
         let registry = HealthRegistry::new();
         let first = super::super::super::make_shared_data_for_tests();
@@ -281,11 +278,9 @@ mod owning_runtime_http_tests {
 #[cfg(test)]
 mod post_cancel_drain_tests {
     use super::*;
-    use crate::services::discord::health::test_support::isolated_runtime_root;
 
     #[tokio::test]
     async fn queue_truth_drain_distinguishes_unreachable_from_empty() {
-        let _root = isolated_runtime_root();
         let shared = discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
@@ -304,7 +299,6 @@ mod post_cancel_drain_tests {
 
     #[tokio::test]
     async fn drain_restores_disk_queue() {
-        let _root = isolated_runtime_root();
         let shared = discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         let channel = ChannelId::new(6_038_701);

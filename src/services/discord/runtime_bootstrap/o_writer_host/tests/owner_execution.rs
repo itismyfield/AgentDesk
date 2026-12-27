@@ -204,7 +204,6 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
     )) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(1).await;
     let discord = Discord::new().await;
@@ -398,7 +397,6 @@ async fn owner_host_fence_serializes_current_generation_with_one_connection_pg()
         return;
     }
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, custody};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let setup = db.connect_and_migrate().await;
     let channel = 73369471;
@@ -470,7 +468,6 @@ mod refresh_tests;
 #[test]
 fn late_owner_host_confirms_turns_by_the_boot_selection_not_the_live_config() {
     use crate::services::tui_o::turn_mode::{TestConfirmation, transcript_turns};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let config = |channel: u64, all_owned: bool| -> crate::config::Config {
         serde_json::from_value(json!({"server":{},

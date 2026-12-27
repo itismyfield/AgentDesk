@@ -1,18 +1,9 @@
 use super::*;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
-struct Root {
-    _env: crate::config::TestEnvVarGuard,
-    _dir: tempfile::TempDir,
-}
-
-fn root(channels: &[u64]) -> Root {
-    let dir = tempfile::tempdir().unwrap();
-    let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        dir.path(),
-    );
-    let config = crate::runtime_layout::config_file_path(dir.path());
+fn write_channel_config(channels: &[u64]) {
+    let root = crate::config::runtime_root().unwrap();
+    let config = crate::runtime_layout::config_file_path(&root);
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     let agents: String = channels
         .iter()
@@ -23,10 +14,6 @@ fn root(channels: &[u64]) -> Root {
         })
         .collect();
     std::fs::write(config, format!("server:\n  port: 8791\nagents:\n{agents}")).unwrap();
-    Root {
-        _env: env,
-        _dir: dir,
-    }
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -104,9 +91,8 @@ async fn standby(pool: &sqlx::PgPool, channel: u64) -> (String, Arc<SharedData>,
 fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_pg() {
     use crate::db::test_postgres_db::TestPostgresDb;
 
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let ids = [8_701_001_u64, 8_701_002, 8_701_003, 8_701_004];
-    let _root = root(&ids);
+    write_channel_config(&ids);
     runtime().block_on(async {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -186,9 +172,8 @@ fn standby_clear_receipts_do_not_hold_the_next_input_pg() {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::turn_orchestrator::v2_queue;
 
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let id = 8_701_011_u64;
-    let _root = root(&[id]);
+    write_channel_config(&[id]);
     runtime().block_on(async {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
