@@ -4,23 +4,11 @@
 
 import { useEffect, useId, useRef, type ComponentPropsWithRef, type ReactNode } from "react";
 
-/*
- * Checkbox – a single self-contained file, clean style.
- * A real checkbox with a label and a quiet second line, a third "some of them" state, an error, and a card variant
- * where the whole row is the target. The box fills and its check draws itself. Focus shows a ring only from the
- * keyboard. The styles are injected below, so no extra files are needed.
- */
-
 export type CheckboxProps = Omit<ComponentPropsWithRef<"input">, "type" | "size"> & {
-  /** Shown next to the box; clicking it toggles */
   label?: ReactNode;
-  /** A quiet second line under the label */
   description?: ReactNode;
-  /** "Some of them" – a dash instead of the check, e.g. for Select all */
   indeterminate?: boolean;
-  /** Marks it invalid and shows this under it */
   error?: ReactNode;
-  /** plain: the box and its text · card: a bordered row that is clickable as a whole and lights up when checked */
   variant?: "plain" | "card";
 };
 
@@ -44,7 +32,6 @@ export function Checkbox({
   const input = useRef<HTMLInputElement | null>(null);
   const showsError = error != null && typeof error !== "boolean" && error !== "";
 
-  // Indeterminate is a property, not an attribute
   useEffect(() => {
     if (input.current) input.current.indeterminate = indeterminate;
   }, [indeterminate]);
@@ -56,7 +43,6 @@ export function Checkbox({
       data-invalid={error ? true : undefined}
       data-disabled={disabled || undefined}
     >
-      {/* React 19 hoists this into <head> once, no matter how many checkboxes render */}
       <style href="ui-checkbox-clean" precedence="default">
         {css}
       </style>
@@ -106,7 +92,6 @@ export function Checkbox({
 }
 
 const css = /* css */ `
-/* Colors and motion as variables – override them on .aui-checkbox-clean (see Theming in the docs) */
 .aui-checkbox-clean {
   --ui-chkc-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
   --ui-chkc-subtle: var(--aui-muted, rgba(0, 0, 0, 0.45));
@@ -137,9 +122,7 @@ const css = /* css */ `
 .aui-checkbox-clean__row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .aui-checkbox-clean[data-disabled] .aui-checkbox-clean__row { cursor: not-allowed; opacity: 0.5; }
 
-/* The box sits on the first line of the label, centered on it */
 .aui-checkbox-clean__control { position: relative; display: grid; flex: none; place-items: center; width: 16px; height: 20px; }
-/* The real input covers the box (and a bit more, for touch) – invisible, but it takes the clicks and the focus */
 .aui-checkbox-clean__input { position: absolute; inset: -6px; width: calc(100% + 12px); height: calc(100% + 12px); margin: 0; opacity: 0; cursor: inherit; }
 .aui-checkbox-clean__box {
   display: grid;
@@ -160,7 +143,6 @@ const css = /* css */ `
 .aui-checkbox-clean__input:focus-visible + .aui-checkbox-clean__box { outline: 2px solid var(--ui-chkc-focus); outline-offset: 2px; }
 .aui-checkbox-clean[data-invalid] .aui-checkbox-clean__input:not(:checked) + .aui-checkbox-clean__box { box-shadow: inset 0 0 0 1px var(--ui-chkc-danger); }
 
-/* The check draws itself; the dash grows from the middle */
 .aui-checkbox-clean__mark { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .aui-checkbox-clean__tick, .aui-checkbox-clean__dash { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .aui-checkbox-clean__input:checked:not(:indeterminate) + .aui-checkbox-clean__box .aui-checkbox-clean__tick { stroke-dashoffset: 0; transition: stroke-dashoffset 260ms 40ms var(--ui-chkc-ease); }
@@ -171,7 +153,6 @@ const css = /* css */ `
 .aui-checkbox-clean__desc { font-size: 12px; line-height: 16px; color: var(--ui-chkc-subtle); overflow-wrap: anywhere; }
 .aui-checkbox-clean__error { margin: 0 0 0 26px; font-size: 12px; line-height: 16px; color: var(--ui-chkc-danger); overflow-wrap: anywhere; animation: aui-checkbox-clean-message 260ms var(--ui-chkc-ease); }
 
-/* Card: a bordered row, clickable as a whole – a soft shadow on hover; checked, it takes a faint gray fill (no dark edge) */
 .aui-checkbox-clean[data-variant="card"] .aui-checkbox-clean__row {
   padding: 10px 12px;
   border-radius: 8px;
@@ -185,7 +166,6 @@ const css = /* css */ `
 .aui-checkbox-clean[data-variant="card"] .aui-checkbox-clean__label { font-weight: 500; }
 .aui-checkbox-clean[data-variant="card"] .aui-checkbox-clean__error { margin-left: 2px; }
 
-/* Touch screens: 16px text and a bigger box */
 @media (pointer: coarse), (max-width: 899px) {
   .aui-checkbox-clean { font-size: 15px; line-height: 22px; }
   .aui-checkbox-clean__control { width: 20px; height: 22px; }
@@ -201,7 +181,6 @@ const css = /* css */ `
   .aui-checkbox-clean *, .aui-checkbox-clean__row { transition-duration: 1ms !important; animation-duration: 1ms !important; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-checkbox-clean {
   --ui-chkc-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
   --ui-chkc-subtle: var(--aui-muted, rgba(255, 255, 255, 0.46));
@@ -218,7 +197,6 @@ const css = /* css */ `
   --ui-chkc-focus: var(--aui-focus, rgba(77, 141, 255, 0.8));
 }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-checkbox-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse), (max-width: 899px) {
   .aui-checkbox-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

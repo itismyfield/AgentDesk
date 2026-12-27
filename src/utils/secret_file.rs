@@ -21,19 +21,11 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
-#[cfg(unix)]
 fn ensure_secret_parent(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
+        #[cfg(unix)]
         set_mode(parent, SECRET_DIR_MODE)?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn ensure_secret_parent(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
     }
     Ok(())
 }
