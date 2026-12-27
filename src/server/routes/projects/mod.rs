@@ -40,7 +40,7 @@ use crate::db::projects::{
 use crate::domain::pipeline::Owner;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
-use crate::services::git::repo_resolver::project_repo;
+use crate::services::git::project_repo;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,

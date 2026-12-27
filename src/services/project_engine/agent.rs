@@ -11,7 +11,7 @@ use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
 use crate::services::discord::internal_api;
-use crate::services::git::repo_resolver::{ProjectRepo, project_repo};
+use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,

@@ -1,6 +1,5 @@
-use super::repo_resolver::ProjectRepo;
 use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
-use super::{git_command, git_stdout_trimmed, upstream_base_ref};
+use super::{ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]

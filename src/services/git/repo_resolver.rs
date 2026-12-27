@@ -128,7 +128,7 @@ pub(crate) fn verified_repo_dir(id: &str) -> bool {
     !id.is_empty() && id.trim() == id && resolve_repo_mapping(id, true).is_ok()
 }
 
-fn resolve_repo_mapping(id: &str, require_origin: bool) -> Result<String, String> {
+pub(super) fn resolve_repo_mapping(id: &str, require_origin: bool) -> Result<String, String> {
     if let Some(dir) = configured_repo_dir(id) {
         return check_mapping(id, dir, require_origin);
     }
@@ -137,7 +137,7 @@ fn resolve_repo_mapping(id: &str, require_origin: bool) -> Result<String, String
         .ok_or_else(|| unmapped(id))
 }
 
-fn unmapped(id: &str) -> String {
+pub(super) fn unmapped(id: &str) -> String {
     format!(
         "{NO_REPO_MAPPING_ERROR_PREFIX} '{id}'; configure github.repo_dirs.{id} in agentdesk config"
     )
@@ -160,22 +160,6 @@ pub fn repo_warnings(config: &crate::config::Config) -> impl Iterator<Item = Str
         let dir = mapped_dir(config, id).ok_or_else(|| unmapped(id));
         dir.and_then(|dir| check_mapping(id, dir, true)).err()
     })
-}
-
-pub struct ProjectRepo(pub(super) String);
-
-pub async fn project_repo(id: String) -> Result<ProjectRepo, String> {
-    tokio::task::spawn_blocking(move || {
-        let id = id.trim();
-        let dir = resolve_repo_mapping(id, true)?;
-        let path = Path::new(&dir);
-        let trusted = !id.is_empty() && path.canonicalize().is_ok_and(|p| p == path);
-        trusted
-            .then_some(ProjectRepo(dir))
-            .ok_or_else(|| unmapped(id))
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 pub fn resolve_repo_dir_for_target(target_repo: Option<&str>) -> Result<Option<String>, String> {
