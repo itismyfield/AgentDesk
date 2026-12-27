@@ -511,8 +511,7 @@ async fn boot_native_owner_without_inflight_file_releases_history_before_idle() 
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
         let namespace = format!("{}/{}", provider.as_str(), fx.shared.token_hash);
-        let activate =
-            || ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+        let activate = || ActivationRoot::activate(&authority, &base, &namespace).unwrap();
         {
             let root = activate();
             for channel in [active, idle] {

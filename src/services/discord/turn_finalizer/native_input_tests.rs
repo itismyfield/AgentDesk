@@ -1112,7 +1112,7 @@ mod native_redesign_red {
         let mut shared = b2b_shared(pool);
         let data = Arc::get_mut(&mut shared).unwrap();
         let namespace = format!("claude/{}", data.token_hash);
-        let root = ActivationRoot::activate(singleton, runtime, &namespace, || Ok(())).unwrap();
+        let root = ActivationRoot::activate(singleton, runtime, &namespace).unwrap();
         data.restart.current_generation = generation;
         assert!(
             data.restart

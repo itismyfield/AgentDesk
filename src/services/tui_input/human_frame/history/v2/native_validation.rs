@@ -49,30 +49,3 @@ impl Source {
             .ok_or_else(|| "source expectation mismatch".into())
     }
 }
-
-impl Settlement {
-    pub(in super::super) fn validate_registration(
-        &self,
-        registration: &Registration,
-    ) -> Result<(), String> {
-        let ticket = &self.ticket;
-        if ticket.key != registration.key
-            || ticket.source != registration.source
-            || ticket.channel_id == 0
-            || ticket.owning_episode.as_ref().is_some_and(|episode| {
-                episode.user_message_id == 0
-                    || episode.turn_nonce.is_empty()
-                    || ticket.key.primary() != Some(episode.user_message_id)
-            })
-            || self
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| !outcome.valid())
-        {
-            return Err("native input ticket does not match registration".into());
-        }
-        #[cfg(unix)]
-        self.validate_closed_episode(&registration.namespace)?;
-        Ok(())
-    }
-}

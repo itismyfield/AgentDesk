@@ -603,7 +603,6 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
 
 #[test]
 fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
-    use super::settlement_boot;
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptId, AttemptPhase, Attribution, Budget, Command, Control, EffectCapture, EffectEvent,
         EffectReason, EffectStep, Frame, FrameHash, SettlementEvent, StoreError, Ticket,
@@ -634,11 +633,9 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         },
         "owning_episode": {"user_message_id": 123, "turn_nonce": "turn", "generation": 9}
     })).unwrap();
-    let active = ActivationRoot::activate(&root, runtime, namespace, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(&root, runtime, namespace).unwrap();
     assert!(matches!(
-        ActivationRoot::activate(&root, runtime, namespace, || panic!(
-            "only one activated writer"
-        )),
+        ActivationRoot::activate(&root, runtime, namespace),
         Err(StoreError::PredecessorLive)
     ));
     let persist = |channel, attribution: &Attribution| {
@@ -689,21 +686,22 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         })
         .to_string()
         .into_bytes();
-        let first = || {
-            ActivationRoot::activate_with(&root, runtime, namespace, settlement_boot::adopt_legacy)
-        };
+        let first = || ActivationRoot::activate(&root, runtime, namespace);
         std::fs::write(&queue_path, b"not a queue").unwrap();
         assert!(matches!(first(), Err(StoreError::Reservation(_))));
         let active_dir = runtime.join("runtime/native-settlement/claude~activated-test");
         assert!(!active_dir.join("activation").exists());
         std::fs::write(&queue_path, &original).unwrap();
-        let read_busy = || {
-            ActivationRoot::activate_with(&root, runtime, namespace, |active| {
-                active.adopt_legacy_queues(|_| true)
-            })
-        };
-        assert!(matches!(read_busy(), Err(StoreError::Unconfirmed(_))));
+        let custody = runtime.join("runtime/discord_custody");
+        std::fs::create_dir(&custody).unwrap();
+        let copy = custody.join("unresolved");
+        std::fs::write(&copy, b"unresolved legacy custody").unwrap();
+        assert!(matches!(first(), Err(StoreError::Corrupt(_))));
         assert!(!active_dir.join("activation").exists());
+        assert_eq!(std::fs::read(&queue_path).unwrap(), original);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"unresolved legacy custody");
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::remove_dir(&custody).unwrap();
         let active = first().unwrap();
         let mut current = active.open(91).unwrap();
         let activated_attempt = AttemptId {
@@ -736,10 +734,16 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         drop(current);
         drop(active.open(92).unwrap());
         drop(active);
-        let resumed = ActivationRoot::activate(&root, runtime, namespace, || {
-            panic!("a durable activation never reopens the legacy backend")
-        })
-        .unwrap();
+        let activation = active_dir.join("activation");
+        let manifest = std::fs::read_to_string(&activation).unwrap();
+        std::fs::write(&activation, "invalid activation").unwrap();
+        assert!(matches!(first(), Err(StoreError::Corrupt(_))));
+        assert_eq!(
+            std::fs::read_to_string(&activation).unwrap(),
+            "invalid activation"
+        );
+        std::fs::write(&activation, &manifest).unwrap();
+        let resumed = first().unwrap();
         assert_eq!(resumed.channels().unwrap(), [91, 92]);
         let recovered = resumed.open(91).unwrap();
         assert!(recovered.settlement().epoch() > epoch);
