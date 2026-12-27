@@ -1142,7 +1142,6 @@ mod tests {
     }
     #[test]
     fn resume_uses_durable_continuation_instead_of_the_original_argv_or_cache_uuid() {
-        let root_guard = crate::config::TestRuntimeRootGuard::new();
         let mut log = Log::new(8077011);
         let argv = uuid::Uuid::new_v4().to_string();
         let cached = uuid::Uuid::new_v4().to_string();
@@ -1180,7 +1179,6 @@ mod tests {
     }
     #[test]
     fn selecting_a_fresh_routine_does_not_adopt_the_canonical_dm_binding() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let mut log = Log::new(8_077_019);
         let owner = owner();
         let mut prior = PriorExecution {
@@ -1201,7 +1199,6 @@ mod tests {
     }
     #[test]
     fn tmux_stat_registration_resumes_without_a_verified_hook_pin() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
         for nonce in [None, Some("a".repeat(32))] {
             let log = Log::new(8077013);
             let original = uuid::Uuid::new_v4().to_string();
@@ -1288,7 +1285,6 @@ mod tests {
     #[test]
     fn a_reboot_renumbered_transcript_of_a_hosted_execution_resumes_only_once_its_own_row_is_retired()
      {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
         let session = uuid::Uuid::new_v4().to_string();
         let nonce = "d".repeat(32);
         let row = hosted_row;
@@ -1440,7 +1436,6 @@ mod tests {
 
     #[test]
     fn resume_start_only_then_explicit_terminate_resumes_with_closing_tombstone() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
         let session = uuid::Uuid::new_v4().to_string();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let mut start = ResumeStart::new(&session);
@@ -1671,7 +1666,6 @@ mod tests {
 
     #[test]
     fn an_unwritten_candidate_keeps_only_the_uncleared_session_its_own_execution_verified() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let owner = owner();
         for (nonce, cause, resumes) in [
             ("old-execution", events::BindingCause::Fork, true),
@@ -1703,9 +1697,9 @@ mod tests {
 
     #[test]
     fn a_deleted_verified_pin_starts_fresh_but_a_read_error_still_refuses() {
-        let root_guard = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         let mut log = Log::new(9299001);
-        let parent = root_guard.path().join("claude-project");
+        let parent = root.join("claude-project");
         std::fs::create_dir(&parent).unwrap();
         let session = uuid::Uuid::new_v4().to_string();
         let path = parent.join(format!("{session}.jsonl"));
@@ -1743,7 +1737,6 @@ mod tests {
 
     #[test]
     fn a_reboot_renumbered_transcript_read_error_never_replaces_the_binding() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _boot = crate::services::claude_tui::source_verify::boot_time_for_tests(Some(
             chrono::Utc::now(),
         ));
