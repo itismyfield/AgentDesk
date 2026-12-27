@@ -150,20 +150,6 @@ export function readCachedGet<T>(url: string): CachedGetEntry<T> | null {
   return cached as CachedGetEntry<T>;
 }
 
-export interface CachedApiSnapshot<T> {
-  data: T;
-  fetchedAt: number;
-}
-
-export function readCachedSnapshot<T>(url: string): CachedApiSnapshot<T> | null {
-  const cached = readCachedGet<T>(url);
-  if (!cached) return null;
-  return {
-    data: cached.data,
-    fetchedAt: cached.fetchedAt,
-  };
-}
-
 export function request<K extends keyof DashboardResponses>(url: string, opts: RequestOptions | undefined, response: K): Promise<DashboardResponses[K]>;
 export function request<T>(url: string, opts: RequestOptions | undefined, parser: Parser<T>): Promise<T>;
 export function request<T>(url: string, opts: RequestOptions | undefined, contract: keyof DashboardResponses | Parser<T>) {

@@ -188,7 +188,7 @@ mod recorded_relay {
             plan::RecordedStdio,
             relay::launch::{RELAY_ENV, RelayLaunch, serve},
         };
-        use crate::services::herdr_launch::HerdrLaunchEndpoint;
+        use crate::services::hosted_launch::HostedLaunchEndpoint;
         use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
         use crate::services::session_host::ServerWitness;
@@ -196,11 +196,10 @@ mod recorded_relay {
         use std::collections::BTreeMap;
 
         const CHILD: &str = "ADK_AGY_RECORDED_ENV_CHILD";
-        const AMBIENT: [&str; 6] = [
-            "HERDR_ENV",
-            "HERDR_PANE_ID",
-            "HERDR_SESSION",
-            "HERDR_PANE_RUNTIME_ID",
+        const AMBIENT: [&str; 5] = [
+            "HC_SOCKET",
+            "REX_SERVER",
+            "REX_RUNTIME_DIR",
             "NVIDIA_API_KEY",
             RELAY_ENV,
         ];
@@ -227,17 +226,17 @@ mod recorded_relay {
             .unwrap();
         for missing in [true, false] {
             let mut launch = provider.clone();
-            launch.env.push(("HERDR_FUTURE_KEY".into(), "1".into()));
+            launch.env.push(("HC_FUTURE_KEY".into(), "1".into()));
             if missing {
                 launch.program = root.join("missing-agy");
             }
             let plan = RecordedStdio {
                 logical_channel: destination,
-                endpoint: HerdrLaunchEndpoint {
+                endpoint: HostedLaunchEndpoint {
                     execution_node: "node".into(),
                     config_key: "host".into(),
-                    socket_addr: root.join("herdr.sock").display().to_string(),
-                    herdr_session: "session".into(),
+                    socket_addr: root.join("hosted.sock").display().to_string(),
+                    session_name: "session".into(),
                 },
                 owner: HostedOwner {
                     provider: "antigravity".into(),
@@ -261,7 +260,6 @@ mod recorded_relay {
             let document = read_json_for_test(&spec).unwrap();
             let unset_env = document["unset_env"].as_array().unwrap();
             assert!(unset_env.contains(&json!("NVIDIA_API_KEY")));
-            assert!(unset_env.contains(&json!("HERDR_SESSION")));
             if !missing {
                 let output = std::process::Command::new("/bin/sh")
                     .args(["-c", relay.command()])
@@ -273,7 +271,10 @@ mod recorded_relay {
                     env.lines()
                         .any(|line| line.starts_with(&format!("{RELAY_ENV}=")))
                 );
-                assert!(!env.lines().any(|line| line.starts_with("HERDR_")));
+                assert!(
+                    !env.lines()
+                        .any(|line| line.starts_with("HC_") || line.starts_with("REX_"))
+                );
             }
             let result = runtime.block_on(await_within(serve(&spec, |_, _| {}), WAIT_CAP));
             assert_eq!(result.is_err(), missing);
@@ -311,7 +312,7 @@ mod recorded_relay {
         let tmp = root.join("agy_acp/41/tmp");
         assert_eq!(values.get("TMPDIR").copied(), tmp.to_str());
         assert_eq!(values.get("AGY_CLI_DISABLE_AUTO_UPDATE"), Some(&"1"));
-        for key in AMBIENT.into_iter().chain(["HERDR_FUTURE_KEY"]) {
+        for key in AMBIENT.into_iter().chain(["HC_FUTURE_KEY"]) {
             assert!(!values.contains_key(key), "unexpected child key: {key}");
         }
     }

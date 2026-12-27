@@ -31,6 +31,11 @@ if either side deletes it, including when the other side edits that row.
 Different edits to the same surviving key require manual resolution on the source
 branches.
 
+Write new test removal and ignore reasons in `scripts/ci/test-removals/<slice-name>.txt`.
+Base comparison reads these files alongside the historical list. Identical lines
+in different files count once. Landing deletes a file only when all its reasons
+have expired. It still prunes the historical list row by row.
+
 Landing regeneration also clears unscoped removal reasons for tests absent from
 both the merge base and the merged sources on Linux, macOS and Windows. It checks
 the reasons even when neither parent edited the list. A PR head can contain the

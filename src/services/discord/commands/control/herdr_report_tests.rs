@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn held_and_partial_herdr_clear_reports_keep_input_discard_and_execution_separate() {
+fn held_and_partial_hosted_clear_reports_keep_input_discard_and_execution_separate() {
     for execution in [
         ExecutionCleanup::Held("provider remains alive".into()),
         ExecutionCleanup::Pending("hold fsync failed".into()),

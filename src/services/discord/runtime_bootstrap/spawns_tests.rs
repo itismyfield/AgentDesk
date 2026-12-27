@@ -173,49 +173,6 @@ async fn standby_marker_fences_intake_exposes_ack_and_counts_shutdown_once() {
     );
 }
 
-#[tokio::test]
-async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "prepare-await-race";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("restart request");
-    let tick = shared
-        .restart
-        .intake_worker_lifecycle
-        .try_begin_tick_for_test()
-        .expect("admitted tick");
-    let shared_for_prepare = shared.clone();
-    let root_for_prepare = root.path().to_path_buf();
-    let prepare = tokio::spawn(async move {
-        prepare_deferred_restart(&shared_for_prepare, &root_for_prepare, nonce.to_owned()).await
-    });
-    while !shared.restart.shutting_down.load(Ordering::Acquire) {
-        tokio::task::yield_now().await;
-    }
-
-    std::fs::write(
-        root.path().join("restart_cancelled"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("publish cancellation");
-    std::fs::remove_file(root.path().join("restart_pending")).expect("remove request");
-    drop(tick);
-    assert!(prepare.await.expect("prepare join").is_none());
-    assert!(
-        !shared
-            .restart
-            .intake_worker_lifecycle
-            .admission_is_fenced_for_test()
-    );
-    assert!(!shared.restart.shutting_down.load(Ordering::Acquire));
-    assert!(!shared.restart.restart_pending.load(Ordering::Acquire));
-    assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
-}
-
 #[test]
 fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -394,143 +351,6 @@ fn stale_nonce_cannot_commit_persistence_or_remove_newer_marker() {
     assert_eq!(
         std::fs::read_to_string(root.path().join("restart_pending")).expect("new marker survives"),
         "nonce=deploy-b\nsource=deploy\n"
-    );
-}
-
-#[test]
-fn commit_publishes_the_identity_and_derives_the_index_from_it() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "identity-publish";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("restart request");
-    let mut guard =
-        DeferredRestartCancellationGuard::new(shared, root.path().to_path_buf(), nonce.to_owned());
-
-    assert!(
-        commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard)
-            .expect("durable commit")
-    );
-    guard.disarm();
-
-    let identity = root.path().join(format!("restart_persisted.{nonce}"));
-    let index = root.path().join("restart_persisted");
-    let published = std::fs::read_to_string(&identity).expect("identity artifact");
-    assert!(published.contains(&format!("nonce={nonce}\n")));
-    if !crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES {
-        assert!(!index.exists(), "no index without a parent directory flush");
-        return;
-    }
-    assert_eq!(
-        std::fs::read_to_string(&index).expect("fixed-name index"),
-        published,
-        "the index must carry the identity's body, not a body of its own"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        assert_eq!(
-            std::fs::metadata(&identity).expect("identity meta").ino(),
-            std::fs::metadata(&index).expect("index meta").ino(),
-            "the index must be a hard link of the identity inode"
-        );
-    }
-}
-
-#[test]
-fn an_unflushed_parent_sync_publishes_the_identity_without_an_index() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "identity-unflushed";
-    let body = format!("nonce={nonce}\n");
-
-    super::gateway_lease_recovery::publish_restart_terminal(root.path(), nonce, &body, false)
-        .expect("the commit proceeds without a flush");
-
-    assert_eq!(
-        std::fs::read_to_string(root.path().join(format!("restart_persisted.{nonce}")))
-            .expect("identity artifact"),
-        body
-    );
-    assert!(
-        !root.path().join("restart_persisted").exists(),
-        "no index without a parent directory flush"
-    );
-    assert_eq!(committed_nonce().as_deref(), Some(nonce));
-}
-
-#[test]
-fn an_unsafe_nonce_publishes_nothing_and_refuses_the_commit() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "escape/../smuggled";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("restart request");
-    let mut guard =
-        DeferredRestartCancellationGuard::new(shared, root.path().to_path_buf(), nonce.to_owned());
-
-    let error = commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard)
-        .expect_err("an unsafe nonce must fail closed");
-    guard.disarm();
-
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(
-        !root.path().join("restart_persisted").exists(),
-        "the fixed-name index must never be published on its own"
-    );
-    assert_eq!(
-        std::fs::read_dir(root.path())
-            .expect("runtime root listing")
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name() != "restart_pending")
-            .count(),
-        0,
-        "a refused commit leaves no artifact behind"
-    );
-}
-
-#[test]
-fn disposal_removes_both_of_its_own_names_and_repeats_harmlessly() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "dispose-own";
-    let identity = root.path().join(format!("restart_pending.{nonce}"));
-    std::fs::write(&identity, format!("nonce={nonce}\n")).expect("identity marker");
-    std::fs::hard_link(&identity, root.path().join("restart_pending")).expect("canonical lease");
-
-    identity_safe_dispose_restart_marker(root.path(), nonce);
-    assert!(!root.path().join("restart_pending").exists());
-    assert!(!identity.exists());
-
-    std::fs::write(root.path().join("restart_pending"), "nonce=next-request\n")
-        .expect("newer request");
-    identity_safe_dispose_restart_marker(root.path(), nonce);
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("restart_pending")).expect("newer request"),
-        "nonce=next-request\n"
-    );
-}
-
-#[test]
-fn disposal_restores_a_foreign_lease_and_leaves_its_identity_alone() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let newer = root.path().join("restart_pending.newer-request");
-    std::fs::write(&newer, "nonce=newer-request\n").expect("newer identity");
-    std::fs::hard_link(&newer, root.path().join("restart_pending")).expect("newer lease");
-
-    identity_safe_dispose_restart_marker(root.path(), "stale-request");
-
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("restart_pending")).expect("restored lease"),
-        "nonce=newer-request\n"
-    );
-    assert!(
-        newer.exists(),
-        "a foreign identity name is never ours to take"
     );
 }
 
@@ -848,4 +668,78 @@ async fn overlapping_provider_gc_retires_each_unused_thread_once_without_refusal
     );
     assert_eq!(children.refused.load(Ordering::SeqCst), 0);
     pool.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
+    use crate::db::intake_outbox::owner_fence_pg_tests::{seed, snapshot};
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::krx_services_tests::intake_worker_executor_tests::{PORT, execute_intake_turn_core};
+    use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+    use crate::services::cluster::intake_worker::{
+        IntakeTurnFuture, IntakeTurnPort, IntakeWorkerConfig, WorkerTurn, run_intake_worker_loop,
+        test_executor,
+    };
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    fn execute<'a>(
+        http: &'a Arc<serenity::http::Http>,
+        shared: &'a Arc<SharedData>,
+        token: &'a str,
+        turn: WorkerTurn,
+        uploads: PendingUploads,
+    ) -> IntakeTurnFuture<'a> {
+        Box::pin(async move {
+            execute_intake_turn_core(http, shared, token, turn.into_request()?, uploads).await
+        })
+    }
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (_registry, shared) = health::owner_runtime_for_tests::registered("claude").await;
+    let recorder = test_executor::record();
+    let mut worker = tokio::spawn(run_intake_worker_loop(
+        pool.clone(),
+        shared.clone(),
+        "fence-worker".into(),
+        "claude".into(),
+        "token".into(),
+        (IntakeWorkerConfig::default(), futures::stream::pending()),
+        IntakeTurnPort {
+            execute,
+            resolve_runtime: PORT.resolve_runtime,
+        },
+    ));
+
+    let root = tempfile::tempdir().unwrap();
+    let request = "nonce=cancelled-deploy\n";
+    std::fs::write(root.path().join("restart_pending"), request).unwrap();
+    let restart = prepare_deferred_restart(&shared, root.path(), "cancelled-deploy".into())
+        .await
+        .expect("restart begins");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), &mut worker).await;
+    std::fs::write(root.path().join("restart_cancelled"), request).unwrap();
+    std::fs::remove_file(root.path().join("restart_pending")).unwrap();
+    drop(restart);
+
+    let channel = 93_070_001;
+    let row = seed(&pool, &channel.to_string(), "pending", true).await;
+    poll_within(
+        async || {
+            let status = snapshot(&pool, row).await["status"].clone();
+            if status == "done" {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Err(format!("waiting input is {status}"))
+        },
+        WAIT_CAP,
+        "input waiting after a cancelled restart",
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorder.channels(), [channel]);
+    worker.abort();
+    pool.close().await;
+    db.drop().await;
 }

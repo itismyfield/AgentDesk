@@ -27,11 +27,7 @@
 - [`test-policy.md`](test-policy.md) — authoring policy for tests: assert
   behavior at public boundaries, no source-text assertions, no committed mutant
   switches (#7344).
-- [`herdr-runbook.md`](herdr-runbook.md) — Herdr operations runbook (#5340):
-  hosting limits, admission and O-readiness conditions, and operator checks.
-- [`herdr-user-default.md`](herdr-user-default.md) — `mode: user_default`
-  herdr server configuration, which attaches to the node user's existing herdr
-  server instead of a dedicated one.
+- [Session hosts](session-hosts.md) covers engine selection, admission and recovery.
 - [`idle-kill-owner-recovery.md`](idle-kill-owner-recovery.md) — how idle-kill
   skips and later recovers remote session owners whose origin or heartbeat is
   missing.

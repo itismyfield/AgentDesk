@@ -7,7 +7,7 @@ fn write_config(rig: &Rig, other: u64, mapped: &[u64]) -> std::path::PathBuf {
         "server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n      codex: {{id: '{other}', provider: codex, runtime: tui}}\n"
     );
     if !mapped.is_empty() {
-        yaml.push_str("session_hosts:\n  herdr:\n    endpoints:\n      user-host:\n        mode: user_default\n        execution_node: test-node\n        socket_path: /adk/herdr-user/agentdesk.sock\n        herdr_home: /adk/herdr-user\n        herdr_session: agentdesk\n    channels:\n");
+        yaml.push_str("session_hosts:\n  herdr_core:\n    endpoints:\n      user-host:\n        execution_node: test-node\n        socket_path: /adk/hosted-user/agentdesk.sock\n    channels:\n");
         for channel in mapped {
             yaml.push_str(&format!("      '{channel}': user-host\n"));
         }
@@ -80,10 +80,10 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
     );
     assert_eq!(
         probe(&rig, ProviderKind::Claude, id).await,
-        (idle, Some(Scope::HerdrFirstCreate))
+        (idle, Some(Scope::HostedFirstCreate))
     );
     assert_eq!(
         probe(&rig, ProviderKind::Codex, other).await,
-        (idle, Some(Scope::HerdrFirstCreate))
+        (idle, Some(Scope::HostedFirstCreate))
     );
 }

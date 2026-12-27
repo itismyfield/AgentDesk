@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::herdr_launch::{HerdrLaunchError, retire_unsent_for_test as retire_unsent};
+use crate::services::hosted_launch::{HostedLaunchError, retire_unsent_for_test as retire_unsent};
 
 #[tokio::test(flavor = "current_thread")]
 async fn presence_waiting_routine_proceeds_after_unsent_retire_pg() {
@@ -20,9 +20,9 @@ async fn presence_waiting_routine_proceeds_after_unsent_retire_pg() {
         owner = Some(execution.owner.clone());
     })
     .await;
-    crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "unsent");
+    crate::services::tui_prompt_dedupe::install_hosted_execution(&name, "unsent");
     let pool = rig.shared.pg_pool.as_ref().unwrap();
-    let unsent = HerdrLaunchError::NotSent("connect refused".into());
+    let unsent = HostedLaunchError::NotSent("connect refused".into());
     let returned = retire_unsent(pool, &owner.unwrap(), "unsent", unsent.clone()).await;
     assert_eq!(returned, unsent);
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);

@@ -13,7 +13,7 @@ features:
   test_names:
   - scripts/e2e/tui_relay/test_assertions.py::ProviderAuthorScenarios.test_every_turn_wait_and_e36_request_is_provider_scoped
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -25,7 +25,7 @@ features:
     - provider_text_present
     - no_duplicate_marker
     - no_duplicate_content
-  - host: herdr
+  - host: hc
     provider: codex
     surface: channel
     state: idle
@@ -41,7 +41,7 @@ features:
   pending_assertions: []
 - feature_id: busy-input
   title: busy 중 입력 주입
-  visible_contract: 현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다. Claude Herdr 우선, Codex 대응군.
+  visible_contract: 현재 턴 종료 전 후속 입력이 실제 host에 정확히 한 번 주입되고 수신→submit 지연이 상한 안이다. Claude hc 우선, Codex 대응군.
   verification: '독립 instance receipt 지정 E2E: busy-input; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services/discord/router/intake_gate/busy_inject.rs
@@ -50,7 +50,7 @@ features:
   test_names:
   - tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: busy
@@ -62,7 +62,7 @@ features:
     - busy_injected_before_turn_end
     - injection_latency_within
     - reaction_history_matches
-  - host: herdr
+  - host: hc
     provider: codex
     surface: channel
     state: busy
@@ -98,7 +98,7 @@ features:
     - human
 - feature_id: reaction-display
   title: 입력 반응 표시
-  visible_contract: Herdr/Claude managed busy 입력의 ➕ 반응은 한 번이고 📬 추가·제거는 없다. Codex를 대응군으로 유지한다.
+  visible_contract: hc/Claude managed busy 입력의 ➕ 반응은 한 번이고 📬 추가·제거는 없다. Codex를 대응군으로 유지한다.
   verification: '독립 instance receipt 지정 E2E: reaction-display; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/discord/router/intake_queue_transaction.rs
@@ -107,7 +107,7 @@ features:
   test_names:
   - tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: busy
@@ -117,7 +117,7 @@ features:
       input_source: human
     required_assertion_ids:
     - reaction_history_matches
-  - host: herdr
+  - host: hc
     provider: codex
     surface: channel
     state: busy
@@ -148,9 +148,9 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
-  - src/services/discord/router/message_handler/provider_dispatch_codex_herdr_http_cancel_tests.rs::a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg
+  - src/services/discord/session_termination/http_force_v2_tests.rs::a_forced_hosted_cancel_purges_the_owner_queue_pg
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -186,11 +186,10 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
-  - src/services/discord/commands/control/clear_end_tests.rs::a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
+  - src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
   - src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg
-  - scripts/e2e/tui_relay/test_herdr_observe.py::HerdrTextClear.test_clear_completion_shares_the_refusal_boundary
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -226,9 +225,9 @@ features:
   needs_live: true
   test_names:
   - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
-  - tests/e2e/smoke_test.rs::fake_discord_herdr_parent_new_thread_claude_pg
+  - tests/e2e/smoke_test.rs::fake_discord_hc_parent_new_thread_claude_pg
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: thread
     state: idle
@@ -242,7 +241,7 @@ features:
     - fresh_thread_node_observed
     - actual_host_observed
     - output_binding_observed
-  - host: herdr
+  - host: hc
     provider: claude
     surface: thread
     state: busy
@@ -302,7 +301,7 @@ features:
   - src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg
   - src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_other_dm_buttons_and_dm_messages_stay_unhandled_pg
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: dm
     state: idle
@@ -333,7 +332,7 @@ features:
   - src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg
   - src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -352,19 +351,18 @@ features:
     input_sources:
     - human
 - feature_id: herdr-handoff
-  title: Herdr 넘김
-  visible_contract: 넘긴 세션의 실제 host가 Herdr이며 후속 응답과 취소가 같은 세션으로 이어진다.
+  title: hc 넘김
+  visible_contract: 넘긴 세션의 실제 host가 hc이며 후속 응답과 취소가 같은 세션으로 이어진다.
   verification: '독립 instance receipt 지정 E2E: herdr-handoff; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
-  owner: src/services/herdr_launch.rs
+  owner: src/services/hosted_launch.rs
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
-  - src/services/herdr_launch_tests.rs::herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that_nonce_pg
-  - src/services/herdr_launch_tests.rs::herdr_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes_no_store
-  - scripts/e2e/tui_relay/test_herdr_observe.py::HerdrObserve.test_cold_and_post_turn_row_contract
+  - src/services/hosted_launch/restart_resume_pg_tests.rs::operator_resume_commits_with_bound_before_any_reply_pg
+  - scripts/e2e/tui_relay/test_post_deploy_relay_continuity.py::FixtureValidation.test_restart_requires_the_same_session_and_a_new_boot
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -378,7 +376,7 @@ features:
   pending_assertions:
   - assertion_id: host_handoff_observed
     issue: '#8120'
-    reason: E-19는 재시작 전후 Herdr pane·nonce 연속성을 관측한다. 사용자 동의와 정확한 endpoint·session 간 이관 증거는 별도이며 아직 pending이다.
+    reason: E-19는 재시작 전후 hc pane·nonce 연속성을 관측한다. 사용자 동의와 정확한 endpoint·session 간 이관 증거는 별도이며 아직 pending이다.
     input_sources:
     - human
 - feature_id: effort-model
@@ -395,7 +393,7 @@ features:
   - src/services/agy_acp/relay/recorded_turn.rs::agy_turns_run_on_the_requested_or_opening_model_and_effort
   - src/services/discord/router/message_handler/pre_admission_control.rs::route_branch_table_is_pinned
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -424,7 +422,7 @@ features:
   - src/db/campaigns/tests.rs::postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg
   - src/server/web_surface/tests.rs::retired_server_campaign_routes_are_not_found_including_with_spa_installed
   applicable:
-  - host: herdr
+  - host: hc
     provider: claude
     surface: channel
     state: idle
@@ -438,11 +436,113 @@ features:
   pending_assertions:
   - assertion_id: campaign_progress_observed
     issue: '#8120'
-    reason: legacy live-status와 상태 projection 시험은 main에 있다. server execution은 Unavailable이며 API/view 시험은 Herdr/Claude/human/tui_o
+    reason: legacy live-status와 상태 projection 시험은 main에 있다. server execution은 Unavailable이며 API/view 시험은 hc/Claude/human/tui_o
       실행을 증명하지 않으므로 실제 campaign 진행 관측은 pending이다.
     input_sources:
     - human
 removal_reasons:
+- key: 'applicable:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:busy-input:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:campaigns:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:cancel-stop:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:dm:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"dm"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:effort-model:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:herdr-handoff:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:message-delivery:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:message-delivery:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:reaction-display:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:reaction-display:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:reset-clear:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:routines:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'applicable:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:busy_injected_before_turn_end'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:injection_latency_within'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:busy_injected_before_turn_end'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:injection_latency_within'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:busy-input:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:campaigns:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:campaign_progress_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:cancel-stop:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:cancel_effect_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:cancel-stop:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:cancel_preservation_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:dm:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"dm"}:dm_surface_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:effort-model:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:effort_model_effect_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:herdr-handoff:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:host_handoff_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:message-delivery:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_content'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:message-delivery:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_marker'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:message-delivery:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:provider_text_present'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:message-delivery:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_content'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:message-delivery:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:no_duplicate_marker'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:message-delivery:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"legacy_automation","output_path":"unspecified","turn_origin":"managed"},"state":"idle","surface":"channel"}:provider_text_present'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:reaction-display:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:reaction-display:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:reaction-display:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:reaction_history_matches'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:reaction-display:{"host":"herdr","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}:state_busy_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:reset-clear:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:clear_ack_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:reset-clear:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:fresh_session_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:routines:{"host":"herdr","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:routine_fired_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:actual_host_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:fresh_thread_node_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:output_binding_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:state_busy_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"bound","turn_origin":"managed"},"state":"busy","surface":"thread"}:surface_thread_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:actual_host_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:fresh_thread_node_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:output_binding_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
+- key: 'required:threads:{"host":"herdr","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:surface_thread_observed'
+  reason: '옛 터미널 퇴역으로 hc에서 같은 전달 조건을 검증한다 (#7583).'
 - key: 'applicable:busy-input:{"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
   reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
 - key: 'applicable:busy-input:{"host":"tmux","provider":"codex","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"busy","surface":"channel"}'
@@ -552,10 +652,10 @@ host_parity:
     herdr: host admission과 O readiness를 거쳐 Herdr에서 provider 세션 시작·재사용 후 응답
     verdict: 같음
     owner: '#8120의 실제 양쪽 실행 수용은 계속 필요'
-    evidence: '`src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/herdr_launch.rs:410`.
+    evidence: '`src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/hosted_launch.rs`.
       Cancel·clear는 아래 행. Claude/Codex의 E-50/E-51은 양쪽 4개 전달 명세'
     coverage_tuples:
-    - host: herdr
+    - host: hc
       provider: claude
       surface: channel
       state: idle
@@ -563,7 +663,7 @@ host_parity:
         turn_origin: managed
         output_path: unspecified
         input_source: legacy_automation
-    - host: herdr
+    - host: hc
       provider: codex
       surface: channel
       state: idle
@@ -611,7 +711,7 @@ host_parity:
     evidence: '`src/services/discord/router/intake_gate/busy_inject.rs`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
       `src/services/discord/queue_io/input_owner/effect/claude.rs`, `src/services/discord/queue_io/input_owner/effect/codex.rs`'
     coverage_tuples:
-    - host: herdr
+    - host: hc
       provider: claude
       surface: channel
       state: busy
@@ -619,7 +719,7 @@ host_parity:
         turn_origin: managed
         output_path: tui_o
         input_source: human
-    - host: herdr
+    - host: hc
       provider: codex
       surface: channel
       state: busy
@@ -633,7 +733,7 @@ host_parity:
     herdr: '#8114 공통 operation의 Herdr source 사용. source 미확인 또는 pane 교체는 보류'
     verdict: 같음
     owner: 'exact source를 확인한 턴의 계약. managed 증거를 native GREEN으로 환산하지 않으며 #8120 native witness 필요'
-    evidence: '`src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18,58`,
+    evidence: '`src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/hosted_bound.rs`,
       `src/services/discord/router/intake_gate/busy_inject.rs`'
   - feature_id: reaction-display
     scope: 입력 반응
@@ -644,7 +744,7 @@ host_parity:
     evidence: '`src/services/discord/router/intake_queue_transaction.rs:331,339`, `src/services/discord/router/intake_gate/busy_inject.rs`.
       [#8114 종료 댓글](https://github.com/itismyfield/AgentDesk/issues/8114)과 #8113 참조'
     coverage_tuples:
-    - host: herdr
+    - host: hc
       provider: claude
       surface: channel
       state: busy
@@ -652,7 +752,7 @@ host_parity:
         turn_origin: managed
         output_path: tui_o
         input_source: human
-    - host: herdr
+    - host: hc
       provider: codex
       surface: channel
       state: busy
@@ -691,7 +791,7 @@ host_parity:
     verdict: 같음
     owner: '명시 권한·대상이 검증된 경우에 종료한다는 계약. lifecycle trait 수렴은 #7583'
     evidence: '`src/server/routes/domains/runtime.rs:79–84,103`, `src/services/dispatched_sessions/termination.rs`,
-      `src/services/dispatched_sessions/herdr_kill.rs:17`, `src/services/discord/herdr_terminate.rs:411,447,691`'
+      `src/services/dispatched_sessions/hosted_kill.rs`, `src/services/discord/session_termination.rs`'
   - feature_id: cancel-stop
     scope: '`/cancel-queued`'
     tmux: 큐에서 exact 입력 ID의 취소 결과
@@ -724,7 +824,7 @@ host_parity:
     herdr: exact 종료 후 같은 native 세션 seed를 owner가 이어서 실행, 실패/불확인 표시
     verdict: 같음
     owner: 'main `ef2256904f`→`35693e24cb`에서 연결된 기존 사용자 경로. 자식 실제 locator는 #8118 대조 뒤 필요할 때만 R2a'
-    evidence: '`src/services/discord/commands/restart.rs:213,268,289,308,336,360,385`, `src/services/discord/commands/restart/herdr.rs:30,253,371,431,546`'
+    evidence: '`src/services/discord/commands/restart.rs:213,268,289,308,336,360,385`, `src/services/discord/commands/restart/hosted.rs`'
   - feature_id: reset-clear
     scope: restart 인사말과 대기 메시지 순서
     tmux: 기존 대기 메시지 뒤 인사말
@@ -734,7 +834,7 @@ host_parity:
     approval: approved
     approval_evidence: 11-13 20:15 KST
     owner: '#8128에서 정리한 인사말 순서'
-    evidence: '[기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/herdr.rs:253,431`.
+    evidence: '[기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/hosted.rs`.
       clear가 seed를 취소하는 경계도 보존'
   - feature_id: reset-clear
     scope: provider reset·퇴역한 tmux dispatch recreate
@@ -766,7 +866,7 @@ host_parity:
     verdict: 다름
     owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
     evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`,
-      `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342`'
+      `src/services/discord/session_termination/retired_recovery.rs`'
   - feature_id: reset-clear
     scope: Herdr 서버 재시작 뒤 빈 셸 잔류
     tmux: 관리 workspace 껍데기가 복원되는 동작 없음
@@ -774,8 +874,8 @@ host_parity:
       단일 서버 판정에서 확인될 때만 닫는다
     verdict: 다름
     owner: '#8128 W1/W2. 사용자 결정 A는 증명된 빈 창에만 적용. 원자 서버 검증 능력이 W2 선행 조건'
-    evidence: '`src/services/herdr_launch/prepared.rs:11`, `src/services/discord/herdr_terminate/root_replaced.rs:69,342`,
-      `src/services/session_host/herdr/pane_probe.rs:205–244`, `src/services/herdr_launch.rs:468–475`. Retired 행이 successor에
+    evidence: '`src/services/hosted_launch/prepared.rs`, `src/services/discord/session_termination/retired_recovery.rs`,
+      `src/services/session_host/hosted/pane_probe.rs`, `src/services/hosted_launch.rs`. Retired 행이 successor에
       덮여 증거가 사라지면 자격 종료'
   - feature_id: reset-clear
     scope: 5분 주기 정책의 idle 정리(기본 6시간)
@@ -802,7 +902,7 @@ host_parity:
     evidence: '`src/services/discord/session_runtime.rs:484`, `src/services/cluster/intake_router_hook/placement.rs:16`,
       `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
     coverage_tuples:
-    - host: herdr
+    - host: hc
       provider: claude
       surface: thread
       state: idle
@@ -821,7 +921,7 @@ host_parity:
     evidence: '`src/services/discord/session_runtime.rs:484,513`, `src/services/tui_o/channel_policy.rs:74,346`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`,
       `src/services/discord/router/intake_gate/busy_inject.rs:187`. Cancel·clear·부팅을 동일 actual child로 확인'
     coverage_tuples:
-    - host: herdr
+    - host: hc
       provider: claude
       surface: thread
       state: busy
@@ -884,7 +984,7 @@ host_parity:
     herdr: 정확한 Herdr 재입력·취소 및 실행 grant 검증
     verdict: 같음
     owner: '검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120'
-    evidence: '`src/services/herdr_launch.rs:64,410`, `src/services/session_host/herdr/policy/boot_grants.rs` (grant 복원), `src/services/discord/commands/stop.rs:98`.
+    evidence: '`src/services/hosted_launch.rs`, `src/services/discord/commands/stop.rs:98`.
       E-19는 같은 Herdr pane·nonce 재연결만 관측; E-30은 퇴역했고 호스트 간 인계·취소 근거가 아님'
   - feature_id: herdr-handoff
     scope: 터미널 UI 배치
@@ -894,7 +994,7 @@ host_parity:
     reason: 서로 다른 앱의 native UI 배치
     approval: unrecorded
     owner: '#7583의 workspace UX 제품 결정'
-    evidence: '`src/services/herdr_launch.rs:379`, `src/services/herdr_launch/prepared.rs:11`, [상속 설계 §5](session-host-parity.design.md#5-사용자-결정-필요남길-차이)'
+    evidence: '`src/services/hosted_launch.rs`, `src/services/hosted_launch/prepared.rs`, [상속 설계 §5](session-host-parity.design.md#5-사용자-결정-필요남길-차이)'
   - feature_id: effort-model
     scope: Claude `/model`
     tmux: 저장 후 필요 시 동일 대화로 TUI 재기동
@@ -910,7 +1010,7 @@ host_parity:
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
     evidence: '`src/services/discord/commands/tui_passthrough.rs:82,326`, `src/services/discord/commands/fast_mode.rs:54,97`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,331,356`'
+      `src/services/discord/commands/tui_passthrough/hosted_settings.rs`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

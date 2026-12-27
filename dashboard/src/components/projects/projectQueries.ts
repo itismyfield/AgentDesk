@@ -1,7 +1,7 @@
 import { queryOptions, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import {
   getPipeline, getPipelineRevision, getProject, getProjectItem, isMissing, listFinishedItems, listPipelineRevisions, listProjects, listStageItems, listUsers, listWaitingItems, listWorkspaces,
-  type Project, type ProjectItem, type ProjectItemDetail,
+  type Pipeline, type Project, type ProjectItem, type ProjectItemDetail,
 } from "../../api/projects";
 import { FAILED_READ_RETRY_MS } from "../../lib/liveChanges";
 import type { SourceState } from "../home/homeModel";
@@ -49,6 +49,22 @@ export const projectOptions = (id: string) => queryOptions({
     return project;
   },
   ...LIVE,
+});
+
+export function currentItem(client: QueryClient, project: string, id: string, item: ProjectItemDetail) {
+  const known = client.getQueryData<ProjectItemDetail>(itemKey(project, id));
+  const card = client.getQueryData<Board>(boardKey(project))?.items.find(row => row.id === id);
+  const task = client.getQueryData<Project>(projectKey(project))?.controls?.tasks.find(row => row.id === id);
+  if (item.project_id !== project || item.id !== id || item.revision < Math.max(known?.revision ?? 0, card?.revision ?? 0, task?.revision ?? 0)) {
+    throw new Error("Stale project item");
+  }
+  return item;
+}
+
+export const itemOptions = (project: string, id: string) => queryOptions({
+  queryKey: itemKey(project, id),
+  queryFn: async ({ client }) => currentItem(client, project, id, await getProjectItem(project, id)),
+  staleTime: LIVE.staleTime, retry: LIVE.retry,
 });
 
 export function mergeItems(previous: readonly ProjectItem[], next: readonly ProjectItem[]): ProjectItem[] {
@@ -108,8 +124,18 @@ export const useProjects = () => useQuery(listOptions);
 export const useWorkspaces = () => useQuery({ queryKey: WORKSPACES_KEY, queryFn: ({ signal }) => listWorkspaces(signal), ...LIVE });
 export const useUsers = () => useQuery({ queryKey: USERS_KEY, queryFn: ({ signal }) => listUsers(signal), ...LIVE });
 export const useProject = (id: string) => useQuery(projectOptions(id));
-export const useProjectItem = (id: string, item: string) => useQuery({ queryKey: itemKey(id, item), queryFn: () => getProjectItem(id, item), ...LIVE, refetchInterval: whileMoving<ProjectItemDetail>((read) => [read]) });
-export const usePipeline = (id: string) => useQuery({ queryKey: pipelineKey(id), queryFn: ({ signal }) => getPipeline(id, signal), ...LIVE });
+export const useProjectItem = (id: string, item: string) => useQuery({ ...itemOptions(id, item), refetchInterval: whileMoving<ProjectItemDetail>((read) => [read]) });
+export const usePipeline = (id: string) => useQuery({
+  queryKey: pipelineKey(id),
+  queryFn: async ({ client, signal }) => {
+    const pipeline = await getPipeline(id, signal);
+    const known = client.getQueryData<Pipeline>(pipelineKey(id));
+    const project = client.getQueryData<Project>(projectKey(id));
+    if (pipeline.project_id !== id || pipeline.revision < Math.max(known?.revision ?? 0, project?.pipeline_revision ?? 0)) throw new Error("Stale pipeline");
+    return pipeline;
+  },
+  ...LIVE,
+});
 export const usePipelineRevisions = (id: string) => useQuery({ queryKey: [...pipelineKey(id), "revisions"], queryFn: ({ signal }) => listPipelineRevisions(id, signal), ...LIVE });
 export const usePipelineRevision = (id: string, revision: number) => useQuery({ queryKey: [...pipelineKey(id), "revisions", revision], queryFn: ({ signal }) => getPipelineRevision(id, revision, signal), ...LIVE });
 

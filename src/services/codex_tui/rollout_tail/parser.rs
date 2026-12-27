@@ -364,7 +364,7 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             let turn = codex_payload_turn_id(payload).map(str::to_owned);
             if state.started_turn.is_none() {
                 state.started_turn = Some(turn.clone());
-            } else if herdr_terminal_kind(state).is_none() {
+            } else if hosted_terminal_kind(state).is_none() {
                 state.mixed_turn |= !started_turn_named_by(state, payload);
             }
             if turn.is_some() {
@@ -421,7 +421,7 @@ pub(super) fn promote_own_task_complete_fallback_text(state: &mut RolloutParseSt
     super::promote_task_complete_fallback_text(state);
 }
 
-pub(super) fn herdr_terminal_kind(state: &RolloutParseState) -> Option<NativeTerminalKind> {
+pub(super) fn hosted_terminal_kind(state: &RolloutParseState) -> Option<NativeTerminalKind> {
     if state.mixed_turn {
         return None;
     }
@@ -433,7 +433,7 @@ pub(super) fn herdr_terminal_kind(state: &RolloutParseState) -> Option<NativeTer
     .then_some(NativeTerminalKind::Completed)
 }
 
-pub(super) fn herdr_eof(
+pub(super) fn hosted_eof(
     sender: &RelaySuppressionSender<'_>,
     (state, partial_line): (&mut RolloutParseState, &mut Vec<u8>),
     rollout_path: &Path,
@@ -443,29 +443,29 @@ pub(super) fn herdr_eof(
     wait_for_append: impl FnOnce(),
 ) -> Option<ReadOutputResult> {
     let actor = accept.token;
-    if let Some(kind) = herdr_terminal_kind(state) {
-        let terminal = HerdrTerminal {
+    if let Some(kind) = hosted_terminal_kind(state) {
+        let terminal = HostedTerminal {
             kind,
             actor,
             logical,
         };
         let turn = (source_start, turn_nonce);
-        let offset = emit_herdr_terminal(sender, state, terminal, rollout_path, turn);
+        let offset = emit_hosted_terminal(sender, state, terminal, rollout_path, turn);
         return Some(ReadOutputResult::Completed { offset });
     }
     let progress = source_start.saturating_add(state.bytes_read);
     if let Some(Some(turn_id)) = state.started_turn.as_ref()
         && !state.mixed_turn
-        && let Some(herdr) = actor.herdr_interrupt_state()
+        && let Some(hosted) = actor.hosted_interrupt_state()
     {
-        herdr.own_start_observed(progress, turn_id);
+        hosted.own_start_observed(progress, turn_id);
     }
     let gone = || !is_alive();
-    if herdr_replay::take_whole_tail(partial_line, (sender, state), accept, gone) {
+    if hosted_replay::take_whole_tail(partial_line, (sender, state), accept, gone) {
         return None;
     }
-    let submitted = actor.herdr_interrupt_state().is_some_and(|herdr| {
-        let input = herdr.submission.lock().unwrap_or_else(|e| e.into_inner());
+    let submitted = actor.hosted_interrupt_state().is_some_and(|hosted| {
+        let input = hosted.submission.lock().unwrap_or_else(|e| e.into_inner());
         input.execution.is_some()
     });
     if !submitted && !is_alive() {
@@ -494,8 +494,8 @@ impl<'a> RecordAcceptance<'a> {
         if state.terminal_error.is_some() {
             return NextRecord::StopBefore;
         }
-        if crate::services::provider::herdr_provider_terminal_only(Some(self.token)).is_some()
-            && herdr_terminal_kind(state).is_some()
+        if crate::services::provider::hosted_provider_terminal_only(Some(self.token)).is_some()
+            && hosted_terminal_kind(state).is_some()
         {
             return NextRecord::StopBefore;
         }
@@ -503,16 +503,16 @@ impl<'a> RecordAcceptance<'a> {
     }
 }
 
-struct HerdrTerminal<'a> {
+struct HostedTerminal<'a> {
     kind: NativeTerminalKind,
     actor: &'a std::sync::Arc<crate::services::provider::CancelToken>,
     logical: &'a str,
 }
 
-fn emit_herdr_terminal(
+fn emit_hosted_terminal(
     sender: &RelaySuppressionSender<'_>,
     state: &mut RolloutParseState,
-    terminal: HerdrTerminal<'_>,
+    terminal: HostedTerminal<'_>,
     rollout_path: &Path,
     (source_start, turn_nonce): (u64, Option<&str>),
 ) -> u64 {
@@ -589,7 +589,8 @@ fn compact_json_or_string(value: &Value) -> String {
         .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default())
 }
 
-mod herdr_replay;
+mod hosted_replay;
 
 #[cfg(all(test, unix))]
-pub(super) mod herdr_terminal_tests;
+#[path = "parser/herdr_terminal_tests.rs"]
+pub(super) mod hosted_terminal_tests;

@@ -8,10 +8,9 @@ pub fn session_record_witness(lookup: &HostedLookup) -> HostWitness {
             HostedRecord::Legacy => HostWitness::LegacyRow,
             HostedRecord::Known(record) => {
                 let at = record.location.as_ref();
-                let kind = match at.map(|at| HostKind::from_persisted(&at.host)) {
-                    Some(Some(kind)) => kind,
-                    Some(None) => return HostWitness::Unrecognized(format!("{at:?}")),
-                    None => HostKind::Herdr,
+                let kind = match HostKind::from_persisted(record.persisted_host()) {
+                    Some(kind) => kind,
+                    None => return HostWitness::Unrecognized(format!("{at:?}")),
                 };
                 let target = at.map(|at| at.pane_id.clone());
                 let hosted = HostWitness::Known { kind, target };
@@ -120,18 +119,18 @@ mod tests {
         for (name, channel, raw) in rows {
             seed(&pool, &key(name), channel, raw).await;
         }
-        let herdr = |pane: Option<&str>| HostWitness::Known {
-            kind: HostKind::Herdr,
+        let hosted = |pane: Option<&str>| HostWitness::Known {
+            kind: HostKind::HerdrCore,
             target: pane.map(str::to_string),
         };
         let cases = [
             (key("legacy"), HostWitness::LegacyRow),
-            (key("bound"), herdr(Some("pane-1"))),
+            (key("bound"), hosted(Some("pane-1"))),
             (
                 key("retired"),
-                HostWitness::Retired(Box::new(herdr(Some("pane-1")))),
+                HostWitness::Retired(Box::new(hosted(Some("pane-1")))),
             ),
-            (key("pending"), herdr(None)),
+            (key("pending"), hosted(None)),
             (key("absent"), HostWitness::NoRow),
             (
                 key("foreign"),

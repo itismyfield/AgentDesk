@@ -11,7 +11,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-const LOGICAL: &str = "AgentDesk-codex-herdr-terminal";
+const LOGICAL: &str = "AgentDesk-codex-hosted-terminal";
 
 pub(in crate::services::codex_tui::rollout_tail) fn record(value: serde_json::Value) -> String {
     format!("{value}\n")
@@ -32,11 +32,11 @@ pub(in crate::services::codex_tui::rollout_tail) fn reply(text: &str) -> String 
 }
 
 pub(in crate::services::codex_tui::rollout_tail) fn running_turn() -> String {
-    let meta = record(json!({"type": "session_meta", "payload": {"id": "herdr-session"}}));
+    let meta = record(json!({"type": "session_meta", "payload": {"id": "hosted-session"}}));
     meta + &event("task_started", Some("t1")) + &reply("partial")
 }
 
-pub(in crate::services::codex_tui::rollout_tail) fn herdr_token(
+pub(in crate::services::codex_tui::rollout_tail) fn hosted_token(
     user_stop: bool,
 ) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
@@ -48,7 +48,7 @@ pub(in crate::services::codex_tui::rollout_tail) fn herdr_token(
         owner_node: "node".into(),
         runtime_root: "/tmp".into(),
     };
-    let state = token.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
+    let state = token.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
     state.user_stop.store(user_stop, Ordering::SeqCst);
     token
 }
@@ -92,7 +92,7 @@ fn read_rollout_from(
     };
     let (tx, frames) = mpsc::channel();
     let result = tail_with_clock(
-        (path, offset, Some("herdr-session".into())),
+        (path, offset, Some("hosted-session".into())),
         &tx,
         Some(token.clone()),
         || pane_alive(clock.elapsed.get(), &frames),
@@ -119,9 +119,9 @@ pub(in crate::services::codex_tui::rollout_tail) fn terminal_frames(
 }
 
 #[test]
-fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
+fn a_hosted_codex_turn_ends_only_on_its_own_rollout_terminal() {
     let dir = tempfile::tempdir().unwrap();
-    let token = herdr_token(false);
+    let token = hosted_token(false);
 
     let aborted = dir.path().join("aborted.jsonl");
     let running = running_turn();
@@ -137,7 +137,7 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
         {
             assert!(
                 terminal_frames(&frames.try_iter().collect::<Vec<_>>()).is_empty(),
-                "past the drain a Herdr turn without its terminal is not done"
+                "past the drain a Hosted turn without its terminal is not done"
             );
             append(&aborted, &ending);
         }
@@ -161,7 +161,7 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     assert_eq!(tmux_session_name, LOGICAL);
     assert_eq!(Some(turn_nonce.as_str()), token.turn_nonce());
 
-    let stopped = herdr_token(true);
+    let stopped = hosted_token(true);
     let completed = dir.path().join("completed.jsonl");
     std::fs::write(
         &completed,
@@ -189,7 +189,7 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
 
 #[test]
 fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_replay() {
-    use crate::services::codex::herdr_turn::capture_codex_start;
+    use crate::services::codex::hosted_turn::capture_codex_start;
     use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
 
     let root = tempfile::tempdir().unwrap();
@@ -209,7 +209,7 @@ fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_repl
         (compact, quota(compact, "old error").repeat(2), false),
         (None, quota(Some("t0"), "foreign"), false),
     ] {
-        let mut prefix = record(json!({"type":"session_meta","payload":{"id":"herdr-session"}}));
+        let mut prefix = record(json!({"type":"session_meta","payload":{"id":"hosted-session"}}));
         if let Some(turn) = prior {
             prefix += &record(
                 json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"root_turn_id":turn}}),
@@ -220,8 +220,8 @@ fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_repl
         let start = capture_codex_start("nonce", &path).unwrap();
         assert_eq!(start.offset, prefix.len() as u64);
         assert_eq!(start.prior_turn.as_deref(), prior);
-        let token = herdr_token(false);
-        let interrupt = token.herdr_interrupt_state().unwrap();
+        let token = hosted_token(false);
+        let interrupt = token.hosted_interrupt_state().unwrap();
         assert!(interrupt.record_turn_start(start.clone()));
         append(&path, &old);
         let before = std::fs::metadata(&path).unwrap().len();
@@ -239,7 +239,7 @@ fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_repl
         );
         let end = std::fs::metadata(&path).unwrap().len();
         let (result, frames) = read_rollout_from(&path, start.offset, &token, |_, _| accepted);
-        let replay = super::RolloutRecordDecoder::replay_herdr_turn(
+        let replay = super::RolloutRecordDecoder::replay_hosted_turn(
             &mut std::fs::File::open(&path).unwrap(),
             start.offset,
             end,
@@ -288,9 +288,9 @@ fn a_tail_without_its_stop_state_is_refused_before_reading() {
 }
 
 #[test]
-fn a_herdr_reply_never_takes_another_turns_fallback_body() {
+fn a_hosted_reply_never_takes_another_turns_fallback_body() {
     let dir = tempfile::tempdir().unwrap();
-    let token = herdr_token(false);
+    let token = hosted_token(false);
     let complete = |turn: &str, text: &str| {
         record(
             json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn,
@@ -306,7 +306,7 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
 }
 
 #[test]
-fn herdr_terminal_body_applies_mirror_superset_and_append_once() {
+fn hosted_terminal_body_applies_mirror_superset_and_append_once() {
     let root = tempfile::tempdir().unwrap();
     for (case, fallback, expected) in [
         ("mirror", "partial", "partial"),
@@ -319,7 +319,7 @@ fn herdr_terminal_body_applies_mirror_superset_and_append_once() {
         let path = root.path().join(format!("{case}.jsonl"));
         let rollout = running_turn() + &terminal + &terminal;
         std::fs::write(&path, &rollout).unwrap();
-        let token = herdr_token(false);
+        let token = hosted_token(false);
         let (result, frames) = read_rollout(&path, &token, |_, _| true);
         assert!(
             matches!(result, ReadOutputResult::Completed { .. }),
@@ -368,7 +368,7 @@ fn terminal_proof(
 fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("error.jsonl");
-    let token = herdr_token(false);
+    let token = hosted_token(false);
     let completed = NativeTerminalKind::Completed;
     let expected = CodexTurnError {
         message: "Usage limit reached.".into(),
@@ -399,7 +399,7 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
         let (read, frames) = read_rollout(&path, &token, |_, _| true);
         assert_eq!(read, ReadOutputResult::Completed { offset: end });
         assert_eq!(terminal_proof(&frames), (completed, end, body, error));
-        let span = super::RolloutRecordDecoder::replay_herdr_turn(
+        let span = super::RolloutRecordDecoder::replay_hosted_turn(
             &mut std::fs::File::open(&path).unwrap(),
             0,
             all.len() as u64,
@@ -420,7 +420,7 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
 }
 
 #[test]
-fn task_complete_error_stops_at_its_own_record_in_live_tail_and_herdr_replay() {
+fn task_complete_error_stops_at_its_own_record_in_live_tail_and_hosted_replay() {
     use super::RolloutRecordDecoder;
 
     let fixture =
@@ -432,15 +432,15 @@ fn task_complete_error_stops_at_its_own_record_in_live_tail_and_herdr_replay() {
         .sum::<usize>() as u64;
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), fixture).unwrap();
-    let token = herdr_token(false);
-    let (herdr, frames) = read_rollout(file.path(), &token, |_, _| true);
-    assert!(matches!(herdr, ReadOutputResult::Completed { offset } if offset == end));
+    let token = hosted_token(false);
+    let (hosted, frames) = read_rollout(file.path(), &token, |_, _| true);
+    assert!(matches!(hosted, ReadOutputResult::Completed { offset } if offset == end));
     assert!(matches!(
         frames.as_slice(),
         [StreamMessage::CodexTuiTerminalDone { complete_record_end, result, .. }]
             if *complete_record_end == end && result.is_empty()
     ));
-    let replay = RolloutRecordDecoder::replay_herdr_turn(
+    let replay = RolloutRecordDecoder::replay_hosted_turn(
         &mut file.reopen().unwrap(),
         0,
         fixture.len() as u64,

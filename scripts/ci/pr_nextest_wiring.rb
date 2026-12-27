@@ -29,7 +29,7 @@ module PrNextestWiring
   EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
-  PR_NEXTEST_SETUP_SHA = "6d1553b998c086059a19700aea33b8b3e861977b805f572d75514e73868ba850"
+  PR_NEXTEST_SETUP_SHA = "3cdd9f32854db0b1db43fd454dc00475a8e7f766d82c5661a7d288f02d621910"
   SCRIPT_CHECKS_SETUP_SHA = "27d29775594978a504fc7d347ed1b836a63b484dc1683d33d6baa9e7e4c17cbf"
   CACHE_LOOKUP_SHA = "e38c7fa4901b8da274f161e974f1853a397e2f313d516d4d7bc506f493c9e656"
   MAIN_REUSE_JOB_SHA = "81a90bb288c8a16b2e4b0ab1ad739c03840ea06e8f92560f835af7cff708e608"
@@ -141,7 +141,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "3453b4d57e59cfccd0d7a8adff343d306dded7475a184da11b5c471a0670b46b",
+      "test" => "eb0a5400d7198df23fcf8faea93005317bda776f9400ee3c3e0600ff0aac69e1",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -185,13 +185,13 @@ module PrNextestWiring
 
   MAIN_JOB_SHA = {
     "rust_build" => "287c8923b8a574c612ce70b318bcaa835c67efde03ffb247d53769087875c778",
-    "rust_tests" => "11313e364a919ae657da9cf02d8417752607f86080044543bd25fe060331105e",
+    "rust_tests" => "e1a031b3eb88acf2981166049ac4b8bb96fbe34bc9cd498555e7de259e6af611",
     "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
     "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
   }.freeze
   NIGHTLY_JOB_SHA = {
     "rust_build" => "ff63ee1436047d478e968c2341c027c317bfe2ef2d6c7a1319eb530809d73e1c",
-    "rust_tests" => "34236851b3b333bbc5e59f60896145425f88dbcaf4b14d1ef6c301dedd883195",
+    "rust_tests" => "a3c0c47070e538d156cebc1f0d4d69b9bdf9945a68a69d73ce56da9f1bb65b26",
     "test_evidence" => "7a2d327b5b62850cfeac118e581e9ff976453ca87acd4ae4b632d25642002d74",
   }.freeze
 
@@ -265,7 +265,7 @@ module PrNextestWiring
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "7a581847166f1a621a604cea7153f63ac30151fe1cadf2a224dc1a6a1abd1c88", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "74c641752303dd7870ae3da8cf4644c11f510981176a7e612d9c421c231f191e", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -273,7 +273,7 @@ module PrNextestWiring
           },
           "Run planned tests" => {
             "commands" => ['bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope'],
-            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}",
+            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HC_BIN" => "${{ steps.setup.outputs.hc-bin }}",
               "BASE_SHA" => "${{ github.event.pull_request.base.sha }}", "GH_TOKEN" => "${{ github.token }}"},
           },
         },
@@ -281,7 +281,7 @@ module PrNextestWiring
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build], "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "04c8f54aa0e1701a3e851d99913b23dd4f5ce9d499a3ea45e6b0764e390378b8", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "cc4a08f04751f6c1539e88e73d4fd2b8953bff0aedc17ee9ff314f4eaddeb5a9", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -289,7 +289,7 @@ module PrNextestWiring
           },
           "Run planned tests" => {
             "commands" => ['bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}'],
-            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}",
+            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HC_BIN" => "${{ steps.setup.outputs.hc-bin }}",
               "BASE_SHA" => "${{ github.event.pull_request.base.sha }}", "GH_TOKEN" => "${{ github.token }}"},
           },
         },

@@ -87,9 +87,10 @@ def judge_fixture_owners() -> frozenset[str]:
                 continue
             owner = _module_file(parent if segment == "*" else parent / segment)
             if segment == "*" and judge.endswith("_tests.rs"):
-                mounted = Path(judge.removesuffix("_tests.rs") + ".rs")
-                if (REPO_ROOT / mounted).is_file() and f'#[path = "{Path(judge).name}"]' in (REPO_ROOT / mounted).read_text(encoding="utf-8"):
-                    owner = mounted.as_posix()
+                mount = f'#[path = "{Path(judge).name}"]'
+                for source_file in (REPO_ROOT / parent).glob("*.rs"):
+                    if not source_file.name.endswith("_tests.rs") and mount in source_file.read_text(encoding="utf-8"):
+                        owner = (parent / source_file.name).as_posix()
             if owner is not None:
                 owners.add(owner)
     return frozenset(owners)
@@ -923,7 +924,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
         owners = judge_fixture_owners()
-        self.assertIn("src/services/discord/herdr_terminate.rs", owners)
+        self.assertIn("src/services/discord/session_termination.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:

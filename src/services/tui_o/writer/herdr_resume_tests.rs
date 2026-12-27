@@ -1,14 +1,14 @@
 use super::*;
 
-fn herdr_launch(source: SourceId) -> Vec<u8> {
+fn hosted_launch(source: SourceId) -> Vec<u8> {
     let mut event: serde_json::Value = serde_json::from_slice(&startup(source)).unwrap();
-    event["execution_nonce"] = "herdr-p8-3".into();
+    event["execution_nonce"] = "hosted-p8-3".into();
     [serde_json::to_vec(&event).unwrap(), b"\n".to_vec()].concat()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_result_once() {
-    let (harness, path) = fresh(herdr_launch);
+async fn a_released_boot_holds_the_hosted_store_and_the_next_adoption_posts_its_result_once() {
+    let (harness, path) = fresh(hosted_launch);
     harness.gate.acquired();
     let first = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));

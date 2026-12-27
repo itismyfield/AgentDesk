@@ -77,8 +77,7 @@ impl Server {
             .env("TERM", "xterm-256color")
             .env("LANG", "en_US.UTF-8")
             .env("HOME", self.root.join("home"))
-            .env("HERDR_CONFIG_PATH", self.root.join("config.toml"))
-            .env("HERDR_SOCKET_PATH", self.root.join("herdr.sock"));
+            .env("HC_SOCKET", self.root.join("hc.sock"));
         for (key, dir) in [
             ("XDG_CONFIG_HOME", "config"),
             ("XDG_STATE_HOME", "state"),
@@ -102,27 +101,31 @@ impl Server {
         }
         c
     }
-    fn cli(&self, args: &[&str]) -> serde_json::Value {
-        let out = self.command().args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if out.stdout.is_empty() && args.starts_with(&["pane", "run"]) {
-            return serde_json::Value::Null;
-        }
-        serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|e| panic!("{args:?}: {e}, stdout={:?}", out.stdout))
+    fn rpc(root: &Path, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::{BufRead, BufReader, Write};
+        let mut socket = std::os::unix::net::UnixStream::connect(root.join("hc.sock")).unwrap();
+        socket.set_read_timeout(Some(WAIT_CAP)).unwrap();
+        writeln!(
+            socket,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+        )
+        .unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
     }
     async fn start(root: PathBuf) -> Self {
         for dir in ["home", "config", "state", "data", "cache", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let bin = root.join("herdr");
-        std::fs::copy("/opt/homebrew/Cellar/herdr/0.9.5/bin/herdr", &bin)
-            .expect("isolated herdr 0.9.5");
-        std::fs::write(root.join("config.toml"),"onboarding=false\n[update]\nversion_check=false\nmanifest_check=false\n[terminal]\ndefault_shell='/bin/sh'\nshell_mode='non_login'\n").unwrap();
+        let bin = std::env::var_os("ADK_TEST_HC_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/bin/herdr-core")
+            });
         std::fs::write(root.join("terminal.py"), TERMINAL).unwrap();
         let mut s = Self {
             root,
@@ -145,7 +148,7 @@ impl Server {
             .unwrap();
         let child = self
             .command()
-            .arg("server")
+            .arg("serve")
             .stdout(log)
             .stderr(Stdio::null())
             .spawn()
@@ -159,8 +162,7 @@ impl Server {
         self.child = Some(child);
         await_within(
             async {
-                while std::os::unix::net::UnixStream::connect(self.root.join("herdr.sock")).is_err()
-                {
+                while std::os::unix::net::UnixStream::connect(self.root.join("hc.sock")).is_err() {
                     tokio::task::yield_now().await;
                 }
             },
@@ -169,27 +171,16 @@ impl Server {
         .await;
     }
     async fn terminal(&mut self, source: &Path, mode: &str, nonce: &str) -> String {
-        let created = self.cli(&[
-            "workspace",
-            "create",
-            "--cwd",
-            self.root.to_str().unwrap(),
-            "--no-focus",
-        ]);
-        let pane = created["result"]["root_pane"]["pane_id"]
-            .as_str()
-            .expect("created pane id")
-            .to_owned();
         let ready = self.root.join(format!("ready-{nonce}"));
-        let command = format!(
-            "exec /usr/bin/python3 '{}' '{}' '{}' '{}' '{}'",
-            self.root.join("terminal.py").display(),
-            source.display(),
-            ready.display(),
-            mode,
-            nonce
+        let created = Self::rpc(
+            &self.root,
+            "terminal.run",
+            json!({
+                "argv":["/usr/bin/python3",self.root.join("terminal.py"),source,ready,mode,nonce],
+                "cwd":self.root,"keep":false,"no_parent":true,"no_notify":true
+            }),
         );
-        self.cli(&["pane", "run", &pane, &command]);
+        let pane = created["address"].as_str().unwrap().to_owned();
         let pid = await_within(
             async {
                 loop {
@@ -211,16 +202,13 @@ impl Server {
     fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let pid = child.id();
-            let _ = self.command().args(["server", "stop"]).output();
+            child.kill().unwrap();
             let status = crate::test_support::wait::join_within(
                 std::thread::spawn(move || child.wait()),
                 WAIT_CAP,
             );
             println!("ISOLATED_STOP {pid} {status:?}");
         }
-    }
-    fn host(&self) -> Command {
-        self.command()
     }
     fn clean(&mut self) {
         self.stop();
@@ -300,7 +288,7 @@ fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
         tmux_session: "fixture-pane".into(),
         channel_id: Some(channel),
         owner_runtime_root: session_host::current_tmux_owner_marker(),
-        host: Some("herdr".into()),
+        host: Some("herdr_core".into()),
         expected_native_session_id: Some(source.session_id.clone()),
         launch_mode: if cause == BindingCause::Startup {
             "fresh"
@@ -327,8 +315,8 @@ fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
         cause: CauseSource::Launch,
         hook: None,
     };
-    crate::services::tui_prompt_dedupe::install_herdr_execution("fixture-pane", nonce);
-    crate::services::tui_prompt_dedupe::admit_herdr_execution("fixture-pane", nonce);
+    crate::services::tui_prompt_dedupe::install_hosted_execution("fixture-pane", nonce);
+    crate::services::tui_prompt_dedupe::admit_hosted_execution("fixture-pane", nonce);
     history::record_verified(&proposal, source).unwrap();
     let rows = history::records_strict(channel).unwrap().unwrap();
     let last = rows.last().unwrap();
@@ -426,21 +414,20 @@ fn payload(source: &SourceId, nonce: &str, id: u64) -> PreparedPayload {
     PreparedPayload {
         frame: format!("input-{id}"),
         sources: vec![id.to_string()],
-        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":execution_nonce(nonce)},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
+        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr_core","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":execution_nonce(nonce)},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
     }
 }
 
-fn input_leaf(mut host: Command, pane: String, source: SourceId, ready: PathBuf) -> effect::Leaf {
+fn input_leaf(root: PathBuf, pane: String, source: SourceId, ready: PathBuf) -> effect::Leaf {
     Box::new(move |frame| {
         let previous = std::fs::read_to_string(&ready).unwrap_or_default();
         scope::ready_payload().map_err(|error| format!("{error:?}"))?;
         scope::start_payload()?;
         scope::keyed();
-        let sent = host.args(["pane", "run", &pane, &frame]).output().unwrap();
-        assert!(
-            sent.status.success(),
-            "{}",
-            String::from_utf8_lossy(&sent.stderr)
+        Server::rpc(
+            &root,
+            "terminal.send",
+            json!({"terminal":pane,"text":frame,"force":true}),
         );
         let handle = tokio::runtime::Handle::current();
         let row = handle.block_on(await_within(
@@ -535,11 +522,11 @@ impl Writer {
 }
 
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_strict_resume_and_event_wake_pg() {
+async fn native_8148_activation_isolated_hosted_strict_resume_and_event_wake_pg() {
     isolated("strict").await;
 }
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_current_remove_event_fifo_pg() {
+async fn native_8148_activation_isolated_hosted_current_remove_event_fifo_pg() {
     isolated("absorb").await;
 }
 
@@ -558,7 +545,7 @@ async fn isolated(kind: &str) {
         .current_generation = 1;
     activate(&shared, runtime.path());
     let channel = ChannelId::new(if absorption { 81489934 } else { 81489931 });
-    let mut server = Server::start(runtime.path().join("herdr")).await;
+    let mut server = Server::start(runtime.path().join("hc")).await;
     let path = server.root.join("projects/project/fixture-native.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let prefix = b"{\"sessionId\":\"fixture-native\"}\n";
@@ -625,13 +612,13 @@ async fn isolated(kind: &str) {
             .unwrap();
     }
     let (key, actor) = prepare_actor(&shared, channel, first).await;
-    use crate::services::discord::herdr_terminate::{capture_turn, settle_captured};
+    use crate::services::discord::session_termination::{capture_turn, settle_captured};
     let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
         .await
         .unwrap();
     let producer = primary(&shared, key, actor.clone()).await;
     let input = input_leaf(
-        server.host(),
+        server.root.clone(),
         pane.clone(),
         source.clone(),
         server.root.join("ready-N1.row"),
@@ -690,15 +677,12 @@ async fn isolated(kind: &str) {
                     .ok_or("claim")?;
                     let (key, actor) = prepare_actor(&shared, channel, next).await;
                     let producer = primary(&shared, key, actor).await;
-                    let endpoint = Server {
-                        root: root.clone(),
-                        bin: root.join("herdr"),
-                        child: None,
-                        pids: Vec::new(),
-                        epoch: 1,
-                    };
-                    let host = endpoint.command();
-                    let input = input_leaf(host, pane, source.clone(), root.join("ready-N1.row"));
+                    let input = input_leaf(
+                        root.clone(),
+                        pane,
+                        source.clone(),
+                        root.join("ready-N1.row"),
+                    );
                     assert_eq!(
                         producer
                             .submit_front(
@@ -859,7 +843,7 @@ async fn isolated(kind: &str) {
                     payload(&source, "N2", third),
                     Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
                     input_leaf(
-                        server.host(),
+                        server.root.clone(),
                         resumed,
                         source.clone(),
                         server.root.join("ready-N2.row")
@@ -922,7 +906,7 @@ async fn isolated(kind: &str) {
         channel, None,
     );
     let nonce = if kind == "strict" { "N2" } else { "N1" };
-    crate::services::tui_prompt_dedupe::release_herdr_execution(
+    crate::services::tui_prompt_dedupe::release_hosted_execution(
         "fixture-pane",
         execution_nonce(nonce),
     );

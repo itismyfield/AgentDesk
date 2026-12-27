@@ -24,7 +24,7 @@
     {
       "name": "foreign-claim",
       "file": "src/services/discord/turn_finalizer/episode.rs",
-      "target": "services::discord::herdr_terminate::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
+      "target": "services::discord::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
       "judge": "src/services/discord/herdr_terminate_tests.rs"
     }
   ],
@@ -86,7 +86,7 @@
       ]
     },
     {
-      "path": "src/services/discord/herdr_terminate.rs",
+      "path": "src/services/discord/session_termination.rs",
       "decides": "whether a captured hosted turn can enter rowless settlement and whether its release is confirmed",
       "guards": [
         "named_target:relay-e2e-local-model-queue-wake"

@@ -36,7 +36,7 @@ impl AdoptSkip {
         *skip = Some(Self::RuntimeNotRestored);
         let binding = state.runtime_by_tmux.get(tmux_session_name)?;
         *skip = Some(Self::HostNotAdmitted);
-        if herdr_execution_withheld(tmux_session_name) {
+        if hosted_execution_withheld(tmux_session_name) {
             return None;
         }
         Some((tmux_session_name.clone(), binding))
@@ -74,14 +74,14 @@ pub(crate) fn adopt_claude_continuation_moved(
     failure.map_or(Ok(((adopted, skip), previous)), Err)
 }
 
-type HerdrExecutions = HashMap<String, (String, bool)>;
+type HostedExecutions = HashMap<String, (String, bool)>;
 
-struct HerdrRegistry {
+struct HostedRegistry {
     ever_listed: AtomicBool,
-    executions: LazyLock<Mutex<HerdrExecutions>>,
+    executions: LazyLock<Mutex<HostedExecutions>>,
 }
 
-impl HerdrRegistry {
+impl HostedRegistry {
     const fn new() -> Self {
         Self {
             ever_listed: AtomicBool::new(false),
@@ -89,11 +89,11 @@ impl HerdrRegistry {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HerdrExecutions> {
+    fn lock(&self) -> MutexGuard<'_, HostedExecutions> {
         self.executions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn lock_for_change(&self) -> MutexGuard<'_, HerdrExecutions> {
+    fn lock_for_change(&self) -> MutexGuard<'_, HostedExecutions> {
         self.ever_listed.fetch_or(true, AcqRel);
         #[cfg(any(test, feature = "test-support"))]
         if let Err(std::sync::TryLockError::WouldBlock) = self.executions.try_lock() {
@@ -110,30 +110,32 @@ impl HerdrRegistry {
         if !self.ever_listed() {
             return false;
         }
-        #[cfg(test)]
-        HERDR_HOLD_LOOKUPS.set(HERDR_HOLD_LOOKUPS.get() + 1);
         self.lock()
             .get(logical)
             .is_some_and(|(_, admitted)| !admitted)
     }
 }
 
-static HERDR_EXECUTIONS: HerdrRegistry = HerdrRegistry::new();
+static HOSTED_EXECUTIONS: HostedRegistry = HostedRegistry::new();
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    static HOOK_REGISTRY: HerdrRegistry;
+    static HOOK_REGISTRY: HostedRegistry;
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn with_empty_herdr_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
-    HOOK_REGISTRY.sync_scope(HerdrRegistry::new(), hook)
+pub(crate) fn with_empty_hosted_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
+    let registry = HostedRegistry {
+        executions: LazyLock::new(|| panic!("unexpected hold lookup on an empty registry")),
+        ..HostedRegistry::new()
+    };
+    HOOK_REGISTRY.sync_scope(registry, hook)
 }
 
 static LISTING_ORDER: LazyLock<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
-pub fn herdr_listing_order(logical: &str) -> std::sync::Arc<Mutex<()>> {
+pub fn hosted_listing_order(logical: &str) -> std::sync::Arc<Mutex<()>> {
     let mut locks = LISTING_ORDER.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(lock) = locks.get(logical).and_then(std::sync::Weak::upgrade) {
         return lock;
@@ -144,22 +146,20 @@ pub fn herdr_listing_order(logical: &str) -> std::sync::Arc<Mutex<()>> {
     lock
 }
 
-fn change_hold(logical: &str, change: impl FnOnce(&mut HerdrExecutions)) {
-    let order = herdr_listing_order(logical);
+fn change_hold(logical: &str, change: impl FnOnce(&mut HostedExecutions)) {
+    let order = hosted_listing_order(logical);
     #[cfg(any(test, feature = "test-support"))]
     if let Err(std::sync::TryLockError::WouldBlock) = order.try_lock() {
         HOLD_CONTENDED.with_borrow(|sent| sent.as_ref().map(|tx| tx.send("listing contended")));
     }
     let _order = order.lock().unwrap_or_else(|p| p.into_inner());
     with_tmux_source_authority(logical, |_| {
-        change(&mut HERDR_EXECUTIONS.lock_for_change());
+        change(&mut HOSTED_EXECUTIONS.lock_for_change());
     });
 }
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    #[cfg(test)]
-    pub(crate) static HERDR_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static HOLD_CONTENDED: std::cell::RefCell<Option<std::sync::mpsc::Sender<&'static str>>> =
         const { std::cell::RefCell::new(None) };
     pub static ADMISSION_PAUSE: std::cell::RefCell<
@@ -169,10 +169,10 @@ thread_local! {
 }
 
 #[allow(clippy::result_unit_err)]
-pub fn herdr_claim_admission(
+pub fn hosted_claim_admission(
     logical: &str,
-    herdr_host: bool,
-) -> Result<Option<MutexGuard<'static, HerdrExecutions>>, ()> {
+    hosted_host: bool,
+) -> Result<Option<MutexGuard<'static, HostedExecutions>>, ()> {
     #[cfg(any(test, feature = "test-support"))]
     ADMISSION_PAUSE.with_borrow_mut(|pause| {
         pause.as_ref()?;
@@ -184,28 +184,28 @@ pub fn herdr_claim_admission(
         let (paused, resume) = pause.take()?;
         paused.send(()).ok().and_then(|()| resume.recv().ok())
     });
-    if !herdr_host && !HERDR_EXECUTIONS.ever_listed() {
+    if !hosted_host && !HOSTED_EXECUTIONS.ever_listed() {
         return Ok(None);
     }
-    let executions = HERDR_EXECUTIONS.lock();
+    let executions = HOSTED_EXECUTIONS.lock();
     match executions.get(logical) {
         Some((_, true)) => Ok(Some(executions)),
-        None if !herdr_host => Ok(Some(executions)),
+        None if !hosted_host => Ok(Some(executions)),
         _ => Err(()),
     }
 }
 
-pub fn install_herdr_execution(logical: &str, nonce: &str) {
+pub fn install_hosted_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
         executions.insert(logical.to_owned(), (nonce.to_owned(), false));
     });
 }
 
-pub(crate) fn restore_herdr_execution_under_source_authority(
+pub(crate) fn restore_hosted_execution_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) -> bool {
-    let mut executions = HERDR_EXECUTIONS.lock_for_change();
+    let mut executions = HOSTED_EXECUTIONS.lock_for_change();
     match executions.entry(authority.session().to_owned()) {
         std::collections::hash_map::Entry::Vacant(entry) => {
             entry.insert((nonce.to_owned(), false));
@@ -215,21 +215,21 @@ pub(crate) fn restore_herdr_execution_under_source_authority(
     }
 }
 
-pub fn admit_herdr_execution(logical: &str, nonce: &str) {
+pub fn admit_hosted_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
         admit_current(executions, logical, nonce);
     });
 }
 
-pub fn admit_herdr_execution_under_source_authority(
+pub fn admit_hosted_execution_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) -> bool {
-    let mut executions = HERDR_EXECUTIONS.lock_for_change();
+    let mut executions = HOSTED_EXECUTIONS.lock_for_change();
     admit_current(&mut executions, authority.session(), nonce)
 }
 
-fn admit_current(executions: &mut HerdrExecutions, logical: &str, nonce: &str) -> bool {
+fn admit_current(executions: &mut HostedExecutions, logical: &str, nonce: &str) -> bool {
     match executions.entry(logical.to_owned()) {
         std::collections::hash_map::Entry::Vacant(entry) => {
             entry.insert((nonce.to_owned(), true));
@@ -243,21 +243,21 @@ fn admit_current(executions: &mut HerdrExecutions, logical: &str, nonce: &str) -
     }
 }
 
-pub fn withhold_herdr_execution(logical: &str, nonce: Option<&str>) {
+pub fn withhold_hosted_execution(logical: &str, nonce: Option<&str>) {
     change_hold(logical, |executions| {
         withhold_current(executions, logical, nonce)
     });
 }
 
-pub fn withhold_herdr_execution_under_source_authority(
+pub fn withhold_hosted_execution_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) {
-    let mut executions = HERDR_EXECUTIONS.lock_for_change();
+    let mut executions = HOSTED_EXECUTIONS.lock_for_change();
     withhold_current(&mut executions, authority.session(), Some(nonce));
 }
 
-fn withhold_current(executions: &mut HerdrExecutions, logical: &str, nonce: Option<&str>) {
+fn withhold_current(executions: &mut HostedExecutions, logical: &str, nonce: Option<&str>) {
     match (executions.get_mut(logical), nonce) {
         (Some((listed, _)), Some(nonce)) if nonce != listed => {}
         (Some((_, admitted)), _) => *admitted = false,
@@ -269,7 +269,7 @@ fn withhold_current(executions: &mut HerdrExecutions, logical: &str, nonce: Opti
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn release_herdr_execution(logical: &str, nonce: &str) {
+pub fn release_hosted_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
         if executions
             .get(logical)
@@ -280,26 +280,26 @@ pub fn release_herdr_execution(logical: &str, nonce: &str) {
     });
 }
 
-pub fn herdr_execution_listed(logical: &str) -> bool {
-    HERDR_EXECUTIONS.ever_listed() && HERDR_EXECUTIONS.lock().contains_key(logical)
+pub fn hosted_execution_listed(logical: &str) -> bool {
+    HOSTED_EXECUTIONS.ever_listed() && HOSTED_EXECUTIONS.lock().contains_key(logical)
 }
 
-pub(crate) fn herdr_execution_is(logical: &str, nonce: &str) -> bool {
-    HERDR_EXECUTIONS
+pub(crate) fn hosted_execution_is(logical: &str, nonce: &str) -> bool {
+    HOSTED_EXECUTIONS
         .lock()
         .get(logical)
         .is_some_and(|(listed, _)| listed == nonce)
 }
 
-pub fn herdr_listed_execution(logical: &str) -> Option<String> {
-    herdr_listing(logical).map(|(nonce, _)| nonce)
+pub fn hosted_listed_execution(logical: &str) -> Option<String> {
+    hosted_listing(logical).map(|(nonce, _)| nonce)
 }
 
-pub fn herdr_listing(logical: &str) -> Option<(String, bool)> {
-    HERDR_EXECUTIONS.lock().get(logical).cloned()
+pub fn hosted_listing(logical: &str) -> Option<(String, bool)> {
+    HOSTED_EXECUTIONS.lock().get(logical).cloned()
 }
 
-fn recorded_herdr_source(
+fn recorded_hosted_source(
     channel: u64,
     logical: &str,
     nonce: &str,
@@ -330,48 +330,48 @@ fn recorded_herdr_source(
 }
 
 #[cfg(unix)]
-pub fn rollback_herdr_reconnect(logical: &str, nonce: &str, channel: u64) {
-    let order = herdr_listing_order(logical);
+pub fn rollback_hosted_reconnect(logical: &str, nonce: &str, channel: u64) {
+    let order = hosted_listing_order(logical);
     let _listed = order.lock().unwrap_or_else(|p| p.into_inner());
     let _ = with_tmux_source_authority(logical, |authority| {
-        if !herdr_execution_is(logical, nonce) {
+        if !hosted_execution_is(logical, nonce) {
             return None;
         }
-        withhold_herdr_execution_under_source_authority(authority, nonce);
+        withhold_hosted_execution_under_source_authority(authority, nonce);
         let live = match runtime_observation_under_source_authority(authority) {
             RuntimeObservation::Present(live)
             | RuntimeObservation::Withheld(live)
             | RuntimeObservation::Expired(live) => live,
             RuntimeObservation::Missing => return None,
         };
-        recorded_herdr_source(channel, logical, nonce, &live)?;
+        recorded_hosted_source(channel, logical, nonce, &live)?;
         evict_tmux_mirror_if_current_under_source_authority(authority, Some(&live), Some(channel))
     });
 }
 
-pub fn admitted_herdr_source_at(channel: u64, logical: &str, nonce: &str) -> bool {
+pub fn admitted_hosted_source_at(channel: u64, logical: &str, nonce: &str) -> bool {
     use crate::services::tui_prompt_dedupe::binding_events::codex::source_file_matches;
 
-    let order = herdr_listing_order(logical);
+    let order = hosted_listing_order(logical);
     let _listed = order
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     with_tmux_source_authority(logical, |authority| {
         if crate::services::session_host::execution_closing(nonce)
-            || !herdr_listing(logical).is_some_and(|(current, yes)| yes && current == nonce)
+            || !hosted_listing(logical).is_some_and(|(current, yes)| yes && current == nonce)
         {
             return false;
         }
         runtime_binding_for_tmux_session_under_source_authority(authority)
-            .and_then(|live| recorded_herdr_source(channel, logical, nonce, &live))
+            .and_then(|live| recorded_hosted_source(channel, logical, nonce, &live))
             .is_some_and(|source| source_file_matches(&source))
     })
 }
 
-fn herdr_execution_withheld(logical: &str) -> bool {
+fn hosted_execution_withheld(logical: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Ok(held) = HOOK_REGISTRY.try_with(|registry| registry.withheld(logical)) {
         return held;
     }
-    HERDR_EXECUTIONS.withheld(logical)
+    HOSTED_EXECUTIONS.withheld(logical)
 }

@@ -5,7 +5,7 @@ import { onLiveSignal, paced, type LiveSignal, type Paced } from "../../lib/live
 import type { DashboardChangedPayload } from "../../types";
 import { DECISIONS_KEY } from "../decisions/decisionModel";
 import {
-  PROJECTS_KEY, USERS_KEY, WORKSPACES_KEY, boardKey, itemKey, mergeItems, pipelineKey, projectListKey, refreshProject, timelineKey, waitingKey,
+  PROJECTS_KEY, USERS_KEY, WORKSPACES_KEY, boardKey, currentItem, itemKey, mergeItems, pipelineKey, projectListKey, refreshProject, timelineKey, waitingKey,
   type Board,
 } from "./projectQueries";
 
@@ -48,6 +48,8 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
         });
         await boardQuery(project)?.promise?.catch(() => undefined);
         if (disposed) return;
+        if (items.get(key) === "again") continue;
+        if (item) currentItem(client, project, id, item);
         patchBoard(project, (cards) => (item ? mergeItems(cards, [item]) : cards.filter((card) => card.id !== id)));
         if (item) client.setQueryData(itemKey(project, id), item);
         else reread(itemKey(project, id));
@@ -87,6 +89,7 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
   return {
     handle(signal) {
       if (signal.kind !== "changed") {
+        void client.invalidateQueries({ queryKey: PROJECTS_KEY, refetchType: "none" });
         soon("visible", () => [PROJECTS_KEY, WORKSPACES_KEY, USERS_KEY, DECISIONS_KEY].forEach(reread), signal.kind === "resync" ? spread() : 0);
         return;
       }

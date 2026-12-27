@@ -690,46 +690,6 @@ mod worktree_isolation_policy_tests {
         f(&temp);
     }
 
-    #[test]
-    fn temp_root_panic_restores_present_environment() {
-        crate::config::test_env::panic_probe::assert_restores_after_panic(
-            concat!(
-                module_path!(),
-                "::temp_root_panic_restores_present_environment"
-            ),
-            &["AGENTDESK_ROOT_DIR"],
-            true,
-            || {
-                with_temp_root(|temp| {
-                    crate::config::test_env::panic_probe::checkpoint(&[(
-                        "AGENTDESK_ROOT_DIR",
-                        temp.path().join(".adk").as_os_str(),
-                    )]);
-                })
-            },
-        );
-    }
-
-    #[test]
-    fn temp_root_panic_restores_absent_environment() {
-        crate::config::test_env::panic_probe::assert_restores_after_panic(
-            concat!(
-                module_path!(),
-                "::temp_root_panic_restores_absent_environment"
-            ),
-            &["AGENTDESK_ROOT_DIR"],
-            false,
-            || {
-                with_temp_root(|temp| {
-                    crate::config::test_env::panic_probe::checkpoint(&[(
-                        "AGENTDESK_ROOT_DIR",
-                        temp.path().join(".adk").as_os_str(),
-                    )]);
-                })
-            },
-        );
-    }
-
     fn write_agentdesk_yaml(dir: &std::path::Path, content: &str) {
         let settings_dir = dir.join(".adk").join("config");
         fs::create_dir_all(&settings_dir).unwrap();

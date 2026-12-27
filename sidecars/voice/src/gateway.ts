@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import type { DatabaseSync } from 'node:sqlite'
+import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   joinVoiceChannel, NetworkingStatusCode, VoiceConnectionStatus as Status,
@@ -9,6 +9,7 @@ import {
   GatewayIntentBits, GatewayOpcodes as Op, type GatewayReceivePayload, type GatewaySendPayload, type GatewayVoiceStateUpdate,
 } from 'discord-api-types/v10'
 import { connectAudio, type AudioLink } from './audio.ts'
+import { openVoiceDb } from './budget.ts'
 import type { VoiceCall, VoiceEvent, VoiceFrame, VoiceStage } from './events.ts'
 
 export interface Transport {
@@ -20,7 +21,7 @@ export interface Transport {
   join(options: Parameters<typeof joinVoiceChannel>[0], status: (state: Status) => void, failed: () => void): AudioLink
 }
 
-const discord: Transport = {
+export const discord: Transport = {
   stateDir: join(homedir(), '.local', 'state', 'agentdesk-voice'),
   open(receive, failed) {
     const ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json')
@@ -69,44 +70,22 @@ const discord: Transport = {
   },
 }
 
-function reserveIdentify(dir: string) {
-  const lock = join(dir, 'lock')
-  const ledger = join(dir, 'identifies.json')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  mkdirSync(lock, { mode: 0o700 })
-  try {
-    let times: number[] = []
-    try {
-      times = JSON.parse(readFileSync(ledger, 'utf8'))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    if (!Array.isArray(times) || !times.every(Number.isSafeInteger)) return false
-    const now = Date.now()
-    const recent = times.filter(time => time > now - 86_400_000)
-    if (recent.length >= 20) return false
-    const pending = join(lock, 'pending')
-    writeFileSync(pending, JSON.stringify([...recent, now]), { mode: 0o600, flush: true })
-    renameSync(pending, ledger)
-    return true
-  } finally {
-    rmdirSync(lock)
-  }
-}
-
 export function startVoice(
-  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord,
+  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord, store?: DatabaseSync,
 ): VoiceCall | undefined {
   if (env.VOICE_ENABLED !== '1') return
   const { DISCORD_BOT_TOKEN: token, VOICE_GUILD_ID: guildId, VOICE_CHANNEL_ID: channelId } = env
   const [major, minor] = process.versions.node.split('.').map(Number)
   const supported = major > 24 || (major === 24 && minor >= 17)
-  if (!supported || !token || !guildId || !channelId || !/^\d+$/.test(guildId) || !/^\d+$/.test(channelId)) {
+  if (env.VOICE_HOST !== hostname() || !supported || !token || !guildId || !channelId || !/^\d+$/.test(guildId) || !/^\d+$/.test(channelId)) {
     emit({ type: 'error', stage: 'negotiation', fatal: true, generation: 0 })
     return
   }
-  const bots = new Set<string>()
-  let self: string
+  const bots = new Set<string>(), present = new Set<string>()
+  const owner = env.VOICE_OWNER_ID
+  let db = store
+  let self: string, session: string | undefined
+  let conflict = false
   let link: AudioLink | undefined
   let audio: ReturnType<typeof connectAudio> | undefined
   let adapter: DiscordGatewayAdapterLibraryMethods | undefined
@@ -148,6 +127,7 @@ export function startVoice(
     clearTimeout(deadline)
     disconnect()
     socket.close()
+    if (!store) db?.close()
   }
 
   function fail(stage: VoiceStage) {
@@ -179,6 +159,7 @@ export function startVoice(
         adapter = methods
         return {
           sendPayload(packet: GatewayVoiceStateUpdate) {
+            if (conflict) return false
             if (link && packet.d.channel_id !== null) {
               if (attempts >= 3) return false
               recovering()
@@ -215,7 +196,10 @@ export function startVoice(
     if (closed) return
     if (packet.op === Op.Hello) {
       try {
-        if (heartbeat || !reserveIdentify(io.stateDir)) return fail('negotiation')
+        db ??= openVoiceDb(io.stateDir, true)
+        const now = Date.now()
+        const reserve = db.prepare('INSERT INTO identifies SELECT ? WHERE (SELECT count(*) FROM identifies WHERE at>?)<20')
+        if (heartbeat || !reserve.run(now, now - 86_400_000).changes) return fail('negotiation')
       } catch {
         return fail('negotiation')
       }
@@ -240,16 +224,41 @@ export function startVoice(
       if (packet.t === 'READY') {
         self = packet.d.user.id
         bots.add(self)
-        enter()
-      } else if (packet.t === 'GUILD_CREATE' && packet.d.id === guildId) {
+      } else if (packet.t === 'GUILD_CREATE') {
+        if (packet.d.voice_states?.some(state => state.user_id === self && state.channel_id)) {
+          conflict = true
+          return fail(stage())
+        }
+        if (packet.d.id !== guildId) return
+        if (link || !self) return fail(stage())
         for (const member of packet.d.members ?? []) if (member.user?.bot) bots.add(member.user.id)
-      } else if (packet.t === 'VOICE_SERVER_UPDATE' && packet.d.guild_id === guildId) {
+        for (const state of packet.d.voice_states ?? []) if (state.channel_id === channelId) present.add(state.user_id)
+        if (owner && (!present.has(owner) || bots.has(owner))) return fail(stage())
+        enter()
+      } else if (packet.t === 'GUILD_DELETE' && packet.d.id === guildId) return fail(stage())
+      else if (packet.t === 'VOICE_SERVER_UPDATE' && packet.d.guild_id === guildId) {
         adapter?.onVoiceServerUpdate(packet.d)
-      } else if (packet.t === 'VOICE_STATE_UPDATE' && packet.d.guild_id === guildId) {
+      } else if (packet.t === 'VOICE_STATE_UPDATE') {
         const state = packet.d
+        if (state.user_id === self && state.channel_id) {
+          if (!link || state.guild_id !== guildId || state.channel_id !== channelId || (session && session !== state.session_id)) {
+            conflict = true
+            return fail(stage())
+          }
+          session = state.session_id
+        }
+        if (state.guild_id !== guildId) return
         if (state.member?.user?.bot) bots.add(state.user_id)
-        if (state.user_id !== self) return
-        if (leaving && state.channel_id === null) enter()
+        if (state.user_id !== self) {
+          const here = state.channel_id === channelId
+          if (owner === state.user_id && !here && !audio) return fail(stage())
+          if (audio && !bots.has(state.user_id) && present.has(state.user_id) !== here)
+            emit({ type: 'participant', generation, userId: state.user_id, present: here })
+          if (here) present.add(state.user_id)
+          else present.delete(state.user_id)
+          return
+        }
+        if (leaving && state.channel_id === null) { session = undefined; enter() }
         else if (!leaving && state.channel_id !== channelId) fail(stage())
         else adapter?.onVoiceStateUpdate(state)
       }

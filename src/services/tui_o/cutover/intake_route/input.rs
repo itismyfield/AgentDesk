@@ -226,7 +226,7 @@ fn judge_at(
         };
         let refusal = fresh
             .err()
-            .or_else(|| crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).err());
+            .or_else(|| crate::services::tui_prompt_dedupe::hosted_bootstrap_vacant(channel).err());
         if let Some(refusal) = refusal {
             reason = refusal;
             return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));

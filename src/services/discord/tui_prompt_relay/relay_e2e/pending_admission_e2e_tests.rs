@@ -162,7 +162,7 @@ async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases_pg() {
         pool
     })
     .await;
-    let _herdr = h.host_ready().await;
+    let _hosted = h.host_ready().await;
     let probe = observe(&h, false);
     let _settled = start_waiting(&h, MESSAGE, "admission effect boundary").await;
     let released = super::wait_until(DEADLINE, {
@@ -220,7 +220,7 @@ async fn only_a_new_thread_session_reads_the_message_that_opened_the_thread_pg()
         session.channel_name = Some("relay-e2e-cc".into());
         session.restore_provider_session(None);
     }
-    let _herdr = discord::health::HerdrReadyChannel::claude(THREAD);
+    let _hosted = discord::health::HostedReadyChannel::claude(THREAD);
     h.channel_id = thread;
     let probe = observe(&h, false);
     let starter = format!("/api/v10/channels/{CHANNEL_ID}/messages/{THREAD}");
@@ -281,7 +281,7 @@ async fn only_a_new_thread_session_reads_the_message_that_opened_the_thread_pg()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn late_rollback_preserves_newly_admitted_successor_pending() {
+async fn late_attempt_clear_preserves_newly_admitted_successor_pending() {
     let h = RelayE2eHarness::start().await;
     let probe = observe(&h, false);
     claim(&h, MESSAGE).await;
@@ -295,20 +295,29 @@ async fn late_rollback_preserves_newly_admitted_successor_pending() {
         ))
         .await;
     claim(&h, MESSAGE).await;
-    pending_start(&h).await;
-    let before = probe.effects().len();
-    view::note_intake_start_rolled_back_to_queued_current(
-        &h.shared,
-        h.channel_id,
-        MessageId::new(MESSAGE),
-        old,
-        "late_old_rollback",
-    )
-    .await;
+    let successor = pending_start(&h).await;
+    assert_ne!(old, successor);
+    let before = probe.effects();
+    let pending = before
+        .iter()
+        .rfind(|e| e.path.contains(PENDING))
+        .expect("pending reaction");
+    assert_eq!(pending.method, axum::http::Method::PUT);
+    assert!(
+        view::note_intake_turn_cleared_current_if_attempt_matches(
+            &h.shared,
+            &h.ctx.http,
+            h.channel_id,
+            MessageId::new(MESSAGE),
+            Some(old),
+            "attachment_prepare_failed",
+        )
+        .await
+    );
     assert_eq!(
         probe.effects().len(),
-        before,
-        "old rollback removed successor Pending: {:?}",
+        before.len(),
+        "old clear changed successor reactions: {:?}",
         probe.effects()
     );
     assert_eq!(
