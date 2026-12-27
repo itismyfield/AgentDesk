@@ -662,9 +662,11 @@ impl CompletionPayload {
             writer_completion::record_metadata(
                 shared,
                 turn,
-                end,
-                self,
+                end.session,
+                (end.outcome, self.closed_at),
+                self.usage,
                 current_actor.then_some(friction),
+                &self.events,
             )
             .await?;
         }

@@ -1,6 +1,6 @@
 use super::{
-    ApiFrictionExtraction, ChannelId, CompletionPayload, ExecutionContext, NativeEnd, ProviderKind,
-    SessionTranscriptEvent, SharedData, TurnTokenUsage,
+    ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
+    SharedData, TurnTokenUsage,
 };
 use crate::db::{
     session_agent_resolution::session_row_agent_pg,
@@ -86,11 +86,11 @@ pub async fn post_terminal_idle(
 pub(super) async fn record_metadata(
     shared: &SharedData,
     turn: &ExecutionContext,
-    NativeEnd {
-        session, outcome, ..
-    }: NativeEnd<'_>,
-    payload: &CompletionPayload,
+    session: &str,
+    (outcome, closed_at): (TerminalOutcome, Option<DateTime<Utc>>),
+    usage: TurnTokenUsage,
     friction: Option<ApiFrictionExtraction>,
+    events: &[SessionTranscriptEvent],
 ) -> Result<(), String> {
     if turn.user_msg_id == 0 || turn.turn_nonce.as_deref().is_none_or(str::is_empty) {
         return Ok(());
@@ -102,7 +102,6 @@ pub(super) async fn record_metadata(
     let channel = ChannelId::new(turn.channel_id);
     let provider = &shared.provider;
     let key = turn.session_key.as_deref();
-    let closed_at = payload.closed_at;
     let duration = closed_at.and_then(|at| turns::completed_duration_ms(&turn.started_at, at));
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
     let role = if friction.is_some() || turn.agent_id.is_none() {
@@ -130,7 +129,7 @@ pub(super) async fn record_metadata(
             .filter(|_| duration.is_some())
             .map(|at| at.to_rfc3339()),
         duration_ms: duration,
-        token_usage: payload.usage,
+        token_usage: usage,
     };
     let Some(agent) = turns::complete_native_metadata(pool, &entry, outcome)
         .await
@@ -180,7 +179,7 @@ pub(super) async fn record_metadata(
             role,
             Some(session),
             (friction, pending),
-            &payload.events,
+            events,
         )
         .await
     } else {
@@ -191,7 +190,7 @@ pub(super) async fn record_metadata(
         duration_ms: duration,
         first: true,
     };
-    measure_completion(shared, turn, (payload.usage, memory), measured);
+    measure_completion(shared, turn, (usage, memory), measured);
     Ok(())
 }
 
