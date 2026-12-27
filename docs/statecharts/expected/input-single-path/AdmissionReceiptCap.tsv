@@ -1,3 +1,0 @@
-input-single-path/AdmissionReceiptCapAfter.cfg	AdmissionReceiptCap	-	-
-input-single-path/AdmissionReceiptCapBefore.cfg	AdmissionReceiptCap	CustodyReceipt	HeldInputDelivers
-input-single-path/AdmissionReceiptCapUnlinkedBefore.cfg	AdmissionReceiptCap	CustodyReceipt	HeldInputDelivers

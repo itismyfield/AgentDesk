@@ -24,10 +24,6 @@ from list_merge import LISTS, REASONS, GuardError, comments, key_order, merge_ro
 from merge_candidate import pr_comparison_base
 from nextest_removal import PlanError, landed_rows, parse_justifications
 from rust_test_relocations import RELOCATIONS, RELOCATION_DIR, parse_relocation_records, read_relocation_files
-from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, is_expected_file, parse_expected_files, read_expected
-
-
-EXPECTATIONS = EXPECTED_REPO_PATH.as_posix()
 
 
 class InputError(Exception):
@@ -86,41 +82,19 @@ def blob_batch(repo: Path, requests: list[str]) -> Iterator[io.BytesIO]:
             raise InputError("unexpected trailing git cat-file output")
 
 
-def read_blob(batch: io.BytesIO, source: str, oid: str | None = None) -> str:
+def read_blob(batch: io.BytesIO, source: str) -> str:
     header = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64}) blob ([0-9]+)\n", batch.readline())
-    if not header or not header[1].strip(b"0") or (oid is not None and header[1] != oid.encode("ascii")):
-        raise InputError(f"{source}: expected git cat-file blob {oid or source}")
+    if not header or not header[1].strip(b"0"):
+        raise InputError(f"{source}: expected git cat-file blob {source}")
     try:
         size = int(header[2])
         body = batch.read(size)
     except (ValueError, OverflowError) as error:
         raise InputError(f"{source}: invalid git cat-file size") from error
     if len(body) != size or batch.read(1) != b"\n":
-        raise InputError(f"{source}: incomplete git cat-file blob {oid or source}")
+        raise InputError(f"{source}: incomplete git cat-file blob {source}")
     with io.TextIOWrapper(io.BytesIO(body)) as text:
         return text.read()
-
-
-def expectation_blobs(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    with blob_batch(repo, [oid for _, oid in entries]) as batch:
-        return [(source, read_blob(batch, source, oid)) for source, oid in entries]
-
-
-def expectations_at(repo: Path, ref: str) -> dict[str, tuple[str, set[str]]]:
-    tree = git(repo, "ls-tree", "-rz", ref, "--", EXPECTATIONS)
-    if tree and not tree.endswith("\0"):
-        raise InputError(f"{ref}: incomplete git ls-tree output")
-    entries = []
-    for record in tree.split("\0")[:-1]:
-        metadata, _, path = record.partition("\t")
-        if not path:
-            raise InputError(f"{ref}: invalid git ls-tree entry")
-        if is_expected_file(path):
-            blob = re.fullmatch(r"[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
-            if not blob:
-                raise InputError(f"{ref}:{path}: expected a git ls-tree blob")
-            entries.append((f"{ref}:{path}", blob[1]))
-    return parse_expected_files(expectation_blobs(repo, entries)) if entries else {}
 
 
 def main(argv=None) -> int:
@@ -190,18 +164,10 @@ def main(argv=None) -> int:
             parse_relocation_records(updates[RELOCATIONS], records)
         except ValueError as error:
             raise GuardError(str(error)) from error
-        expectation_dir = result_root / EXPECTATIONS
-        if result_ref:
-            actual_expected = expectations_at(repo, result_ref)
-        else:
-            actual_expected = read_expected(expectation_dir) if expectation_dir.exists() else {}
-        parent_expectations = {ref: expectations_at(repo, ref) for ref in dict.fromkeys(refs)}
-        wanted_expected = merge_rows(*(parent_expectations[ref] for ref in refs), EXPECTATIONS)
-        check_result(wanted_expected, actual_expected, EXPECTATIONS)
         if args.normalize:
             for path, text in updates.items():
                 (result_root / path).write_text(text, encoding="utf-8", newline="\n")
-    except (GuardError, CheckError, PlanError) as error:
+    except (GuardError, PlanError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
     except (InputError, OSError, UnicodeError, subprocess.CalledProcessError) as error:

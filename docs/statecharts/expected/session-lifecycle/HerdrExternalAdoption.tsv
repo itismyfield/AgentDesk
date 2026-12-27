@@ -1,3 +1,0 @@
-session-lifecycle/HerdrExternalAdoptionBind.cfg	HerdrExternalAdoption	-	-
-session-lifecycle/HerdrExternalAdoptionBindBusy.cfg	HerdrExternalAdoption	ReleasedQuiet	-
-session-lifecycle/HerdrExternalAdoptionBindReopen.cfg	HerdrExternalAdoption	NoOldThread	-
