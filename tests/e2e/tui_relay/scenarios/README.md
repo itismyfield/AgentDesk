@@ -86,10 +86,9 @@ provider, host or output-profile differences. References contribute zero to
 claim satisfying the exact row combination and every required assertion can
 fill a feature cell.
 
-References document partial contracts, not live PASS counts. E-9/E-19 require
-the same observed Herdr pane and execution nonce across a confirmed dcserver
-restart. Reaction, busy injection and thread host/output claims require separate
-witnesses; retired tmux checks do not prove those Herdr contracts.
+E-9 and E-19 compare the native provider session ID across a confirmed
+dcserver restart. E-19 also checks recall in the first post-restart reply.
+These observations do not establish process identity.
 
 The separate S0 catalog is absent from this main baseline. This change does
 not create a handwritten substitute for that catalog. When it lands, refresh
@@ -124,8 +123,8 @@ provision:
 1. A running dcserver exposing `/api/health` and `/api/health/detail` with mailbox
    evidence. Discord POSTs go through that server; Discord credentials belong
    to the server, not the Python runner.
-2. A Herdr server and its matching CLI for session inspection on the Herdr cells.
-3. Authenticated real model sessions for `claude-herdr` and `codex-herdr`. Both cells
+2. A local hc endpoint registered for each test channel.
+3. Authenticated real model sessions for `claude-hc` and `codex-hc`. Both cells
    additionally need their declared backend and isolated-server prerequisites.
 4. Dedicated Claude/Codex E2E channels bound to the tested workers, plus a
    thread channel for `requires_thread_channel` scenarios.
@@ -148,8 +147,7 @@ runtime directory first. The variables below must identify that E2E environment:
 ```bash
 python3 scripts/e2e/run_tui_relay.py \
   --base-url "$E2E_BASE_URL" \
-  --cell claude-herdr --channel-id "$E2E_CHANNEL_ID" \
-  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
+  --cell claude-hc --channel-id "$E2E_CHANNEL_ID" \
   --queue-runtime-root "$E2E_RUNTIME_ROOT" \
   --scenarios tests/e2e/tui_relay/scenarios --filter E-1 \
   --required-agent-mode real_live --required-coverage-class live \
@@ -173,7 +171,7 @@ Each health step requires HTTP 200 and complete proof for the resolved cell mail
 The restart safety guard still examines other channels before restarting.
 E-63 permits only the tested mailbox’s bounded queued inputs after restart.
 
-Dry runs show the planned steps. Herdr uses row health.
+Dry runs show the planned steps. The hc preflight checks the writer and local endpoint.
 
 `E-11` and `E-17` have `cells: []` and are owned by the matrix orchestrator;
 the single-cell driver does not execute them. For that matrix, pass the isolated
@@ -186,47 +184,8 @@ python3 scripts/e2e/run_multi_provider_matrix.py \
   --output out/e2e/tui_relay/manual-matrix --dry-run
 ```
 
-`E-54` runs only on `claude-herdr`, which does not run the YAML steps but
-the cases in [`herdr_stop.py`](../../../../scripts/e2e/tui_relay/herdr_stop.py):
-`E-54-AB` stops a hold with `!stop`, sends an idle `!stop` 15s later whose single
-no-active-turn reply is the early-idle witness, and requires the late sentinel to
-stay absent past the hold. `E-54-C` sends a follow-up during a hold; it must be
-delivered with no not-delivered or not-kept notice, and remains a known gap
-(`known_gap.herdr_profile`) until then. Run it with `--cell claude-herdr`,
-`--herdr-endpoint` and the destructive opt-in. Without that opt-in the scenario is
-skipped and the coverage gate reports `coverage_class_actual=unsupported-known-gap`.
-
-[`E-8322`](8322-interrupted-tool-result.yaml) is manual-only and excluded from
-default sweeps, the continuous bundle, and deployment smoke. Select only
-`--filter E-8322 --cell claude-herdr` on a prepared isolated, non-canary cell
-after the writer fix is deployed. Prepare a `tui-live` dev instance with
-`features.herdr_claude: true`, `features.tui_writer: true`, and
-`features.tui_turn: true`, a private Claude login (`prepare --claude-login`),
-and a verified live startup receipt. The native Claude executable must match
-the instance declaration and its transcript must live under the private
-instance root. A shell launcher or shared Claude profile is not sufficient.
-The Herdr opt-in binds only the declaration's Claude channel. A stock `tui-live` instance has no Herdr channel.
-Use the instance's loopback URL, declared Claude channel, and private root:
-
-```bash
-AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1 python3 scripts/e2e/run_tui_relay.py \
-  --base-url "$E2E_BASE_URL" --channel-id "$E2E_CHANNEL_ID" \
-  --queue-runtime-root "$E2E_RUNTIME_ROOT" \
-  --dev-instance-base "$E2E_INSTANCE_BASE" --dev-instance-id "$E2E_INSTANCE_ID" \
-  --handoff-to-agent claude --handoff-from-agent codex \
-  --herdr-endpoint "test-$E2E_INSTANCE_ID" --herdr-isolated-server \
-  --filter E-8322 --cell claude-herdr --allow-destructive --no-reset-before-each \
-  --required-agent-mode real_live --required-coverage-class live
-```
-
-The runner must prove the current lease and exact provider execution belong to this run
-before sending a signal. It does not restart dcserver or terminate the host.
-
-The run distinguishes a relayed residual assistant body with no recovery
-notice from a provider-exit notice when there was no residual body. An
-unobserved branch remains unmeasured. Unknown exit cause, missing matching
-Herdr event, or missing same-session tool-result evidence does not count as
-live GREEN. YAML registration is not evidence that the live run happened.
+`E-54` exercises Discord `!stop` on `claude-hc` during a hold and again at idle.
+Restart scenarios require `--isolated-server` and the destructive opt-in.
 
 Inspect each selected YAML's prerequisites and acceptance criteria before live
 execution. In particular, `E-36` needs exclusive `--filter E-36` and

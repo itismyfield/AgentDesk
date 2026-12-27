@@ -3036,7 +3036,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Terminate a verified session execution without retrying its dispatch. The Full loopback CLI uses a boot-bound permit for exact nonterminal Process execution only; it does not retire Herdr sessions. An authorized regular HTTP request can retire an exact Claude/Codex Herdr execution when the terminate switch is enabled. Success on that path reports lifecycle_path=herdr-terminate and termination.result=retired; the historical tmux_killed field is false and is not termination evidence.",
+    "description": "Terminate a verified session execution without retrying its dispatch. The Full loopback CLI uses a boot-bound permit for exact nonterminal Process execution only; it does not retire hosted sessions. An authorized regular HTTP request can retire an exact Claude/Codex hosted execution when the terminate switch is enabled. Success on that path reports lifecycle_path=hosted-terminate and termination.result=retired; the historical tmux_killed field is false and is not termination evidence.",
     "example": {
       "request": {
         "body": {
@@ -3048,7 +3048,7 @@
       },
       "response": {
         "inflight_cleared": true,
-        "lifecycle_path": "herdr-terminate",
+        "lifecycle_path": "hosted-terminate",
         "ok": true,
         "queue_preserved": true,
         "termination": {
@@ -3126,7 +3126,7 @@
       "response": {
         "auto_selected": false,
         "in_memory_rebound": true,
-        "lifecycle_path": "herdr-retired",
+        "lifecycle_path": "hosted-retired",
         "ok": true,
         "previous_cwd": "~/.adk/release/worktrees/claude-adk-cc-20260723-054531",
         "previous_session_id": "00000000-0000-4000-8000-000000000001",
@@ -4384,7 +4384,7 @@
   {
     "category": "queue",
     "curl_example": "curl -X POST 'http://localhost:8791/api/turns/example-id-19d-03/cancel?force=false'",
-    "description": "Cancel the active turn in a channel. By default (force=false), request a stop with queued inputs preserved; a live Herdr turn uses the hosted stop path. With force=true, an eligible Claude/Codex Herdr execution can be retired when termination is enabled, or an exact nonterminal Process execution can be stopped. Unverified execution does not authorize a kill. For Herdr retirement read lifecycle_path=herdr-terminate and termination.result=retired, not the historical tmux_killed field. On the normal cancel path, inspect mailbox_foreground_free and inflight_cleared to confirm completion. `queue_preserved` is nullable: true means measured preservation, false means measured loss, null means unmeasured (formerly true). `queue_disk_present_before/after` are nullable file-existence readings; null means unknown (formerly false). `queue_loss_recorded=true` proves no removal; any unrecorded captured loss is false, and recorded removals or incomplete evidence are null. Force purges with dead-lettered items and preserve calls without a health registry therefore return null. `queued_remaining` uses only depth measured after the last drain/purge attempt; refused hydration (including three purge-closed refusals), unreachable purge, and a purge that finds no global mailbox mirror yield null unless a later guard measured depth. A failed empty save reports the actor post-rollback depth, with `queue_purged=0`; an unreachable purge reports `queue_purged=null`. Clients must accept null without treating it as preservation or absence. See src/server/routes/queue_api.rs::cancel_turn and src/services/queue.rs::QueueService::cancel_turn.",
+    "description": "Cancel the active turn in a channel. By default (force=false), request a stop with queued inputs preserved; a live hosted turn uses the hosted stop path. With force=true, an eligible Claude/Codex hosted execution can be retired when termination is enabled, or an exact nonterminal Process execution can be stopped. Unverified execution does not authorize a kill. For hosted retirement read lifecycle_path=hosted-terminate and termination.result=retired, not the historical tmux_killed field. On the normal cancel path, inspect mailbox_foreground_free and inflight_cleared to confirm completion. `queue_preserved` is nullable: true means measured preservation, false means measured loss, null means unmeasured (formerly true). `queue_disk_present_before/after` are nullable file-existence readings; null means unknown (formerly false). `queue_loss_recorded=true` proves no removal; any unrecorded captured loss is false, and recorded removals or incomplete evidence are null. Force purges with dead-lettered items and preserve calls without a health registry therefore return null. `queued_remaining` uses only depth measured after the last drain/purge attempt; refused hydration (including three purge-closed refusals), unreachable purge, and a purge that finds no global mailbox mirror yield null unless a later guard measured depth. A failed empty save reports the actor post-rollback depth, with `queue_purged=0`; an unreachable purge reports `queue_purged=null`. Clients must accept null without treating it as preservation or absence. See src/server/routes/queue_api.rs::cancel_turn and src/services/queue.rs::QueueService::cancel_turn.",
     "error_example": {
       "request": {
         "path": {
@@ -5157,8 +5157,8 @@
   },
   {
     "category": "dispatches",
-    "curl_example": "curl -X POST http://localhost:8791/api/herdr/terminate -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"session_key\":\"<key>\",\"execution_nonce\":\"<nonce>\",\"reason\":\"pane wedged\"}'",
-    "description": "Close one Herdr execution's pane on this node and retire its row, hold and running turn; unix only. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; 409 `disabled` while runtime.herdr_terminate_enabled is off. Only `retired` is 200; `indeterminate` is 500 and the pane may be closed.",
+    "curl_example": "curl -X POST http://localhost:8791/api/hosted/terminate -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"session_key\":\"<key>\",\"execution_nonce\":\"<nonce>\",\"reason\":\"pane wedged\"}'",
+    "description": "Close one hosted execution's terminal on this node and retire its row, hold and running turn; unix only. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; 409 `disabled` while runtime.session_terminate_enabled is off. Only `retired` is 200; `indeterminate` is 500 and the pane may be closed.",
     "error_example": {
       "request": {
         "body": {
@@ -5208,13 +5208,13 @@
         "type": "string"
       },
       "session_key": {
-        "description": "Hosted session key, as `agentdesk herdr status` shows it",
+        "description": "Hosted session key",
         "location": "body",
         "required": true,
         "type": "string"
       }
     },
-    "path": "/api/herdr/terminate",
+    "path": "/api/hosted/terminate",
     "subcategory": "sessions"
   },
   {
@@ -8485,7 +8485,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Request guarded idle cleanup on the owner of the bound Herdr execution. The owner rechecks the idle threshold, execution identity, mailbox occupancy and child sessions before disconnecting the row with its resume selector preserved. An unverified owner or newly active execution is never closed.",
+    "description": "Request guarded idle cleanup on the owner of the bound hosted execution. The owner rechecks the idle threshold, execution identity, mailbox occupancy and child sessions before disconnecting the row with its resume selector preserved. An unverified owner or newly active execution is never closed.",
     "error_example": {
       "request": {
         "body": {},

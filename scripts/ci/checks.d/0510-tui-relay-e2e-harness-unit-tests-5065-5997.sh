@@ -14,8 +14,7 @@ unittest_log="$(mktemp)" unittest_rc=0
   scripts.e2e.tui_relay.test_channel_reset \
   scripts.e2e.tui_relay.test_discord_client \
   scripts.e2e.tui_relay.test_driver_health \
-  scripts.e2e.tui_relay.test_herdr_observe \
-  scripts.e2e.tui_relay.test_herdr_interrupt \
+  scripts.e2e.tui_relay.test_discord_origin \
   tests.test_hc_provider_input \
   scripts.e2e.tui_relay.test_presence_health \
   scripts.e2e.tui_relay.test_durable_delivery \

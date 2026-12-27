@@ -106,43 +106,14 @@ class FixtureValidation(unittest.TestCase):
 
         self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
 
-    def test_restart_evidence_refuses_missing_or_changed_pane_and_nonce(self):
-        for field, value in (("pane_id", None), ("pane_id", "replacement"),
-                             ("nonce", ""), ("nonce", "another-execution")):
-            with self.subTest(field=field, value=value):
-                evidence = smoke._load_fixture("pass")
-                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
-                self.assertTrue(smoke.validate_fixture_evidence(evidence))
-
-    def test_restart_evidence_ignores_node_aggregate_and_refuses_unpublished_target_or_unchanged_boot(self):
-        evidence = smoke._load_fixture("pass")
-        evidence["herdr_restart_continuity"]["after"]["herdr"]["reconnect"] = {
-            "channels": 9, "published": 1, "pending": 3, "unknown": 2, "withheld": 3,
-        }
-        self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
-        for field, value in (("state", "pending"), ("input_hold", {"recorded_at": "now"}),
-                             ("pane", "unknown"), ("channel", "999"), ("provider", "codex")):
-            with self.subTest(field=field):
-                evidence = smoke._load_fixture("pass")
-                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
-                self.assertTrue(smoke.validate_fixture_evidence(evidence))
-        evidence = smoke._load_fixture("pass")
-        evidence["herdr_restart_continuity"]["after"]["server_values"]["boot_incarnation"] = "boot-1"
-        self.assertIn("dcserver boot incarnation unchanged", smoke.validate_fixture_evidence(evidence))
-
-    def test_restart_evidence_refuses_bad_http_or_missing_foreign_or_changed_endpoint(self):
-        for location in ("before", "after"):
-            for field, value in (("http_status", 503), ("http_status", None),
-                                 ("herdr", {}), ("herdr", {"admission": "open", "configured_channels": ["222"],
-                                     "channel_endpoints": {"222": "foreign"},
-                                     "endpoints": {"foreign": {"local": False}}}),
-                                 ("herdr", {"admission": "open", "configured_channels": ["222"],
-                                     "channel_endpoints": {"222": "different"},
-                                     "endpoints": {"different": {"local": True}}})):
-                with self.subTest(location=location, field=field, value=value):
-                    evidence = smoke._load_fixture("pass")
-                    evidence["herdr_restart_continuity"][location][field] = value
-                    self.assertTrue(smoke.validate_fixture_evidence(evidence))
+    def test_restart_requires_the_same_session_and_a_new_boot(self):
+        for changed in ("session", "boot"):
+            evidence = copy.deepcopy(smoke._FIXTURE_PASS)
+            if changed == "session":
+                evidence["session_continuity"]["after"]["session_id"] = "other"
+            else:
+                evidence["restart_incarnations"][0]["after"] = "boot-1"
+            self.assertTrue(smoke.validate_fixture_evidence(evidence))
 
     def test_relay_missing_fixture_distinguishes_local_output_from_discord_gap(self):
         evidence = smoke._load_fixture("relay-missing")  # noqa: SLF001
@@ -176,7 +147,7 @@ class FixtureValidation(unittest.TestCase):
 class DriverReportValidation(unittest.TestCase):
     def test_driver_report_requires_e9_and_e19_evidence(self):
         report = {
-            "cell": "claude-herdr",
+            "cell": "claude-hc",
             "channel_id": "222",
             "real_provider_contacted": True,
             "totals": {"pass": 2, "fail": 0, "skipped": 0},
@@ -188,7 +159,8 @@ class DriverReportValidation(unittest.TestCase):
                     "status": "pass",
                     "relay_count": 2,
                     "post_scenario_idle": {"status": "idle"},
-                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
+                    "restart_incarnations": copy.deepcopy(smoke._FIXTURE_PASS["restart_incarnations"]),
+                    "session_continuity": copy.deepcopy(smoke._FIXTURE_PASS["session_continuity"]),
                 },
                 {
                     "id": "E-19",
@@ -196,7 +168,8 @@ class DriverReportValidation(unittest.TestCase):
                     "real_provider_contacted": True,
                     "status": "pass",
                     "post_scenario_idle": {"status": "idle"},
-                    "herdr_restart_continuity": copy.deepcopy(smoke._FIXTURE_PASS["herdr_restart_continuity"]),
+                    "restart_incarnations": copy.deepcopy(smoke._FIXTURE_PASS["restart_incarnations"]),
+                    "session_continuity": copy.deepcopy(smoke._FIXTURE_PASS["session_continuity"]),
                 },
             ],
         }
@@ -228,7 +201,7 @@ class DriverReportValidation(unittest.TestCase):
 
         violations = smoke.validate_driver_report(report)
 
-        self.assertIn("E-19: Herdr restart continuity evidence missing", violations)
+        self.assertIn("E-19: hc restart continuity evidence missing", violations)
 
 
 if __name__ == "__main__":

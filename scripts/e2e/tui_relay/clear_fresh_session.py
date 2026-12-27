@@ -19,7 +19,7 @@ AFTER_CLEAR_CAPTURE_INTERVAL_S = 0.25
 
 
 LOCAL_COMMAND_TAGS = ("<command-name>", "<command-message>", "<local-command-")
-CELLS = {"E-50": ["claude-hc", "claude-herdr"], "E-51": ["codex-hc", "codex-herdr"]}
+CELLS = {"E-50": ["claude-hc"], "E-51": ["codex-hc"]}
 ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
                  "previous_session_reference", "restored_pairs_reported")
 PAIR_COUNT = re.compile(r"\(최근 대화 [1-9]\d*개를 읽어들였습니다\)")
@@ -246,3 +246,41 @@ def _user_text(entry):
     if not isinstance(content, str) or not content.strip() or content.lstrip().startswith(LOCAL_COMMAND_TAGS):
         return None
     return content
+
+
+CLEAR_REFUSAL_PREFIXES = ("세션을 초기화하지 못했어요:",)
+PARTIAL_CLEAR_PREFIX = "대기 메시지 수를 확인하지 못했어요.\n"
+CLEAR_INCOMPLETE_WARNINGS = (
+    "이전 세션 프로세스의 종료를 확인하지 못했어요.",
+    "실행 중이던 턴의 종료를 확인하지 못했어요.",
+    "일부 정리를 완료하지 못했어요.",
+    "일부 저장을 한 번 재시도했지만 완료하지 못했어요.",
+    "진행 중인 세션 작업의 완료를 확인하지 못했어요.",
+    "입력 보관 파일은 읽기 전용이라 비우지 않았어요.",
+)
+
+
+def _clear_reply_candidate(row, *, after, channel):
+    """A bot message in this channel after the !clear message `after`."""
+    return bool((row.get("author") or {}).get("bot") and str(row.get("id", "")).isdigit() and int(row["id"]) > after
+                and str(row.get("channel_id", channel)) == str(channel))
+
+
+def clear_reply(row, prefixes, *, after, channel):
+    return _clear_reply_candidate(row, after=after, channel=channel) and (row.get("content") or "").startswith(prefixes)
+
+
+def clear_refusal(rows, *, after, channel):
+    """The bot reply refusing the pending text !clear; refusal and completion share one boundary."""
+    for row in rows:
+        if not _clear_reply_candidate(row, after=after, channel=channel):
+            continue
+        content = row.get("content") or ""
+        if content.startswith(CLEAR_REFUSAL_PREFIXES):
+            return content
+        reference = row.get("message_reference") or {}
+        if str(reference.get("message_id")) == str(after) and (
+            content.startswith(PARTIAL_CLEAR_PREFIX) or any(warning in content for warning in CLEAR_INCOMPLETE_WARNINGS)
+        ):
+            return content
+    return None

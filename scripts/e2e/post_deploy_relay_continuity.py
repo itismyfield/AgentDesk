@@ -6,7 +6,7 @@ restart-boundary scenarios that prove the operational invariant:
 
 * E-9: output is already streaming, the release boundary runs, and the tail
   marker must still arrive in Discord after restart.
-* E-19: the Herdr pane and execution nonce is unchanged across restart and a
+* E-19: the native session ID is unchanged across restart and a
   post-restart prompt still relays to Discord.
 
 Offline modes intentionally avoid Discord credentials so CI can exercise the
@@ -38,7 +38,7 @@ DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
 DEFAULT_OUTPUT_ROOT = Path("out/e2e/post_deploy_relay_continuity")
 DEFAULT_BASE_URL = "http://127.0.0.1:8791"
-RESTART_CELLS = ("claude-herdr", "codex-herdr")
+RESTART_CELLS = ("claude-hc", "codex-hc")
 REQUIRED_SCENARIO_IDS = ("E-9", "E-19")
 DEFAULT_FILTER = ",".join(REQUIRED_SCENARIO_IDS)
 IDLE_RELAY_STALL_STATES = {"", "healthy"}
@@ -70,25 +70,12 @@ def _idle_mailbox(channel_id: str = "222", provider: str = "claude") -> dict[str
     }
 
 
-def _fixture_observation(boot: str) -> dict[str, Any]:
-    return {
-        "validated": True, "http_status": 200,
-        "row": {"channel": "222", "provider": "claude", "state": "bound",
-                "pane": "provider_running", "pane_id": "pane-1", "nonce": "nonce-1",
-                "launch_evidence": "recorded", "input_hold": None},
-        "server_values": {"boot_incarnation": boot},
-        "surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
-        "current_input_holds": 0,
-        "herdr": {"admission": "open", "configured_channels": ["222"],
-                  "channel_endpoints": {"222": "local"}, "endpoints": {"local": {"local": True}}},
-    }
-
-
 _FIXTURE_PASS = {
-    "cell": "claude-herdr",
+    "cell": "claude-hc",
     "channel_id": "222",
-    "herdr_restart_continuity": {"before": _fixture_observation("boot-1"),
-                                 "after": _fixture_observation("boot-2")},
+    "restart_incarnations": [{"before": "boot-1", "after": "boot-2"}],
+    "session_continuity": {"channel_id":"222", "before":{"provider":"claude","session_id":"session-1"},
+                           "after":{"provider":"claude","session_id":"session-1"}},
     "discord": {
         "local_output_after_restart_seen": True,
         "post_restart_marker_seen": True,
@@ -139,7 +126,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--scenarios", default=str(DEFAULT_SCENARIOS))
-    parser.add_argument("--cell", default="claude-herdr", choices=RESTART_CELLS)
+    parser.add_argument("--cell", default="claude-hc", choices=RESTART_CELLS)
     parser.add_argument(
         "--channel-id",
         default=None,
@@ -147,8 +134,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--output", default=None)
     parser.add_argument("--filter", default=DEFAULT_FILTER)
-    parser.add_argument("--herdr-endpoint", default=os.environ.get("AGENTDESK_E2E_HERDR_ENDPOINT"))
-    parser.add_argument("--herdr-isolated-server", action="store_true")
+    parser.add_argument("--isolated-server", action="store_true")
     parser.add_argument(
         "--queue-runtime-root",
         default=str(Path.home() / ".adk" / "release" / "runtime"),
@@ -354,10 +340,8 @@ def build_driver_command(
         "--turn-start-timeout-s",
         str(args.turn_start_timeout_s),
     ]
-    if getattr(args, "herdr_endpoint", None):
-        cmd.extend(["--herdr-endpoint", args.herdr_endpoint])
-    if getattr(args, "herdr_isolated_server", False):
-        cmd.append("--herdr-isolated-server")
+    if getattr(args, "isolated_server", False):
+        cmd.append("--isolated-server")
     return cmd
 
 
@@ -456,7 +440,7 @@ def run_self_check(
             checks,
             "deploy_command_shape",
             True,
-            "custom deploy command; verify it preserves the Herdr pane",
+            "custom deploy command; verify it preserves the native session",
             fatal=False,
         )
     elif args.deploy_command:
@@ -579,20 +563,22 @@ def _mailbox_bad_state_reasons(mailbox: dict[str, Any]) -> list[str]:
 
 
 def _continuity_violations(scope: dict[str, Any], proof: dict[str, Any]) -> list[str]:
-    continuity = proof.get("herdr_restart_continuity")
+    continuity = proof.get("session_continuity")
     if not isinstance(continuity, dict):
-        return ["Herdr restart continuity evidence missing"]
+        return ["hc restart continuity evidence missing"]
     cell = scope.get("cell")
     channel = scope.get("channel_id")
     if cell not in RESTART_CELLS or not str(channel).isdecimal():
-        return ["Herdr restart continuity target missing"]
-    try:
-        cell_driver.herdr.validate_restart_continuity(
-            continuity.get("before"), continuity.get("after"),
-            channel=channel, provider=_cell_provider(cell),
-        )
-    except (KeyError, TypeError, ValueError, cell_driver.assertions.AssertionError) as error:
-        return [str(error)]
+        return ["hc restart continuity target missing"]
+    before, after = continuity.get("before"), continuity.get("after")
+    if (not isinstance(before, dict) or before != after or not before.get("session_id")
+            or before.get("provider") != _cell_provider(cell) or continuity.get("channel_id") != channel):
+        return ["native session changed or missing"]
+    boots = proof.get("restart_incarnations")
+    if not isinstance(boots, list) or len(boots) != 1 or not isinstance(boots[0], dict):
+        return ["dcserver boot incarnation missing"]
+    if not boots[0].get("before") or not boots[0].get("after") or boots[0]["before"] == boots[0]["after"]:
+        return ["dcserver boot incarnation unchanged"]
     return []
 
 
@@ -618,7 +604,7 @@ def validate_fixture_evidence(evidence: dict[str, Any]) -> list[str]:
         violations.append("health_detail.mailboxes missing")
     else:
         target_channel = str(evidence.get("channel_id") or "")
-        target_provider = _cell_provider(str(evidence.get("cell") or "claude-herdr"))
+        target_provider = _cell_provider(str(evidence.get("cell") or "claude-hc"))
         target_seen = False
         for mailbox in mailboxes:
             if not isinstance(mailbox, dict):
@@ -761,7 +747,7 @@ def run_dry_run(args: argparse.Namespace) -> int:
 
 
 def run_live(args: argparse.Namespace) -> int:
-    if not args.confirm_live or not args.herdr_isolated_server or not args.herdr_endpoint:
+    if not args.confirm_live or not args.isolated_server:
         _json_dump(
             {
                 "mode": "live",
@@ -769,7 +755,7 @@ def run_live(args: argparse.Namespace) -> int:
                 "agent_mode_actual": "none",
                 "real_provider_contacted": False,
                 "ok": False,
-                "violations": ["live execution requires --confirm-live, --herdr-isolated-server and --herdr-endpoint"],
+                "violations": ["live execution requires --confirm-live, --isolated-server"],
             }
         )
         return 2

@@ -1,9 +1,9 @@
 id: E-19
-title: dcserver restart preserves Herdr pane and provider context
+title: dcserver restart preserves native provider session and provider context
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-herdr, codex-herdr]
+cells: [claude-hc, codex-hc]
 isolation: required
 feature_coverage:
   schema: 1
@@ -14,14 +14,14 @@ feature_coverage:
 destructive: true
 acceptance_criteria:
   - Give the live TUI session a secret token before restart without relaying it.
-  - Capture the Herdr pane ID and execution nonce before restart.
+  - Capture the native provider session ID before restart.
   - Restart dcserver with the existing destructive guard.
-  - Assert the Herdr pane and nonce are unchanged and reconnect has published the row.
+  - Assert the native provider session ID is unchanged and reconnect has published the row.
   - Verify a post-restart prompt recalls the secret token and the resolved cell mailbox is idle.
 notes: |
   Concrete #2942/#2943 coverage for #2800/#2854 class regressions. It fails
   if restart recovery kills and recreates the TUI session instead of rebinding
-  to the existing Herdr pane, and it fails if the post-restart turn loses
+  to the existing native provider session, and it fails if the post-restart turn loses
   pre-restart conversation context.
 steps:
   - send_prompt: |
