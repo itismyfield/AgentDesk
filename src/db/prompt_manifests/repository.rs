@@ -1,8 +1,7 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use sqlx::PgPool;
 
-use super::model::{PromptContentVisibility, PromptManifest, PromptManifestLayer};
-use super::redaction::{apply_byte_cap, usize_to_i64};
+use super::model::{PromptManifest, PromptManifestLayer, required};
 use super::retention::current_retention_config;
 use crate::db::normalized_opt;
 
@@ -13,48 +12,11 @@ pub async fn save_prompt_manifest(
     let Some(pool) = pg_pool else {
         return Ok(None);
     };
-    save_prompt_manifest_pg(pool, manifest).await.map(Some)
-}
-
-pub fn spawn_save_prompt_manifest(pg_pool: Option<PgPool>, manifest: PromptManifest) {
-    let Some(pool) = pg_pool else {
-        return;
-    };
-    tokio::spawn(async move {
-        if let Err(error) = save_prompt_manifest(Some(&pool), &manifest).await {
-            tracing::warn!("[prompt-manifest] save failed: {error}");
-        }
-    });
-}
-
-pub async fn fetch_prompt_manifest(
-    pg_pool: Option<&PgPool>,
-    turn_id: &str,
-) -> Result<Option<PromptManifest>> {
-    let Some(pool) = pg_pool else {
-        return Ok(None);
-    };
-    fetch_prompt_manifest_pg(pool, turn_id).await
-}
-
-async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Result<i64> {
-    let turn_id = manifest.turn_id.trim();
-    if turn_id.is_empty() {
-        return Err(anyhow!("prompt manifest turn_id is required"));
-    }
-    let channel_id = manifest.channel_id.trim();
-    if channel_id.is_empty() {
-        return Err(anyhow!("prompt manifest channel_id is required"));
-    }
+    let turn_id = required("turn_id", &manifest.turn_id)?;
+    let channel_id = required("channel_id", &manifest.channel_id)?;
 
     let mut tx = pool.begin().await?;
-    let total_input_tokens_est = manifest
-        .layers
-        .iter()
-        .filter(|layer| layer.enabled)
-        .fold(0_i64, |sum, layer| sum.saturating_add(layer.tokens_est));
-    let total_input_bytes = manifest.total_input_bytes.max(0);
-    let layer_count = usize_to_i64(manifest.layers.iter().filter(|layer| layer.enabled).count());
+    let (_, total_input_tokens_est, layer_count) = manifest.enabled_totals();
 
     let manifest_id: i64 = sqlx::query_scalar(
         "INSERT INTO prompt_manifests (
@@ -77,7 +39,7 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
     .bind(turn_id)
     .bind(channel_id)
     .bind(normalized_opt(manifest.profile.as_deref()))
-    .bind(total_input_bytes)
+    .bind(manifest.total_input_bytes.max(0))
     .bind(total_input_tokens_est)
     .bind(layer_count)
     .fetch_one(&mut *tx)
@@ -90,39 +52,14 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
 
     let retention_for_write = current_retention_config();
     for layer in &manifest.layers {
-        let layer_name = layer.layer_name.trim();
-        if layer_name.is_empty() {
-            return Err(anyhow!("prompt manifest layer_name is required"));
-        }
-
-        let cap = retention_for_write
-            .filter(|cfg| cfg.enabled)
-            .and_then(|cfg| cfg.cap_for(layer.content_visibility.kind()));
-        let mut full_content_for_write = layer.full_content.clone();
-        let mut redacted_preview_for_write = layer.redacted_preview.clone();
-        let mut is_truncated_for_write = layer.is_truncated;
-        if let Some(cap) = cap {
-            match layer.content_visibility {
-                PromptContentVisibility::AdkProvided => {
-                    if let Some(body) = full_content_for_write.take() {
-                        let (capped, truncated) = apply_byte_cap(body, Some(cap));
-                        if truncated {
-                            is_truncated_for_write = true;
-                        }
-                        full_content_for_write = Some(capped);
-                    }
-                }
-                PromptContentVisibility::UserDerived => {
-                    if let Some(preview) = redacted_preview_for_write.take() {
-                        let (capped, truncated) = apply_byte_cap(preview, Some(cap));
-                        if truncated {
-                            is_truncated_for_write = true;
-                        }
-                        redacted_preview_for_write = Some(capped);
-                    }
-                }
-            }
-        }
+        let layer_name = required("layer_name", &layer.layer_name)?;
+        let mut full_content = layer.full_content.clone();
+        let mut redacted_preview = layer.redacted_preview.clone();
+        let truncated = layer.content_visibility.apply_retention(
+            retention_for_write,
+            &mut full_content,
+            &mut redacted_preview,
+        );
 
         sqlx::query(
             "INSERT INTO prompt_manifest_layers (
@@ -150,19 +87,36 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         .bind(layer.tokens_est)
         .bind(&layer.content_sha256)
         .bind(layer.content_visibility.as_str())
-        .bind(full_content_for_write.as_deref())
-        .bind(redacted_preview_for_write.as_deref())
-        .bind(is_truncated_for_write)
+        .bind(full_content.as_deref())
+        .bind(redacted_preview.as_deref())
+        .bind(layer.is_truncated || truncated)
         .bind(layer.original_bytes)
         .execute(&mut *tx)
         .await?;
     }
 
     tx.commit().await?;
-    Ok(manifest_id)
+    Ok(Some(manifest_id))
 }
 
-async fn fetch_prompt_manifest_pg(pool: &PgPool, turn_id: &str) -> Result<Option<PromptManifest>> {
+pub fn spawn_save_prompt_manifest(pg_pool: Option<PgPool>, manifest: PromptManifest) {
+    let Some(pool) = pg_pool else {
+        return;
+    };
+    tokio::spawn(async move {
+        if let Err(error) = save_prompt_manifest(Some(&pool), &manifest).await {
+            tracing::warn!("[prompt-manifest] save failed: {error}");
+        }
+    });
+}
+
+pub async fn fetch_prompt_manifest(
+    pg_pool: Option<&PgPool>,
+    turn_id: &str,
+) -> Result<Option<PromptManifest>> {
+    let Some(pool) = pg_pool else {
+        return Ok(None);
+    };
     let turn_id = turn_id.trim();
     if turn_id.is_empty() {
         return Ok(None);
