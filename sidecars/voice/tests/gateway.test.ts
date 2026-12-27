@@ -137,6 +137,9 @@ test('voice_gateway_roundtrip', async t => {
   assert.deepEqual(f.events.filter(e => e.type === 'playbackProgress').map(e => e.acceptedBytes), [640])
   call.play({ ...frames[0], microphone: true })
   call.stopPlayback()
+  f.speak('one', Buffer.from([0xf8, 0xff, 0xfe]))
+  await setImmediate()
+  f.quiet('one')
   const count = f.sent.length
   t.mock.timers.tick(6000)
   assert.equal(f.sent.length, count)
@@ -167,7 +170,6 @@ test('voice_gateway_stalled_dave_rejoins_three_times_without_identifying_again',
   for (let i = 0; i < 4; i++) {
     f.speak('one', Buffer.from([0xf8, 0xff, 0xfe]))
     await setImmediate()
-    if (i === 0) f.quiet('one')
     t.mock.timers.tick(5999)
     assert.equal(f.requests.at(-1), '2')
     t.mock.timers.tick(1)
@@ -181,6 +183,20 @@ test('voice_gateway_stalled_dave_rejoins_three_times_without_identifying_again',
   assert.deepEqual(f.events.filter(e => e.type === 'joined').map(e => e.generation), [1, 2, 3, 4])
   assert.ok(f.events.some(e => e.type === 'error' && e.stage === 'reconnect' && e.fatal))
   assert.equal(call.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(640) }), false)
+})
+
+test('voice_gateway_decoded_rejoins_reset_the_limit', async t => {
+  const f = fixture(t)
+  f.connect()
+  for (let i = 0; i < 4; i++) {
+    f.speak('one')
+    t.mock.timers.tick(6000)
+    f.rejoin()
+    f.speak('one', tone())
+    await setImmediate()
+    f.quiet('one')
+  }
+  assert.deepEqual(f.events.filter(e => e.type === 'frame').map(e => e.generation), [2, 3, 4, 5])
 })
 
 test('voice_gateway_opt_in_and_rolling_identify_limit', t => {
