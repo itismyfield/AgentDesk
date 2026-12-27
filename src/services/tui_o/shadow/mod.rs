@@ -55,7 +55,8 @@ pub enum UnitKind {
     ToolImage,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(not(test), derive(Clone))]
 pub struct UnitKey {
     pub channel_id: u64,
     pub provider: ShadowProvider,

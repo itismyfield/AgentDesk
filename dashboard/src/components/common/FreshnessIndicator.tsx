@@ -1,26 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useI18n, type UiLanguage } from "../../i18n";
 import { useNow } from "../../lib/useNow";
 import { getSystemHealthTone, type SystemHealthTone } from "../../theme/statusTokens";
 
 interface FreshnessIndicatorProps {
-  timestamp: number | string | null | undefined;
-  staleAfterSeconds?: number;
-  criticalAfterSeconds?: number;
-  label?: string;
-  emptyLabel?: string;
-  tickMs?: number;
-  className?: string;
-  style?: CSSProperties;
-  compact?: boolean;
-  announceToneChange?: boolean;
-}
-
-function toMs(value: number | string | null | undefined): number | null {
-  if (value == null) return null;
-  if (typeof value === "number") return value > 1e12 ? value : value * 1000;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  timestamp: number;
+  staleAfterSeconds: number;
+  criticalAfterSeconds: number;
+  label: string;
 }
 
 function formatRelative(deltaSeconds: number, lang: UiLanguage): string {
@@ -43,13 +29,11 @@ function formatRelative(deltaSeconds: number, lang: UiLanguage): string {
   return lang === "ko" ? `${d}일 전` : lang === "ja" ? `${d}日前` : lang === "zh" ? `${d}天前` : `${d}d ago`;
 }
 
-type FreshnessTone = SystemHealthTone;
-
 function deriveTone(
   deltaSeconds: number,
   staleAfterSeconds: number,
   criticalAfterSeconds: number,
-): FreshnessTone {
+): SystemHealthTone {
   if (deltaSeconds >= criticalAfterSeconds) return "critical";
   if (deltaSeconds >= staleAfterSeconds) return "warning";
   return "healthy";
@@ -57,91 +41,26 @@ function deriveTone(
 
 export function FreshnessIndicator({
   timestamp,
-  staleAfterSeconds = 30,
-  criticalAfterSeconds = 120,
+  staleAfterSeconds,
+  criticalAfterSeconds,
   label,
-  emptyLabel = "—",
-  tickMs = 5_000,
-  className,
-  style,
-  compact = false,
-  announceToneChange = false,
 }: FreshnessIndicatorProps) {
   const i18n = useI18n();
-  const lang: UiLanguage = i18n.__fromProvider ? i18n.language : "ko";
-  const resolvedLabel = label ?? (lang === "ko" ? "업데이트" : lang === "ja" || lang === "zh" ? "更新" : "Updated");
-  const now = useNow(tickMs, timestamp != null);
-
-  const ms = toMs(timestamp);
-  const currentTone: FreshnessTone | "empty" =
-    ms == null
-      ? "empty"
-      : deriveTone(
-          Math.max(0, (now - ms) / 1000),
-          staleAfterSeconds,
-          criticalAfterSeconds,
-        );
-  const announcedToneRef = useRef<FreshnessTone | "empty" | null>(null);
-  const [liveMessage, setLiveMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!announceToneChange) return;
-    if (announcedToneRef.current === currentTone) return;
-    announcedToneRef.current = currentTone;
-    setLiveMessage(
-      currentTone === "empty"
-        ? emptyLabel
-        : `${resolvedLabel}: ${currentTone}`,
-    );
-  }, [announceToneChange, currentTone, emptyLabel, resolvedLabel]);
-
-  if (ms == null) {
-    const tone = getSystemHealthTone("unknown");
-    return (
-      <span
-        className={className}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 4,
-          fontSize: 11,
-          color: tone.text,
-          ...style,
-        }}
-      >
-        <span
-          aria-hidden
-          style={{ width: 6, height: 6, borderRadius: "50%", background: tone.accent }}
-        />
-        {emptyLabel}
-        {announceToneChange ? (
-          <span
-            role="status"
-            aria-live="polite"
-            style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}
-          >
-            {liveMessage}
-          </span>
-        ) : null}
-      </span>
-    );
-  }
-
-  const tone = getSystemHealthTone(currentTone as FreshnessTone);
+  const lang = i18n.__fromProvider ? i18n.language : "ko";
+  const now = useNow(5_000);
+  const ms = timestamp > 1e12 ? timestamp : timestamp * 1000;
   const deltaSeconds = Math.max(0, (now - ms) / 1000);
-  const text = formatRelative(deltaSeconds, lang);
+  const tone = getSystemHealthTone(deriveTone(deltaSeconds, staleAfterSeconds, criticalAfterSeconds));
 
   return (
     <span
       title={new Date(ms).toLocaleString(i18n.__fromProvider ? i18n.locale : undefined)}
-      className={className}
       style={{
         display: "inline-flex",
         alignItems: "center",
         gap: 4,
         fontSize: 11,
         color: tone.text,
-        ...style,
       }}
     >
       <span
@@ -154,16 +73,7 @@ export function FreshnessIndicator({
           flexShrink: 0,
         }}
       />
-      {compact ? text : `${resolvedLabel} · ${text}`}
-      {announceToneChange ? (
-        <span
-          role="status"
-          aria-live="polite"
-          style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}
-        >
-          {liveMessage}
-        </span>
-      ) : null}
+      {`${label} · ${formatRelative(deltaSeconds, lang)}`}
     </span>
   );
 }

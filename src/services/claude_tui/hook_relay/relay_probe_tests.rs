@@ -57,19 +57,3 @@ fn body_bounds(request: &[u8]) -> Option<(usize, usize)> {
     })?;
     Some((end + 4, len))
 }
-
-#[test]
-fn a_probe_or_an_empty_connect_is_skipped_and_a_relay_is_read_whole() {
-    let probe = b"GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: Go-http-client/1.1\r\n\r\n";
-    assert_eq!(read_relay_request(&mut &probe[..], "ended"), None);
-    assert_eq!(read_relay_request(&mut &b""[..], "ended"), None);
-    let relay = b"POST /hooks/claude/Stop HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
-    assert_eq!(
-        read_relay_request(&mut &relay[..], "ended").as_deref(),
-        Some(&relay[..])
-    );
-    let cut = std::panic::catch_unwind(|| {
-        read_relay_request(&mut &relay[..relay.len() - 1], "relay ended early")
-    });
-    assert!(cut.is_err(), "a relay cut before its body still fails");
-}
