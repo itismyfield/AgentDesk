@@ -1100,9 +1100,8 @@ impl Port {
                 } else if keyed && let Some(ticket) = handle.native_ticket(id) {
                     unbound.push((id.clone(), ticket));
                 } else if phase.outcome().is_some() {
-                    let ended =
-                        superseded && matches!(phase.control(), Some(Control::Cancelled { .. }));
-                    effects.push((id.clone(), ended));
+                    let cancelled = matches!(phase.control(), Some(Control::Cancelled { .. }));
+                    effects.push((id.clone(), superseded && cancelled));
                 }
             }
             for (id, ended) in cancel {
@@ -1117,11 +1116,9 @@ impl Port {
         for (id, ticket) in unbound {
             self.bind_pending(&id, &ticket).await;
         }
+        let ports = NativeEffectPorts::new(&self.shared);
         for (id, ended) in effects {
-            if let Err(detail) = NativeEffectPorts::new(&self.shared)
-                .drive_execution(owner, &id, ended)
-                .await
-            {
+            if let Err(detail) = ports.drive_execution(owner, &id, ended).await {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");
             }
         }

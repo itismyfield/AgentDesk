@@ -2151,6 +2151,14 @@ fn codex_event(kind: &str, turn: &str) -> Value {
     json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn}})
 }
 
+fn start_codex_turn(file: &mut File, session: &str, turn: &str) {
+    if file.metadata().unwrap().len() == 0 {
+        let meta = json!({"type":"session_meta","payload":{"id":session}});
+        writeln!(file, "{meta}").unwrap();
+    }
+    writeln!(file, "{}", codex_event("task_started", turn)).unwrap();
+}
+
 fn codex_input(turn: &str, text: &str) -> [Value; 2] {
     [
         json!({"type":"response_item","payload":{"type":"message","role":"user",
@@ -2185,9 +2193,9 @@ fn write_answer(
     let turn_id = channel.to_string();
     let mut file = File::options().append(true).open(path).unwrap();
     if shared.provider == ProviderKind::Codex {
-        for row in [codex_event("task_started", &turn_id)]
+        start_codex_turn(&mut file, session, &turn_id);
+        for row in codex_input(&turn_id, input)
             .into_iter()
-            .chain(codex_input(&turn_id, input))
             .chain(codex_reply(&turn_id, reply, "final_answer"))
             .chain([codex_event("task_complete", &turn_id)])
         {
@@ -2304,16 +2312,13 @@ async fn accepted_stop_needs_idle_and_a_late_receipt_still_wins_once_pg() {
         if late {
             codex_rollout(&f);
         } else {
+            let source = f.ticket.source.as_ref().unwrap();
             let mut file = File::options()
                 .append(true)
-                .open(&f.ticket.source.as_ref().unwrap().transcript)
+                .open(&source.transcript)
                 .unwrap();
-            for row in [
-                codex_event("task_started", "one"),
-                codex_event("turn_aborted", "one"),
-            ] {
-                writeln!(file, "{row}").unwrap();
-            }
+            start_codex_turn(&mut file, &source.session_id, "one");
+            writeln!(file, "{}", codex_event("turn_aborted", "one")).unwrap();
         }
         native_poll(&mut capture, &shared).await;
         native_poll(&mut capture, &shared).await;
