@@ -6,32 +6,17 @@ use uuid::Uuid;
 use super::board::DONE;
 use super::error::Result;
 use super::events::{Place, record};
-use super::items::{Item, ItemInput};
+use super::items::Item;
 use super::runs::{Open, ask_person, busy, change_open, close_down, open};
-use super::waiting::{Condition, Hold, validate};
+use super::waiting::validate;
 use super::{
-    Control, Project, StopMode, Workspaces, conflict, find, fresh, invalid, items, lock, missing,
-    overlaid, pipelines, write_transition,
+    Control, Project, Workspaces, conflict, find, fresh, invalid, items, lock, missing, overlaid,
+    pipelines, write_transition,
 };
-use crate::domain::pipeline::{ItemStatus, Owner, Plan, Run};
-
-#[derive(Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Command {
-    pub reason: String,
-    pub expected_control_epoch: Option<i64>,
-    pub expected_pipeline_revision: Option<i64>,
-    pub expected_revision: Option<i64>,
-}
-
-impl From<&str> for Command {
-    fn from(reason: &str) -> Self {
-        Self {
-            reason: reason.into(),
-            ..Self::default()
-        }
-    }
-}
+use crate::domain::pipeline::{
+    Action, Command, Condition, Hold, ItemInput, ItemStatus, ItemVersion, Owner, Plan, Run,
+    StopMode,
+};
 
 impl Command {
     fn check(self, project: &Project) -> Result<String> {
@@ -189,27 +174,6 @@ pub async fn patch<'a>(
     Ok(next)
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Action {
-    Cancel {
-        reason: String,
-    },
-    Redo {
-        stage: String,
-        #[serde(default)]
-        key: String,
-        reason: String,
-    },
-    Reopen {
-        reason: String,
-    },
-    #[serde(skip_deserializing)]
-    Finish {
-        reason: String,
-    },
-}
-
 impl Action {
     fn reason(&self) -> &str {
         match self {
@@ -267,14 +231,6 @@ pub async fn act<'a>(
     act_at(pool, workspaces, (project, item), action, actor, None).await
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ItemVersion {
-    control_epoch: i64,
-    pipeline_revision: i64,
-    revision: i64,
-}
-
 pub async fn act_at<'a>(
     pool: impl Acquire<'a, Database = Postgres>,
     workspaces: &Workspaces,
@@ -291,10 +247,9 @@ pub async fn act_at<'a>(
     let mut opened = open(&mut tx, uid, false, workspaces).await?;
     opened.project.edit_at(&mut tx, false).await?;
     if let Some(version) = expected {
-        fresh("item", version.revision, opened.item.revision)?;
-        opened
-            .project
-            .check_version(Some(version.control_epoch), Some(version.pipeline_revision))?;
+        let (revision, epoch, pipeline) = version.values();
+        fresh("item", revision, opened.item.revision)?;
+        opened.project.check_version(Some(epoch), Some(pipeline))?;
         if opened.project.id != project {
             return Err(conflict(
                 "item_moved",
