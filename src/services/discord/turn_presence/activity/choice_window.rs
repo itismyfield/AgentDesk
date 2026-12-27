@@ -21,7 +21,7 @@ impl ChoiceWindow {
 }
 
 pub(super) fn note(channel: u64, run: &HostReading) {
-    if run.unread {
+    if run.liveness == SessionLiveness::ProbeFailed {
         return;
     }
     let record = run

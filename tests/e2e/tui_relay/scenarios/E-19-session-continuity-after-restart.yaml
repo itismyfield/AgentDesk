@@ -23,6 +23,8 @@ notes: |
   if restart recovery kills and recreates the TUI session instead of rebinding
   to the existing native provider session, and it fails if the post-restart turn loses
   pre-restart conversation context.
+  The socket stays fixed in this scenario. Boot selection tests cover a
+  changed socket on the same node while a saved engine is running.
 steps:
   - send_prompt: |
       E-19 restart continuity setup.

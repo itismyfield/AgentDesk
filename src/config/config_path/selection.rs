@@ -4,7 +4,7 @@ pub(crate) fn config_file_path(root: &Path) -> PathBuf {
     root.join("config").join("agentdesk.yaml")
 }
 
-pub(super) fn explicit_env() -> Option<PathBuf> {
+pub fn explicit_env() -> Option<PathBuf> {
     std::env::var_os("AGENTDESK_CONFIG")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
