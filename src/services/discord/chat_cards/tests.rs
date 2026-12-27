@@ -1422,7 +1422,7 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
 #[test]
 fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
-    on_desk(kind, (86_030_005, None), async |desk| {
+    on_desk(kind, (86_030_005, Some(86_030_027)), async |desk| {
         desk.core.world().on_key = None;
         desk.bash("t1", "make").await;
         desk.ask("permission", "approve Bash: make").await;
@@ -1437,6 +1437,20 @@ fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
         desk.ask("permission", "approve Bash: ls").await;
         desk.card(Method::POST, 2, "ls").await;
         assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 2));
+
+        let second = desk.shown(2).await;
+        assert!(desk.press(2, &second, 0).await);
+        let sent = async {
+            while desk.keys().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        };
+        await_within(sent, WAIT_CAP).await;
+        desk.bash("t3", "pwd").await;
+        desk.ask("permission", "approve Bash: pwd").await;
+        desk.shown(3).await;
+        assert!(desk.order(2, "결과를 확인하지 못했어요", 3));
+        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned(); 2], 3));
     });
 }
 
