@@ -172,13 +172,22 @@ fn directory_sync_failure_issues_no_permit_and_recovery_requires_sync() {
 }
 
 #[cfg(unix)]
+const PERSON_ORIGIN_TRACE: &str = r#"[
+  {"step":"Init","binds":["machine","first","second"],"ownTurns":0,"queue":["machine","first","second"],"delivered":[]},
+  {"step":"Promote","binds":["first","machine","second"],"ownTurns":0,"queue":["first","machine","second"],"delivered":[]},
+  {"step":"Join","binds":["machine","second"],"ownTurns":0,"queue":["machine","second"],"delivered":["first"]},
+  {"step":"Promote","binds":["second","machine"],"ownTurns":0,"queue":["second","machine"],"delivered":["first"]},
+  {"step":"Join","binds":["machine"],"ownTurns":0,"queue":["machine"],"delivered":["first","second"]},
+  {"step":"Idle","binds":[],"ownTurns":1,"queue":[],"delivered":["first","second"]}
+]"#;
+
+#[cfg(unix)]
 #[test]
 fn person_origin_queue_replays_the_tlc_path() {
     let _root = TestRuntimeRootGuard::new();
     let mut queue = owner(727282);
     let names = ["machine", "first", "second"];
-    let trace: Vec<Value> =
-        serde_json::from_str(include_str!("person_origin_queue.trace.json")).unwrap();
+    let trace: Vec<Value> = serde_json::from_str(PERSON_ORIGIN_TRACE).unwrap();
     let mut delivered = Vec::new();
     let mut own_turns = 0;
     for row in &trace {
