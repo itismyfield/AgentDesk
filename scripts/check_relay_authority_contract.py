@@ -95,7 +95,6 @@ def workflow_job_reader(repo_root: Path) -> WorkflowJob:
 
 def validate_workflow_contract(
     repo_root: Path,
-    lanes: Sequence[Lane],
     mutations_present: bool,
     workflow_job: WorkflowJob | None = None,
 ) -> None:
@@ -137,7 +136,6 @@ def validate_workflow_contract(
 
     if not mutations_present:
         return
-    mutation_job = workflow_job(RELAY_AUTHORITY_MUTATIONS_JOB)
     strategy = mutation_job.get("strategy")
     if strategy != {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3]}}:
         raise ManifestError(
@@ -274,7 +272,7 @@ def load_active_lanes(
     if not active:
         raise ManifestError("manifest must declare at least one active lane")
     if repo_root is not None:
-        validate_workflow_contract(repo_root, active, mutations_present, workflow_job)
+        validate_workflow_contract(repo_root, mutations_present, workflow_job)
     return active, gaps
 
 
@@ -405,13 +403,10 @@ def nextest_test_names(path: Path) -> list[tuple[str, str]]:
     return sorted(runnable)
 
 
-def select_lane(lane: Lane, names: Sequence[str | tuple[str, str]]) -> LaneResult:
-    """libtest selection in the binary the command builds: a test runs when its name contains any filter.
-    A bare name belongs to the root binary."""
-    ids = [(ROOT_BINARY, item) if isinstance(item, str) else item for item in names]
-    selected = [name for binary, name in ids
-                if binary == lane.binary and any(item in name for item in lane.filters)]
-    return LaneResult(lane, len(selected))
+def select_lane(lane: Lane, names: Sequence[tuple[str, str]]) -> LaneResult:
+    binary, filters = lane.binary, lane.filters
+    selected = sum(1 for target, name in names if target == binary and any(item in name for item in filters))
+    return LaneResult(lane, selected)
 
 
 def lane_source_failures(lanes: Sequence[Lane], repo_root: Path) -> list[str]:

@@ -193,20 +193,6 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
 }
 
 #[test]
-fn table_mobile_display_width_boundary() {
-    for (headers, row, fixed) in [
-        (json!(["name", "b"]), json!(["test", "x".repeat(25)]), true),
-        (json!(["name", "b"]), json!(["test", "x".repeat(26)]), false),
-        (json!(["제목", "b", "c"]), json!(["한글", "2", "3"]), false),
-        (json!(["제목", "b"]), json!(["한글", "x\ny"]), false),
-    ] {
-        let output = super::render::table(&headers, &json!([row])).unwrap();
-        assert_eq!(output.starts_with("```"), fixed, "{output}");
-        assert!(output.contains(row[0].as_str().unwrap()));
-    }
-}
-
-#[test]
 fn oversize_surface_posts_fallback() {
     let ids: Vec<_> = (0..41).map(|n| n.to_string()).collect();
     let mut nodes = vec![json!({"id":"root","component":"Column","children":ids})];

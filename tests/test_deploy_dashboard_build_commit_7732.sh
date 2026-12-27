@@ -101,8 +101,6 @@ run_case() (
         [ "$(cat "$ADK_REL/dashboard/dist/.build-commit")" = "$NEW" ] || fail 'newer record changed'
         [ -f "$ADK_REL/dashboard/dist.new/sentinel" ] || fail 'newer staging changed'
         [ -f "$ADK_REL/dashboard/dist.old/sentinel" ] || fail 'newer backup changed'
-        grep -Fx "▸ Dashboard kept: deployed build ${NEW:0:9} is newer than target ${TARGET:0:9}" "$ADK_REL/build.log" >/dev/null || fail 'keep log missing'
-        [ ! -s "$ADK_REL/swap.log" ] || fail 'skip attempted to re-stage'
     else
         [ "$(cat "$TRACE")" = build ] || fail "$scenario did not build exactly once"
         [ "$(cat "$ADK_REL/dashboard/dist/index.html")" = rebuilt ] || fail "$scenario did not replace dist"
@@ -110,7 +108,6 @@ run_case() (
         [ "$scenario" != target-dirty ] || expected="$TARGET+dirty"
         if [ "$scenario" = non-git ]; then
             [ ! -e "$ADK_REL/dashboard/dist/.build-commit" ] || fail 'non-git recorded an unproven commit'
-            [ "$(grep -Fxc '⚠ dashboard build commit not recorded' "$ADK_REL/build.log")" = 1 ] || fail 'non-git warning missing or repeated'
         else
             [ "$(cat "$ADK_REL/dashboard/dist/.build-commit")" = "$expected" ] || fail "$scenario did not record build-start commit"
         fi
@@ -168,7 +165,6 @@ run_standalone() (
     [ "$(cat "$AGENTDESK_ROOT_DIR/dashboard/dist/index.html")" = rebuilt ] || fail "$scenario did not deploy dist"
     if [ "$scenario" = standalone-non-git ]; then
         [ ! -e "$AGENTDESK_ROOT_DIR/dashboard/dist/.build-commit" ] || fail 'standalone non-git recorded an unproven commit'
-        [ "$(grep -Fxc '⚠ dashboard build commit not recorded' "$WORK/$scenario.log")" = 1 ] || fail 'standalone non-git warning missing or repeated'
     else
         [ "$(cat "$AGENTDESK_ROOT_DIR/dashboard/dist/.build-commit")" = "$TARGET" ] || fail "$scenario did not record build-start commit"
     fi

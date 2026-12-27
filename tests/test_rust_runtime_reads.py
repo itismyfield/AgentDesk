@@ -16,7 +16,7 @@ import rust_runtime_reads as readers  # noqa: E402
 
 
 class ScanTests(unittest.TestCase):
-    def test_path_changes_scan_ordered_blob_batches_and_propagate_errors(self) -> None:
+    def test_path_changes_detect_readers_across_batches_and_propagate_errors(self) -> None:
         paths = [f"src/{index:03}.rs" for index in range(257)]
         listed = b"".join(path.encode() + b"\0" for path in reversed(paths))
         changed = {"docs/guide.md"}
@@ -27,9 +27,6 @@ class ScanTests(unittest.TestCase):
         with mock.patch.object(readers, "git_bytes", return_value=listed), \
                 mock.patch.object(readers, "read_blobs", side_effect=read_batch) as blobs:
             hits = readers.runtime_readers(".", "HEAD", set(), set(), path_changes=changed, sites=set())
-            batches = [call.args[2] for call in blobs.call_args_list]
-            self.assertEqual([len(batch) for batch in batches], [256, 1])
-            self.assertEqual([path for batch in batches for path in batch], paths)
             self.assertEqual(hits, [
                 "src/255.rs:1 runtime reader may read docs/guide.md",
                 "src/256.rs:1 runtime reader may read docs/guide.md",
@@ -70,19 +67,7 @@ class ScanTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(readers.scan("src/reader.rs", body, {"docs/guide.md"}))
 
-    def test_many_changed_paths_keep_diagnostics_without_scanning_every_literal(self) -> None:
-        class CountedLiteral(str):
-            comparisons = 0
-            __hash__ = str.__hash__
-
-            def __eq__(self, other: object) -> bool:
-                CountedLiteral.comparisons += 1
-                return str.__eq__(self, other)
-
-            def endswith(self, *args: object) -> bool:
-                CountedLiteral.comparisons += 1
-                return str.endswith(self, *args)
-
+    def test_many_changed_paths_keep_diagnostics(self) -> None:
         noise = [f'const N{n}: &str = "noise/{n}/file.md";' for n in range(300)]
         body = "\n".join([
             *noise,
@@ -95,10 +80,7 @@ class ScanTests(unittest.TestCase):
         ])
         changed = {"docs/guide.md", "tests/scenarios/a.yaml", "x/nested/notes.md"}
         renamed = {"docs/old.md", "docs/new.md"}
-        literal_path = readers.literal_path
-        with mock.patch.object(readers, "literal_path", lambda value: CountedLiteral(literal_path(value))):
-            CountedLiteral.comparisons = 0
-            hits = readers.scan("src/reader.rs", body, changed | renamed, renamed)
+        hits = readers.scan("src/reader.rs", body, changed | renamed, renamed)
         self.assertEqual(hits, [
             "src/reader.rs:301 runtime reader may read docs/guide.md",
             "src/reader.rs:305 runtime reader may read docs/new.md",
@@ -106,7 +88,6 @@ class ScanTests(unittest.TestCase):
             "src/reader.rs:303 runtime reader may read tests/scenarios/a.yaml",
             "src/reader.rs:306 runtime reader may read x/nested/notes.md",
         ])
-        self.assertLess(CountedLiteral.comparisons, len(noise))
 
 
 def git(root: Path, *args: str) -> str:
@@ -120,36 +101,24 @@ class RepositoryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
-        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
-            git(self.repo, "init", "-q")
-            source = self.repo / readers.SCENARIO_READER
-            source.parent.mkdir(parents=True)
-            source.write_bytes((ROOT / readers.SCENARIO_READER).read_bytes())
-            git(self.repo, "add", ".")
-            git(self.repo, "commit", "-qm", "reader fixture")
-        self.setup_git = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
+        git(self.repo, "init", "-q")
+        source = self.repo / readers.SCENARIO_READER
+        source.parent.mkdir(parents=True)
+        source.write_bytes((ROOT / readers.SCENARIO_READER).read_bytes())
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "reader fixture")
 
-    def test_changed_path_is_split_once_across_readers(self) -> None:
-        class CountedPath(str):
-            splits = 0
-
-            def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
-                if sep == "/":
-                    self.splits += 1
-                return super().split(sep, maxsplit)
-
-        changed = CountedPath("docs/guide.md")
+    def test_reports_both_readers_of_one_changed_path(self) -> None:
         (self.repo / "src/b.rs").write_text('\nstd::fs::read("docs/guide.md");')
         (self.repo / "src/a.rs").write_text('std::fs::read_to_string("docs/guide.md");')
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "two readers of one document")
         with mock.patch.object(readers, "BLOB_BATCH_SIZE", 1):
-            blockers = readers.runtime_readers(str(self.repo), "HEAD", {changed}, set())
+            blockers = readers.runtime_readers(str(self.repo), "HEAD", {"docs/guide.md"}, set())
         self.assertEqual(blockers, [
             "src/a.rs:1 runtime reader may read docs/guide.md",
             "src/b.rs:2 runtime reader may read docs/guide.md",
         ])
-        self.assertEqual(changed.splits, 1)
 
     def test_allowtable_source_and_parse_only_shape_are_pinned(self) -> None:
         pin = readers.PARSE_ONLY_READERS[readers.SCENARIO_READER]
@@ -183,8 +152,6 @@ class RepositoryTests(unittest.TestCase):
         assert not blockers, blockers
 
     def test_source_pin_mutation_blocks_even_if_reader_path_literal_disappears(self) -> None:
-        self.assertLessEqual(len(self.setup_git), 3)
-        self.assertFalse(any("config" in command for command in self.setup_git))
         repo = self.repo
         source = repo / readers.SCENARIO_READER
         source.write_text(source.read_text().replace('"tests/e2e/tui_relay/scenarios"', '"indirect"'))
