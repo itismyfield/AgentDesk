@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, WARN_AFTER, arm_deadline};
+use super::drive::{Drive, arm_deadline};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -20,7 +20,6 @@ struct WatchStats {
     started: tokio::time::Instant,
     probe_count: u64,
     probe_elapsed: Duration,
-    warned: bool,
 }
 
 impl WatchStats {
@@ -29,7 +28,6 @@ impl WatchStats {
             started: tokio::time::Instant::now(),
             probe_count: 0,
             probe_elapsed: Duration::ZERO,
-            warned: false,
         }
     }
 }
@@ -64,26 +62,7 @@ impl Watch {
         self.next_look = Some(tokio::time::Instant::now() + LOOK);
     }
 
-    fn warn_if_long(&mut self, channel: u64) -> Option<tokio::time::Instant> {
-        if self.queued_generation.is_some() {
-            return None;
-        }
-        let stats = self.stats.as_mut()?;
-        if !stats.warned && stats.started.elapsed() >= WARN_AFTER {
-            stats.warned = true;
-            tracing::warn!(
-                channel_id = channel,
-                message_id = self.message,
-                generation = self.generation,
-                held_ms = stats.started.elapsed().as_millis() as u64,
-                "held watch reached 120 seconds"
-            );
-        }
-        (!stats.warned).then_some(stats.started + WARN_AFTER)
-    }
-
     fn finish_stats(&mut self, channel: u64, reason: &'static str) {
-        let _ = self.warn_if_long(channel);
         if let Some(stats) = self.stats.take() {
             tracing::info!(
                 channel_id = channel,
@@ -184,13 +163,6 @@ pub(super) fn next_look(drive: &Drive) -> Option<tokio::time::Instant> {
         .get(&drive.channel)
         .filter(|watch| watch.matches_actor(drive))
         .and_then(|watch| watch.next_look)
-}
-
-pub(super) fn warning_due(drive: &Drive) -> Option<tokio::time::Instant> {
-    watches()
-        .get_mut(&drive.channel)
-        .filter(|watch| watch.matches_actor(drive))
-        .and_then(|watch| watch.warn_if_long(drive.channel))
 }
 
 pub(super) fn defer_look(drive: &Drive) {

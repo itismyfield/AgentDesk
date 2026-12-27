@@ -874,21 +874,13 @@ fn read_reply(
         session_id: session_id.clone(),
         raw_session_id: Some(session_id.clone()),
     });
-    let settled =
-        crate::services::provider::hosted_provider_terminal_only(turn.cancel.as_deref()).is_some();
     let read = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
         path,
         offset,
         Some(&session_id),
         sender.clone(),
         turn.cancel.clone(),
-        || {
-            if settled {
-                !target.gone()
-            } else {
-                target.alive()
-            }
-        },
+        || !target.gone(),
         None,
     )?;
     let ReadOutputResult::Completed { offset } = read else {

@@ -104,7 +104,7 @@ impl ChannelStop {
             shared: shared.clone(),
             provider: provider.clone(),
             channel,
-            target: StopTarget::judge(provider, &token, name, approved),
+            target: StopTarget::judge(name, approved),
             token,
             mailbox,
         }
