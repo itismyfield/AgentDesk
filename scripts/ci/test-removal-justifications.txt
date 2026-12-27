@@ -89,6 +89,7 @@ adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
+adk-runtime utils::wip_detect::tests::* | removed | #9307 Git 상태별 시험 3개에서 반복한 파일 분류를 기존 혼합 상태 시험에서 각 목록의 파일명까지 확인한다.
 agentdesk ke_routines_tests::reliability_pg::* | removed | #11789 이미 다루는 실행 기록 조회를 최신값만 바꿔 반복한다.
 agentdesk krx_tui_o_unix_tests::store_thread_children::* | removed | #11789 스레드 저장 전환 때 쓰던 빌드 표지와 초기화 성공 여부만 대조한다.
 agentdesk server::routes::agent_input_tests::* | removed | #11789 폐기된 부서 필드의 쓰기만 반복한다.
