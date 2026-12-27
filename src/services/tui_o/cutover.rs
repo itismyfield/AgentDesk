@@ -60,7 +60,8 @@ fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
             return Vec::new();
         };
         let owned = |channel: u64| Some((channel, owned_in(snapshot, channel)?));
-        snapshot.output_channels().into_iter().filter_map(owned).collect()
+        let channels = snapshot.output_channels();
+        channels.into_iter().filter_map(owned).collect()
     })
 }
 
@@ -367,7 +368,6 @@ fn claim_for_placement(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
-    pub use super::with_boot_channels as with_channels;
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
     use std::cell::RefCell;
