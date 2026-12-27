@@ -238,9 +238,9 @@ mod tests {
     use super::*;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
     use serde_json::json;
-    fn fixture() -> (crate::config::TestRuntimeRootGuard, Fixture, SourceBinding) {
-        let guard = crate::config::TestRuntimeRootGuard::new();
-        let f = Fixture::at(guard.path().join("runtime/receipt.json"), 81489981, true);
+    fn fixture() -> (Fixture, SourceBinding) {
+        let root = crate::config::runtime_root().unwrap();
+        let f = Fixture::at(root.join("runtime/receipt.json"), 81489981, true);
         let source = f.ticket.source.as_ref().unwrap();
         let binding = SourceBinding {
             channel_id: f.ticket.channel_id,
@@ -252,12 +252,12 @@ mod tests {
                 ino: source.file[1],
             },
         };
-        (guard, f, binding)
+        (f, binding)
     }
 
     #[test]
     fn native_8148_receipt_exact_fact_rejects_normalized_mixed_meta_and_duplicate_uuid() {
-        let (_guard, f, binding) = fixture();
+        let (f, binding) = fixture();
         let regs = f.history.native_classification_registrations().unwrap();
         for (body, meta, count) in [
             (json!("한국어 원본 입력"), false, 1),

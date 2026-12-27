@@ -185,9 +185,9 @@ pub(in crate::services::discord) mod template_fixtures {
         }
     }
 
-    pub(in crate::services::discord) fn runtime_with_prompt_templates() -> TestRuntimeRootGuard {
-        let root = TestRuntimeRootGuard::new();
-        install_prompt_templates(root.path());
+    pub(in crate::services::discord) fn runtime_with_prompt_templates() -> std::path::PathBuf {
+        let root = crate::config::runtime_root().unwrap();
+        install_prompt_templates(&root);
         root
     }
 

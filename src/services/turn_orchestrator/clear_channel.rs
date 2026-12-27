@@ -97,7 +97,6 @@ mod merge_tests {
 
     #[test]
     fn native_8148_merge_clear_admission_precedes_cold_and_adopted_owner() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         for adopted_first in [false, true] {
             let channel = ChannelId::new(8_148_987 + u64::from(adopted_first));
             let (path, namespace) = queued_head::v2_queue(&context(), channel).unwrap();
