@@ -1,7 +1,7 @@
 use super::super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedObservation, HostedOwner, HostedRecord, HostedState,
-    test_support::record,
+    HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
+    HostedState, load_hosted_execution_pg, test_support::record,
 };
 use crate::services::discord::recovery_engine::session_reader::{
     PASSES, reconnect_restarted_sessions_with_shared,
@@ -9,6 +9,7 @@ use crate::services::discord::recovery_engine::session_reader::{
 use crate::services::discord::turn_presence::activity::{activity_now, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 use crate::services::discord::{self, session_termination::retired_recovery};
+use crate::services::tmux_common;
 use crate::services::turn_orchestrator::Intervention;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use session_host::{
