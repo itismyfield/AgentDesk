@@ -665,21 +665,68 @@ fn finished_turn(provider: ShadowProvider) -> Vec<u8> {
     }
 }
 
+fn log_binding(runtime: &Path, event: &BindingEvent) {
+    use crate::services::tui_prompt_dedupe::binding_events as log;
+
+    let BindingRecord::Bound {
+        old,
+        new: BindingTarget::Source(new),
+        cause,
+        parent_hint,
+        evidence,
+    } = event.record.clone()
+    else {
+        panic!("only bound sources are logged: {event:?}");
+    };
+    let provider = match event.provider {
+        ShadowProvider::Claude => "claude",
+        ShadowProvider::Codex => "codex",
+    };
+    let logged = log::BindingEvent {
+        seq: event.seq,
+        channel_id: event.channel_id,
+        provider: provider.into(),
+        tmux_session: event.tmux_session.clone(),
+        execution_nonce: Some(event.execution_nonce.clone()),
+        old,
+        new: log::BindingTarget::Source(new),
+        cause,
+        parent_hint,
+        evidence: log::BindingEvidence {
+            hook_event: Some(evidence.hook_event),
+            received_at: evidence.received_at,
+        },
+        committed_at: event.committed_at,
+    };
+    let dir = runtime.join(log::BINDING_EVENTS_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{}.log", event.channel_id)))
+        .unwrap()
+        .write_all(&codex_line(serde_json::to_value(logged).unwrap()))
+        .unwrap();
+}
+
 async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
     use crate::services::session_host::terminal_choice::{Range, install_ranges};
     use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use crate::services::tui_o::writer::actor::run_channel;
+    use crate::services::tui_prompt_dedupe::binding_events::set_test_root;
 
     let providers = [ShadowProvider::Claude, ShadowProvider::Codex];
     for (channel, provider) in (first_channel..).zip(providers) {
         let _turns = TestConfirmation::new(channel);
         let (harness, path, first) = switched_over_on(channel, b"");
         harness.gate.acquired();
+        set_test_root(Some(harness._runtime.path()));
         let bindings = Arc::new(FakeBindings::new());
         let bind = |seq, old: Option<&SourceId>, new: &SourceId, cause| {
             let mut event = bound(seq, old, BindingTarget::Source(new.clone()), cause, None);
             (event.channel_id, event.provider) = (channel, provider);
+            log_binding(harness._runtime.path(), &event);
             bindings.commit(event);
         };
         let start = || {
@@ -720,6 +767,13 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
         append(&path, &previous);
         polls(6).await;
         assert_eq!(replies(), ["already posted"], "{provider:?}");
+        if provider == ShadowProvider::Claude {
+            let posts = harness.port.posts();
+            for prompt in ["typed in the terminal", "typed and refused"] {
+                let announced = posts.iter().filter(|post| post.contains(prompt)).count();
+                assert_eq!(announced, 1, "{prompt}: {posts:?}");
+            }
+        }
         let (old_path, old) = transcript(&path, "resume.jsonl", "resume", &previous);
         bind(2, Some(&first), &old, BindingCause::Resume);
         polls(3).await;
@@ -770,6 +824,7 @@ async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
         assert_eq!(pending(), missing, "{provider:?} after restart");
         assert_eq!(replies(), posted, "{provider:?}");
         install_ranges(channel, Vec::new());
+        set_test_root(None);
     }
 }
 
