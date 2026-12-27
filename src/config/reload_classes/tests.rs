@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use serde::de::{self, DeserializeOwned, Visitor};
 
 use super::*;
-use crate::config::{Config, RoutinesConfig};
 
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
 

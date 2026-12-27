@@ -6,7 +6,7 @@ use super::{
 use crate::services::settings::startup::{startup_reseed, sync_agents_from_config_pg};
 use crate::test_support::wait::join_within;
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{PgPool, Row};
+use sqlx::{Executor as _, PgPool, Row};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{

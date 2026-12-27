@@ -229,8 +229,7 @@ mod selector_cleanup_tests {
 
     mod session_authority_pg_tests {
         use super::super::{
-            clear_stale_session_id_pg, load_provider_session_ids_pg, reset_provider_session_pg,
-            update_raw_provider_transcript_len_watermark_pg,
+            load_provider_session_ids_pg, update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
 
