@@ -352,7 +352,7 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
         async |desk| {
             let pool = desk.rig.pool().clone();
             let stage = project_stage(&pool, id).await;
-            let path = desk.rig.root.path().join("input.json");
+            let path = desk.rig.root.path().join("runtime/input.json");
             let mut registry = ChannelMailboxRegistry::default();
             let mut mailbox = registry.handle(id.into());
             mailbox
