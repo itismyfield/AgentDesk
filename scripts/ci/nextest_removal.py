@@ -1,5 +1,6 @@
 """Parse and match base-diff test removal justifications."""
 
+from bisect import bisect_left
 from io import BytesIO
 from pathlib import Path
 import re
@@ -9,7 +10,6 @@ from tempfile import TemporaryDirectory
 
 PLATFORMS = ("linux", "macos", "windows")
 REMOVAL_KINDS = ("removed", "runnable->ignored")
-PREFIX_SUFFIX = "::*"
 # IDs outside this alphabet would need unverified filterset escaping.
 ID_RE = re.compile(r"^[A-Za-z0-9_:.\-]+$")
 
@@ -24,19 +24,19 @@ def check_id(binary_id, test_name):
     return (binary_id, test_name)
 
 
-def _module_targets(test):
-    binary, name = test.split(" ")
-    while "::" in name:
-        name = name.rsplit("::", 1)[0]
-        yield f"{binary} {name}{PREFIX_SUFFIX}"
+def _targets(test):
+    yield test
+    for end in range(test.index(" ") + 2, len(test.removesuffix("*")) + 1):
+        yield test[:end] + "*"
 
 
-def load_justifications(path):
-    """Reasons keyed by exact test or module prefix, kind and optional platform."""
-    return parse_justifications(Path(path).read_text(encoding="utf-8"), path)
+def load_justifications(path, base=None, inherited=None):
+    previous = Path(base).read_text(encoding="utf-8") if base else ""
+    return parse_justifications(Path(path).read_text(encoding="utf-8"), path, previous, inherited)
 
 
-def parse_justifications(text, path):
+def parse_justifications(text, path, base=None, inherited=None):
+    previous = set(base.splitlines()) if base is not None else None
     rows = {}
     covered = set()
     for n, line in enumerate(text.splitlines(), 1):
@@ -47,61 +47,65 @@ def parse_justifications(text, path):
             raise PlanError(f"{path}:{n}: need `<binary-id> <test> | removed|runnable->ignored | [platform=<os>] <reason>` (scope optional)")
         target, kind, reason = parts
         binary, name = target.split(" ")
-        prefix = name.endswith(PREFIX_SUFFIX)
-        module_or_test = name.removesuffix(PREFIX_SUFFIX)
-        check_id(binary, module_or_test)
-        if prefix and (kind != "removed" or not all(module_or_test.split("::"))):
-            raise PlanError(f"{path}:{n}: module prefixes must use `<module>::* | removed`")
+        stem = name.removesuffix("*")
+        check_id(binary, stem)
+        if name != stem and (kind != "removed" or not re.fullmatch(r"[^:]+(?:::[^:]+)*(?:::)?", stem)):
+            raise PlanError(f"{path}:{n}: prefixes must use `<name-prefix>* | removed`")
         platform = None
         if reason.startswith("[platform="):
             marker, separator, reason = reason.partition("] ")
             platform = marker.removeprefix("[platform=")
             if kind != "removed" or platform not in PLATFORMS or not separator or not reason.strip():
                 raise PlanError(f"{path}:{n}: only removed rows may name platform=linux, platform=macos or platform=windows")
+        key = (target, kind, platform)
+        if name != stem and previous is None:
+            key += (reason,)
+        elif name != stem and line in previous:
+            if inherited is not None:
+                inherited.add(key)
+            continue
         scopes = PLATFORMS + (None,) if platform is None else (None, platform)
-        ancestors = (target, *_module_targets(target))
-        if any((t, kind, scope) in rows for t in ancestors for scope in scopes) or any(
+        ancestors = tuple(_targets(target)) if previous is not None else ()
+        if key in rows or any((t, kind, scope) in rows for t in ancestors for scope in scopes) or any(
                 (target, kind, scope) in covered for scope in scopes):
             raise PlanError(f"{path}:{n}: {target} {kind} is listed twice (overlapping justifications)")
         covered.update((t, kind, platform) for t in ancestors)
-        rows[(target, kind, platform)] = reason
+        rows[key] = reason
     return rows
 
 
 def _presence_targets(ids, prefixes):
     tests = {f"{binary} {name}" for binary, name in ids}
-    if not prefixes:
-        return tests
-    return tests | {target for test in tests for target in _module_targets(test) if target in prefixes}
+    if prefixes:
+        ordered = sorted(tests)
+        for prefix in prefixes:
+            start = bisect_left(ordered, prefix[:-1])
+            if start < len(ordered) and ordered[start].startswith(prefix[:-1]):
+                tests.add(prefix)
+    return tests
 
 
 def judge_justifications(rows, losses, removed, present_sources, linux_base, linux_head):
     """Return missing loss platforms and the stale, landed and carried row sets."""
     source_presence = present_sources or {}
-    # The source report records base | head. Only the current head can block a prefix.
     heads = {p: ids - removed[p] for p, ids in source_presence.items()}
     heads.setdefault("linux", set()).update(linux_head)
-    prefixes = {target for target, _, _ in rows if target.endswith(PREFIX_SUFFIX)}
+    prefixes = {target for target, _, _ in rows if target.endswith("*")}
     head_targets = {p: _presence_targets(ids, prefixes) for p, ids in heads.items()}
 
-    def absent(target, platforms):
-        return all(p in head_targets and target not in head_targets[p] for p in platforms)
-
-    eligible = {row for row in rows if row[0] in prefixes and absent(row[0], (row[2],) if row[2] else PLATFORMS)}
     matched = set()
     missing = {}
     for (test, kind), platforms in losses.items():
-        prefix_targets = set(_module_targets(test)) & prefixes if eligible and kind == "removed" else ()
+        targets = tuple(_targets(test)) if prefixes and kind == "removed" else (test,)
         for platform in platforms:
-            matches = {(test, kind, scope) for scope in (None, platform)} & rows.keys()
-            matches.update({(target, kind, scope) for target in prefix_targets for scope in (None, platform)} & eligible)
+            matches = {(t, kind, scope) for t in targets for scope in (None, platform)} & rows.keys()
             matched.update(matches)
             if not matches:
                 missing.setdefault((test, kind), set()).add(platform)
 
     stale = rows.keys() - matched
     # A continuing exclusion retains its scope only while another platform has coverage.
-    carried = {row for row in stale if row[2] in source_presence and absent(row[0], (row[2],))
+    carried = {row for row in stale if row[2] in source_presence and row[0] not in head_targets[row[2]]
                and any(row[0] in targets for p, targets in head_targets.items() if p != row[2])}
     stale -= carried
     landed = set()
@@ -113,6 +117,7 @@ def judge_justifications(rows, losses, removed, present_sources, linux_base, lin
 
 
 def landed_rows(rows, repo, base_ref, result_root, result_ref=None):
+    from list_merge import REASONS
     from rust_test_sources import platform_tests
 
     sources = ("*Cargo.toml", "*.rs")
@@ -126,16 +131,18 @@ def landed_rows(rows, repo, base_ref, result_root, result_ref=None):
                 archive.extractall(directory, filter="data")
             return platform_tests(Path(directory), allow_missing_files=base)[0]
 
+    landed = set()
     try:
+        previous = set(git("show", f"{base_ref}:{REASONS}").decode().splitlines())
+        landed = {row for row, line in rows.items() if row[0].endswith("*") and line in previous}
         new = inventory(result_ref) if result_ref else platform_tests(result_root)[0]
         refs = (base_ref, result_ref) if result_ref else (base_ref,)
         same = (result_ref or repo == result_root) and not git("diff", "--name-only", *refs, "--", *sources)
         old = new if same else inventory(base_ref, base=True)
     except (OSError, subprocess.CalledProcessError, tarfile.TarError, ValueError):
-        return set()
-    known = set().union(*(tree[p][0] for tree in (old, new) for p in PLATFORMS))
-    targets = _presence_targets(known, {target for target, _, _ in rows if target.endswith(PREFIX_SUFFIX)})
-    return {row for row in rows if row[0] not in targets}
+        return landed
+    known = {f"{b} {name}" for tree in (old, new) for p in PLATFORMS for b, name in tree[p][0]}
+    return landed | {row for row in rows if not row[0].endswith("*") and row[0] not in known}
 
 
 def row_text(row):

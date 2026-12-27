@@ -20,6 +20,8 @@ pub struct RuntimeSettingsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_stale_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_line_pct: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_context_recent_pairs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_prompt_ready_timeout_secs: Option<u64>,
