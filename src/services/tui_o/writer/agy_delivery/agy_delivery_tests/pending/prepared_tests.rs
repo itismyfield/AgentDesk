@@ -1,13 +1,28 @@
 use super::super::*;
 use super::*;
 use crate::config::session_hosts::force_config_for_test;
-use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_tests};
+use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
+use crate::services::agy_acp::dialect::Dialect;
+use crate::services::agy_acp::lifecycle_tests::{alive, pid_file};
+use crate::services::agy_acp::relay::{
+    Prefix, Record,
+    launch::{recorded_state, serve},
+    retire_quiet, steering_tests,
+};
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
-use crate::services::provider::ProviderKind;
+use crate::services::claude_command::ClaudeBinary;
+use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::registry::session_core_rig_tests::boot_config;
+use crate::services::session_host::registry::{
+    self,
+    session_core_rig_tests::{World, boot_config},
+};
+use crate::services::session_host::terminal_choice::{Mode, end_switch};
+use crate::services::session_host::thread_host::begin_move;
 use crate::services::tui_o::store::agy_delivery::survey;
+use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
+use tokio::task::AbortHandle;
 
 const CHANNEL: u64 = 1_479_671_299_176_000_000;
 
@@ -30,6 +45,13 @@ done_with 3
 case "$line" in
   *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$sid" ;;
   *talks-later*) say 'on its own' ;;
+  *leaves-tool*) sleep 600 >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
+  *exits-first*)
+    sleep 600 </dev/null >/dev/null 2>&1 &
+    echo $! > "${0%/*}/tool.pid"
+    exit 0 ;;
+  *leaves-server*)
+    python3 -c 'import os,socket,sys,time,pathlib; os.setsid(); s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); pathlib.Path(sys.argv[1]).write_text(str(os.getpid())+"\n"); time.sleep(600)' "${0%/*}/tool.pid" </dev/null >/dev/null 2>&1 & ;;
 esac
 while IFS= read -r line; do
   case "$line" in
@@ -40,7 +62,92 @@ while IFS= read -r line; do
 done
 "#;
 
+const CLI: &str = "#!/bin/sh\necho 9.9.9\n";
+
+const ADAPTER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+root = os.path.abspath(__file__).split("/acp-agents/")[0]
+codex = sys.argv[0].endswith("codex-acp")
+name = "@agentclientprotocol/" + ("codex-acp" if codex else "claude-agent-acp")
+access = "agent-full-access" if codex else "bypassPermissions"
+stdin = open(0, "rb", buffering=0, closefd=False)
+
+def at(name):
+    return os.path.join(root, name)
+
+def order(name):
+    return open(at(name)).read() if os.path.exists(at(name)) else ""
+
+def send(**frame):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **frame}) + "\n")
+    sys.stdout.flush()
+
+def update(kind, /, **fields):
+    change = {"sessionUpdate": kind, **fields}
+    send(method="session/update", params={"sessionId": session, "update": change})
+
+def say(text, kind="agent_message_chunk"):
+    update(kind, content={"type": "text", "text": text})
+
+def answer(text):
+    if text.startswith("pauses"):
+        say("before the pause")
+        update("tool_call", toolCallId="call", title="pwd", kind="execute", status="in_progress")
+        while order("hold"):
+            time.sleep(0.01)
+        update("tool_call_update", toolCallId="call", status="completed")
+        say("after the pause")
+    elif text.startswith("indents"):
+        say("pondering", "agent_thought_chunk")
+        say("x" * 1900 + "\n    " + "y" * 300)
+    else:
+        say("answer to " + text)
+
+while line := stdin.readline():
+    frame = json.loads(line)
+    method, params = frame.get("method"), frame.get("params") or {}
+    result, fault = {}, ""
+    if method == "initialize":
+        support = {"sessionCapabilities": {"resume": {}, "systemPrompt": {}}}
+        agent = {"name": name, "version": "1.0.0"}
+        result = {"protocolVersion": 1, "agentInfo": agent, "agentCapabilities": support}
+    elif method in ("session/new", "session/resume"):
+        refused = order("refuse") if method == "session/resume" else ""
+        if refused:
+            send(id=frame["id"], error=json.loads(refused))
+            continue
+        result = {"configOptions": [{"id": "mode", "currentValue": access}]}
+        session = params.get("sessionId")
+        if method == "session/new":
+            with open(at("opened"), "a") as opened:
+                opened.write(".")
+            version = "7c11" if codex else "4c11"
+            session = "019b0a2c-7a3e-%s-8b52-3f1e0d9c4a%02d" % (version, len(order("opened")))
+            result["sessionId"] = session
+        fault = order("fault")
+    elif method == "session/prompt":
+        text = params["prompt"][0]["text"]
+        with open(at("prompts"), "a") as prompts:
+            prompts.write(text[:20] + "\n")
+        answer(text)
+        result = {"stopReason": "end_turn"}
+    elif "id" not in frame:
+        continue
+    if fault == "deaf":
+        os.close(0)
+    send(id=frame["id"], result=result)
+    if fault == "torn":
+        os.read(0, 1000)
+    while fault == "deaf" and order("fault"):
+        time.sleep(0.01)
+    if fault:
+        os._exit(0)
+"#;
+
 struct Rig {
+    dialect: Dialect,
+    channel: u64,
     pool: sqlx::PgPool,
     root: PathBuf,
     owner: HostedOwner,
@@ -48,18 +155,19 @@ struct Rig {
     epoch: u64,
     transition: Transition,
     wire: Wire,
+    world: Arc<Mutex<World>>,
 }
 
 impl Rig {
     fn request(&self, prompt: &str) -> ProviderTurnRequest {
         ProviderTurnRequest::for_discord_turn(
+            (self.dialect.provider(), Some(self.channel)),
             prompt.into(),
             None,
             ToolPolicy::default(),
-            (None, None, None),
+            Default::default(),
             self.root.clone(),
             WAIT_CAP,
-            Some(CHANNEL),
         )
         .unwrap()
     }
@@ -67,33 +175,104 @@ impl Rig {
     fn session_key(&self) -> String {
         let owner = &self.owner;
         format!(
-            "antigravity/{}/{}:{}",
-            owner.discord_token_hash, owner.owner_node, owner.logical_key
+            "{}/{}/{}:{}",
+            owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
         )
+    }
+
+    async fn selector(&self) -> Option<String> {
+        recorded_resume_selector(
+            &self.pool,
+            &self.dialect.provider(),
+            (&self.root, &self.owner.discord_token_hash),
+            (self.channel, Some(&self.session_key())),
+        )
+        .await
     }
 
     async fn prepare(&self, request: &ProviderTurnRequest) -> Result<Placement, ProduceFailure> {
         let transition =
-            UnplacedLease::try_acquire(&self.transition, ChannelId::new(CHANNEL)).unwrap();
+            UnplacedLease::try_acquire(&self.transition, ChannelId::new(self.channel)).unwrap();
+        let resume = self.selector().await.is_some();
         let (placement, _) = prepare_recorded(
             &self.root,
             &self.pool,
-            (CHANNEL, CHANNEL),
+            (self.channel, self.channel),
             (&self.session_key(), &self.owner.discord_token_hash),
-            request,
+            (request, Some(resume)),
             ProviderExecutionContext::default(),
             (&transition, (&self.gate, self.epoch)),
         )
         .await?;
+        assert_eq!(placement.resumes(), resume);
         Ok(placement)
     }
 
+    fn serve(&self, placement: &Placement) -> Log {
+        let launch = placement.launch.clone();
+        let spec = launch.dir().parent().unwrap().join("spec.json");
+        let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
+        Log(
+            launch.dir().to_owned(),
+            launch.header().clone(),
+            running.abort_handle(),
+        )
+    }
+
+    async fn end(&self, log: &Log) {
+        log.2.abort();
+        log.stopped().await;
+        let mut world = self.world.lock().unwrap();
+        world.sessions.last_mut().unwrap().end(None);
+    }
+
+    async fn send(
+        &self,
+        prompt: &str,
+        message: u64,
+    ) -> (Option<Log>, Result<Plan, ProduceFailure>) {
+        let request = self.request(prompt);
+        let placement = self.prepare(&request).await.unwrap();
+        let log = (!placement.reattach).then(|| self.serve(&placement));
+        let plan = self.produce(&request, placement, message).await;
+        if let Ok(plan) = &plan {
+            assert!(self.finish(plan).await);
+        }
+        (log, plan)
+    }
+
+    async fn recover(&self) {
+        let place = (self.root.as_path(), &self.pool, &self.owner);
+        Box::pin(recover_channel(place, &self.transition, &self.wire)).await;
+    }
+
+    async fn posted(&self, text: &str) {
+        while !contents(&self.wire).iter().any(|post| post.contains(text)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn received(&self) -> Vec<String> {
+        let prompts = std::fs::read_to_string(self.root.join("prompts")).unwrap();
+        prompts.lines().map(str::to_owned).collect()
+    }
+
     async fn deliver(&self, request: &ProviderTurnRequest, placement: Placement, message: u64) {
-        let lease = turn_lease(CHANNEL, message);
+        let plan = self.produce(request, placement, message).await.unwrap();
+        assert!(self.finish(&plan).await);
+    }
+
+    async fn produce(
+        &self,
+        request: &ProviderTurnRequest,
+        placement: Placement,
+        message: u64,
+    ) -> Result<Plan, ProduceFailure> {
+        let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
             session_key: self.session_key(),
-            logical_channel: CHANNEL,
+            logical_channel: self.channel,
             channel_name: None,
             dispatch_id: None,
             user_text: request.prompt.clone(),
@@ -117,10 +296,9 @@ impl Rig {
             inputs: &[],
             transcript: &transcript,
         };
-        let (plan, live) = Box::pin(produce_recorded(turn, &self.wire, &Delivery))
+        let produced = Box::pin(produce_recorded(turn, &self.wire, &Delivery, &Settled))
             .await
-            .unwrap();
-        drop(live);
+            .map(|(plan, _)| plan);
         lease
             .settle_session(
                 &self.pool,
@@ -130,15 +308,17 @@ impl Rig {
             )
             .await
             .unwrap();
+        produced
+    }
+
+    async fn finish(&self, plan: &Plan) -> bool {
         let effects = Effects::default();
         let (root, wire) = (self.root.as_path(), &self.wire);
-        assert!(
-            finish_recorded(
-                root, &self.gate, self.epoch, &plan, wire, &Delivery, &effects
-            )
-            .await
-            .unwrap()
-        );
+        finish_recorded(
+            root, &self.gate, self.epoch, plan, wire, &Delivery, &effects,
+        )
+        .await
+        .unwrap()
     }
 
     fn texts(&self) -> Vec<String> {
@@ -158,15 +338,31 @@ impl Rig {
     }
 }
 
-struct Log(PathBuf, crate::services::agy_acp::relay::Header);
+struct Log(
+    PathBuf,
+    crate::services::agy_acp::relay::Header,
+    AbortHandle,
+);
 
 impl Log {
+    async fn stopped(&self) {
+        while !self.2.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     fn starts(&self, pick: impl Fn(&Record) -> bool) -> Vec<u64> {
         let mut prefix = Prefix::open(&self.0, &self.1).unwrap();
         let end = prefix.durable_end().unwrap();
         std::iter::from_fn(|| prefix.next_until(end).unwrap())
             .filter_map(|entry| pick(&entry.record).then_some(entry.span.start))
             .collect()
+    }
+
+    fn sealed(&self) -> bool {
+        !self
+            .starts(|record| matches!(record, Record::Seal))
+            .is_empty()
     }
 
     async fn holds(&self, needle: &str) {
@@ -192,27 +388,63 @@ impl Log {
 }
 
 fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
+    settled_turn(Dialect::Agy, first, async |rig: &Rig, log: Log| {
+        check(rig, log).await;
+        assert_eq!(rig.world.lock().unwrap().sessions.len(), 1);
+    });
+}
+
+fn official_turns(check: impl AsyncFn(&Rig, Log)) {
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        settled_turn(dialect, "one", async |rig: &Rig, log: Log| {
+            check(rig, log).await
+        });
+    }
+}
+
+fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
     let root = runtime_root.path().to_owned();
     let _enabled = steering_tests::enable();
-    let cli = root.join("agy");
-    std::fs::write(&cli, AGY).unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let provider = dialect.provider();
+    let (offset, cli, script, adapter) = match dialect {
+        Dialect::Agy => (0, "AGENTDESK_AGY_PATH", AGY, None),
+        Dialect::Claude => (100, "AGENTDESK_CLAUDE_PATH", CLI, Some("claude-agent-acp")),
+        Dialect::Codex => (200, "AGENTDESK_CODEX_PATH", CLI, Some("codex-acp")),
+    };
+    let channel = CHANNEL + offset;
+    let program = |path: PathBuf, script: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    if let Some(adapter) = adapter {
+        program(
+            root.join("acp-agents/node_modules/.bin").join(adapter),
+            ADAPTER,
+        );
+        begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Stream));
+        end_switch(channel, true);
+        agy_acp::CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
+    }
     let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_AGY_PATH",
-        &cli,
+        cli,
+        &program(root.join("agy"), script),
     );
     let core = agy_core();
     let mut config = boot_config(
-        (
-            "test-node",
-            &CHANNEL.to_string(),
-            &ProviderKind::Antigravity,
-        ),
+        ("test-node", &channel.to_string(), &provider),
         core.kind(),
         &[&core],
     );
     config.agy_acp.enabled = true;
+    let _home = dialect.streams().then(|| {
+        let mut config = config.clone();
+        let writer = serde_json::json!({"writer": {"channels": [channel]}});
+        config.tui_o = Some(serde_json::from_value(writer).unwrap());
+        test_override::force_boot(BootChannels::validate(&config).unwrap())
+    });
     config.session_hosts.herdr_core.channels.clear();
     config.session_hosts.herdr_core.default_endpoint = Some("core".into());
     let force = move || force_config_for_test(&config);
@@ -227,12 +459,17 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let turns = async {
-            let gate = Arc::new(OwnershipGate::default());
-            let mut owner = test_support::owner(&CHANNEL.to_string());
-            owner.provider = "antigravity".into();
-            owner.logical_key = "AgentDesk-antigravity-hosted".into();
+            let gate = match dialect {
+                Dialect::Agy => Arc::new(OwnershipGate::default()),
+                Dialect::Claude | Dialect::Codex => ownership::gate(dialect.id()),
+            };
+            let mut owner = test_support::owner(&channel.to_string());
+            owner.provider = dialect.id().into();
+            owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
             owner.runtime_root = root.display().to_string();
             let rig = Rig {
+                dialect,
+                channel,
                 epoch: gate.acquired(),
                 gate,
                 transition: Transition {
@@ -240,6 +477,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
                     token: owner.discord_token_hash.clone(),
                 },
                 wire: Wire::default(),
+                world: core.shared_world(),
                 pool,
                 root: root.clone(),
                 owner,
@@ -262,28 +500,31 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                      discord_token_hash, channel_id, instance_id, hosted_execution)
-                 VALUES ($1, 'antigravity', 'idle', 'discord_channel', $2, $3, $4, $5)",
+                 VALUES ($1, $6, 'idle', 'discord_channel', $2, $3, $4, $5)",
             )
             .bind(rig.session_key())
             .bind(&rig.owner.discord_token_hash)
             .bind(&rig.owner.channel_id)
             .bind(&rig.owner.owner_node)
             .bind(history)
+            .bind(dialect.id())
             .execute(&rig.pool)
             .await
             .unwrap();
             let request = rig.request(first);
             let placement = rig.prepare(&request).await.unwrap();
             assert!(!placement.reattach && !placement.resumes());
-            let launch = placement.launch.clone();
-            let spec = launch.dir().parent().unwrap().join("spec.json");
-            let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
-            rig.deliver(&request, placement, CHANNEL + 10).await;
-            assert_eq!(rig.texts(), ["initial"]);
-            record_custody_scan(&root, [CHANNEL]);
-            let log = Log(launch.dir().to_owned(), launch.header().clone());
+            let log = rig.serve(&placement);
+            let running = log.2.clone();
+            rig.deliver(&request, placement, channel + 10).await;
+            let answer = if dialect.streams() {
+                "answer to one"
+            } else {
+                "initial"
+            };
+            assert_eq!(rig.texts(), [answer]);
+            record_custody_scan(&root, [channel]);
             check(&rig, log).await;
-            assert_eq!(core.world().sessions.len(), 1);
             running.abort();
         };
         await_within(turns, WAIT_CAP).await;
@@ -299,6 +540,43 @@ fn agy_first_input_after_retired_host_reaches_acp_once_pg() {
         rig.deliver(&request, placement, CHANNEL + 11).await;
         assert_eq!(rig.texts(), ["initial", "delivered"]);
         assert_eq!(log.sent().1, 2);
+    });
+}
+
+#[test]
+fn recorded_close_requires_owned_children_gone_pg() {
+    after_a_settled_turn("leaves-tool", async |rig: &Rig, log: Log| {
+        let tool = pid_file(&rig.root, "tool.pid");
+        log.2.abort();
+        log.stopped().await;
+        rig.world.lock().unwrap().sessions[0].end(None);
+        assert!(alive(tool));
+        let placement = rig.prepare(&rig.request("followup")).await.unwrap();
+        assert!(!placement.reattach && !alive(tool));
+    });
+    after_a_settled_turn("leaves-server", async |rig: &Rig, log: Log| {
+        let server = pid_file(&rig.root, "tool.pid");
+        loop {
+            let end = Prefix::open(&log.0, &log.1).unwrap().durable_end().unwrap();
+            if retire_quiet(&log.0, log.1.clone(), end).await.unwrap() {
+                break;
+            }
+        }
+        log.stopped().await;
+        let survived = alive(server);
+        if survived {
+            unsafe { libc::kill(server as i32, libc::SIGKILL) };
+        }
+        assert!(log.sealed() && survived);
+    });
+    after_a_settled_turn("exits-first", async |rig: &Rig, log: Log| {
+        log.stopped().await;
+        let tool = pid_file(&rig.root, "tool.pid");
+        let survived = alive(tool);
+        if survived {
+            unsafe { libc::kill(tool as i32, libc::SIGKILL) };
+        }
+        assert!(log.sealed() && !survived);
     });
 }
 
@@ -369,5 +647,170 @@ fn prepare_recorded_still_refuses_an_open_foreground_journal_pg() {
         assert!(matches!(refused, Err(ProduceFailure::Unsent(reason))
             if reason == "agy recorded execution is still unsettled"));
         assert_eq!(log.sent(), (0, 1));
+    });
+}
+
+#[test]
+fn official_resume_keeps_selector_until_absence_pg() {
+    official_turns(async |rig: &Rig, log: Log| {
+        let refuse = rig.root.join("refuse");
+        let known = rig.selector().await;
+        assert!(known.is_some());
+        rig.end(&log).await;
+        for error in [
+            serde_json::json!({"code": -32600, "message": "busy",
+                "data": {"reason": "thread_active_writer"}}),
+            serde_json::json!({"code": -32603, "message": "Internal error"}),
+        ] {
+            std::fs::write(&refuse, error.to_string()).unwrap();
+            let (started, held) = rig.send("two", rig.channel + 11).await;
+            assert!(matches!(held, Err(ProduceFailure::Unsent(_))), "{held:?}");
+            let relay = started.unwrap();
+            relay.stopped().await;
+            assert!(relay.sealed());
+            rig.end(&relay).await;
+            assert!(unfinished(&rig.root, rig.channel).unwrap().is_empty());
+            assert_eq!(rig.selector().await, known);
+        }
+        std::fs::remove_file(&refuse).unwrap();
+        let (relay, resumed) = rig.send("two", rig.channel + 11).await;
+        resumed.unwrap();
+        assert_eq!(rig.selector().await, known);
+        rig.end(&relay.unwrap()).await;
+
+        let gone = serde_json::json!({"code": -32002, "message": "Resource not found"});
+        std::fs::write(&refuse, gone.to_string()).unwrap();
+        let (relay, reopened) = rig.send("three", rig.channel + 12).await;
+        let footer = &reopened.unwrap().footer.payload;
+        assert!(footer.contains("새 세션을 시작했습니다"), "{footer}");
+        std::fs::remove_file(&refuse).unwrap();
+        let second = rig.selector().await;
+        assert!(second.is_some() && second != known);
+        rig.end(&relay.unwrap()).await;
+
+        let row = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+        let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, row).await else {
+            panic!("missing channel row");
+        };
+        let retired = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
+        assert!(retired.is_ok(), "{retired:?}");
+        let HostedRecord::Known(ended) = &row.record else {
+            panic!("unreadable channel row");
+        };
+        let cleared = clear_after_retirement_pg(&rig.pool, row.session_id(), ended).await;
+        assert!(cleared.unwrap());
+        assert_eq!(rig.selector().await, None);
+        rig.send("four", rig.channel + 13).await.1.unwrap();
+        let third = rig.selector().await;
+        assert!(third.is_some() && third != known && third != second);
+        let inputs = ["one", "two", "three", "four"];
+        assert_eq!(rig.received(), inputs);
+        assert_eq!(
+            rig.texts(),
+            inputs.map(|input| format!("answer to {input}"))
+        );
+    });
+}
+
+#[test]
+fn recorded_write_uncertainty_never_resends_pg() {
+    official_turns(async |rig: &Rig, log: Log| {
+        let fault = rig.root.join("fault");
+        rig.end(&log).await;
+        std::fs::write(&fault, "deaf").unwrap();
+        let (relay, unsent) = rig.send("two", rig.channel + 11).await;
+        assert!(
+            matches!(unsent, Err(ProduceFailure::Unsent(_))),
+            "{unsent:?}"
+        );
+        assert!(unfinished(&rig.root, rig.channel).unwrap().is_empty());
+        std::fs::remove_file(&fault).unwrap();
+        rig.end(&relay.unwrap()).await;
+        let (relay, retried) = rig.send("two", rig.channel + 11).await;
+        retried.unwrap();
+        rig.end(&relay.unwrap()).await;
+
+        std::fs::write(&fault, "torn").unwrap();
+        let message = rig.channel + 12;
+        let (relay, unknown) = rig.send(&"three ".repeat(40_000), message).await;
+        assert!(
+            matches!(unknown, Ok(_) | Err(ProduceFailure::Held(_))),
+            "{unknown:?}"
+        );
+        let relay = relay.unwrap();
+        relay.stopped().await;
+        rig.end(&relay).await;
+        while !unfinished(&rig.root, rig.channel).unwrap().is_empty() {
+            rig.recover().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let posts = contents(&rig.wire).into_iter();
+        let notices = posts.filter(|post| post.contains("전달됐는지 확인하지 못했어요."));
+        assert_eq!(notices.count(), 1);
+        let settled = settled_input(&rig.root, rig.channel, id(message)).unwrap();
+        assert!(matches!(settled, Some(SettledInput::Reported)));
+        assert_eq!(rig.received(), ["one", "two"]);
+    });
+}
+
+#[test]
+fn official_recovery_preserves_receipts_and_terminal_state_pg() {
+    official_turns(async |rig: &Rig, _log: Log| {
+        let hold = rig.root.join("hold");
+        std::fs::write(&hold, "silence").unwrap();
+        let request = rig.request("pauses");
+        let placement = rig.prepare(&request).await.unwrap();
+        assert!(placement.reattach);
+        tokio::select! {
+            ended = rig.produce(&request, placement, rig.channel + 11) => panic!("{ended:?}"),
+            () = rig.posted("before the pause") => {}
+        }
+        rig.gate.lost();
+        rig.gate.acquired();
+        let open = || unfinished(&rig.root, rig.channel).unwrap().len();
+        let ended = || recorded_state(rig.channel).unwrap().terminal.is_some();
+        {
+            let mut recovering = std::pin::pin!(rig.recover());
+            tokio::select! {
+                () = &mut recovering => panic!("a silent turn was closed"),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            assert!(open() == 1 && !ended());
+            std::fs::remove_file(&hold).unwrap();
+            recovering.await;
+        }
+        while open() != 0 {
+            rig.recover().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(ended());
+        let posts = contents(&rig.wire);
+        for text in ["before the pause", "after the pause"] {
+            assert_eq!(posts.iter().filter(|post| *post == text).count(), 1);
+        }
+        assert_eq!(rig.received(), ["one", "pauses"]);
+    });
+}
+
+#[test]
+fn official_cards_and_long_leading_space_piece_pg() {
+    official_turns(async |rig: &Rig, _log: Log| {
+        let request = rig.request("indents");
+        let placement = rig.prepare(&request).await.unwrap();
+        let produced = rig.produce(&request, placement, rig.channel + 11).await;
+        let plan = produced.unwrap();
+        let indented = plan.body[1].payload.clone();
+        assert!(indented.starts_with(' '));
+        *rig.wire.lose_ack_for.lock().unwrap() = Some(indented.clone());
+        assert!(!rig.finish(&plan).await);
+        assert!(rig.wire.lose_ack_for.lock().unwrap().is_none());
+        assert!(rig.finish(&plan).await);
+        let posts = contents(&rig.wire);
+        assert_eq!(posts.iter().filter(|post| **post == indented).count(), 1);
+        let thoughts = posts.iter().filter(|post| post.contains("pondering"));
+        assert_eq!(
+            thoughts.count(),
+            usize::from(rig.dialect == Dialect::Claude)
+        );
     });
 }

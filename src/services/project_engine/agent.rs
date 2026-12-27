@@ -1,16 +1,14 @@
 use anyhow::{Context, Error as AnyError, Result};
 use chrono::{DateTime, Duration, Utc};
-use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Engine, end, mark, work};
+use super::{ChannelProfiles, Engine, end, mark, work};
 use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
-use crate::services::discord::internal_api;
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
@@ -49,10 +47,15 @@ pub async fn parent_of<'e>(
     Ok((route.provider.as_str().to_owned(), parent))
 }
 
-fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i64> {
-    use crate::services::discord::org_schema::channel_launch_profiles;
+fn channel_limit(
+    read: ChannelProfiles,
+    parent: u64,
+    provider: &str,
+    danger: u64,
+    now: i64,
+) -> Option<i64> {
     use crate::services::provider_usage::auth_profiles::profile_reset;
-    let configured = channel_launch_profiles(parent.try_into().ok()?);
+    let configured = read(parent.try_into().ok()?);
     let Some((_, profiles)) = configured.filter(|(kind, _)| kind.as_str() == provider) else {
         return profile_reset(provider, "default", danger, now);
     };
@@ -84,17 +87,10 @@ async fn opened(
     known: Option<u64>,
     name: &str,
 ) -> Result<u64> {
-    if let Some(known) = known {
-        let awake = EditThread::new().archived(false).locked(false);
-        match adk_runtime::services::discord_http::admitted(
-            ChannelId::new(known).edit_thread(&target.owner_http, awake),
-        )
-        .await
-        {
-            Ok(_) => return Ok(known),
-            Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
-            Err(error) => return Err(error.into()),
-        }
+    if let Some(known) = known
+        && target.reopen_thread(known).await?
+    {
+        return Ok(known);
     }
     target.open_thread(parent, name).await
 }
@@ -117,6 +113,7 @@ fn allowed(
     run: &Run,
     parent: u64,
     danger: Option<u64>,
+    read_profiles: ChannelProfiles,
 ) -> RoutineInputClaim {
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
@@ -148,7 +145,7 @@ fn allowed(
                 Some(now)
             } else if routed {
                 let danger = danger.context("provider pressure unavailable")?;
-                channel_limit(parent, &provider, danger, now)
+                channel_limit(read_profiles, parent, &provider, danger, now)
             } else {
                 None
             };
@@ -204,7 +201,13 @@ impl Engine {
             let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
             let now = open.case.now.timestamp();
             let danger = danger.context("provider pressure unavailable")?;
-            if let Some(reset) = channel_limit(parent, provider, danger, now) {
+            if let Some(reset) = channel_limit(
+                self.agent_ports.channel_profiles,
+                parent,
+                provider,
+                danger,
+                now,
+            ) {
                 let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
                 let withdraw = |latest: &mut Open| {
                     latest.case.withdraw(run, until);
@@ -271,7 +274,7 @@ impl Engine {
         let over = match thread_of(run) {
             None => true,
             Some(_) if self.over(run, by).await? => true,
-            Some(thread) => internal_api::end_channel_turn(thread).await == Ok(false),
+            Some(thread) => (self.agent_ports.end_turn)(thread).await == Ok(false),
         };
         match over {
             true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
@@ -354,7 +357,14 @@ impl Engine {
         }
         let request = RoutineTurnStartRequest {
             interrupt_policy: None,
-            admission: allowed(&self.pool, open, &run, parent, danger),
+            admission: allowed(
+                &self.pool,
+                open,
+                &run,
+                parent,
+                danger,
+                self.agent_ports.channel_profiles,
+            ),
             provider,
             parent_channel_id: parent,
             channel_id: thread,

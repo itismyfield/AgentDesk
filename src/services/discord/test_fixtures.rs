@@ -174,6 +174,7 @@ pub async fn v2_attempted_front(
     channel: ChannelId,
     waiting: bool,
 ) {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};
     let (mailboxes, hash) = shared.queue_fixture_parts();
     let handle = mailboxes.handle(channel);
@@ -181,10 +182,7 @@ pub async fn v2_attempted_front(
     let (path, namespace) = v2_queue(&context, channel).unwrap();
     handle.v2_adopt(path, namespace).await.unwrap();
     let item = |id: u64| -> PendingQueueItem {
-        serde_json::from_value(serde_json::json!({"author_id": 7, "message_id": id,
-            "channel_id": channel.get(), "source_message_ids": [id],
-            "queued_generation": 1, "text": format!("queued {id}")}))
-        .unwrap()
+        queue_item(channel.get(), id, 7, 1, format!("queued {id}"))
     };
     let (front, behind) = (item(channel.get() + 101), item(channel.get() + 102));
     let attempt = serde_json::json!({"nonce": "front", "provider": provider.as_str(),

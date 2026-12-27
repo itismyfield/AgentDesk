@@ -19,9 +19,8 @@ fn ctx() -> QueuePersistenceContext {
 }
 
 fn item(id: u64) -> PendingQueueItem {
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":7272,
-        "source_message_ids":[id],"queued_generation":5,"text":format!("input {id}")}))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(7272, id, 7, 5, format!("input {id}"))
 }
 
 fn attempt(id: u64) -> AttemptIdentity {

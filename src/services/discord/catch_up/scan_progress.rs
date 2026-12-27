@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{is_synthetic_headless_message_id_raw, runtime_store};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::runtime_store::checkpoint_lock::CheckpointLock;
+use crate::services::platform::checkpoint_lock::CheckpointLock;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

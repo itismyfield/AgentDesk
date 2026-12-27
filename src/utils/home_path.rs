@@ -91,6 +91,7 @@ mod tests {
 
     #[test]
     fn test_expand_user_path_keeps_double_slash_under_home() {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let home = current_home_dir().unwrap();
         let expanded = expand_user_path("~//agentdesk").unwrap();
         assert!(expanded.starts_with(&home));

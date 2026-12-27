@@ -1,4 +1,5 @@
 pub mod binary_resolver;
+pub mod checkpoint_lock;
 mod dump_tool;
 pub mod network;
 pub(crate) mod private_file;

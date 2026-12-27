@@ -98,6 +98,7 @@ impl Recording {
                     .append(Record::WriteResult {
                         accepted_start: accepted.start,
                         complete: true,
+                        unsent: false,
                     })
                     .unwrap();
             } else {
@@ -407,6 +408,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         .append(Record::WriteResult {
             accepted_start: accepted.start,
             complete: true,
+            unsent: false,
         })
         .unwrap();
     let restored = recorded_prompt(&log.relay.dir, &header, key)
@@ -1554,6 +1556,7 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
                 if let Record::WriteResult {
                     accepted_start,
                     complete,
+                    ..
                 } = entry.record
                     && accepted_start == failed.start
                 {

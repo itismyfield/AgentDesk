@@ -436,11 +436,8 @@ mod cancel_queue_preserve_pg_tests {
         message_id: u64,
         channel: ChannelId,
     ) -> crate::services::turn_orchestrator::PendingQueueItem {
-        serde_json::from_value(serde_json::json!({
-            "author_id": 4242, "message_id": message_id, "source_message_ids": [message_id],
-            "queued_generation": 5, "channel_id": channel.get(), "text": QUEUED_TEXT,
-        }))
-        .unwrap()
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        queue_item(channel.get(), message_id, 4242, 5, QUEUED_TEXT)
     }
 
     async fn seed_queued_message(

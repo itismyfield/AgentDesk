@@ -17,6 +17,7 @@ async fn queued(
     channel: ChannelId,
     id: u64,
 ) -> (ChannelMailboxHandle, PendingQueueItem) {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(
@@ -25,11 +26,7 @@ async fn queued(
         )
         .await
         .unwrap();
-    let item: PendingQueueItem = serde_json::from_value(serde_json::json!({
-        "author_id": 7, "message_id": id, "source_message_ids": [id],
-        "channel_id": channel.get(), "queued_generation": 17, "text": "held original"
-    }))
-    .unwrap();
+    let item: PendingQueueItem = queue_item(channel.get(), id, 7, 17, "held original");
     mailbox
         .v2_admit_ticket(item.clone(), format!("ticket-{id}"))
         .await

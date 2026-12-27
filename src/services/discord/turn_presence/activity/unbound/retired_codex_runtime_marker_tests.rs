@@ -9,9 +9,8 @@ use crate::services::discord::recovery_engine::session_reader::{
 use crate::services::discord::turn_presence::activity::{activity_now, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 use crate::services::discord::{self, session_termination::retired_recovery};
+use crate::services::turn_orchestrator::Intervention;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-use poise::serenity_prelude::{MessageId, UserId};
 use session_host::{
     HostKind::{HerdrCore, Retired, Rex},
     registry::session_core_rig_tests::{FakeCore, boot_config},
@@ -160,23 +159,14 @@ impl RetiredCodex {
 }
 
 fn queued_input() -> Intervention {
-    let message_id = MessageId::new(8_069_201);
-    Intervention {
-        author_id: UserId::new(8_069_202),
-        author_is_bot: false,
-        message_id,
-        queued_generation: 1,
-        source_message_ids: vec![message_id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "retired Codex 복구 뒤의 새 입력".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+    use crate::services::turn_orchestrator::test_support::queue_input;
+    queue_input(
+        8_069_201,
+        8_069_202,
+        1,
+        "retired Codex 복구 뒤의 새 입력",
+        std::time::Instant::now,
+    )
 }
 
 #[test]

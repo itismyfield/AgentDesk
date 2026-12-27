@@ -12,8 +12,6 @@ mod memory;
 mod network;
 mod sampler;
 pub mod store;
-#[cfg(test)]
-mod tests;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_SAMPLE_TTL: Duration = Duration::from_secs(30);

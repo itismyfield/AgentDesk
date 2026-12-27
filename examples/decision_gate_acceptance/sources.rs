@@ -1,4 +1,4 @@
-pub(crate) use adk_base::utils;
+pub(crate) use adk_runtime::utils;
 
 pub mod services {
     pub mod decision_gate {

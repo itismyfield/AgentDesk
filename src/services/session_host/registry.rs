@@ -410,12 +410,16 @@ pub fn live_process(
         HostLiveness::Live => {}
     }
     let unread = || HostError::Protocol("the session's process is unreadable".into());
-    let pid = host.execution_pid(session)?.ok_or_else(unread)?;
-    let start = HostOs.start(pid).map_err(|_| unread())?;
-    Ok(Some(ProcessStamp {
-        pid,
-        start: start_text(start.identity),
-    }))
+    let root = host.execution_pid(session)?;
+    if let Some(pid) = root
+        && let Ok(start) = HostOs.start(pid)
+    {
+        let start = start_text(start.identity);
+        return Ok(Some(ProcessStamp { pid, start }));
+    }
+    let exited = root.is_some_and(|pid| HostOs.exists(pid) == Ok(false))
+        || host.liveness(session) == HostLiveness::DeadOrAbsent;
+    exited.then_some(None).ok_or_else(unread)
 }
 
 pub struct CoreExecution {

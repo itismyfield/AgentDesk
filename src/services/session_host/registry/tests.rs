@@ -84,6 +84,32 @@ fn a_close_ends_nothing_but_the_recorded_process() {
 }
 
 #[test]
+fn a_program_that_exited_before_its_host_noticed_is_gone() {
+    each_record(|core, record| {
+        let mut program = Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        core.world().pid = Some(program.id());
+        let mut record = record.clone();
+        let start = HostOs.start(program.id()).unwrap();
+        record.expected.as_mut().unwrap().root = ProcessStamp {
+            pid: program.id(),
+            start: start_text(start.identity),
+        };
+        let running = CoreExecution::of(&record).unwrap();
+        assert_eq!(running.liveness(), HostLiveness::Live);
+        drop(program.stdin.take());
+        program.wait().unwrap();
+        assert!(core.world().sessions[0].live);
+        assert!(running.gone(), "{:?}", core.kind());
+        if core.kind() == HostKind::HerdrCore {
+            assert!(running.close().is_ok());
+        }
+    });
+}
+
+#[test]
 fn a_program_that_took_the_place_of_the_recorded_one_gets_no_input() {
     each(|core, running| {
         core.world().pid = Some(std::os::unix::process::parent_id());

@@ -13,7 +13,7 @@ const RETRY: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 async fn end_busy(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
     use super::session_termination::restart_recovery::{self as restart, Applied, Selected};
-    let _gate = queue_io::input_owner::restart_gate::Gate::begin(shared, channel)?;
+    let _gate = queue_io::input_owner::restart_gate::Gate::begin(shared, channel, false)?;
     let expected_busy = mailbox_probe::observed_channel_turn(shared, channel)
         .await
         .ok_or("global stop turn unreadable")?;
