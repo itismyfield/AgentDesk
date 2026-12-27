@@ -37,7 +37,6 @@ fn evidence_with(
     source: &Source,
     binding: Option<&tui_prompt_dedupe::TuiRuntimeBinding>,
 ) -> Option<Evidence> {
-    use binding_events::{BindingCause, BindingTarget};
     let nonce = source.nonce.as_deref()?;
     if source::nonce(&source.session) != Some(source.nonce.clone()) {
         return None;
@@ -69,10 +68,39 @@ fn evidence_with(
     {
         return None;
     }
+    let before = pending_event(&records, &context, &source.native, &source.path)?;
+    if before.channel_id != channel || before.provider != "claude" {
+        return None;
+    }
+    let old = before.old.as_ref()?;
+    if binding.is_some_and(|binding| {
+        binding.session_id.as_deref() != Some(old.session_id.as_str())
+            || Path::new(binding.relay_output_path()) != old.path
+    }) || binding_events::published_claude_history(channel, &source.session, nonce).as_ref()
+        != Some(&snapshot)
+    {
+        return None;
+    }
+    Some(Evidence {
+        channel,
+        seq: before.seq,
+        started,
+    })
+}
+
+#[cfg(unix)]
+pub(super) fn pending_event<'a>(
+    records: &'a [binding_events::BindingEvent],
+    context: &binding_context::BindingContext,
+    native: &str,
+    path: &Path,
+) -> Option<&'a binding_events::BindingEvent> {
+    use binding_events::{BindingCause, BindingTarget};
+    let nonce = context.execution_nonce.as_str();
     let pane: Vec<_> = records
         .iter()
         .filter(|event| {
-            event.tmux_session == source.session
+            event.tmux_session == context.tmux_session
                 && !matches!(event.new, BindingTarget::Rejected { .. })
         })
         .collect();
@@ -95,9 +123,6 @@ fn evidence_with(
         return None;
     }
     let before = *chain.last()?;
-    if before.channel_id != channel || before.provider != "claude" {
-        return None;
-    }
     let BindingTarget::Pending {
         payload_session_id,
         payload_transcript_path,
@@ -105,25 +130,12 @@ fn evidence_with(
     else {
         return None;
     };
-    if *payload_session_id != source.native
-        || payload_transcript_path.as_deref().map(Path::new) != Some(source.path.as_path())
+    if payload_session_id != native
+        || payload_transcript_path.as_deref().map(Path::new) != Some(path)
     {
         return None;
     }
-    let old = before.old.as_ref()?;
-    if binding.is_some_and(|binding| {
-        binding.session_id.as_deref() != Some(old.session_id.as_str())
-            || Path::new(binding.relay_output_path()) != old.path
-    }) || binding_events::published_claude_history(channel, &source.session, nonce).as_ref()
-        != Some(&snapshot)
-    {
-        return None;
-    }
-    Some(Evidence {
-        channel,
-        seq: before.seq,
-        started,
-    })
+    Some(before)
 }
 
 pub(super) fn current(source: &Source) -> Option<Option<Evidence>> {
