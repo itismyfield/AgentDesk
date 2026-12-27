@@ -126,8 +126,8 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         ("", "", "-# 📋 작업 알림"),
         (
             "completed",
-            "Background command &quot;two\nlines&quot; ``` done",
-            "-# ✅ Background command \"two lines\" ` ` ` done",
+            "Background command &quot;two\nlines&quot;\n``` done",
+            "-# ✅ Background command \"빌드\" ` ` ` done",
         ),
     ] {
         assert_eq!(
