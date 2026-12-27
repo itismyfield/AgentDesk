@@ -447,7 +447,7 @@ impl<'a> RestartScope<'a> {
             && record
                 .location
                 .as_ref()
-                .is_some_and(|at| at.is_at(endpoint))
+                .is_some_and(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
     }
 
     async fn publish(

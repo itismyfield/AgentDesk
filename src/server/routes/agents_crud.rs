@@ -249,7 +249,7 @@ async fn save_definition(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     mut edit: AgentDefinitionEdit,
 ) -> AppResult<()> {
-    crate::db::postgres::upsert_agent_from_config_pg(&mut tx, edit.agent())
+    crate::services::settings::startup::upsert_agent_from_config_pg(&mut tx, edit.agent())
         .await
         .map_err(AppError::database)?;
     edit.save().map_err(config_error)?;

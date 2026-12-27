@@ -306,11 +306,18 @@ impl Engine {
         opened: &[Open],
         online: BTreeSet<String>,
     ) -> Result<Room> {
+        let rule = &config.projects.judge_eval;
         let mut room = Room {
             online,
             danger: policy::effective_danger_pct_pg(&self.pool).await,
             paused: config.projects.paused_providers.clone(),
-            trusted: evals::trusted(&self.pool, &config.projects.judge_eval).await?,
+            trusted: evals::trusted(
+                &self.pool,
+                rule.min_samples,
+                rule.min_agreement,
+                rule.max_false_pass,
+            )
+            .await?,
             ..Room::default()
         };
         for open in opened {

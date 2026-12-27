@@ -567,7 +567,15 @@ pub async fn own(
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
     if body.owner == Owner::Server {
-        let proven = evals::proven(&scope.pool, &scope.config.projects.judge_eval, &id, &stage);
+        let rule = &scope.config.projects.judge_eval;
+        let proven = evals::proven(
+            &scope.pool,
+            rule.min_samples,
+            rule.min_agreement,
+            rule.max_false_pass,
+            &id,
+            &stage,
+        );
         proven.await.map_err(error)?;
     }
     let workspaces = &scope.config.workspaces;
