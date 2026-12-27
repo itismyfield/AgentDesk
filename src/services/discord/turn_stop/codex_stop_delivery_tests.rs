@@ -90,9 +90,10 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
                 core.world().sessions[0].report("blocked");
                 assert_eq!(
                     runtime.block_on(interrupt_hosted(pool, &case.token, &case.provider)),
-                    HostedDelivery::NotSent(HostedNotSent::Unobserved),
+                    HostedDelivery::NotSent(HostedNotSent::AwaitingAnswer),
                     "{kind:?}"
                 );
+                assert!(core.world().sessions[0].keys.is_empty());
                 core.world().sessions[0].report("working");
             }
             for expected in [
@@ -549,7 +550,11 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
             assert!(
                 match mode {
                     0 => !matches!(stop, CommandStop::HostRefused | CommandStop::NoActiveTurn),
-                    2 | 4 | 5 => matches!(stop, CommandStop::HostRefused),
+                    4 => matches!(
+                        stop,
+                        CommandStop::Hosted(HostedStop::Refused(HostedNotSent::AwaitingAnswer))
+                    ),
+                    2 | 5 => matches!(stop, CommandStop::HostRefused),
                     _ => matches!(stop, CommandStop::NoActiveTurn),
                 },
                 "mode {mode}"
@@ -778,7 +783,15 @@ fn stop_restarted_turns(surfaces: &[&str]) {
 #[test]
 fn codex_stop_retains_modal_guard() {
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
+    for mode in [
+        "asks",
+        "permission",
+        "question",
+        "auth",
+        "asks after pin",
+        "unread",
+        "replaced after pin",
+    ] {
         with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
@@ -786,12 +799,22 @@ fn codex_stop_retains_modal_guard() {
             let world = case.rig.core.shared_world();
             let mut refusal = HostedNotSent::Unobserved;
             match mode {
-                "asks" => case.show_approval_text(),
+                "asks" => {
+                    case.show_approval_text();
+                    refusal = HostedNotSent::AwaitingAnswer;
+                }
+                "permission" | "question" | "auth" => {
+                    world.lock().unwrap().sessions[0].ask(mode, "waiting for a response");
+                    refusal = HostedNotSent::AwaitingAnswer;
+                }
                 "replaced after pin" => {
                     *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
                     refusal = HostedNotSent::Identity;
                 }
                 _ => {
+                    if mode == "asks after pin" {
+                        refusal = HostedNotSent::AwaitingAnswer;
+                    }
                     *AFTER_CODEX_PIN.lock().unwrap() = Some(Box::new(move || {
                         let mut core = world.lock().unwrap();
                         if mode == "unread" {
@@ -802,12 +825,18 @@ fn codex_stop_retains_modal_guard() {
                     }))
                 }
             }
+            let stop = user_stop(case, runtime, "!stop");
             assert_eq!(
-                user_stop(case, runtime, "!stop"),
+                stop,
                 HostedStop::Requested(HostedDelivery::NotSent(refusal)),
                 "{mode}"
             );
             assert_eq!(case.escapes(), 0, "{mode}");
+            if refusal == HostedNotSent::AwaitingAnswer {
+                assert!(stop.reply().contains("물음을 직접 취소"));
+            } else if refusal == HostedNotSent::Unobserved {
+                assert!(stop.reply().contains("상태를 확인"));
+            }
         });
     }
 }

@@ -262,7 +262,7 @@ pub(super) async fn stop_restarted(
                 return Err(Idle);
             }
             turn.unasked(&nonce, &*target)
-                .map_err(|_| Refused("codex_approval"))?;
+                .map_err(|why| Stop(HostedStop::Refused(why)))?;
             if !recorded {
                 let (row, input) = receipt.as_ref().ok_or(Refused("no_claim"))?;
                 if now.opener.as_ref() != Some(row)
@@ -468,7 +468,12 @@ pub(super) async fn hosted_command_stop_on_row(
                 delivery
                     if delivery == HostedDelivery::NotSent(HostedNotSent::Pending)
                         || (*provider == ProviderKind::Codex
-                            && delivery == HostedDelivery::NotSent(HostedNotSent::Unobserved)) =>
+                            && matches!(
+                                delivery,
+                                HostedDelivery::NotSent(
+                                    HostedNotSent::Unobserved | HostedNotSent::AwaitingAnswer
+                                )
+                            )) =>
                 {
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     test_hooks::before_late_stop().await;
@@ -568,7 +573,7 @@ fn retries(delivery: Option<HostedDelivery>) -> bool {
     matches!(
         delivery,
         Some(HostedDelivery::NotSent(
-            HostedNotSent::Pending | HostedNotSent::Unobserved
+            HostedNotSent::Pending | HostedNotSent::Unobserved | HostedNotSent::AwaitingAnswer
         ))
     )
 }
