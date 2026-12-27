@@ -10,11 +10,12 @@ use crate::domain::host_observation::HostKind;
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
     #[serde(
+        rename = "herdr",
         default,
         skip_serializing,
         deserialize_with = "crate::config::ignore_retired"
     )]
-    pub herdr: (),
+    pub retired: (),
     #[serde(
         default,
         skip_serializing,

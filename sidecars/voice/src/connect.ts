@@ -132,10 +132,8 @@ export function connectVoice(input: Binding, ports: Ports) {
       await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
     }
   }
-  async function accept(turn: Turn, result?: Instruction) {
-    if (!valid() || !result) return
-    const u = { ...turn, confidence: turn.confidence ?? 0 }
-    if (!scope.accepts(u)) return
+  async function accept(u: Turn, result?: Instruction) {
+    if (!valid() || !result || !scope.accepts(u)) return
     conversation?.abort()
     player.classified('stop', generation, ownerId)
     clarifying = false
@@ -149,7 +147,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
     const draft = turnRequest(scope, u, result)
     if (!draft) return
-    const ref = reference(turn)
+    const ref = reference(u)
     const direct = result.route === 'direct' && result.intent === 'research'
     const content = (direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.') + '\n' + draft.request
     if (content.length > 1200) return say('요청이 너무 길어요. 글로 남겨 주세요.')
@@ -195,10 +193,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     },
     async classify(_, turn) {
       if (!valid() || /^\s*(응|네|그래|음|어|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
-      if ((turn.confidence ?? 0) < 0.9) return 'clarify' as const
+      if (turn.confidence !== null && turn.confidence < 0.9) return 'clarify' as const
       const awaitingApproval = !!pending
       const active = work.watcher().catch(() => undefined)
-      const result = await classify(scope, { ...turn, confidence: turn.confidence! }, io)
+      const result = await classify(scope, turn, io)
       if (result?.intent === 'stop' || result?.intent === 'status') return { ...result, foreground: await active }
       if (!awaitingApproval) return result
     },
