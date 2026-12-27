@@ -314,7 +314,7 @@ fn notices_exclude_input_and_close_and_never_follow_an_ambiguous_execution() {
         let running = CoreExecution::of(record).unwrap();
         let input = running.permit(Mutation::Input).unwrap();
         blocked();
-        assert!(running.fence().is_err());
+        assert!(CoreExecution::of(record).unwrap().fence().is_err());
         drop(input);
         try_notice_fence(&endpoint, nonce, blocked).unwrap();
         drop(running.fence().unwrap());
