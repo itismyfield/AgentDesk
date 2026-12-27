@@ -311,13 +311,22 @@ impl Owner {
         }
     }
 
-    pub fn refuse_readiness_front(
-        &mut self,
-        expected: &ReadinessHold,
-        now: u64,
-    ) -> Result<bool, String> {
-        if self.front_hold() != Some(expected) || !expected.expired(now) {
-            return Ok(false);
+    pub(super) fn settle_expired_front(&mut self, now: u64) -> Result<(), String> {
+        use crate::services::claude_tui::input::PreparationHold;
+        let Some(expected) = self.front_hold().cloned() else {
+            return Ok(());
+        };
+        let staged = self.snapshot.items.first().is_some_and(uncapped);
+        let expired = if staged {
+            now >= self.cap_due(&expected)
+        } else {
+            expected.expired(now)
+        };
+        if !expired {
+            return Ok(());
+        }
+        if staged || expected.cause == PreparationHold::COLD_PANE_UNOBSERVED {
+            return self.retain_capped_front(&expected, now);
         }
         let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
             .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))
@@ -349,7 +358,7 @@ impl Owner {
         self.commit(next)?;
         self.revoke_front();
         self.held = None;
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn front_due(&self) -> Option<u64> {
@@ -358,17 +367,6 @@ impl Owner {
             return Some(self.cap_due(hold));
         }
         Some(hold.due_at_ms)
-    }
-
-    pub(super) fn refuse_expired_front(&mut self, now: u64) -> Result<(), String> {
-        let Some(hold) = self.front_hold().cloned() else {
-            return Ok(());
-        };
-        match self.snapshot.items.first().is_some_and(uncapped) {
-            true if now < self.cap_due(&hold) => Ok(()),
-            true => self.retain_capped_front(&hold, now),
-            false => self.refuse_readiness_front(&hold, now).map(drop),
-        }
     }
 
     #[cfg(unix)]
