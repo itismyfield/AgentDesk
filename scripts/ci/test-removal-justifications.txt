@@ -8,6 +8,14 @@
 # Scoped rows cover only that platform. Only exact IDs can justify continuing exclusions.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
+# Python ci_harness::* | removed | #11789 CI 실행 185개 — 다른 시험의 등록 순서·실행 명령·내부 분류·가짜 실행기 반복.
+# Python crate_split::* | removed | #11789 크레이트 분리 183개 — 끝난 분리용 변환·패치와 모의 프로젝트 대조.
+# Python generated_docs::* | removed | #11789 문서·목록 303개 — 문구·생성 결과·경고 로그·이미 삭제한 메타데이터 대조.
+# Python install_release::* | removed | #11789 설치·배포 27개 — 종료한 이전, 명령 횟수·순서·배선과 모의 Cargo 관측.
+# Python ops_helpers::* | removed | #11789 운영 도구 17개 — 추천 문구·개입 로그 모양과 값만 바꾼 반복.
+# Python relay_e2e::* | removed | #11789 전달·재시작 22개 — 끝난 푸터 이전과 실행 경로·지연 로그만 대조.
+# Python source_audits::* | removed | #11789 정적 분석 395개 — 내부 토큰·수치 기준·서식·검사기 입력 변형 반복.
+# Python writer_guards::* | removed | #11789 저장·쓰기 247개 — 호출 횟수·위치와 내부 스캐너 반복, 폐기한 전송·부팅 경로.
 # Vitest dashboard/mock-internals::* | removed | #11789 모의 부품 속성, 참조 동일성, 타이머와 조회 호출 횟수를 고정했다.
 # Vitest dashboard/model-helpers::* | removed | #11789 검색·정렬·통계 도우미에서 값만 바꿔 같은 계산과 표시 형식을 반복했다.
 # Vitest dashboard/src/api/client.test.ts::* | removed | #11789 임시 소스로 응답 검사기 자체를 시험했다. 실제 요청의 응답 계약 검사는 유지한다.

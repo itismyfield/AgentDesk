@@ -109,8 +109,6 @@ jobs:
               - 'scripts/install-dashboard-dependencies.sh'
               - 'scripts/verify-dashboard.sh'
               - 'src/server/routes/agent_input_tests.rs'
-              - 'scripts/check_dashboard_parser_ratchet.py'
-              - 'tests/test_dashboard_parser_ratchet.py'
               - 'src/server/routes/health_api.rs'
               - 'src/server/routes/health_api/**'
               - 'src/services/discord/health/snapshot.rs'
@@ -226,7 +224,6 @@ jobs:
             relay_contract:
               - 'docs/relay-state-contract.md'
               - 'scripts/check_contract_symbol_refs.py'
-              - 'tests/test_contract_symbol_refs.py'
               - 'src/services/discord/herdr_terminate.rs'
               - 'src/services/discord/mailbox_finish.rs'
               - 'src/services/discord/recovery_known_ids.rs'

@@ -20,11 +20,10 @@ import yaml
 
 from scripts.check_relay_authority_contract import JUDGE_IF, JUDGE_NAME
 from scripts.ci import nextest_required
-from scripts.ci.script_check_registry import ROOT as REPO_ROOT, RUNNER, check_files, registry_text, runner_prelude
+from scripts.ci.script_check_registry import ROOT as REPO_ROOT
 from tests import test_ci_script_checks_registry as registry
 
 
-SCRIPT = REPO_ROOT / RUNNER
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 JUDGE_JOB = "required_contexts"
@@ -52,211 +51,6 @@ def workflow_shards(jobs: dict) -> dict[str, str]:
                 env = {**job.get("env", {}), **step.get("env", {})}
                 shards[job_id] = str(env.get("SCRIPT_CHECK_SHARD", ""))
     return shards
-
-
-def list_checks(script: Path, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(script), *args], cwd=REPO_ROOT, env=clean_env(SCRIPT_CHECK_LIST="1", **extra),
-        capture_output=True, text=True, timeout=60,
-    )
-
-
-def listed(result: subprocess.CompletedProcess[str]) -> list[tuple[str, str]]:
-    if result.returncode:
-        raise AssertionError(result.stdout + result.stderr)
-    return [tuple(line.split("\t", 1)) for line in result.stdout.splitlines()]
-
-
-def contracts_blocks(test_file: str) -> dict[str, str]:
-    module = f"tests.{Path(test_file).stem}"
-    command = f'"$PYTHON" -m unittest {module}'
-    blocks = {}
-    for path in check_files():
-        header, *body, _ = path.read_text(encoding="utf-8").splitlines()
-        if match := re.fullmatch(r'if run_check [a-z0-9]+ "(.+)"; then', header):
-            if command in body:
-                body.remove(command)
-            if any(re.search(rf"\b{re.escape(module)}\b", line) for line in body):
-                raise AssertionError(f"recursive test invocation in {path}")
-            blocks[match[1]] = "\n".join(body)
-    return blocks
-
-
-class ScriptCheckShardOwnership(unittest.TestCase):
-    def test_every_check_is_owned_by_a_shard_that_a_pr_job_runs(self) -> None:
-        self.assert_shards_cover_every_check_once(PR_WORKFLOW)
-
-    def test_every_check_is_owned_by_a_shard_that_a_main_job_runs(self) -> None:
-        self.assert_shards_cover_every_check_once(MAIN_WORKFLOW)
-        self.assertEqual(workflow_shards(load_jobs()), workflow_shards(load_jobs(MAIN_WORKFLOW)))
-
-    def test_pr_run_invokes_each_shared_gate_once(self) -> None:
-        jobs = load_jobs()
-        aggregate = registry_text(REPO_ROOT)
-        owners = {
-            "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
-            "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
-            "scripts/check_contract_symbol_refs.py": "aggregate",
-        }
-        for gate, owner in owners.items():
-            with self.subTest(gate=gate):
-                command = re.compile(
-                    rf'^[ \t]*(?:\./|bash[ \t]+|python3[ \t]+|"\$PYTHON"[ \t]+|node[ \t]+--test[ \t]+)?{re.escape(gate)}(?=[ \t]|$)',
-                    re.MULTILINE,
-                )
-                sites = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
-                         for _ in command.findall(str(step.get("run", "")))]
-                sites += ["aggregate"] * len(command.findall(aggregate))
-                if owner == "lint":
-                    self.assertEqual(sites, [])
-                else:
-                    self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
-
-    def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
-        shards = workflow_shards(load_jobs(workflow))
-        self.assertNotIn("", shards.values(), shards)
-        self.assertEqual(len(set(shards.values())), len(shards), shards)
-
-        full = listed(list_checks(SCRIPT))
-        self.assertTrue(full)
-        titles = [title for _, title in full]
-        self.assertEqual(len(titles), len(set(titles)), "duplicate check titles")
-        # A shard with checks but no job here would silently drop its checks.
-        self.assertEqual({shard for shard, _ in full}, set(shards.values()))
-
-        selected_titles = []
-        for job_id, shard in sorted(shards.items()):
-            with self.subTest(job=job_id, shard=shard):
-                selected = listed(list_checks(SCRIPT, "--shard", shard))
-                self.assertEqual(selected, [row for row in full if row[0] == shard])
-                selected_titles.extend(title for _, title in selected)
-        self.assertCountEqual(selected_titles, [title for _, title in registry.SPLIT_INVENTORY])
-
-    def test_cli_and_environment_select_the_same_shard(self) -> None:
-        for shard in workflow_shards(load_jobs()).values():
-            with self.subTest(shard=shard):
-                result = list_checks(SCRIPT, SCRIPT_CHECK_SHARD=shard)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, list_checks(SCRIPT, "--shard", shard).stdout)
-        for args in (["--shard"], ["--shard", ""], ["--shard", "nowhere"],
-                     ["--shard", "guards", "extra"], ["--unknown", "guards"]):
-            with self.subTest(args=args):
-                result = list_checks(SCRIPT, *args)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn("\t", result.stdout)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            checks = registry.runner_root(root)
-            (checks / "0010-new.sh").write_text('if run_check fresh42 "new"; then\necho "ran new"\nfi\n')
-            self.assertEqual(registry.listed(root), [("fresh42", "new")])
-            self.assertIn("--shard <fresh42>", registry.run_runner(root, "--shard").stderr)
-            self.assertEqual(registry.ran(registry.run_runner(root, "--shard", "fresh42")), ["ran new"])
-
-    def test_only_guards_install_python_source_quality_tools(self) -> None:
-        lock = "scripts/ci/python-quality-requirements.txt"
-        action = yaml.safe_load((REPO_ROOT / ".github/actions/script-checks-setup/action.yml").read_text())
-        self.assertIn(lock, str(action))
-        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
-            jobs = load_jobs(path)
-            for job_id, shard in workflow_shards(jobs).items():
-                steps = jobs[job_id]["steps"]
-                setup = next(step for step in steps if step.get("uses") == "./.github/actions/script-checks-setup")
-                with self.subTest(path=path, shard=shard):
-                    if shard != "guards":
-                        self.assertNotEqual(str(setup.get("with", {}).get("quality-tools", "")), "true")
-                        self.assertNotIn(lock, str(steps))
-                        continue
-                    self.assertEqual(setup["with"], {"quality-tools": "true", "apt-tool": "shellcheck"})
-        pins = (REPO_ROOT / lock).read_text().splitlines()
-        self.assertTrue(all(re.fullmatch(r"[a-z-]+==[0-9.]+", line) for line in pins))
-        self.assertLessEqual({"mypy", "ruff", "types-pyyaml"}, {line.split("==")[0] for line in pins})
-
-    def test_each_shard_job_installs_only_its_shell_tools(self) -> None:
-        expected_tools = {"guards": {"shellcheck"}, "contracts": {"zsh"}}
-        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
-            jobs = load_jobs(path)
-            for job_id, shard in workflow_shards(jobs).items():
-                with self.subTest(workflow=path.name, shard=shard):
-                    installed: set[str] = set()
-                    for step in jobs[job_id].get("steps", []):
-                        if step.get("uses") == "./.github/actions/script-checks-setup":
-                            tool = str(step.get("with", {}).get("apt-tool", "")).strip()
-                            if tool:
-                                installed.add(tool)
-                        run = str(step.get("run", ""))
-                        if re.search(r"apt-get install\b", run):
-                            installed.update(re.findall(r"\b(shellcheck|zsh)\b", run))
-                    self.assertEqual(installed, expected_tools.get(shard, set()))
-
-    def test_sharded_run_rejects_a_check_without_a_shard(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        fixtures = {
-            "bare banner": source + '\nbanner "unassigned fixture"\ntrue\n',
-            "unknown shard": source
-            + '\nif run_check nowhere "unassigned fixture"; then\ntrue\nfi\n',
-            "unregistered command": source + '\necho "unassigned fixture"\n',
-        }
-        shards = sorted(set(workflow_shards(load_jobs()).values()))
-        with tempfile.TemporaryDirectory(prefix="script-check-shards-") as tmp:
-            for label, text in fixtures.items():
-                script = Path(tmp) / "ci-script-checks.sh"
-                script.write_text(text, encoding="utf-8")
-                for shard in ["", *shards]:
-                    with self.subTest(fixture=label, shard=shard or "all"):
-                        result = list_checks(script, "--shard", shard) if shard else list_checks(script)
-                        self.assertNotEqual(result.returncode, 0, result.stdout)
-                        self.assertIn("unassigned fixture", result.stderr)
-                        self.assertNotIn("unassigned fixture", result.stdout.splitlines())
-
-    def test_executed_checks_each_report_one_timing_row(self) -> None:
-        prelude = runner_prelude(REPO_ROOT)
-        checks = "".join(
-            f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
-            for shard, title, body in [("guards", "timing ok", "true"),
-                                       ("contracts", "timing other shard", "true"),
-                                       ("guards", "timing fail", "false")]
-        )
-        env = clean_env()
-        with tempfile.TemporaryDirectory(prefix="script-check-timing-") as tmp:
-            script = Path(tmp) / "ci-script-checks.sh"
-            script.write_text(prelude + checks, encoding="utf-8")
-            result = subprocess.run(
-                ["bash", str(script), "--shard", "guards"], cwd=REPO_ROOT, env=env,
-                capture_output=True, text=True, timeout=120,
-            )
-            # A passing-only runner in a root with every helper except timing.
-            (Path(tmp) / "scripts/ci").mkdir(parents=True)
-            inputs = "scripts/ci/script_check_inputs.py"
-            (Path(tmp) / inputs).write_bytes((REPO_ROOT / inputs).read_bytes())
-            script.write_text(prelude + checks.split("\nif run_check contracts")[0], encoding="utf-8")
-            missing = subprocess.run(
-                ["bash", str(script), "--shard", "guards"], cwd=tmp, env=env,
-                capture_output=True, text=True, timeout=120,
-            )
-        # Without the timing helper the runner must fail, never pass untimed.
-        self.assertNotEqual(missing.returncode, 0, missing.stdout)
-        self.assertIn("script_check_timing.sh", missing.stderr)
-        self.assertNotIn("=== timing ok ===", missing.stdout)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("::error title=timing fail::FAIL: timing fail", result.stdout)
-        rows = [line.split("\t") for line in result.stdout.splitlines()
-                if line.startswith("SCRIPT_CHECK_TIME\t")]
-        self.assertEqual([(r[1], r[2], r[4]) for r in rows],
-                         [("guards", "ok", "timing ok"), ("guards", "fail rc=1", "timing fail")])
-        for row in rows:
-            self.assertRegex(row[3], r"^\d+\.\d{3}$")
-
-    def test_timing_summary_reads_gh_run_log_prefixes(self) -> None:
-        log = ("Script checks runner (guards)\tRun checks\t2026-12-10T22:28:40Z "
-               "SCRIPT_CHECK_TIME\tguards\tok\t1.500\ta\n"
-               "SCRIPT_CHECK_TIME\tguards\tfail rc=1\t2.250\tb\n")
-        result = subprocess.run(
-            ["bash", "scripts/ci/script_check_timing.sh", "summarize"], cwd=REPO_ROOT,
-            input=log, capture_output=True, text=True, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("shard\tguards\t3.750\t2 checks", result.stdout.splitlines())
 
 
 class ActionsSupplyChainTests(unittest.TestCase):
@@ -502,19 +296,6 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
                 with self.subTest(job=shard_job, result=outcome or "<empty>"):
                     results = {**baseline, shard_job: outcome}
                     self.assertEqual(self.run_judge(job, results), "failure")
-
-    def test_relay_e2e_harness_runs_once_in_a_required_shard(self) -> None:
-        title = "TUI relay e2e harness unit tests (#5065/#5997)"
-        full = list_checks(SCRIPT)
-        self.assertEqual([check for check in listed(full) if check[1] == title], [("guards", title)])
-        self.assertEqual(workflow_shards(load_jobs(MAIN_WORKFLOW)).get("scripts_guards"), "guards")
-        jobs = load_jobs()
-        self.assertEqual(workflow_shards(jobs).get("scripts_guards"), "guards")
-        judge = jobs[JUDGE_JOB]
-        self.assertIn("scripts_guards", judge["needs"])
-        baseline = {name: "success" for name in judge["needs"]}
-        self.assertEqual(self.run_judge(judge, {**baseline, "scripts_guards": "failure"}), "failure")
-
 
 if __name__ == "__main__":
     unittest.main()

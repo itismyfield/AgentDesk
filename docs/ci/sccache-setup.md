@@ -238,9 +238,7 @@ harness assignment/clearing sites:
 | `.github/workflows/ci-nightly.yml:192-193`, `:901-902` | Hosted macOS jobs set the same empty pair. |
 | `scripts/run_relay_authority_mutations.sh:204` | Mutation build command unsets `RUSTC_WRAPPER` with `env -u`. |
 
-Search hits in `tests/` and the dry observer's fixture environment
-(`scripts/check_release_token_wiring.py:67-68`) isolate test children; they are
-not build defaults. `scripts/check-ci-runner-hardening.sh` validates expected
+Search hits in `tests/` isolate test children. `scripts/check-ci-runner-hardening.sh` validates expected
 workflow env rather than setting it, and `scripts/install.sh` calls the shared
 helper (§2.2) without its own wrapper assignment. Comments and documentation
 are not setters. The Mozilla action's installed binary and runtime-provided
