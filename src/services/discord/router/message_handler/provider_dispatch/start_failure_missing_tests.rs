@@ -382,7 +382,15 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
             for n in 0..7 {
                 let now = start + n * 600_000;
                 if n == 4 {
+                    use crate::services::turn_orchestrator::QueuePersistenceContext;
+                    let ctx = QueuePersistenceContext::new(
+                        &crate::services::provider::ProviderKind::Claude,
+                        &desk.rig.shared.token_hash,
+                        None,
+                    );
+                    assert_eq!(mailbox.restart_drain(ctx).await.queued_count, 1);
                     desk.restart(|_| {}).await;
+                    desk.card(Method::PATCH, 1, "이 폴더를 신뢰").await;
                     mailbox = ChannelMailboxRegistry::default().handle(id.into());
                     recovery::recover_owner(
                         &mailbox,
@@ -447,8 +455,8 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
                             frame: front.1.text,
                             sources: vec![],
                             attempt: json!({"nonce":nonce,"provider":"claude",
-                    "target":{"host":"herdr_core","owner":"drive","root":"/drive","execution_nonce":nonce},
-                    "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}),
+                                "target":{"host":"herdr_core","owner":"drive","root":"/drive","execution_nonce":nonce},
+                                "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}),
                         };
                         pump::submit_front(
                             &mailbox,

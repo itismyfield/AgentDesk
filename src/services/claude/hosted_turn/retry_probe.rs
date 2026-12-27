@@ -4,12 +4,12 @@ use sqlx::PgPool;
 
 use super::{HostedTurn, load, start_logged};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedOwner, HostedRecord, HostedState,
+    HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
 use crate::domain::retry_wait::RetryCause as Cause;
 use crate::services::claude_tui::busy_inject::Screen;
 
-pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
+pub type CauseRead = Box<dyn FnMut(fn(&HostedExecution) -> bool) -> Screen + Send>;
 
 pub type RetryObservation = (Cause, CauseRead);
 
@@ -57,9 +57,8 @@ pub(crate) fn read(
     session: String,
     cause: Cause,
 ) -> CauseRead {
-    use crate::services::session_host::hosted_run;
     let mut waiting = false;
-    Box::new(move || {
+    Box::new(move |blocked| {
         let Some(nonce) = cause.nonce() else {
             return Screen::Gone;
         };
@@ -84,9 +83,7 @@ pub(crate) fn read(
             _ if record.state == HostedState::Bound => Screen::Ready,
             Cause::PendingUnproven { .. } if record.expected.is_none() => Screen::Unknown,
             Cause::PendingUnproven { .. } => Screen::Ready,
-            _ if hosted_run::of(&record)
-                .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true)) =>
-            {
+            _ if blocked(&record) => {
                 waiting = true;
                 Screen::Blocked
             }

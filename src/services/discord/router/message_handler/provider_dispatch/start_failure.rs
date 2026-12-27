@@ -422,6 +422,13 @@ impl Failure {
     fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        use crate::services::session_host::hosted_run;
+        let mut read: held_watch::ScreenProbe = Box::new(move || {
+            read(|record| {
+                hosted_run::of(record)
+                    .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true))
+            })
+        });
         let blocked = read() == Screen::Blocked;
         let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
@@ -447,7 +454,7 @@ fn released(
     mailbox: ChannelMailboxHandle,
     message: u64,
     wait_seq: u64,
-    mut read: CauseRead,
+    mut read: held_watch::ScreenProbe,
 ) -> held_watch::ScreenProbe {
     Box::new(move || match read() {
         Screen::Ready => {
