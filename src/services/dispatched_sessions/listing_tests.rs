@@ -117,6 +117,7 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
         ("recent", "rex", HostedState::Bound),
         ("background", "herdr_core", HostedState::Bound),
         ("idle", "rex", HostedState::Retired),
+        ("stale", "herdr", HostedState::Bound),
     ] {
         let mut execution = test_support::record(&owner, key, state);
         execution.location.as_mut().unwrap().host = host.into();
@@ -148,6 +149,7 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
         assert_eq!(backend("recent"), Some("rex"));
         assert_eq!(backend("background"), Some("herdr_core"));
         assert_eq!(backend("idle"), None);
+        assert_eq!(backend("stale"), None);
         if include_all {
             let stale = actual
                 .iter()
