@@ -14,7 +14,6 @@ use crate::services::discord::runtime_store::discord_pending_queue_root as pendi
 pub(super) mod queue_store;
 pub(super) mod queued_recovery;
 pub(super) use queue_store::refuse_dispatch_marker;
-#[cfg(unix)]
 pub use queued_recovery::v2_channels;
 pub use queued_recovery::{
     boot_queue_channels, persisted_holds_input, read_catalog, read_channel_queue,

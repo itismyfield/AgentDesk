@@ -56,12 +56,10 @@ impl RecoveryDoneSignal {
         }
     }
 
-    #[cfg(unix)]
     pub fn is_retired(&self) -> bool {
         self.retirement.retired.borrow().is_some()
     }
 
-    #[cfg(unix)]
     pub async fn wait_for_retirement(&self) {
         let mut retired = self.retirement.retired.subscribe();
         let _ = retired.wait_for(Option::is_some).await;

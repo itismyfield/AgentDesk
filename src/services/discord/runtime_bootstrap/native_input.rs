@@ -21,6 +21,21 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     #[cfg(unix)] clear_ports: fn()
         -> adk_discord::services::discord::shared_state::NativeClearPorts,
 ) -> bool {
+    #[cfg(windows)]
+    if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_some() {
+        use crate::services::tui_o::writer::agy_delivery::scan_recorded_custody;
+        if shared.restart.reconcile_done.load(Ordering::Acquire) {
+            return false;
+        }
+        let scan = tokio::task::spawn_blocking(|| {
+            let root = crate::config::runtime_root()?;
+            scan_recorded_custody(&root).ok()
+        });
+        if !matches!(scan.await, Ok(Some(()))) {
+            tracing::error!("recorded input custody scan unavailable");
+            return false;
+        }
+    }
     #[cfg(unix)]
     if matches!(
         provider,
