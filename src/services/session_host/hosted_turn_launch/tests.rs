@@ -2227,3 +2227,171 @@ async fn two_unstarted_claude_resumes_deliver_the_child_original_once_to_a_fresh
     );
     assert_eq!(world.sessions[3].typed, [PROMPT]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_pg() {
+    use crate::services::claude_tui::owner_input;
+    use crate::services::hosted_launch::clear_epoch::{
+        begin_clear,
+        test_support::{Point, watch},
+    };
+    for (channel, (provider, case)) in (75832310..).zip([
+        (ProviderKind::Claude, "worker"),
+        (ProviderKind::Codex, "worker"),
+        (ProviderKind::Claude, "checked"),
+        (ProviderKind::Codex, "checked"),
+        (ProviderKind::Claude, "commit"),
+        (ProviderKind::Codex, "commit"),
+        (ProviderKind::Codex, "nonce"),
+    ]) {
+        let hc = HostKind::HerdrCore;
+        let rig = Rig::start(hc, provider.clone(), channel).await;
+        rig.answers();
+        let owner = rig.owner.clone();
+        let (tx, rx) = mpsc::channel();
+        let guard = install_launch(Box::new(move |lineage, mut target, _, pane, submit| {
+            assert_eq!(lineage, Lineage::Created);
+            let attempt = json!({"nonce":target["execution_nonce"],"channel":channel});
+            target["_attempt"] = attempt.clone();
+            let original = owner.clone();
+            let clear = move || {
+                drop(begin_clear(
+                    &original.provider,
+                    &original.discord_token_hash,
+                    channel,
+                ));
+            };
+            let _check = if case == "checked" {
+                Some(watch(&owner, Point::Checked, clear))
+            } else {
+                if case == "worker" {
+                    clear();
+                }
+                None
+            };
+            if case == "nonce" {
+                std::fs::write(
+                    session_temp_path(&owner.logical_key, "spawn_nonce"),
+                    uuid::Uuid::new_v4().simple().to_string(),
+                )
+                .unwrap();
+            }
+            let run = move || {
+                let (commit, committed) = mpsc::channel();
+                let (result, proof) = owner_input::capture_scope(
+                    owner.provider,
+                    target,
+                    channel,
+                    Arc::new(move |_| {
+                        commit.send(()).unwrap();
+                        Err("payload commit refused".into())
+                    }),
+                    Arc::new(|_, _| Ok(())),
+                    Arc::new(|_| Ok(())),
+                    || {
+                        owner_input::bind_writer(pane.as_deref().unwrap()).unwrap();
+                        submit(PROMPT.into()).map_err(SubmissionError::into_legacy)
+                    },
+                );
+                let why = result.as_ref().unwrap_err();
+                assert_eq!(
+                    committed.try_recv().is_ok(),
+                    case == "commit",
+                    "{case}: {why}"
+                );
+                assert!(proof.expect(why).matches_attempt(&attempt));
+                tx.send(why.clone()).unwrap();
+                result
+            };
+            if case == "worker" {
+                std::thread::spawn(run).join().unwrap()
+            } else {
+                run()
+            }
+        }));
+        assert!(
+            guard
+                .finish(rig.turn(), || "missing submit".into())
+                .is_err()
+        );
+        let why = rx.try_recv().unwrap();
+        match case {
+            "worker" if provider == ProviderKind::Claude => {
+                assert!(why.contains("clear changed"), "{why}")
+            }
+            "worker" => assert!(why.contains("clear_epoch_changed"), "{why}"),
+            "nonce" => assert!(why.contains("Pending execution changed"), "{why}"),
+            _ => {}
+        }
+        let world = rig.core(hc).world();
+        assert_eq!(world.sessions.len(), 1);
+        assert!(
+            world.sessions[0].typed.is_empty() && world.sessions[0].keys.is_empty(),
+            "{provider:?} {case}: {why}"
+        );
+    }
+}
+
+impl Rig {
+    pub fn pending_claude_clear(&self, kind: HostKind) {
+        use events::{BindingCause, CauseSource, Proposal};
+        let fresh = uuid::Uuid::new_v4().to_string();
+        let path = claude_transcript_path(&self.home, &fresh, Some(&self.home)).unwrap();
+        assert!(!path.exists());
+        let payload = json!({"source":"clear", "session_id":fresh, "transcript_path":path});
+        let hook = HookSignal::from_payload_for_test("session_start", &payload);
+        let logical = &self.owner.logical_key;
+        with_tmux_source_authority(logical, |_| {
+            events::record_pending(&Proposal {
+                channel_id: self.channel,
+                provider: "claude",
+                tmux_session: logical,
+                session_id: Some(&fresh),
+                path: path.to_str().unwrap(),
+                replaced: None,
+                cause: CauseSource::Hook(BindingCause::Clear),
+                hook: Some(&hook),
+            })
+            .unwrap();
+        });
+        let envelope = Program::of(self)
+            .envelope(&self.core(kind).world().sessions[0])
+            .encode()
+            .unwrap();
+        let headers =
+            HeaderMap::from_iter([(BINDING_HEADER.parse().unwrap(), envelope.parse().unwrap())]);
+        let verdict = observation_ingress::observe_binding_hook(
+            "claude",
+            "SessionStart",
+            Some(&fresh),
+            Some(&fresh),
+            &payload,
+            &headers,
+        );
+        assert!(!verdict.refused_for_test(), "{verdict:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_start_redelivered_before_its_transcript_exists_is_acknowledged_pg() {
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Claude, 75832318).await;
+    let (start, take) = (Program::of(&rig), Program::of(&rig));
+    let core = rig.core(kind);
+    core.world().program(
+        move |session| {
+            start.start(session);
+            let path =
+                claude_transcript_path(&start.home, &session.conversation, Some(&start.home))
+                    .unwrap();
+            assert!(!path.exists());
+            start.start(session);
+        },
+        move |session| take.take(session),
+    );
+    rig.turn().unwrap();
+    assert_eq!(rig.record().state, HostedState::Bound);
+    let world = core.world();
+    assert_eq!(creates(&world), 1);
+    assert_eq!(world.sessions[0].typed, [rig.typed()]);
+}
