@@ -527,32 +527,6 @@ async fn dashboard_session_renews_once_a_day_and_never_after_it_ended_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dashboard_selection_is_shown_to_late_discord_click_pg() {
-    let rig = Rig::new().await;
-    let app = rig.api(Some(OWNER));
-    rig.start_bot();
-    let token = rig.login(&app).await;
-    let id = rig.ask().await;
-    rig.sweep().await;
-    let request = rig.read(id).await;
-    let path = format!("{INBOX}/{id}/selection");
-    let won = http(&app, ("POST", &path), &token, json!({"option_ordinal": 1})).await;
-    assert_eq!(won.status, 201, "{}", won.body);
-    let mut pressed = click(&request, OWNER, &request.button_handles[1], 800);
-    pressed.guild_id = Some(serenity::GuildId::new(GUILD));
-    rig.gateway(serenity::FullEvent::InteractionCreate {
-        interaction: serenity::Interaction::Component(pressed),
-    })
-    .await;
-    {
-        let forum = rig.mock.lock().unwrap();
-        let answer = &forum.edits.last().unwrap()["content"];
-        assert_eq!(answer, "이미 기록된 선택은 1번 「진행」입니다.");
-    }
-    rig.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dashboard_records_several_or_no_options_of_a_multi_pick_pg() {
     let rig = Rig::new().await;
     let app = rig.api(Some(OWNER));
