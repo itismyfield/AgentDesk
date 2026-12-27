@@ -4372,7 +4372,9 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use crate::services::discord::admin_host_guard::tests::start_writer_session;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
     use crate::services::discord::router::test_fixture::StoredRuntime;
-    use crate::services::discord::turn_presence::activity::tests::settled_reason;
+    use crate::services::discord::turn_presence::activity::{
+        Activity, Reading, tests::settled_reason,
+    };
     use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
     use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
@@ -4412,6 +4414,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         LateHookThread,
         Background,
         Unclosed,
+        NextWork,
+        Queued,
+        Sending,
+        Sent,
     }
 
     #[test]
@@ -4470,6 +4476,19 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 (HerdrCore, Claude, Reply::LateHookThread),
                 (HerdrCore, Claude, Reply::Background),
                 (HerdrCore, Claude, Reply::Unclosed),
+                (HerdrCore, Claude, Reply::NextWork),
+            ],
+        );
+    }
+
+    #[test]
+    fn slash_stop_does_not_answer_idle_while_a_restarted_input_waits_pg() {
+        check_stops(
+            109760,
+            &[
+                (Rex, Claude, Reply::Queued),
+                (HerdrCore, Claude, Reply::Sending),
+                (HerdrCore, Claude, Reply::Sent),
             ],
         );
     }
@@ -4567,7 +4586,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 "blocked"
             } else if matches!(
                 reply,
-                Reply::LateHook | Reply::LateHookThread | Reply::Unclosed
+                Reply::LateHook | Reply::LateHookThread | Reply::Unclosed | Reply::NextWork
             ) {
                 "idle"
             } else {
@@ -4590,9 +4609,16 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             if compact {
                 runtime.block_on(input_during_compact(&before, &case, dir, &record));
             }
+            if matches!(reply, Reply::Queued | Reply::Sending | Reply::Sent) {
+                runtime.block_on(next_input(&before, &case, &record, reply));
+            }
             let shared = runtime.block_on(stored.restart(before));
             activity::forget_for_tests(&case.owner.logical_key);
-            if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
+            let waits = matches!(
+                reply,
+                Reply::NextWork | Reply::Queued | Reply::Sending | Reply::Sent
+            );
+            if waits || matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
                 case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
             }
             let closed = matches!(
@@ -4604,11 +4630,14 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 "sessionId":"parent","timestamp":chrono::Utc::now(),"toolUseID":"stop",
                 "preventedContinuation":false,"hookErrors":[]}));
             }
-            if closed || matches!(reply, Reply::Unclosed) {
+            if matches!(reply, Reply::NextWork) {
                 let (logical, nonce) = (&case.owner.logical_key, &record.execution_nonce);
                 crate::services::tui_prompt_dedupe::admit_hosted_execution(logical, nonce);
                 let settled = runtime.block_on(settled_reason(&shared, provider, channel));
-                assert_eq!(settled, if closed { "closed" } else { "open" });
+                assert_eq!(settled, "closed");
+                let read = runtime.block_on(Reading::supervised_for_tests(&shared, case.channel));
+                assert_eq!(read.observed.activity, Activity::Idle);
+                core.world().sessions[0].report("working");
             }
             if matches!(reply, Reply::Retired) {
                 runtime
@@ -4686,11 +4715,16 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let events = logs.lock().unwrap();
             let keys = core.world().sessions[0].keys.clone();
             let ok = match reply {
-                Reply::Direct | Reply::OtherQuestion | Reply::Blocked | Reply::Unclosed => {
-                    let reason = if matches!(reply, Reply::Blocked | Reply::Unclosed) {
-                        "foreground"
-                    } else {
-                        "foreign_prompt"
+                _ if waits
+                    || matches!(
+                        reply,
+                        Reply::Direct | Reply::OtherQuestion | Reply::Blocked | Reply::Unclosed
+                    ) =>
+                {
+                    let reason = match reply {
+                        Reply::Blocked | Reply::Unclosed | Reply::NextWork => "foreground",
+                        Reply::Direct | Reply::OtherQuestion => "foreign_prompt",
+                        _ => "queued_input",
                     };
                     matches!(stop, CommandStop::HostRefused)
                         && keys.is_empty()
@@ -4742,6 +4776,34 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             file: [dev, ino],
             offset: 0,
             binding_watermark: None,
+        }
+    }
+
+    async fn next_input(
+        shared: &Arc<SharedData>,
+        case: &Case,
+        record: &HostedExecution,
+        reply: Reply,
+    ) {
+        let channel = case.channel.get();
+        if matches!(reply, Reply::Queued) {
+            use crate::services::turn_orchestrator::test_support::queue_item;
+            let item = queue_item(channel, channel + 2, 7, 1, "next");
+            shared
+                .mailbox(case.channel)
+                .v2_request(move |slot| {
+                    assert!(slot.as_mut().unwrap().enqueue(&item)?);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            return;
+        }
+        let mut source = reply_source(case, record);
+        source.offset = case.path.metadata().unwrap().len();
+        let (id, key) = reserve_receipt(shared, channel, channel + 2, &source, "next", false).await;
+        if matches!(reply, Reply::Sent) {
+            r3_keyed(shared, channel, &id, &key).await;
         }
     }
 
