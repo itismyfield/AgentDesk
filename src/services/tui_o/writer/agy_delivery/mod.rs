@@ -1,6 +1,4 @@
-#[cfg(unix)]
 pub mod autonomous;
-#[cfg(unix)]
 pub mod boot_recovery;
 mod live;
 pub(crate) mod plan;
@@ -8,13 +6,11 @@ mod translate;
 
 pub use live::{LatePort, LiveReplay, LiveTransport};
 
-#[cfg(unix)]
 mod producer;
-#[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
     official_ready, open_recorded, prepare_recorded, produce_recorded, recorded_conversation,
-    recorded_resume_selector, replace_quiet,
+    recorded_resume_selector, replace_quiet, retire_recorded,
 };
 
 mod recovery;

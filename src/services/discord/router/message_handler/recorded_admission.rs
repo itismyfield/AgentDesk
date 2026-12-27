@@ -1,6 +1,5 @@
 use super::{ChannelId, ProviderKind, SharedData};
 use crate::services::session_host::surface_policy::uses_relay;
-#[cfg(unix)]
 use crate::services::tui_o::store::agy_spool::AgyTarget;
 use crate::services::tui_o::{
     cutover::{self, intake_route::relay_gate},
@@ -18,7 +17,6 @@ pub(super) struct ReadyChannel {
     pub(super) root: PathBuf,
     pub(super) gate: Arc<OwnershipGate>,
     pub(super) epoch: NonZeroU64,
-    #[cfg(unix)]
     pub(super) target: AgyTarget,
 }
 
@@ -48,13 +46,12 @@ pub(super) fn ready_channel(
         return Err("ACP restart reconciliation is pending");
     }
     let channel = destination.get();
-    let (_target, gate) = cutover::with_boot_channels(|boot| {
+    let (target, gate) = cutover::with_boot_channels(|boot| {
         let gate = relay_gate(boot?, provider.as_str(), channel);
         Some((boot?.relay_target(channel)?, gate))
     })
     .ok_or("ACP writer target is unavailable")?;
-    #[cfg(unix)]
-    crate::services::turn_host::recorded_endpoint(destination.get(), _target.logical_channel())
+    crate::services::turn_host::recorded_seat(destination.get(), target.logical_channel())
         .ok_or("ACP recorded endpoint is unavailable")?;
     let root = crate::config::runtime_root().ok_or("ACP runtime root is unavailable")?;
     if !idle_scan_complete(&root) {
@@ -69,7 +66,6 @@ pub(super) fn ready_channel(
         root,
         gate,
         epoch,
-        #[cfg(unix)]
-        target: _target,
+        target,
     })
 }

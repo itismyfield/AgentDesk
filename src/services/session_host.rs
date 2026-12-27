@@ -69,6 +69,7 @@ pub use hosted::pane_probe::START_SLACK;
 pub use hosted::policy;
 #[cfg(unix)]
 pub use hosted::provenance::StartIdentity;
+pub(crate) use hosted::provenance::process_stamp;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,

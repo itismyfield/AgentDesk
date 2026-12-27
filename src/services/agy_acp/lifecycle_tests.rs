@@ -197,12 +197,15 @@ mod recorded_relay {
 
         let plan = crate::services::agy_acp::plan::RecordedStdio {
             logical_channel: 41,
-            endpoint: HostedLaunchEndpoint {
-                execution_node: "node".into(),
-                config_key: "host".into(),
-                socket_addr: root.join("hosted.sock").display().to_string(),
-                session_name: "session".into(),
-            },
+            core: Some(crate::services::agy_acp::plan::RelayCore {
+                endpoint: HostedLaunchEndpoint {
+                    execution_node: "node".into(),
+                    config_key: "host".into(),
+                    socket_addr: root.join("hosted.sock").display().to_string(),
+                    session_name: "session".into(),
+                },
+                witness: crate::services::session_host::ServerWitness::for_test(1),
+            }),
             owner: HostedOwner {
                 provider: provider.into(),
                 runtime_root: root.display().to_string(),
@@ -211,7 +214,6 @@ mod recorded_relay {
             },
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: Uuid::new_v4(),
-            witness: crate::services::session_host::ServerWitness::for_test(1),
         };
         crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
             &root.join("ar"),

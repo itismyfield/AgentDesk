@@ -349,7 +349,7 @@ impl<'a> Place<'a> {
         let labels: Vec<_> = (labels.into_iter())
             .filter_map(|(name, value)| Some((name, value?)))
             .collect();
-        let reserved = reserve_alone(self.pool, launch, prepare, resume, core, &self.relay);
+        let reserved = reserve_alone(self.pool, launch, prepare, resume, Some(core), &self.relay);
         let reserved = self.runtime.block_on(reserved)?;
         let nonce = reserved.in_flight.nonce().to_owned();
         let program = format!("exec {}", reserved.command.command);
@@ -430,13 +430,7 @@ impl<'a> Place<'a> {
         (handle, process): (String, ProcessStamp),
     ) -> Result<HostedLocation, String> {
         let location = self.location(handle);
-        let expected = ExpectedExecution {
-            binding_provider: self.owner.provider.clone(),
-            binding_nonce: nonce.to_owned(),
-            root: process.clone(),
-            provider_process: process,
-            provenance: "created by this launch".into(),
-        };
+        let expected = ExpectedExecution::created(self.owner, nonce, process);
         let at = location.clone();
         let recorded = record_launch_evidence_pg(self.pool, row, self.owner, nonce, at, expected);
         match self.runtime.block_on(recorded) {

@@ -1,11 +1,9 @@
 use super::*;
 use crate::services::discord::queue_io::QueueReleaseWatch;
-#[cfg(unix)]
 use crate::services::discord::queue_io::kick_after_transition;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
-#[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
 pub(in crate::services::discord::router::message_handler) enum OwnedEnd {
@@ -82,7 +80,6 @@ pub(super) fn check<'a, O: OwnedInput>(
     })
 }
 
-#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
 pub(in crate::services::discord::router::message_handler) enum SetupError {
     #[error("agy previous output still has custody")]
@@ -95,18 +92,15 @@ pub(in crate::services::discord::router::message_handler) enum SetupError {
     Failed(String),
 }
 
-#[cfg(unix)]
 impl<T: Into<String>> From<T> for SetupError {
     fn from(error: T) -> Self {
         Self::Failed(error.into())
     }
 }
 
-#[cfg(unix)]
 pub(in crate::services::discord::router::message_handler) const TRANSITION_BUSY: &str =
     "agy recorded channel transition busy";
 
-#[cfg(unix)]
 impl From<SetupError> for HeadlessTurnStartError {
     fn from(error: SetupError) -> Self {
         let reason = error.to_string();
@@ -127,7 +121,6 @@ impl From<SetupError> for HeadlessTurnStartError {
     }
 }
 
-#[cfg(unix)]
 pub(in crate::services::discord::router::message_handler) async fn stop_unowned_setup(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -158,7 +151,6 @@ pub(in crate::services::discord::router::message_handler) async fn stop_unowned_
     }
 }
 
-#[cfg(unix)]
 pub(in crate::services::discord::router::message_handler) async fn settle_owner_setup<
     O: OwnedInput,
 >(
@@ -208,6 +200,5 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
     release.arm(hold);
 }
 
-#[cfg(unix)]
 const CLEARED_INPUT: &str =
     "⚠ 이 입력은 이전 실행이 결과 없이 정리돼 다시 실행하지 않았습니다. 필요하면 다시 보내 주세요.";

@@ -10,9 +10,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::mode;
-use super::terminal_choice::{
-    Mode, Moving as Pending, Restored, changes, switch_mode, withheld, withhold_modes,
-};
+use super::terminal_choice::{Mode, Moving as Pending, Restored, choices, switch_mode};
 use super::thread_host::{
     PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
     switch_resume, switching,
@@ -25,7 +23,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, end_terminal_move, surfaces, terminal_moves, terminals,
+    TerminalMove, begin_terminal_move, end_terminal_move, restore_surfaces, terminal_moves,
+    terminals,
 };
 use crate::services::provider::ProviderKind;
 
@@ -36,29 +35,20 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         Some(node) => restore(pool, node).await,
         None => Ok(()),
     };
-    withhold_modes(restored.as_ref().err().cloned());
-    restored
+    super::terminal_choice::restored(restored)
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
-    match withheld() {
+    let withheld = choices().unread.is_some();
+    match withheld {
         true => restore_choices(pool).await?,
-        false => reread(pool, local_node(), Some(channel)).await?,
+        false => reread(pool, local_node().as_deref(), Some(channel)).await?,
     }
     mode(channel).map(drop)
 }
 
-async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
-    loop {
-        let seen = changes();
-        let mut saved = Restored::default();
-        for (channel, read) in surfaces(pool).await? {
-            let mode = read.map(|surface| {
-                saved.ranges.insert(channel, surface.ranges);
-                surface.mode
-            });
-            saved.modes.insert(channel, mode);
-        }
+async fn reread(pool: &PgPool, node: Option<&str>, only: Option<u64>) -> Result<(), String> {
+    restore_surfaces(pool, |mut saved| async move {
         let mut moves = HashMap::new();
         for (channel, moved) in terminal_moves(pool).await? {
             match moved {
@@ -66,13 +56,12 @@ async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Resul
                 Err(error) => drop(saved.modes.insert(channel, Err(error))),
             }
         }
-        if let Some(node) = &node {
+        if let Some(node) = node {
             read_moves(pool, node, only, moves, &mut saved).await?;
         }
-        if saved.install(seen) {
-            return Ok(());
-        }
-    }
+        Ok(saved)
+    })
+    .await
 }
 
 fn registered(name: &str) -> Option<HostKind> {
@@ -83,7 +72,7 @@ async fn restore(pool: &PgPool, node: String) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
     install_choices(saved.filter_map(known).collect());
-    reread(pool, Some(node), None).await
+    reread(pool, Some(&node), None).await
 }
 
 async fn read_moves(

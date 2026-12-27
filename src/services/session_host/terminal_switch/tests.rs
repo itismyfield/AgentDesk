@@ -601,7 +601,7 @@ async fn mode_boot_corruption_is_channel_scoped() {
     assert!(mode(switch).is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn new_execution_reads_mode_committed_by_previous_owner() {
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_459).await;
     let channel = rig.channel;
@@ -611,7 +611,10 @@ async fn new_execution_reads_mode_committed_by_previous_owner() {
         surface.applied = Mode::Stream;
     });
     committed.await.unwrap();
-    restore_mode(&rig.pool, channel).await.unwrap();
+    let pool = rig.pool.clone();
+    tokio::spawn(async move { restore_mode(&pool, channel).await.unwrap() })
+        .await
+        .unwrap();
     assert_eq!(mode(channel), Ok(Mode::Stream));
 }
 
