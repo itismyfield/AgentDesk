@@ -182,15 +182,17 @@ export function stageState(stage: ProjectItemDetail["stages"][number], { status,
   return { tone: label[0], text: tr(label[1], label[2]) };
 }
 
-const FENCE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[`~]*[ \t]*$/gm;
+const FENCE = /^(#{1,6}[ \t].*\n)?(`{3,}|~{3,})(.*)\n([\s\S]*?)^\2[`~]*[ \t]*$/gm;
 
 export function readableBody(body: string): string {
   const code: string[] = [];
   return body.replace(/\r\n/g, "\n")
-    .replace(FENCE, (block) => `\uE000${code.push(block) - 1}\uE000`)
+    .replace(FENCE, (block, heading, _fence, kind, text) => {
+      if (!heading || kind !== "text") return `\uE000${code.push(block) - 1}\uE000`;
+      return heading.includes("옮기기 전 본문") ? "" : heading + text;
+    })
     .replace(/^<!--\s*(adk-[\w-]+):start\s*-->[\s\S]*?^<!--\s*\1:end\s*-->[ \t]*\n?/gm, "")
     .replace(/^<!--[\s\S]*?-->[ \t]*\n?/gm, "")
-    .replace(/^#{1,6}[ \t]+옮기기 전 본문[ \t]*\n\s*\uE000\d+\uE000[ \t]*\n?/gm, "")
     .replace(/<details[^>]*>\s*<summary>.*?<\/summary>\s*<\/details>/gi, "")
     .replace(/[ \t]*<summary>(.*?)<\/summary>[ \t]*/gi, "\n## $1\n")
     .replace(/^[ \t]*<\/?details[^>]*>[ \t]*/gim, "\n")
