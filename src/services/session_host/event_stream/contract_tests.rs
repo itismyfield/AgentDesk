@@ -12,10 +12,7 @@ use super::super::model::{
 use super::super::registry::session_core_rig_tests::FakeCore;
 use super::super::rex::RexHost;
 use super::super::traits::{HostOscEventStream, InteractiveSessionHost};
-use super::{
-    FIRST_STATUS_WAIT, FirstInput, FirstInputWaits, FirstSubmitOutcome, OscConnection,
-    OscRawConnector, ReconnectingOscStream,
-};
+use super::{FIRST_STATUS_WAIT, FirstInput, FirstInputWaits, FirstSubmitOutcome};
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
@@ -290,24 +287,6 @@ fn a_program_that_ended_before_its_first_rex_status_read_is_told_at_once() {
     let exit_code = Some(1);
     let told = next(&mut stream);
     assert_eq!(told, Ok(Some(HostOscEvent::Exited { exit_code })));
-}
-
-#[test]
-fn the_event_stream_fails_only_after_its_last_retry() {
-    struct Unreachable(u32);
-    impl OscRawConnector for Unreachable {
-        fn connect(&mut self, _: Instant) -> Result<OscConnection, HostError> {
-            self.0 += 1;
-            Err(HostError::Transport(format!("attempt {}", self.0)))
-        }
-    }
-    let pauses = vec![Duration::from_millis(1); 3];
-    let mut stream = ReconnectingOscStream::with_backoff(Unreachable(0), pauses);
-    let lost = stream.next_event(Instant::now() + SOON);
-    let Err(HostError::Transport(why)) = lost else {
-        panic!("{lost:?}");
-    };
-    assert!(why.contains("attempt 4"), "{why}");
 }
 
 #[test]

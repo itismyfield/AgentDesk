@@ -418,11 +418,6 @@ pub fn live_process(
     }))
 }
 
-#[cfg(unix)]
-fn shown<T>(read: Result<T, impl std::fmt::Debug>) -> Result<T, String> {
-    read.map_err(|why| format!("{why:?}"))
-}
-
 pub struct CoreExecution {
     host: Box<dyn InteractiveSessionHost>,
     at: HostedLocation,
@@ -617,6 +612,11 @@ impl CoreExecution {
         }
     }
 
+    #[cfg(unix)]
+    pub fn check_child_close(&self) -> Result<(), String> {
+        self.closable().map_err(|why| format!("{why:?}"))
+    }
+
     pub fn fence(&self) -> Result<TerminationFence, HostedGateRefusal> {
         self.closable()?;
         close_recorded(&self.at, &self.nonce)
@@ -726,13 +726,6 @@ impl RecordedExecution for CoreExecution {
     fn capture(&self, history_lines: u32) -> Option<Captured> {
         let screen = self.host().capture_screen(self.session(), history_lines);
         (self.liveness() == HostLiveness::Live).then(|| (self.host().kind().as_str(), screen))
-    }
-}
-
-impl CoreExecution {
-    #[cfg(unix)]
-    pub fn check_child_close(&self) -> Result<(), String> {
-        shown(self.closable())
     }
 }
 
