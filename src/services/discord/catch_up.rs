@@ -51,6 +51,8 @@ pub(in crate::services::discord) mod tenure_gate;
 #[path = "catch_up/classification_order_tests.rs"]
 pub(in crate::services::discord) mod classification_order_tests;
 
+#[cfg(test)]
+use api::FetchError;
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
 #[cfg(test)]
 use classification::classify_catch_up_message;
@@ -1079,7 +1081,7 @@ mod catch_up_recovery_tests {
             &self,
             channel_id: ChannelId,
             request: super::CatchUpFetchRequest,
-        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
             Box::pin(async move {
                 let _ = (channel_id, request);
                 let fetch_attempt = self
@@ -1091,7 +1093,7 @@ mod catch_up_recovery_tests {
                     return Ok(Vec::new());
                 }
                 match self.fetch_error {
-                    Some(error) => Err(error.to_string()),
+                    Some(error) => Err(error.to_string().into()),
                     None => Ok(self.messages.clone()),
                 }
             })

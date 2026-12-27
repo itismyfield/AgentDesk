@@ -269,7 +269,7 @@ async fn o_ack_counts_only_fresh_created_responses() {
         async {
             if matches!(case, "repost" | "nonce_echo") {
                 let result = dispatch(&mock.port(), always()).await;
-                assert!(matches!(result.outcome, WireOutcome::Created(_)));
+                assert!(matches!(result.outcome_for_test(), WireOutcome::Created(_)));
             } else {
                 let port = crate::services::discord::outbound::o_writer_io::GatewayPort::new(
                     Arc::new(client(&mock)),

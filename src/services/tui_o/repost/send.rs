@@ -101,16 +101,22 @@ pub struct RepostEnvelope {
     ids: RepostIds,
     additional: bool,
     pub(crate) body: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    pub output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub(crate) reply_to: Option<u64>,
 }
 
 impl RepostEnvelope {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_output_origin_for_test(
+        &mut self,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+    ) {
+        self.output_origin = origin;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_reply_to_for_test(&mut self, reply_to: Option<u64>) {
         self.reply_to = reply_to;
@@ -191,22 +197,22 @@ impl RepostEnvelope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreatedMessage {
-    #[cfg(any(test, feature = "test-support"))]
-    pub id: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) id: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    pub author_id: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) author_id: u64,
-    #[cfg(any(test, feature = "test-support"))]
-    pub content: String,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) content: String,
-    #[cfg(any(test, feature = "test-support"))]
-    pub footers: Vec<String>,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) footers: Vec<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl CreatedMessage {
+    pub fn for_test(id: u64, author_id: u64, content: String, footers: Vec<String>) -> Self {
+        Self {
+            id,
+            author_id,
+            content,
+            footers,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,22 +270,26 @@ impl AttemptGuard {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DispatchReport {
-    #[cfg(any(test, feature = "test-support"))]
-    pub outcome: WireOutcome,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) outcome: WireOutcome,
-    #[cfg(any(test, feature = "test-support"))]
-    pub wire: u32,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) wire: u32,
-    #[cfg(any(test, feature = "test-support"))]
-    pub counted: u32,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) counted: u32,
-    #[cfg(any(test, feature = "test-support"))]
-    pub throttled: u32,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) throttled: u32,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl DispatchReport {
+    pub fn outcome_for_test(&self) -> WireOutcome {
+        self.outcome.clone()
+    }
+    pub fn wire_for_test(&self) -> u32 {
+        self.wire
+    }
+    pub fn counted_for_test(&self) -> u32 {
+        self.counted
+    }
+    pub fn throttled_for_test(&self) -> u32 {
+        self.throttled
+    }
 }
 
 pub trait BoundedTransport {

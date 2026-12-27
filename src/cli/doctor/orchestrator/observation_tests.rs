@@ -90,6 +90,7 @@ fn snapshot(body: Value) -> HealthSnapshot {
         base: "injected".into(),
         body: Some(body),
         error: None,
+        failure: None,
     }
 }
 
@@ -197,6 +198,7 @@ fn offline_server_check_explains_failure_and_explicit_fix_command() {
         base: "http://127.0.0.1:1234".into(),
         body: None,
         error: Some("Connection refused".into()),
+        failure: None,
     });
     assert_eq!(check.status, Fail);
     assert!(check.detail.contains("Connection refused"));
@@ -209,6 +211,32 @@ fn offline_server_check_explains_failure_and_explicit_fix_command() {
             .any(|step| step == "agentdesk doctor --fix --allow-restart")
     );
     assert_eq!(check.fix_safety, FixSafety::ExplicitRestartRequired);
+    for (failure, detail, expected) in [
+        (
+            Some(HealthFailure::Status(401)),
+            "Request failed (401)",
+            "unauthorized",
+        ),
+        (
+            Some(HealthFailure::Status(403)),
+            "Request failed (403)",
+            "unauthorized",
+        ),
+        (None, "transport detail (401) --allow-remote", "unreachable"),
+        (
+            Some(HealthFailure::RemoteBlocked),
+            "non-loopback URL",
+            "blocked_remote_token",
+        ),
+    ] {
+        let check = runtime_checks::check_server_running(&HealthSnapshot {
+            base: "http://127.0.0.1:1234".into(),
+            body: None,
+            error: Some(detail.into()),
+            failure,
+        });
+        assert!(check.detail.starts_with(expected), "{check:?}");
+    }
 }
 
 #[test]
@@ -384,7 +412,8 @@ fn observations_gate_stale_mailbox_posts() {
                 &HealthSnapshot {
                     base: "injected".into(),
                     body: None,
-                    error: Some("offline".into())
+                    error: Some("offline".into()),
+                    failure: None,
                 },
                 &options,
                 |_, _| panic!("unavailable snapshot must not POST")

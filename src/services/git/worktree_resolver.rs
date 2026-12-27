@@ -89,9 +89,9 @@ pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedW
             let _ = remove_worktree(repo, Removal::Prune);
             cleanup.removed += 1;
         }
-        Err(reason) => {
-            cleanup.preserved = Some(reason);
-            cleanup.failed += usize::from(reason == "git_remove_failed");
+        Err(failure) => {
+            cleanup.preserved = Some(failure.reason);
+            cleanup.failed += usize::from(failure.removal_failed);
         }
     }
     cleanup

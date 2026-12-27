@@ -17,7 +17,8 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
         .unwrap_or_default();
     let upper = api
         .fetch_messages(channel_id, CatchUpFetchRequest::new(1))
-        .await?
+        .await
+        .map_err(|error| error.to_string())?
         .iter()
         .map(|message| message.id.get())
         .max()
@@ -29,7 +30,8 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
                 channel_id,
                 CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).after(cursor),
             )
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         let full = page.len() >= usize::from(CATCH_UP_FETCH_LIMIT);
         page.retain(|message| message.id.get() <= upper);
         let Some(next) = page.iter().map(|message| message.id.get()).max() else {
