@@ -45,7 +45,6 @@ fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
 
 #[tokio::test]
 async fn purge_reports_the_queue_it_rolled_back_after_a_failed_empty_save() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (channel_id, provider) = (6_038_203, ProviderKind::Claude);
     let channel = ChannelId::new(channel_id);
     let ctx = QueuePersistenceContext::new(&provider, "tokB", None);
