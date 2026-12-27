@@ -3,7 +3,7 @@ use super::posted_for_tests;
 const CHANNEL: u64 = 9_000_000_006_483;
 
 #[tokio::test]
-async fn herdr_resume_notice_respects_the_supplied_pool_pg() {
+async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
     use super::{Lost, forget_for_tests};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +13,7 @@ async fn herdr_resume_notice_respects_the_supplied_pool_pg() {
         let requested = requested.to_owned();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            super::announce_herdr(&runtime, (&pool, CHANNEL), &requested, lost);
+            super::announce_hosted(&runtime, (&pool, CHANNEL), &requested, lost);
         })
         .await
         .unwrap();
@@ -89,7 +89,7 @@ async fn herdr_resume_notice_respects_the_supplied_pool_pg() {
     observer.close().await;
     db.drop().await;
     eprintln!(
-        "Herdr rows closed={closed_rows} total={} extra_connections={extra}",
+        "Hosted rows closed={closed_rows} total={} extra_connections={extra}",
         rows.len()
     );
     assert_eq!((closed_rows, extra), (0, 0));

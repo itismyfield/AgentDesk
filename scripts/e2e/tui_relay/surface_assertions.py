@@ -1,19 +1,18 @@
 """Reaction-history and session-host assertions read from public surfaces.
 
 Reactions come from the Discord message API the harness already reads; hosts come
-from `tmux has-session`, `/api/health/detail` and `agentdesk herdr status`.
+from `tmux has-session`, `/api/health/detail` and watcher state.
 A missing or failed observation is unevaluable, never a pass.
 """
 
 from __future__ import annotations
 
-import json
 import subprocess
 import threading
 import time
 from typing import Any, Callable
 
-from . import assertions, herdr
+from . import assertions, channel_reset
 from .assertion_registry import ASSERTION_OPTIONS
 
 REACTION_OPS = ("reaction_history", "busy_injection_within")
@@ -28,7 +27,6 @@ DENSE_INTERVAL_S = 0.5
 SLOW_INTERVAL_S = 5.0
 MAX_OBSERVE_S = 1800.0
 DEFAULT_MAX_GAP_S = 2.0
-# Healthy busy injection lands in about 1 s; the Herdr hold regression kept input about 240 s.
 DEFAULT_INJECTION_MAX_S = 30.0
 
 
@@ -62,8 +60,8 @@ def validate(spec: dict[str, Any]) -> None:
             raise ValueError(f"{op} allow must list exact visible alert sentences")
         return
     if op == "session_host":
-        if value.get("expect") not in {"configured", "tmux", "herdr"}:
-            raise ValueError("session_host expect must be configured, tmux or herdr")
+        if value.get("expect") not in {"configured", "tmux", "hc"}:
+            raise ValueError("session_host expect must be configured, tmux or hc")
         return
     if type(value.get("send")) is not int or value["send"] < 1:
         raise ValueError(f"{op} send must be a 1-based send number")
@@ -262,15 +260,12 @@ def judge_injection(polls, *, max_seconds):
 
 # tmux has-session stderr that means a clean "no such session"; any other failure is unknown.
 TMUX_ABSENT = ("can't find session", "no server running")
-# `agentdesk herdr status` pane words (cli/herdr.rs pane_text) that prove no running provider.
-HERDR_PANE_GONE = frozenset({"missing", "provider_exited", "root_replaced", "root_shell_unrecorded"})
 
 
-def surface_context(*, base_url, provider, agent, channel_id, parent_channel_id, thread, herdr_status_bin):
+def surface_context(*, base_url, provider, agent, channel_id, parent_channel_id, thread):
     suffix = f"-t{channel_id}" if thread else ""
     return {"base_url": base_url, "channel_id": str(channel_id), "parent_channel_id": str(parent_channel_id),
-            "provider": provider, "tmux_session": f"AgentDesk-{provider}-{agent}{suffix}",
-            "herdr_status_bin": herdr_status_bin}
+            "provider": provider, "tmux_session": f"AgentDesk-{provider}-{agent}{suffix}"}
 
 
 def _tmux_present(proc):
@@ -283,26 +278,6 @@ def _tmux_present(proc):
     raise ValueError(f"tmux has-session failed rc={proc.returncode}: {stderr.strip()[:200]}")
 
 
-def _herdr_present(rows, context):
-    owned = [r for r in rows if isinstance(r, dict) and str(r.get("channel")) == context["channel_id"]]
-    if any(r.get("record") == "unreadable" for r in owned):
-        raise ValueError("herdr target row unreadable")
-    target = [r for r in owned if r.get("state") != "retired"]
-    if not target:
-        if any(not isinstance(r, dict) or r.get("channel") is None for r in rows):
-            raise ValueError("herdr target absence cannot be proved from unreadable rows")
-        return False
-    if len(target) > 1:
-        raise ValueError(f"herdr status has {len(target)} rows for the target")
-    row = target[0]
-    if (row.get("provider") == context["provider"] and row.get("state") == "bound"
-            and row.get("pane") == "provider_running" and row.get("launch_evidence") == "recorded"):
-        return True
-    if row.get("pane") in HERDR_PANE_GONE:
-        return False
-    raise ValueError(f"herdr target row unverified: state={row.get('state')} pane={row.get('pane')}")
-
-
 def probe_hosts(context, read_api, run=None) -> dict[str, Any]:
     run = run or subprocess.run
     try:
@@ -313,15 +288,15 @@ def probe_hosts(context, read_api, run=None) -> dict[str, Any]:
         raise Unevaluable(f"health detail unreadable: HTTP {status}")
     try:
         tmux = run(["tmux", "has-session", "-t", context["tmux_session"]], capture_output=True, text=True, timeout=10)
-        hosts = {"tmux": _tmux_present(tmux), "herdr": False}
-        if detail.get("herdr") is not None:
-            proc = run([context["herdr_status_bin"], "herdr", "status"], capture_output=True, text=True,
-                       check=True, timeout=30)
-            rows = json.loads(proc.stdout).get("executions")
-            if not isinstance(rows, list):
-                raise ValueError("herdr status has no executions list")
-            hosts["herdr"] = _herdr_present(rows, context)
-        configured = "herdr" if herdr.hosts_channel(detail, context["parent_channel_id"]) else "tmux"
+        hosts = {"tmux": _tmux_present(tmux), "hc": False}
+        configured = "tmux"
+        if channel_reset.target_writer_rows(detail, provider=context["provider"], channel_id=context["parent_channel_id"]):
+            channel_reset.hc_endpoint(detail, context["provider"], context["parent_channel_id"])
+            configured = "hc"
+            status, state = read_api(context["base_url"], f"/api/channels/{context['channel_id']}/watcher-state")
+            if status != 200 or state.get("provider") != context["provider"]:
+                raise ValueError("watcher state unavailable")
+            hosts["hc"] = bool(state.get("bound_session_id"))
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as error:
         raise Unevaluable(f"session host probe failed: {error}") from error
     return {"configured": configured, "hosts": hosts}

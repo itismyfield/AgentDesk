@@ -36,14 +36,14 @@ FEATURE_IDS = (
     "reset-clear", "threads", "dm", "routines", "herdr-handoff",
     "effort-model", "campaigns",
 )
-AXES = {"host": {"tmux", "herdr"}, "provider": {"claude", "codex"},
+AXES = {"host": {"tmux", "herdr", "hc", "rex"}, "provider": {"claude", "codex"},
         "surface": {"channel", "thread", "dm"}, "state": {"idle", "busy"}}
 SOURCES = {"human", "allowed_bot", "legacy_automation"}
 QUALIFIERS = {"turn_origin": {"managed", "native"},
               "output_path": {"legacy", "tui_o", "unspecified"}, "input_source": SOURCES,
               "execution_node": {"default", "preferred"}, "ownership": {"unowned", "bound"}}
-CELLS = {"claude-herdr": ("herdr", "claude"), "codex-herdr": ("herdr", "codex")}
-BASE_CELLS = {**CELLS, "claude-tui": ("tmux", "claude"), "codex-tui": ("tmux", "codex")}
+CELLS = {"claude-hc": ("hc", "claude"), "codex-hc": ("hc", "codex")}
+BASE_CELLS = CELLS | {f"{p}-{c}": (h, p) for c, h in (("tui", "tmux"), ("herdr", "herdr")) for p in AXES["provider"]}
 CLASSES = {"live", "fixture", "unsupported-known-gap", "retired"}
 
 

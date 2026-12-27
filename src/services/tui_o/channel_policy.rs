@@ -267,8 +267,7 @@ impl BootChannels {
             let channel = binding.channel_id;
             let id = channel.to_string();
             ensure!(
-                !config.session_hosts.herdr.channels.contains_key(&id)
-                    && !config.session_hosts.tmux_channels.contains(&id)
+                !config.session_hosts.tmux_channels.contains(&id)
                     && self.kind(channel).is_none()
                     && !config
                         .agents
@@ -304,7 +303,9 @@ impl BootChannels {
             children: children::ChildEntries::default(),
             child_alarm_clock: tokio::runtime::Handle::try_current().ok(),
             init_scope: Arc::default(),
-            tui_bindings: crate::config::tui_binding_ids(config).flatten().collect(),
+            tui_bindings: crate::config::tui_binding_ids(config, false)
+                .flatten()
+                .collect(),
             dormant_channels,
             late_adopt_capable: tui_o.writer.late_adopt(),
             turn: tui_o.turn.clone(),

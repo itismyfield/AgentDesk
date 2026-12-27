@@ -26,7 +26,7 @@ pub async fn runtime_target_holds(
     {
         return false;
     }
-    if token.tmux_session_name().is_some() || token.herdr_interrupt_state().is_some() {
+    if token.tmux_session_name().is_some() || token.hosted_interrupt_state().is_some() {
         return false;
     }
     token.captured_child_process().is_some_and(|process| {
