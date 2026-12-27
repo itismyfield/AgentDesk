@@ -46,7 +46,9 @@ use crate::services::session_host::registry::session_core_rig_tests::{
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
-use crate::services::session_host::thread_host::{begin_switch, note_live, registration};
+use crate::services::session_host::thread_host::{
+    begin_switch, end_switch, note_live, registration,
+};
 use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
@@ -2018,18 +2020,26 @@ async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() 
         let record = rig.record();
         let context = context_path(&record.owner.provider, &record.execution_nonce).unwrap();
         let before = std::fs::read(&context).unwrap();
+        let sessions = || {
+            let world = rig.core(kind).world();
+            let left = |it: &CoreSession| {
+                let entered = (it.typed.clone(), it.keys.clone());
+                (it.name.clone(), it.live, it.destroyed, entered)
+            };
+            world.sessions.iter().map(left).collect::<Vec<_>>()
+        };
         for ended in [false, true] {
             if ended {
                 rig.core(kind).world().sessions[0].end(Some(0));
             }
-            let calls = rig.core(kind).world().calls.clone();
+            let untouched = sessions();
             let cancel = Arc::new(CancelToken::new());
             cancel.cancelled.store(true, Ordering::Release);
             let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
             let result = rig.turn_with(cancel, None);
             HOSTED_SETTLEMENT_OVERRIDE.set(settle);
             assert_eq!(result.unwrap_err(), cancelled);
-            assert_eq!(rig.core(kind).world().calls, calls);
+            assert_eq!(sessions(), untouched);
             assert_eq!(std::fs::read(&context).unwrap(), before);
             assert_eq!(rig.record(), record);
         }
@@ -2038,20 +2048,22 @@ async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
-    use crate::services::tui_prompt_dedupe::binding_context::CREATE_FAULT;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
     let kind = HostKind::HerdrCore;
     let rig = Rig::start(kind, ProviderKind::Codex, 7_583_811).await;
-    for fault in ["file", "link", "parent"] {
-        let old = CREATE_FAULT.replace(Some(fault));
-        let result = rig.turn();
-        CREATE_FAULT.set(old);
-        assert!(
-            matches!(&result, Err(error) if error.contains(&format!("injected {fault}"))),
-            "{result:?}"
-        );
-        assert_eq!(rig.row().record, HostedRecord::Legacy);
-        assert!(rig.core(kind).world().sessions.is_empty());
-    }
+    rig.answers();
+    let context = context_path("codex", &"0".repeat(32)).unwrap();
+    let contexts = context.parent().unwrap();
+    std::fs::create_dir_all(contexts.parent().unwrap()).unwrap();
+    std::fs::write(contexts, "").unwrap();
+
+    assert!(rig.turn().is_err(), "the launch context cannot be stored");
+    assert_eq!(rig.row().record, HostedRecord::Legacy);
+    assert!(rig.core(kind).world().sessions.is_empty());
+
+    std::fs::remove_file(contexts).unwrap();
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(rig.core(kind).world().sessions.len(), 1);
 }
 
 #[cfg(test)]

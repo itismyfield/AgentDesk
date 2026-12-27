@@ -16,6 +16,11 @@ pub(crate) fn configured_launch_auto_compact_window() -> Option<u64> {
     })
 }
 
+pub fn official_env() -> Option<(String, String)> {
+    let window = configured_launch_auto_compact_window()?.to_string();
+    Some((CLAUDE_AUTO_COMPACT_WINDOW_ENV.to_owned(), window))
+}
+
 pub(crate) fn append_auto_compact_window_shell_env(output: &mut String, window: Option<u64>) {
     output.push_str("unset ");
     output.push_str(CLAUDE_AUTO_COMPACT_WINDOW_ENV);

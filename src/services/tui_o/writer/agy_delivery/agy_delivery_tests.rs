@@ -1108,7 +1108,7 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
             *wire.blocked.lock().unwrap() = Some(block);
             assert!(futures::poll!(Box::pin(live.advance(0, &wire, &Delivery))).is_pending());
         } else {
-            live.seal(&prompt, None, &[], None).unwrap();
+            live.seal(&prompt, None, Default::default(), None).unwrap();
         }
         drop(live);
         let gate = OwnershipGate::default();
@@ -2843,6 +2843,7 @@ fn recorded_fixture_log(
             Record::WriteResult {
                 accepted_start: prompt.start,
                 complete: true,
+                unsent: false,
             },
             None,
         );
@@ -2934,7 +2935,7 @@ async fn settle_recorded_fixture(
         live.capture(root, &prompt.output, prompt.terminal.as_ref())
             .unwrap();
         let times = transcript.started_at.parse().ok().zip(prompt.terminal_at);
-        let plan = live.seal(&prompt, times, &[], None).unwrap();
+        let plan = live.seal(&prompt, times, Default::default(), None).unwrap();
         drop(live);
         assert!(
             finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, effects)
@@ -3634,7 +3635,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
             WAIT_CAP,
         )
         .await;
-        let plan = live.seal(&prompt, None, &[], None).unwrap();
+        let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
         let sealed = plan.done_body().unwrap();
         if let Some(rendered) = rendered {
             assert_eq!(sealed, rendered);
@@ -4414,6 +4415,46 @@ mod pending {
         }
     }
 
+    async fn recover_channel(
+        (root, pool, owner): (&Path, &sqlx::PgPool, &HostedOwner),
+        transition: &Transition,
+        wire: &super::Wire,
+    ) {
+        use super::*;
+        let dialect = agy_acp::dialect::Dialect::named(&owner.provider).unwrap();
+        boot_recovery::recover_pending(
+            boot_recovery::RecoveryScope {
+                root,
+                pool,
+                provider: &dialect.provider(),
+                token_hash: &owner.discord_token_hash,
+            },
+            None,
+            std::future::ready(Some(recovery_tests::share(wire))),
+            &Delivery,
+            &Settled,
+            (
+                |channel| {
+                    let open = unfinished(root, channel).unwrap().into_iter();
+                    let turn = open.filter(|turn| !turn.sealed).last();
+                    std::future::ready(Ok(turn.map(|turn| boot_recovery::RecoveryTurn {
+                        lease: turn.lease,
+                        execution: turn.execution,
+                        cancel: None,
+                        restarted: true,
+                    })))
+                },
+                |_| std::future::ready(Ok(false)),
+            ),
+            |channel| {
+                UnplacedLease::try_acquire(transition, ChannelId::new(channel))
+                    .map(Some)
+                    .map_err(|busy| format!("{busy:?}"))
+            },
+        )
+        .await;
+    }
+
     async fn stored(pool: &sqlx::PgPool, owner: &HostedOwner) -> HostedExecution {
         match load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel))
             .await
@@ -4429,6 +4470,11 @@ mod pending {
     #[test]
     fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg() {
         pending_recovery_case(0);
+    }
+
+    #[test]
+    fn recorded_launch_survives_lost_projection_pg() {
+        pending_recovery_case(1);
     }
 
     #[test]
@@ -4480,7 +4526,10 @@ mod pending {
         use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
         use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
         let channel = owner.channel_id.parse::<u64>().unwrap();
-        let gate = Arc::new(OwnershipGate::default());
+        let gate = match case {
+            1 => crate::services::tui_o::ownership::gate("antigravity"),
+            _ => Arc::new(OwnershipGate::default()),
+        };
         let epoch = gate.acquired();
         let identity = SessionIdentityKind::DiscordChannel;
         let wire = Wire::default();
@@ -4591,6 +4640,7 @@ IFS= read -r stop
                              reattach: bool,
                              budget: Duration| {
             let request = ProviderTurnRequest::for_discord_turn(
+                (ProviderKind::Antigravity, Some(channel)),
                 if selector.is_some() {
                     "followup"
                 } else {
@@ -4599,10 +4649,9 @@ IFS= read -r stop
                 .into(),
                 None,
                 ToolPolicy::default(),
-                (None, None, None),
+                Default::default(),
                 root.into(),
                 budget,
-                Some(channel),
             )
             .unwrap();
             let transcript = TranscriptSource {
@@ -4651,6 +4700,7 @@ IFS= read -r stop
                 },
                 &wire,
                 &Delivery,
+                &Settled,
             ))
             .await
             .map(|(plan, live)| {
@@ -4781,6 +4831,85 @@ IFS= read -r stop
                     notice.content
                 );
             }
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
+        if case == 1 {
+            use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "agents": [{"id": "fixture", "name": "Fixture", "channels": {
+                    "antigravity": {"id": owner.channel_id, "runtime": "tui"}
+                }}],
+                "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
+            }))
+            .unwrap();
+            let _home =
+                cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+            record_custody_scan(root, [channel]);
+            let (old, running) = start(prepare());
+            drop(old.attach(WAIT_CAP).await.unwrap());
+            let (created, reached) = tokio::sync::oneshot::channel();
+            let (stopped, resume) = std::sync::mpsc::channel();
+            let mut created = Some(created);
+            core.world().crash = true;
+            core.world().on_create = Some(Box::new(move |_| {
+                let _ = created.take().unwrap().send(());
+                let _ = resume.recv_timeout(WAIT_CAP);
+            }));
+            tokio::select! {
+                biased;
+                early = deliver(old.clone(), first, None, false, WAIT_CAP) => {
+                    panic!("the launch outlived its server: {}", early.is_ok())
+                }
+                at = reached => at.unwrap(),
+            }
+            stopped.send(()).unwrap();
+            let transition = Transition {
+                locks: SessionTransitionLocks::default(),
+                token: owner.discord_token_hash.clone(),
+            };
+            let recover = || recover_channel((root, pool, owner), &transition, &wire);
+            while !core.world().down {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            recover().await;
+            assert_eq!(stored(pool, owner).await.state, HostedState::Pending);
+            assert_eq!(unfinished(root, channel).unwrap().len(), 1);
+            core.world().down = false;
+            let recovered = async {
+                while !unfinished(root, channel).unwrap().is_empty() {
+                    recover().await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            await_within(recovered, WAIT_CAP).await;
+            let bound = stored(pool, owner).await;
+            assert_eq!(bound.state, HostedState::Bound);
+            assert_eq!(bound.execution_nonce, old.plan().nonce());
+            let source = old.cancel_source().unwrap();
+            let ar = root.join("ar");
+            let reopen = RelayLaunch::reopen(&ar, old.plan().clone(), &source, &provider).unwrap();
+            let retry = key(first.key.id.get());
+            let plan = deliver(Arc::new(reopen), retry, None, true, WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(plan.done_body(), Some("initial"));
+            let effects = Effects::default();
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(core.world().sessions.len(), 1);
+            assert_eq!(
+                contents(&wire)
+                    .iter()
+                    .filter(|text| *text == "initial")
+                    .count(),
+                1
+            );
+            end(&old).await;
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
         }
@@ -5282,7 +5411,7 @@ pub(crate) async fn check_timer_settlement(
     let mut live =
         LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
             .unwrap();
-    let plan = live.seal(prompt, None, &[], None).unwrap();
+    let plan = live.seal(prompt, None, Default::default(), None).unwrap();
     assert_eq!(plan.done_body(), Some(expected_body));
     let footer = plan.footer.payload.clone();
     assert_eq!(footer.is_empty(), expected_body.is_empty());

@@ -1,11 +1,11 @@
 use super::{BusyOffer, Data, LiveText, body, offerable, readiness};
-use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::{recorded_steering, steering::owns_message};
+use crate::services::session_host::surface_policy::uses_relay;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
     let shared = &data.shared;
-    if data.provider != ProviderKind::Antigravity
+    if !uses_relay(&data.provider, live.channel_id.get())
         || !offerable(live, shared)
         || readiness(live).is_some()
     {
@@ -39,7 +39,7 @@ pub(in crate::services::discord::router) fn steerable(
     shared: &super::SharedData,
     channel: u64,
 ) -> bool {
-    shared.provider == ProviderKind::Antigravity
+    uses_relay(&shared.provider, channel)
         && crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 

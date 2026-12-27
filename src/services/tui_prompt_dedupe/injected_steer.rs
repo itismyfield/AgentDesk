@@ -49,8 +49,7 @@ pub fn register_injected_steer(
     target_turn: &str,
     message_id: Option<u64>,
 ) -> bool {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     let ledger = state
         .injected_steer_by_tmux
         .entry(PromptKey::new(provider, tmux_session_name))
@@ -90,23 +89,19 @@ pub fn withdraw_injected_steer(provider: &str, tmux_session_name: &str, nonce: &
 }
 
 pub(super) fn claim_injected_steer(
-    provider: &str,
-    tmux_session_name: &str,
-    prompts: &[String],
+    key: &PromptKey,
+    prompt: &str,
     native_turn: Option<&str>,
 ) -> Option<Claim> {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(provider, tmux_session_name);
+    let mut state = live_state();
     let owned = state
         .native_turn_by_tmux
-        .get(&key)
+        .get(key)
         .map(|slot| slot.value.turn.clone());
-    let ledger = state.injected_steer_by_tmux.get_mut(&key)?;
-    let entry = ledger.iter_mut().find(|entry| {
-        let marker = marker(&entry.value.nonce);
-        prompts.iter().any(|prompt| prompt.contains(&marker))
-    })?;
+    let ledger = state.injected_steer_by_tmux.get_mut(key)?;
+    let entry = ledger
+        .iter_mut()
+        .find(|entry| prompt.contains(&marker(&entry.value.nonce)))?;
     match entry.value.settled {
         Some(Settled::Joined) => return Some(Claim::Joined { first: false }),
         Some(Settled::Handed) => return Some(Claim::HandedBefore),
@@ -128,7 +123,7 @@ pub(super) fn claim_injected_steer(
         Claim::Handed
     };
     tracing::info!(
-        tmux_session_name,
+        tmux_session_name = key.key.as_str(),
         nonce = %entry.value.nonce,
         target_turn = %entry.value.target_turn,
         observed_turn = turn,

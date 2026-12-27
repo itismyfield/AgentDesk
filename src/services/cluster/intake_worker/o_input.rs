@@ -10,7 +10,7 @@ async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, targe
     else {
         return intake_route::routed_home(provider, channel).is_none()
             && (row.routing_plan.is_none()
-                || !crate::services::tui_o::cutover::owns_output(channel)
+                || !crate::services::tui_o::cutover::manages_output(channel)
                 || row.owner_generation.is_some_and(|generation| {
                     intake_route::execution_generation(provider, channel, &row.channel_id, target)
                         == Some(generation)

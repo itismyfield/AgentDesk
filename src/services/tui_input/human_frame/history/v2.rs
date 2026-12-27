@@ -56,7 +56,6 @@ struct Registration {
 struct Context {
     ticket: Box<native::Ticket>,
     frame_hash: String,
-    class_hash: String,
     namespace: String,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
@@ -85,7 +84,6 @@ pub fn with_channel_attempt<T>(
         Context {
             ticket: Box::new(ticket.clone()),
             frame_hash: hash(frame),
-            class_hash: hash(frame.trim()),
             namespace: namespace.into(),
         },
         f,
@@ -185,7 +183,6 @@ pub fn in_attempt<T>(
             extra: Default::default(),
         }),
         frame_hash: hash(frame),
-        class_hash: hash(frame.trim()),
         namespace: format!("{provider}/test"),
     };
     with_context(context, run)

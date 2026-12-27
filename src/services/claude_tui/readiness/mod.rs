@@ -27,7 +27,7 @@ use serde_json::Value;
 use source::Source;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 #[derive(Default)]
 struct Entry {
@@ -76,7 +76,6 @@ struct Ledger {
     entries: HashMap<Source, Entry>,
     continuations: HashMap<FileKey, (u64, DateTime<Utc>)>,
     final_stops: HashMap<FileKey, FinalStop>,
-    revision: u64,
     starts: HashMap<(String, String), (DateTime<Utc>, Source)>,
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
@@ -124,13 +123,8 @@ pub fn initialize() {
     LazyLock::force(&STARTED);
 }
 static LEDGER: LazyLock<Mutex<Ledger>> = LazyLock::new(|| Mutex::new(Ledger::default()));
-static CHANGED: Condvar = Condvar::new();
 fn ledger() -> MutexGuard<'static, Ledger> {
     LEDGER.lock().unwrap_or_else(|e| e.into_inner())
-}
-fn changed(state: &mut Ledger) {
-    state.revision += 1;
-    CHANGED.notify_all();
 }
 
 pub(super) fn final_stop(
@@ -475,7 +469,6 @@ pub fn compacting<R>(session: &str, send: impl FnOnce() -> R, sent: impl FnOnce(
         let entry = state.entries.entry(source).or_default();
         entry.compact = Some(floor);
         entry.revision += 1;
-        changed(&mut state);
     }
     run
 }
@@ -573,13 +566,11 @@ fn reserve_source(
     entry
         .pending
         .get_or_insert((stamp.as_ref().map_or(0, |s| s.len), entry.revision));
-    let revision = entry.revision;
-    changed(&mut state);
     Some(Reservation {
         source,
         origin: proof.map(|(origin, _)| origin),
         stamp,
-        revision,
+        revision: entry.revision,
         clear,
     })
 }
@@ -632,7 +623,6 @@ impl Reservation {
             entry.pending = None;
             entry.revision += 1;
             released = true;
-            changed(&mut state);
         }
         drop(state);
         if released {
@@ -677,7 +667,6 @@ pub(super) fn note_session_state(
             "Claude dialog state not kept on disk");
     }
     state.dialogs.insert(ctx.tmux_session.clone(), dialog);
-    changed(&mut state);
 }
 
 pub(crate) fn dialog_open(session: &str) -> bool {
@@ -809,7 +798,6 @@ pub fn note_hook(
             }
             entry.recovery = None;
             entry.revision += 1;
-            changed(&mut state);
         }
         return;
     }
@@ -846,7 +834,6 @@ pub fn note_hook(
                     entry.revision += 1;
                 }
             }
-            changed(&mut state);
         }
         return;
     };
@@ -857,25 +844,7 @@ pub fn note_hook(
         }
         state.published.insert(key.clone(), at);
     }
-    if *kind == HookEventKind::UserPromptSubmit && context.is_some() {
-        for (source, entry) in &mut state.entries {
-            if source.path == path
-                && context
-                    .is_none_or(|ctx| source.nonce.as_deref() == Some(ctx.execution_nonce.as_str()))
-            {
-                entry.pending = Some((stamp.len, entry.revision + 1));
-            }
-        }
-    }
     if continuing {
-        for (source, entry) in &mut state.entries {
-            if source.path == path
-                && context
-                    .is_none_or(|ctx| source.nonce.as_deref() == Some(ctx.execution_nonce.as_str()))
-            {
-                entry.start = false;
-            }
-        }
         state
             .continuations
             .insert(key.clone(), (stamp.len, published.unwrap_or_else(Utc::now)));
@@ -935,9 +904,14 @@ pub fn note_hook(
                 .is_none_or(|ctx| source.nonce.as_deref() == Some(ctx.execution_nonce.as_str()))
         {
             entry.revision += 1;
+            if *kind == HookEventKind::UserPromptSubmit && context.is_some() {
+                entry.pending = Some((stamp.len, entry.revision));
+            }
+            if continuing {
+                entry.start = false;
+            }
         }
     }
-    changed(&mut state);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
