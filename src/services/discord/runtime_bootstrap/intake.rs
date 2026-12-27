@@ -19,8 +19,7 @@ async fn relay_ready(provider: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
-async fn worker_reconciled(shared: &SharedData) -> bool {
-    let restart = &shared.restart;
+async fn worker_reconciled(restart: &RestartLifecycle) -> bool {
     let mut shutdown = restart.grant_fence().changes();
     while !restart.shutting_down.load(Ordering::Acquire) {
         let reconciled = restart.intake_worker_lifecycle.reconciled.notified();
@@ -50,7 +49,7 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
             tokio::spawn(async move {
                 #[cfg(windows)]
                 {
-                    if !worker_reconciled(&intake_worker_shared).await {
+                    if !worker_reconciled(&intake_worker_shared.restart).await {
                         return;
                     }
                     if !relay_ready(&intake_worker_provider).await {
@@ -172,7 +171,7 @@ mod tests {
             intake(&shared, &shared.provider, &request, vec![], source).await
         };
         let receive = async {
-            if !worker_reconciled(&shared).await {
+            if !worker_reconciled(&shared.restart).await {
                 return None;
             }
             offer(940_000_007_290_502, IntakeSource::RoutedWorker).await
