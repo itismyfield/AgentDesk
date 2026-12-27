@@ -2,18 +2,20 @@ use crate::services::discord::turn_presence::activity::observation_hook_test_sup
     ReadTrace, ReadyPane,
 };
 use crate::services::discord::turn_presence::activity::tests::{
-    CHANNEL, Overtaken, Probe, SESSION, bound, claude, codex, codex_probe, compact_fixture, end,
-    installed, prompt, publish, settled_reason, strict_reading, summary, write,
+    BindingRoot, CHANNEL, Overtaken, Probe, SESSION, bound, claude, codex, codex_probe,
+    compact_fixture, end, event, installed, prompt, publish, record, settled_reason,
+    strict_reading, summary, write,
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{
-    Activity, CHUNK_BUDGET, LivePorts, Outcome, Ports, Reading, STALE_OPEN_AFTER, Target, WATCHES,
-    activity_now, judge, lock, reading_now, tail,
+    Activity, CHUNK_BUDGET, LivePorts, MAX_TRANSCRIPT_BYTES, Outcome, Ports, Reading,
+    STALE_OPEN_AFTER, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
+use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::io::Write;
@@ -54,6 +56,148 @@ fn compact_summary_idle_tail_preserves_closed_activity() {
 }
 
 #[test]
+fn every_observation_maps_to_its_activity_and_reason() {
+    use Activity::{Busy, Idle, Unknown};
+    let root = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let dir = root.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let mut observed = Vec::new();
+    let mut note =
+        |name: &'static str, answer: (Activity, &'static str)| observed.push((name, answer));
+
+    let (probe, _) = claude(&dir("none"), &[]);
+    for (name, target, present) in [
+        ("no watcher, no session", Target::Unbound(None), true),
+        (
+            "no watcher, session gone",
+            Target::Unbound(Some("gone".into())),
+            false,
+        ),
+        (
+            "no watcher, session live",
+            Target::Unbound(Some("live".into())),
+            true,
+        ),
+    ] {
+        let probe = Probe {
+            target,
+            ..Probe::new(ShadowProvider::Claude, Vec::new())
+        };
+        probe.fake.present.store(present, Ordering::SeqCst);
+        note(name, probe.settle());
+    }
+    *lock(&probe.fake.seq) = Err("log unreadable".into());
+    note("seq unreadable", probe.settle());
+
+    let (probe, _) = claude(&dir("events"), &[prompt("a")]);
+    *lock(&probe.fake.events) = Err("log unreadable".into());
+    note("events unreadable", probe.settle());
+
+    let pending = BindingTarget::Pending {
+        payload_session_id: "parent".into(),
+        payload_transcript_path: root.path().join("later.jsonl"),
+    };
+    let probe = Probe::new(
+        ShadowProvider::Claude,
+        vec![event(1, SESSION, ShadowProvider::Claude, record(pending))],
+    );
+    note("pending", probe.settle());
+
+    for (name, ready, provider) in [
+        ("no source, ready", true, ShadowProvider::Claude),
+        ("no source, not ready", false, ShadowProvider::Claude),
+        ("codex no source", true, ShadowProvider::Codex),
+    ] {
+        let probe = Probe::new(provider, Vec::new());
+        probe.fake.ready.store(ready, Ordering::SeqCst);
+        note(name, probe.settle());
+    }
+    let (probe, path) = claude(&dir("missing"), &[]);
+    std::fs::remove_file(&path).unwrap();
+    note("bound file missing, ready pane", probe.settle());
+
+    let (probe, _) = claude(&dir("closed"), &[prompt("a"), end()]);
+    note("closed", probe.settle());
+    let (probe, _) = claude(&dir("open"), &[prompt("a")]);
+    note("open", probe.settle());
+    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+    note("stale open, pane idle", probe.ask());
+    probe.fake.busy.store(true, Ordering::SeqCst);
+    note("stale open, pane busy", probe.ask());
+    let (probe, _) = codex_probe(&dir("codex-open"), &[codex("task_started", "A")]);
+    note("codex open", probe.settle());
+    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+    probe.fake.busy.store(true, Ordering::SeqCst);
+    note("codex stale open", probe.ask());
+
+    let (probe, _) = claude(&dir("meta"), &[summary()]);
+    note("metadata only, ready", probe.settle());
+    probe.fake.ready.store(false, Ordering::SeqCst);
+    note("metadata only, not ready", probe.ask());
+    let (probe, path) = claude(&dir("meta-open"), &[summary()]);
+    note("metadata, ready", probe.settle());
+    write(&path, &[prompt("a")]);
+    note("metadata then open", probe.ask());
+    let anonymous = json!({"type":"assistant","apiBlockIndex":0,
+        "message":{"id":"m","content":[{"type":"text","text":"hi"}]}});
+    let (probe, _) = claude(&dir("anonymous"), &[anonymous]);
+    note("evidence without a boundary", probe.settle());
+    let (probe, _) = codex_probe(&dir("codex-meta"), &[]);
+    note("codex metadata only", probe.settle());
+
+    let (probe, path) = claude(&dir("large"), &[]);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(MAX_TRANSCRIPT_BYTES + 1)
+        .unwrap();
+    note("too large", probe.settle());
+    let (probe, path) = claude(&dir("broken"), &[prompt("a")]);
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap(),
+        "{{\"type\":\"user\""
+    )
+    .unwrap();
+    note("broken json", probe.settle());
+
+    #[rustfmt::skip]
+    let expected = [
+        ("no watcher, no session", (Unknown, "session_identity_unresolved")),
+        ("no watcher, session gone", (Unknown, "session_identity_unresolved")),
+        ("no watcher, session live", (Unknown, "watcher_unbound")),
+        ("seq unreadable", (Unknown, "binding_unreadable")),
+        ("events unreadable", (Unknown, "binding_unreadable")),
+        ("pending", (Unknown, "binding_pending")),
+        ("no source, ready", (Idle, "no_turn_evidence_ready")),
+        ("no source, not ready", (Unknown, "no_turn_evidence")),
+        ("codex no source", (Unknown, "no_turn_evidence")),
+        ("bound file missing, ready pane", (Unknown, "binding_unreadable")),
+        ("closed", (Idle, "closed")),
+        ("open", (Busy, "open")),
+        ("stale open, pane idle", (Unknown, "open_without_progress")),
+        ("stale open, pane busy", (Busy, "open_activity_busy")),
+        ("codex open", (Busy, "open")),
+        ("codex stale open", (Unknown, "open_without_progress")),
+        ("metadata only, ready", (Idle, "no_turn_evidence_ready")),
+        ("metadata only, not ready", (Unknown, "no_turn_evidence")),
+        ("metadata, ready", (Idle, "no_turn_evidence_ready")),
+        ("metadata then open", (Busy, "open")),
+        ("evidence without a boundary", (Unknown, "no_turn_boundary")),
+        ("codex metadata only", (Unknown, "no_turn_evidence")),
+        ("too large", (Unknown, "catching_up")),
+        ("broken json", (Unknown, "facts_halted")),
+    ];
+    assert_eq!(observed, expected);
+}
+
+#[test]
 fn a_rebuilt_open_turn_takes_its_age_from_the_file() {
     let root = tempfile::tempdir().unwrap();
     let (probe, path) = claude(root.path(), &[prompt("a")]);
@@ -71,6 +215,21 @@ fn a_rebuilt_open_turn_takes_its_age_from_the_file() {
         "message":{"id":"m","content":[{"type":"text","text":"still going"}]}})],
     );
     assert_eq!(probe.ask(), (Activity::Busy, "open"));
+}
+
+#[test]
+fn bytes_past_the_chunk_budget_read_catching_up_before_any_judgment() {
+    let root = tempfile::tempdir().unwrap();
+    let big = json!({"type":"summary","summary":"x".repeat(CHUNK_BUDGET as usize + 1024)});
+    let (probe, path) = claude(root.path(), &[summary()]);
+    assert_eq!(probe.settle(), (Activity::Idle, "no_turn_evidence_ready"));
+    write(&path, std::slice::from_ref(&big));
+    assert_eq!(probe.ask(), (Activity::Unknown, "catching_up"));
+    assert_eq!(probe.ask(), (Activity::Idle, "no_turn_evidence_ready"));
+    write(&path, &[prompt("a"), big]);
+    assert_eq!(probe.ask(), (Activity::Unknown, "catching_up"));
+    assert_eq!(probe.ask(), (Activity::Busy, "open"));
+    assert_eq!(probe.counts(), (1, 1), "reading on never rebuilds");
 }
 
 #[test]
@@ -269,6 +428,56 @@ fn a_watcher_session_change_rebuilds_from_that_session_s_records() {
     assert_eq!(moved.ask(), (Activity::Unknown, "catching_up"));
     assert_eq!(moved.settle(), (Activity::Busy, "open"));
     assert_eq!(moved.counts(), (2, 2));
+}
+
+#[test]
+fn pending_rejected_and_resolved_binds_are_read_one_seq_at_a_time() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("resolved.jsonl");
+    write(&path, &[prompt("a")]);
+    let source = source_id_for("parent", &path).unwrap();
+    let pending = BindingTarget::Pending {
+        payload_session_id: "parent".into(),
+        payload_transcript_path: path.clone(),
+    };
+    let claude = ShadowProvider::Claude;
+    let steps = [
+        event(1, SESSION, claude, record(pending)),
+        event(
+            2,
+            SESSION,
+            claude,
+            BindingRecord::Rejected {
+                detail: "late".into(),
+                closes: None,
+            },
+        ),
+        event(
+            3,
+            SESSION,
+            claude,
+            BindingRecord::Resolved {
+                resolves_seq: 1,
+                source,
+            },
+        ),
+    ];
+    let probe = Probe::new(claude, Vec::new());
+    let mut observed = Vec::new();
+    for (seq, _) in steps.iter().enumerate() {
+        *lock(&probe.fake.seq) = Ok(seq as u64 + 1);
+        *lock(&probe.fake.events) = Ok(steps[..=seq].to_vec());
+        observed.push(probe.settle());
+    }
+    use Activity::{Busy, Unknown};
+    assert_eq!(
+        observed,
+        [
+            (Unknown, "binding_pending"),
+            (Unknown, "binding_pending"),
+            (Busy, "open")
+        ]
+    );
 }
 
 #[test]
@@ -548,6 +757,33 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
             expected((Idle, "closed")),
         ]
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
+    use crate::services::discord::health::{
+        HealthRegistry, register_inject_runtime, turn_deliver::external_turn_hold,
+    };
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = tempfile::tempdir().unwrap();
+    let _binding = BindingRoot::enter(root.path());
+    let channel = 6_100_041_u64;
+    let registry = HealthRegistry::new();
+    let shared = register_inject_runtime(&registry, &[channel], None).await;
+    let provider = ProviderKind::Claude;
+    let path = root.path().join("parent.jsonl");
+    write(&path, &[prompt("a")]);
+    crate::services::discord::turn_presence::activity::tests::log_turn_source(
+        &provider,
+        channel,
+        "outside-parent",
+        "archived",
+        &path,
+    );
+    let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
+    crate::services::discord::kickoff_idle_queues(&shared, &provider).await;
+    assert_eq!(held, None);
+    assert!(!lock(&WATCHES).contains_key(&channel), "the probe ran");
 }
 
 #[tokio::test(flavor = "current_thread")]

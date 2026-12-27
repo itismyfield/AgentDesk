@@ -197,6 +197,45 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn typing_retriggers_every_eight_seconds_until_finalize() {
+        let channel_id = ChannelId::new(4571);
+        let turn_id = 11;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (finalize_tx, finalize_rx, _recorded_tx, recorded_rx) = test_receivers();
+        let task = spawn_typing_indicator_task(
+            CountingTransport {
+                calls: calls.clone(),
+                fail: false,
+            },
+            channel_id,
+            (turn_id, None),
+            TYPING_MAX_LIFETIME,
+            finalize_rx,
+            recorded_rx,
+        );
+
+        yield_until(|| calls.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_secs(7)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_until(|| calls.load(Ordering::SeqCst) == 2).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        finalize_tx
+            .send(TurnCompletionEvent::for_turn(channel_id, turn_id))
+            .expect("typing loop must subscribe to finalize events");
+        yield_until(|| task.is_finished()).await;
+        assert!(task.is_finished());
+
+        tokio::time::advance(Duration::from_secs(16)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn previous_turn_completion_does_not_stop_next_turn_typing() {
         for (channel, turn, signal_channel, signal_turn) in
             [(4575, 22, 4575, 21), (4573, 14, 4574, 14)]
@@ -289,5 +328,35 @@ mod tests {
             .unwrap();
         assert!(delayed.send(()).is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_lifetime_stops_typing_without_terminal_signal() {
+        let channel_id = ChannelId::new(4576);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (_finalize_tx, finalize_rx, _recorded_tx, recorded_rx) = test_receivers();
+        let max_lifetime = Duration::from_secs(17);
+        let task = spawn_typing_indicator_task(
+            CountingTransport {
+                calls: calls.clone(),
+                fail: false,
+            },
+            channel_id,
+            (31, None),
+            max_lifetime,
+            finalize_rx,
+            recorded_rx,
+        );
+
+        yield_until(|| calls.load(Ordering::SeqCst) >= 1).await;
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+
+        tokio::time::advance(max_lifetime).await;
+        yield_until(|| task.is_finished()).await;
+        assert!(task.is_finished());
+
+        let calls_at_expiry = calls.load(Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(16)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), calls_at_expiry);
     }
 }
