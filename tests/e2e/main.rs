@@ -813,6 +813,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .await;
             let mut inputs = vec![];
+            let starter = "login page unavailable";
+            let original = discord_mock::history_message_json(THREAD_ID, starter, warm);
             if warm {
                 t.channel = CHANNEL_ID;
                 let event = t.send("parent8118");
@@ -820,8 +822,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.completed(&event).await;
                 t.assert_bound_session().await;
                 inputs.push("parent8118");
+                t.dispatch_input(original);
                 t.channel = THREAD_ID;
+            } else {
+                t.mock.seed_history_message(original);
             }
+            t.mock.stall_message_read.store(THREAD_ID, Ordering::SeqCst);
             let first = t.send("thread9379");
             t.until("thread reply", || {
                 t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
@@ -864,6 +870,17 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_no_tmux();
             let prior = t.receipts("inputs");
             let last = prior.len() - 1;
+            assert_eq!(
+                t.mock.stall_message_read.load(Ordering::SeqCst),
+                if warm { THREAD_ID } else { 0 }
+            );
+            assert_eq!(
+                prior[last - 1]["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains(starter),
+                warm
+            );
             assert_eq!(prior[last]["session_id"], prior[last - 1]["session_id"]);
             let idle = "중지할 활성 턴이 없어요.";
             let refused = "호스트를 확인하지 못해 중지하지 않았어요.";
@@ -913,6 +930,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&inputs);
             let turns = t.receipts("inputs");
             let last = turns.len() - 1;
+            assert!(turns[last]["prompt"].as_str().unwrap().contains(starter));
             assert_ne!(turns[last]["session_id"], turns[last - 1]["session_id"]);
             assert_ne!(turns[last]["source"], turns[last - 1]["source"]);
             let source = turns[last]["source"].as_str().unwrap();
@@ -947,6 +965,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 json!({"thread9379":{"answer":"thread-ok9379"}}),
             )
             .await;
+            t.mock.stall_message_read.store(THREAD_ID, Ordering::SeqCst);
             let event = t.send("thread9379");
             t.until("thread reply", || {
                 t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
@@ -962,6 +981,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.completed(&event).await;
             }
             t.assert_inputs(&["thread9379"]);
+            assert_eq!(t.mock.stall_message_read.load(Ordering::SeqCst), 0);
         }
 
         pub(crate) async fn agy_clear_held_journal(restart: bool) {
