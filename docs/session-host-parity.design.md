@@ -234,7 +234,7 @@ absence는 `resolve_session_target`(`session_host/resolve.rs`) 경계가 읽는 
 | `Indeterminate(reason)` / `Close(Indeterminate(reason))` | spawn0·이미 일어난 부분 effect는 사실대로 보고 |
 | `ProviderSurvivedClose` | spawn0·동일 native 이중 writer 금지; 이를 relaunch로 바꾸는 mutant RED |
 
-**코디네이터가 R 발사 전에 `runtime.herdr_terminate_enabled`의 값·관측 시각을 읽기 전용으로 브리프에 기록한다.** 본 레인은 설정을 읽지 않는다. 코드의 Some(true) gate(`:118-120,446-447`)와 physical close 재확인은 유지하며 꺼져 있으면 R 수용을 추정하지 않고 기존 preflight 거절·0spawn을 확인한다. 권한/스위치 우회나 새 설정 기능은 만들지 않는다.
+**코디네이터가 R 발사 전에 `runtime.session_terminate_enabled`의 값·관측 시각을 읽기 전용으로 브리프에 기록한다.** 본 레인은 설정을 읽지 않는다. 코드의 Some(true) gate(`:118-120,446-447`)와 physical close 재확인은 유지하며 꺼져 있으면 R 수용을 추정하지 않고 기존 preflight 거절·0spawn을 확인한다. 권한/스위치 우회나 새 설정 기능은 만들지 않는다.
 
 ### #8122 A·B 검사 설계
 
