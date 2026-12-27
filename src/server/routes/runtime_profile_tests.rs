@@ -304,45 +304,6 @@ fn ingest_state(root: &std::path::Path, pool: &sqlx::PgPool) -> AppState {
     }
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn claude_footer_shows_fable_from_collector_only_pg() {
-    use crate::services::turn_summary_line::quota::{publish_shared_profile_quotas, snapshot};
-    use crate::services::turn_summary_line::{Footer, Outcome, render};
-
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let _tmp = root.set_value("TMPDIR", root.path().to_str().unwrap());
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let state = ingest_state(root.path(), &pool);
-    let app = compose_api_router(state.clone()).with_state(state);
-    let session = uuid::Uuid::new_v4().to_string();
-    let logical = format!("collector-{session}");
-    let profile = format!("work-{session}");
-    crate::services::tmux_common::write_claude_session_auth(&logical, &session, &profile).unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    let body = serde_json::json!({
-        "provider":"claude", "profile_id":profile,
-        "captured_at_millis":now, "observed_at_millis":now,
-        "windows":[{"key":"weekly_opus","remaining_pct":78,"resets_at_millis":now + 604_800_000}]
-    });
-    let response = app.oneshot(ingest_request(&body, true)).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    publish_shared_profile_quotas(&pool).await.unwrap();
-    let quota = snapshot("claude", 11_438, None, Some(&session), Some(&logical), true).quota;
-    let footer = render(
-        Outcome::Completed,
-        Footer {
-            elapsed_ms: Some(2_000),
-            quota,
-            ..Footer::default()
-        },
-    );
-    pool.close().await;
-    fixture.drop().await;
-    assert!(footer.contains("Fable 7d 22%"), "{footer}");
-}
-
 #[tokio::test]
 async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();

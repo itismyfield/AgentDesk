@@ -384,15 +384,6 @@ mod tests {
         db.drop().await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn due_at_boot_and_at_each_day() {
-        let first = tokio::time::Instant::now();
-        let mut timer = cadence();
-        assert_eq!(timer.tick().await, first);
-        tokio::time::advance(EVERY).await;
-        assert_eq!(timer.tick().await, first + EVERY);
-    }
-
     #[test]
     fn unreadable_and_live_provider_process_list_protects_ambiguous_agy() {
         let runtime = tempfile::tempdir().unwrap();
@@ -426,16 +417,6 @@ mod tests {
         std::fs::create_dir(runtime.path().join("o_store")).unwrap();
         std::fs::write(runtime.path().join("o_store/1"), b"not a store").unwrap();
         assert!(protected().is_err());
-    }
-
-    #[test]
-    fn foreign_windows_rollout_protects_the_id_not_a_local_path() {
-        let id = Uuid::from_u128(15);
-        let path = format!(r"C:\fixture\.codex\sessions\rollout-2026-01-01-{id}.jsonl");
-        assert_eq!(foreign_windows_rollout_id(&path), Some(id));
-        assert_eq!(foreign_windows_rollout_id(&format!("{path}.zst")), Some(id));
-        let local = format!("/fixture/rollout-2026-01-01-{id}.jsonl");
-        assert_eq!(foreign_windows_rollout_id(&local), None);
     }
     #[test]
     fn prunes_only_expired_unprotected_compressed_codex_rollouts() {

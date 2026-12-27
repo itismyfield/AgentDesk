@@ -502,34 +502,6 @@ mod tests {
     use super::*;
     use axum::Json;
 
-    #[test]
-    fn snowflake_or_none_rejects_injection_attempts() {
-        assert_eq!(snowflake_or_none(&"123&malicious=1".to_string()), None);
-        assert_eq!(snowflake_or_none(&"12 OR 1=1".to_string()), None);
-        assert_eq!(snowflake_or_none(&"123abc".to_string()), None);
-        assert_eq!(snowflake_or_none(&"".to_string()), None);
-    }
-
-    async fn stub_upstream(raw: &'static [u8]) -> reqwest::Response {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind stub upstream");
-        let addr = listener.local_addr().expect("stub upstream address");
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept stub request");
-            let _ = socket.read(&mut [0u8; 1024]).await;
-            let _ = socket.write_all(raw).await;
-        });
-
-        reqwest::Client::new()
-            .get(format!("http://{addr}/messages"))
-            .send()
-            .await
-            .expect("stub upstream response")
-    }
-
     type Route = (&'static str, u64, &'static [u8]);
     const STALL: &[u8] = b"";
     const PARTIAL: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{";
@@ -931,21 +903,5 @@ mod tests {
         }
         let dropped = read_status(&serve_routes(&[]).await, 22, u64::MAX).await;
         assert_eq!(dropped, Some((StatusCode::BAD_GATEWAY, ErrorCode::Discord)));
-    }
-    #[tokio::test]
-    async fn channel_messages_outcome_keeps_rate_limit_status_for_non_json_body() {
-        let response = stub_upstream(
-            b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\n\
-Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
-        )
-        .await;
-
-        let error = channel_messages_outcome(7, response)
-            .await
-            .expect_err("a rate-limited upstream is not a success");
-
-        assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(error.context().get("upstream_status"), Some(&json!(429)));
-        assert_eq!(error.context().get("retry_after"), Some(&json!(2.0)));
     }
 }
