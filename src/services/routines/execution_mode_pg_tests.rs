@@ -1461,6 +1461,54 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
     db.drop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn tick_keeps_unselected_check_lines_out_of_discord_pg() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let check = dir.path().join("check");
+    std::fs::write(&check, "#!/bin/sh\necho first\necho internal-only\n").unwrap();
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("selected.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+        name: "selected", metadata: {check: {entrypoint: "check"}},
+        tick(ctx) {
+            return {action:"agent", prompt:ctx.trigger.stdout.split("\n")[0]};
+        }
+    });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script = loader.load_script(dir.path(), &path).unwrap();
+    let id = attach_input(
+        &store,
+        &script,
+        Some(RoutineExecutionMode::Channel),
+        Some(true),
+    )
+    .await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let (_, runs) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(runs[0].status, "succeeded");
+    bot.assert_start(PARENT, "first", &id, &runs[0].run_id, 1);
+    let posts = posted_messages(&mock, PARENT);
+    assert_eq!(posts.len(), 1);
+    let sent = posts[0].to_string();
+    pool.close().await;
+    db.drop().await;
+    assert!(sent.contains("first"));
+    assert!(!sent.contains("internal-only"), "{sent}");
+}
+
 async fn assert_post_failure(
     store: &RoutineStore,
     routine_id: &str,
