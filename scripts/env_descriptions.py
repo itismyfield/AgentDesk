@@ -1,7 +1,7 @@
 DESCRIPTIONS = {
     'ADK_BUSY_INJECT_DISCORD_CHANNELS': '`ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr…',
     'ADK_FORCE_LOCAL_MEMORY': '`ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch).',
-    'ADK_HERDR_ADMISSION': 'Hosted admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart.',
+    'ADK_HOSTED_ADMISSION': 'Hosted admission kill switch: `ADK_HOSTED_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart.',
     'ADK_OBSERVABILITY_EVENTS_PATH': 'Honors `ADK_OBSERVABILITY_EVENTS_PATH` for tests.',
     'AGENTDESK_AGY_ACP_RELAY_SPEC': 'The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing arguments, so the relay needs no CLI surface and no server initia…',
     'AGENTDESK_BINDING_CONTEXT': 'Hook capture reads this value without consulting mutable markers.',
