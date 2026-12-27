@@ -38,7 +38,7 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
-    pub(in crate::services::discord) fn native_preparation_refused(reason: NoKey) -> Self {
+    pub fn native_preparation_refused(reason: NoKey) -> Self {
         if reason.as_str() == "native source ownership changed" {
             Self::Held(reason)
         } else {
