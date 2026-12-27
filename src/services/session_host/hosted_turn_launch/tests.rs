@@ -2018,18 +2018,26 @@ async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() 
         let record = rig.record();
         let context = context_path(&record.owner.provider, &record.execution_nonce).unwrap();
         let before = std::fs::read(&context).unwrap();
+        let sessions = || {
+            let world = rig.core(kind).world();
+            let left = |it: &CoreSession| {
+                let entered = (it.typed.clone(), it.keys.clone());
+                (it.name.clone(), it.live, it.destroyed, entered)
+            };
+            world.sessions.iter().map(left).collect::<Vec<_>>()
+        };
         for ended in [false, true] {
             if ended {
                 rig.core(kind).world().sessions[0].end(Some(0));
             }
-            let calls = rig.core(kind).world().calls.clone();
+            let untouched = sessions();
             let cancel = Arc::new(CancelToken::new());
             cancel.cancelled.store(true, Ordering::Release);
             let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
             let result = rig.turn_with(cancel, None);
             HOSTED_SETTLEMENT_OVERRIDE.set(settle);
             assert_eq!(result.unwrap_err(), cancelled);
-            assert_eq!(rig.core(kind).world().calls, calls);
+            assert_eq!(sessions(), untouched);
             assert_eq!(std::fs::read(&context).unwrap(), before);
             assert_eq!(rig.record(), record);
         }

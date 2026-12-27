@@ -55,14 +55,12 @@ impl ClaudeHookSource {
         }
     }
 
-    fn is_explicit_resume(&self) -> bool {
-        HookEventKind::from_path(&self.event) == HookEventKind::SessionStart
-            && self.start_source.as_deref() == Some("resume")
-    }
-
     fn may_return(&self) -> bool {
-        let prompt = HookEventKind::from_path(&self.event) == HookEventKind::UserPromptSubmit;
-        self.is_explicit_resume() || prompt
+        match HookEventKind::from_path(&self.event) {
+            HookEventKind::UserPromptSubmit => true,
+            HookEventKind::SessionStart => self.start_source.as_deref() == Some("resume"),
+            _ => false,
+        }
     }
 }
 
@@ -88,14 +86,6 @@ pub struct Left {
     pub pin: Option<SourceId>,
     pub pinned_at: Option<DateTime<Utc>>,
     pub left_at: DateTime<Utc>,
-}
-
-impl SourceHistory {
-    fn bounds(&self, left: &Left) -> Vec<DateTime<Utc>> {
-        let visits = [&self.current, &self.awaiting].into_iter().flatten();
-        let visits = visits.map(|visit| visit.since.unwrap_or(visit.seen));
-        std::iter::once(left.left_at).chain(visits).collect()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,10 +226,9 @@ pub fn judge_pin(
         SourceFileIdentity::Unavailable => None,
     };
     let own = matches!(first, FirstRecord::Session(id) if id == session);
-    let renumbered_own = own;
     match (pin, identity) {
         (Some(pin), Some(file)) if own && pinned_file == Some(file) => Verified(pin.clone()),
-        (Some(pin), Some(file)) if renumbered_own && renumbered(file) => {
+        (Some(pin), Some(file)) if own && renumbered(file) => {
             Verified(renumber::under_new_device(pin, file))
         }
         (Some(_), _) => Anomaly,
@@ -298,8 +287,11 @@ pub(crate) fn verify_claude_source(
         }
         return judged((pin, pinned_at), hook, seen, true);
     }
+    let mut visits = [&history.current, &history.awaiting].into_iter().flatten();
     if let Some(left) = history.left.get(session) {
-        let older = published.is_some_and(|t| history.bounds(left).iter().any(|b| t <= *b));
+        let older = published.is_some_and(|at| {
+            at <= left.left_at || visits.any(|visit| at <= visit.since.unwrap_or(visit.seen))
+        });
         if older || !hook.may_return() {
             return Rejected(SourceRejection::Regression);
         }
@@ -312,20 +304,18 @@ pub(crate) fn verify_claude_source(
         return judged((left.pin.as_ref(), pinned_at), hook, seen, false);
     }
     let awaited = (history.awaiting.as_ref()).is_some_and(|waiting| waiting.session == session);
-    let moved = [&history.current, &history.awaiting].into_iter().flatten();
-    let since: Vec<_> = moved
+    let since = visits
         .filter(|v| v.session != session)
         .filter_map(|v| v.since)
-        .collect();
-    let stale = published.is_some_and(|t| since.iter().any(|since| t < *since));
-    if !awaited && stale {
+        .max();
+    if !awaited && published.zip(since).is_some_and(|(at, since)| at < since) {
         return Rejected(SourceRejection::Regression);
     }
     let start = HookEventKind::from_path(&hook.event) == HookEventKind::SessionStart;
     let background = start && matches!(hook.start_source.as_deref(), Some("startup" | "clear"));
     match judged((None, None), hook, seen, false) {
         SourceVerdict::Rotate(_)
-            if !awaited && background && published.is_some() && !since.is_empty() =>
+            if !awaited && background && published.is_some() && since.is_some() =>
         {
             Rejected(SourceRejection::UnprovenStart)
         }
