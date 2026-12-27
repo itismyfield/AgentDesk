@@ -21,7 +21,7 @@ use crate::domain::pipeline::{Candidate, Executor, Outcome, Owner, Run, Stage, S
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
-use crate::services::provider_usage::{policy, snapshots};
+use crate::services::provider_usage::policy;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
@@ -161,9 +161,7 @@ impl Room {
             return Err("provider_paused");
         }
         let now = Utc::now().timestamp();
-        let policy::WorkLine { pct, free_sec } = policy::work_line();
-        let spent = !routed && snapshots::is_deferring(name, self.danger, now);
-        if spent || makes && snapshots::is_at_work_line(name, pct, free_sec, now) {
+        if agent::limited(name, routed, makes, self.danger, now) {
             return Err("provider_limited");
         }
         Ok(())
