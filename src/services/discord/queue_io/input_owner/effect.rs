@@ -38,6 +38,11 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
+    fn frame_mismatch() -> Self {
+        owner_input::vetoed("frame_mismatch");
+        Self::NotSent(NoKey::new(Cause::FrameMismatch, "frame_mismatch"))
+    }
+
     pub fn for_handoff(self) -> Attempt {
         match self {
             Self::Submitted => Ok(()),

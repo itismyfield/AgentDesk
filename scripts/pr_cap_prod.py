@@ -20,7 +20,6 @@ HASH_COMMENTS = (".py", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb")
 EXCLUDE = (
     "tests/*", "*/tests/*", "*/fixtures/*", "*/testdata/*",
     "*.snap", "docs/*", "*.md", "scripts/lib_test_inventory_manifest.txt", "scripts/pg_test_lane_manifest.txt",
-    "scripts/sql_execution_surface_inventory.json",
     "*/generated/*",
 )
 RUST_TEST_PATH = re.compile(r"(^|/)(tests?(/|\.rs$)|tests_[^/]*\.rs$|(benches|examples)/)|_tests?\.rs$|(^|[/_])test_support[/_.]")

@@ -1,40 +1,10 @@
-use poise::serenity_prelude as serenity;
-use serenity::{MessageId, MessageReferenceKind};
-
 use super::settled_frontier::SettledFrontier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextCommandEvidence {
-    NotCommand,
+    Unconsumed,
     Consumed,
-    NoReply,
     ReplierUnknown,
-}
-
-pub(super) fn text_command_evidence(
-    text: &str,
-    message_id: MessageId,
-    scanned: &[serenity::Message],
-    bot_user_id: Option<u64>,
-) -> TextCommandEvidence {
-    if !is_text_command(text) {
-        return TextCommandEvidence::NotCommand;
-    }
-    let Some(bot_user_id) = bot_user_id else {
-        return TextCommandEvidence::ReplierUnknown;
-    };
-    let replied = scanned.iter().any(|reply| {
-        reply.author.id.get() == bot_user_id
-            && reply.message_reference.as_ref().is_some_and(|reference| {
-                reference.kind == MessageReferenceKind::Default
-                    && reference.message_id == Some(message_id)
-            })
-    });
-    if replied {
-        TextCommandEvidence::Consumed
-    } else {
-        TextCommandEvidence::NoReply
-    }
 }
 
 pub(in crate::services::discord) fn is_text_command(text: &str) -> bool {

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use tokio::sync::mpsc;
@@ -12,8 +13,7 @@ use super::pg_io::{
 use super::retention::spawn_retention_sweep;
 use super::{
     EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent, QueuedQualityEvent,
-    RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow, StorageHandles, WorkerMessage,
-    runtime,
+    RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow, WorkerMessage, runtime,
 };
 
 pub(super) async fn store_turn_completion(
@@ -48,9 +48,7 @@ pub(super) fn ensure_worker(runtime: &Arc<ObservabilityRuntime>) {
 }
 
 fn spawn_worker(runtime: Arc<ObservabilityRuntime>, rx: mpsc::UnboundedReceiver<WorkerMessage>) {
-    let task = async move {
-        worker_loop(runtime, rx).await;
-    };
+    let task = worker_loop(runtime, rx);
 
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(task);
@@ -134,11 +132,10 @@ fn deferrable_flush_should_yield(
     last_pressure_log: &mut Option<Instant>,
     what: &str,
 ) -> bool {
-    let handles = storage_handles(runtime);
-    let Some(pool) = handles.pg_pool.as_ref() else {
+    let Some(pool) = pg_pool(runtime) else {
         return false;
     };
-    if !crate::db::postgres::background_should_yield(pool) {
+    if !crate::db::postgres::background_should_yield(&pool) {
         return false;
     }
     if last_pressure_log
@@ -155,18 +152,17 @@ async fn flush_event_batch(runtime: &Arc<ObservabilityRuntime>, batch: &mut Vec<
         return;
     }
     let drained = std::mem::take(batch);
-    let handles = storage_handles(runtime);
 
-    let Some(pool) = handles.pg_pool.as_ref() else {
+    let Some(pool) = pg_pool(runtime) else {
         return;
     };
 
-    if let Err(error) = insert_events_pg(pool, &drained).await {
+    if let Err(error) = insert_events_pg(&pool, &drained).await {
         tracing::warn!(
             "[observability] postgres event bulk flush failed ({} events): {error}; retrying per-row",
             drained.len()
         );
-        let failed = insert_events_pg_row_isolated(pool, &drained).await;
+        let failed = insert_events_pg_row_isolated(&pool, &drained).await;
         if !failed.is_empty() {
             handle_event_flush_fallback(batch, failed, "events");
         }
@@ -181,18 +177,17 @@ async fn flush_quality_event_batch(
         return;
     }
     let drained = std::mem::take(batch);
-    let handles = storage_handles(runtime);
 
-    let Some(pool) = handles.pg_pool.as_ref() else {
+    let Some(pool) = pg_pool(runtime) else {
         return;
     };
 
-    if let Err(error) = insert_quality_events_pg(pool, &drained).await {
+    if let Err(error) = insert_quality_events_pg(&pool, &drained).await {
         tracing::warn!(
             "[quality] postgres event bulk flush failed ({} events): {error}; retrying per-row",
             drained.len()
         );
-        let failed = insert_quality_events_pg_row_isolated(pool, &drained).await;
+        let failed = insert_quality_events_pg_row_isolated(&pool, &drained).await;
         if !failed.is_empty() {
             handle_quality_event_flush_fallback(batch, failed);
         }
@@ -215,9 +210,7 @@ fn handle_event_flush_fallback(
             tracing::error!(
                 "[observability] dead-letter JSONL also failed (suffix={suffix}, {count} events): {disk_error}; pushing back to worker batch"
             );
-            let mut rescued = failed;
-            rescued.extend(std::mem::take(batch));
-            *batch = rescued;
+            *batch = failed;
         }
     }
 }
@@ -237,9 +230,7 @@ fn handle_quality_event_flush_fallback(
             tracing::error!(
                 "[quality] dead-letter JSONL also failed ({count} events): {disk_error}; pushing back to worker batch"
             );
-            let mut rescued = failed;
-            rescued.extend(std::mem::take(batch));
-            *batch = rescued;
+            *batch = failed;
         }
     }
 }
@@ -253,9 +244,8 @@ async fn flush_counter_snapshots(
         return;
     }
 
-    let handles = storage_handles(runtime);
-    if let Some(pool) = handles.pg_pool.as_ref() {
-        match insert_snapshots_pg(pool, &snapshots)
+    if let Some(pool) = pg_pool(runtime) {
+        match insert_snapshots_pg(&pool, &snapshots)
             .instrument(crate::logging::pg_census::path("observability.flush"))
             .await
         {
@@ -267,22 +257,20 @@ async fn flush_counter_snapshots(
     }
 }
 
-pub(super) fn storage_handles(runtime: &Arc<ObservabilityRuntime>) -> StorageHandles {
-    runtime
-        .storage
-        .lock()
-        .map(|handles| handles.clone())
-        .unwrap_or_default()
+pub(super) fn pg_pool(runtime: &ObservabilityRuntime) -> Option<sqlx::PgPool> {
+    runtime.pg_pool.lock().ok().and_then(|pool| pool.clone())
 }
 
-pub(super) fn snapshot_rows(runtime: &Arc<ObservabilityRuntime>) -> Vec<SnapshotRow> {
+fn snapshot_rows(runtime: &ObservabilityRuntime) -> Vec<SnapshotRow> {
     let mut rows = runtime
         .counters
         .iter()
         .map(|entry| SnapshotRow {
             provider: entry.key().provider.clone(),
             channel_id: entry.key().channel_id.clone(),
-            values: entry.value().snapshot(),
+            guard_fires: entry.guard_fires.load(Ordering::Relaxed),
+            turn_successes: entry.turn_successes.load(Ordering::Relaxed),
+            turn_failures: entry.turn_failures.load(Ordering::Relaxed),
         })
         .collect::<Vec<_>>();
 
@@ -305,7 +293,7 @@ mod tests {
         let db = DispatchPostgresTestDb::create("obs_snapshots", "counter snapshots").await;
         let pool = db.connect_and_migrate_with_max_connections(2).await;
         let runtime = Arc::new(ObservabilityRuntime::default());
-        runtime.storage.lock().unwrap().pg_pool = Some(pool.clone());
+        *runtime.pg_pool.lock().unwrap() = Some(pool.clone());
         let bucket = Arc::new(CounterBucket::default());
         runtime.counters.insert(
             CounterKey {
@@ -314,12 +302,7 @@ mod tests {
             },
             bucket.clone(),
         );
-        let record = || {
-            bucket.apply(CounterDelta {
-                guard_fires: 1,
-                ..Default::default()
-            });
-        };
+        let record = || bucket.apply(CounterDelta::GuardFire);
         let stored = || {
             sqlx::query_scalar::<_, i64>(
                 "SELECT guard_fires FROM observability_counter_snapshots
@@ -342,11 +325,11 @@ mod tests {
         let closed = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy_with((*pool.connect_options()).clone());
         closed.close().await;
-        runtime.storage.lock().unwrap().pg_pool = Some(closed);
+        *runtime.pg_pool.lock().unwrap() = Some(closed);
         record();
         flush_counter_snapshots(&runtime, &mut last_flushed).await;
         assert_eq!(stored().await.unwrap(), [1, 2]);
-        runtime.storage.lock().unwrap().pg_pool = Some(pool.clone());
+        *runtime.pg_pool.lock().unwrap() = Some(pool.clone());
         flush_counter_snapshots(&runtime, &mut last_flushed).await;
         assert_eq!(stored().await.unwrap(), [1, 2, 3]);
 

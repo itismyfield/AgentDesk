@@ -70,11 +70,6 @@ async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
     db.drop().await;
 }
 
-fn params_without_nonce(key: &str) -> HookSessionUpsert<'_> {
-    let mut value = params(key, "");
-    value.turn_start_nonce = None;
-    value
-}
 async fn aliased_session() -> (TestPostgresDb, PgPool, String, String) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

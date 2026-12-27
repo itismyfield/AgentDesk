@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use super::{LedgerEntry, LedgerState, PieceOutcome};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMeta {
     pub(crate) id: String,
     pub(crate) label: String,
     pub(crate) summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_code: Option<i64>,
     pub(crate) repl_summary: Option<String>,
     #[serde(default)]
     pub(crate) skill: Option<String>,

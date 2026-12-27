@@ -328,23 +328,15 @@ impl ChannelStore {
                 }
                 if proof.captured_through == spool.cursor.captured_through
                     && proof.open_holes.is_empty()
-                    && proof.scope() == scope
                     && spool.usable(proof, scope)?
                 {
                     return Ok(true);
                 }
             }
-            let Some(proof) = spool.certify(scope, &[], true, None)? else {
+            let Some(proof) = spool.certify(scope, &[], None)? else {
                 return Ok(false);
             };
-            write_cursor(
-                &store.dir,
-                &key,
-                &spool.cursor,
-                Some(&proof),
-                spool.spool_tip.as_ref(),
-            )?;
-            spool.settled_replay = Some(proof);
+            spool.save_replay(&store.dir, &key, proof)?;
             Ok(true)
         })
     }

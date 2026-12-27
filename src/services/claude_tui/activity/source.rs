@@ -28,20 +28,16 @@ pub(super) struct Source {
 }
 impl Source {
     pub(super) fn current(session: &str) -> Option<Self> {
-        Self::read(session, || {
+        Self::checked(session, || {
             dedupe::runtime_binding_for_tmux_session(session)
         })
+        .ok()
     }
     pub(super) fn current_under(authority: &session_host::TmuxSourceAuthority<'_>) -> Option<Self> {
-        Self::read(authority.session(), || {
+        Self::checked(authority.session(), || {
             dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
         })
-    }
-    fn read(
-        session: &str,
-        binding: impl FnOnce() -> Option<dedupe::TuiRuntimeBinding>,
-    ) -> Option<Self> {
-        Self::checked(session, binding).ok()
+        .ok()
     }
     pub(super) fn checked(
         session: &str,

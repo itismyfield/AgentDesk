@@ -542,14 +542,6 @@ async fn a_store_a_v3_writer_stopped_on_a_whole_message_row_resumes_once() {
     halt(stop, task).await;
 }
 
-fn tool_list() -> Vec<u8> {
-    codex(
-        json!({"type": "response_item", "payload": {"type": "additional_tools", "id": "at_1",
-        "role": "developer", "tools": [{"type": "namespace", "name": "ns", "description": "d",
-        "tools": [{"type": "function", "name": "t"}]}]}}),
-    )
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_codex_configuration_update_is_skipped_and_the_answer_posts() {
     let (harness, path, _) = switched_over(b"");

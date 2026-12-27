@@ -11,12 +11,12 @@ impl ConfirmedDeadPane {
     pub(crate) fn observe(
         &mut self,
         liveness: crate::services::session_host::HostLiveness,
-        rollout: Option<(&std::fs::File, u64)>,
+        file: &std::fs::File,
+        offset: u64,
     ) -> bool {
-        let quiet = rollout.is_none_or(|(file, offset)| {
-            file.metadata()
-                .is_ok_and(|metadata| metadata.len() <= offset)
-        });
+        let quiet = file
+            .metadata()
+            .is_ok_and(|metadata| metadata.len() <= offset);
         if liveness == crate::services::session_host::HostLiveness::DeadOrAbsent && quiet {
             self.0 = self.0.saturating_add(1);
         } else {

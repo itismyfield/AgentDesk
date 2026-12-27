@@ -21,6 +21,7 @@ use crate::services::turn_orchestrator::Intervention;
 
 #[derive(Clone)]
 struct ActionProxyState {
+    fail_followup: bool,
     backend: String,
     replies: Arc<Mutex<Vec<Value>>>,
     client: reqwest::Client,
@@ -37,12 +38,18 @@ async fn acknowledge(
 async fn followup(
     State(state): State<ActionProxyState>,
     axum::Json(body): axum::Json<Value>,
-) -> axum::Json<Value> {
+) -> (StatusCode, axum::Json<Value>) {
     state
         .replies
         .lock()
         .expect("slash responses")
         .push(json!({"type":"followup", "data":body}));
+    if state.fail_followup {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"code":50013,"message":"Missing Permissions"})),
+        );
+    }
     let response = state
         .client
         .post(format!(
@@ -54,7 +61,10 @@ async fn followup(
         .send()
         .await
         .expect("followup response");
-    axum::Json(response.json().await.expect("followup message"))
+    (
+        StatusCode::OK,
+        axum::Json(response.json().await.expect("followup message")),
+    )
 }
 
 async fn relay(State(state): State<ActionProxyState>, request: Request<Body>) -> Response {
@@ -96,9 +106,17 @@ impl Drop for ActionTransport {
 
 impl ActionTransport {
     pub(super) async fn new(mock: discord_mock::DiscordMockState) -> Self {
+        Self::with_followup_failure(mock, false).await
+    }
+
+    async fn with_followup_failure(
+        mock: discord_mock::DiscordMockState,
+        fail_followup: bool,
+    ) -> Self {
         let (backend_url, gateway, backend) = discord_mock::start(mock).await;
         let replies = Arc::new(Mutex::new(Vec::new()));
         let state = ActionProxyState {
+            fail_followup,
             backend: backend_url,
             replies: replies.clone(),
             client: reqwest::Client::builder()
@@ -185,19 +203,6 @@ pub(in crate::services::discord) async fn slash_skill_for_test(
     transport.replies.lock().unwrap().clone()
 }
 
-async fn invoke_real_stop_action(
-    ctx: &serenity::Context,
-    data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
-) {
-    let command = super::control::cmd_stop();
-    assert!(
-        invoke_real_slash_action(ctx, data, channel, author, command, "stop").await,
-        "the actual stop action must acknowledge the invocation"
-    );
-}
-
 pub(super) async fn invoke_real_slash_action(
     ctx: &serenity::Context,
     data: &Data,
@@ -219,6 +224,20 @@ pub(super) async fn invoke_real_slash_action_with_options(
     name: &str,
     raw_options: Value,
 ) -> bool {
+    slash_result(ctx, data, channel, author, command, name, raw_options)
+        .await
+        .unwrap()
+}
+
+async fn slash_result(
+    ctx: &serenity::Context,
+    data: &Data,
+    channel: serenity::ChannelId,
+    author: serenity::UserId,
+    command: poise::Command<Data, Error>,
+    name: &str,
+    raw_options: Value,
+) -> Result<bool, Error> {
     ctx.http.set_application_id(serenity::ApplicationId::new(
         ctx.cache.current_user().id.get(),
     ));
@@ -280,14 +299,30 @@ pub(super) async fn invoke_real_slash_action_with_options(
         __non_exhaustive: (),
     };
     let result = command.slash_action.expect("production slash action")(app).await;
-    if let Err(poise::FrameworkError::Command { error, .. }) = &result {
-        eprintln!("slash action failed: {error}");
+    match result {
+        Ok(()) => Ok(has_sent_initial_response.load(Ordering::SeqCst)),
+        Err(poise::FrameworkError::Command { error, .. }) => Err(error),
+        Err(_) => panic!("could not dispatch {name}"),
     }
-    assert!(
-        result.is_ok(),
-        "the actual {name} body must finish successfully"
-    );
-    has_sent_initial_response.load(Ordering::SeqCst)
+}
+
+pub(super) async fn invoke_real_stop_action(
+    ctx: &serenity::Context,
+    data: &Data,
+    channel: serenity::ChannelId,
+    author: serenity::UserId,
+    alias: bool,
+) -> Result<bool, Error> {
+    let (command, name, options) = if alias {
+        (
+            super::skill::cmd_skill(),
+            "skill",
+            json!([{"name":"skill","type":3,"value":"stop"}]),
+        )
+    } else {
+        (super::control::cmd_stop(), "stop", json!([]))
+    };
+    slash_result(ctx, data, channel, author, command, name, options).await
 }
 
 #[tokio::test]
@@ -359,89 +394,277 @@ fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
     }
 }
 
-#[test]
-fn actual_stop_action_keeps_hold_and_queued_input_pg() {
-    let root = tempfile::tempdir().expect("command runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("command action runtime");
-    runtime.block_on(async {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "cancel_command_action",
-            "actual stop action",
-        )
-        .await;
-        let pool = db.connect_and_migrate_with_max_connections(4).await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let author = serenity::UserId::new(42);
-        let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
-        let active_id = serenity::MessageId::new(60163001);
-        let queued_id = serenity::MessageId::new(60163002);
+#[tokio::test]
+async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
+    use crate::services::discord::{self, queue_io::cancel_backstop_test_support as wake};
+    use discord::turn_finalizer::test_support::{register_ended_process, register_running_process};
+    use discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
+    use std::time::Duration;
+
+    let _root = discord::health::test_support::isolated_runtime_root();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "cancel_command_action",
+        "actual stop action",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let author = serenity::UserId::new(42);
+    for (provider, id, fail, alias, replace) in [
+        (ProviderKind::Claude, 60163001, true, false, false),
+        (ProviderKind::Codex, 60163011, true, false, false),
+        (ProviderKind::Antigravity, 60163021, true, true, false),
+        (ProviderKind::Claude, 60163031, false, false, false),
+        (ProviderKind::Codex, 60163041, true, true, true),
+    ] {
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(author.get());
+        let channel = serenity::ChannelId::new(id);
+        let parent = serenity::ChannelId::new(id + 4);
+        if provider == ProviderKind::Codex {
+            discord::session_runtime::remember_thread_parent_for_tests(channel, parent);
+            assert!(
+                shared
+                    .mailbox(parent)
+                    .try_start_turn(
+                        Arc::new(CancelToken::new()),
+                        author,
+                        serenity::MessageId::new(id + 5)
+                    )
+                    .await
+            );
+        }
+        let active_id = serenity::MessageId::new(id + 1);
+        let queued_id = serenity::MessageId::new(id + 2);
+        let mailbox = shared.mailbox(channel);
         let token = Arc::new(CancelToken::new());
+        let child = if replace {
+            register_ended_process(&token);
+            None
+        } else {
+            let mut child = register_running_process(&token);
+            child.track_cancel_token(Some(&token));
+            Some(child)
+        };
         assert!(
-            shared
-                .mailbox(channel)
+            mailbox
                 .try_start_turn(token.clone(), author, active_id)
                 .await
         );
-        let persistence = crate::services::discord::queue_persistence_context(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-        );
         crate::services::turn_orchestrator::test_support::admit_v2_fixture(
-            &shared.mailbox(channel),
+            &mailbox,
             channel,
             pending(author, queued_id),
-            &persistence,
+            &discord::queue_persistence_context(&shared, &provider, channel),
         )
         .await
         .unwrap();
-        let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+        let transport =
+            ActionTransport::with_followup_failure(discord_mock::DiscordMockState::new(), fail)
+                .await;
         let data = Data {
-            shared: shared.clone(),
+            shared,
             token: "test-token".into(),
-            provider: ProviderKind::Claude,
+            provider,
         };
-        invoke_real_stop_action(&transport.ctx, &data, channel, author).await;
-        {
-            let replies = transport.replies.lock().expect("command responses");
-            assert_eq!(replies.len(), 2);
-            assert_eq!(
-                replies[0]["type"], 5,
-                "defer precedes asynchronous stop confirmation"
+        let kickoff = wake::KickoffCompletion::install(channel);
+        let before = wake::owner_wakes(channel);
+        let action = invoke_real_stop_action(&transport.ctx, &data, channel, author, alias);
+        let successor = Arc::new(CancelToken::new());
+        let result = if replace {
+            let pause = install_release_pause(channel);
+            let replace_turn = async {
+                pause.wait(Duration::from_secs(5)).await;
+                discord::mailbox_finish_turn_if_matches(
+                    &data.shared,
+                    &data.provider,
+                    channel,
+                    active_id,
+                )
+                .await;
+                assert!(
+                    mailbox
+                        .try_start_turn(successor.clone(), author, serenity::MessageId::new(id + 3))
+                        .await
+                );
+                pause.release();
+            };
+            tokio::join!(action, replace_turn).0
+        } else {
+            action.await
+        };
+        if fail {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error.downcast_ref::<serenity::Error>(), Some(serenity::Error::Http(e)) if e.status_code() == Some(StatusCode::FORBIDDEN)),
+                "{error}"
             );
+        } else {
+            assert!(result.unwrap());
+        }
+        {
+            let replies = transport.replies.lock().unwrap();
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[0]["type"], 5);
             assert_eq!(replies[1]["type"], "followup");
             assert_eq!(replies[1]["data"]["content"], super::STOPPING_RESPONSE);
         }
-        assert!(
-            token.cancelled.load(Ordering::SeqCst),
-            "the command action must publish stop for this token"
-        );
-        let mailbox = shared.mailbox(channel).snapshot().await;
-        assert!(
-            mailbox
-                .cancel_token
-                .as_ref()
-                .is_some_and(|active| Arc::ptr_eq(active, &token))
-        );
-        assert_eq!(mailbox.active_user_message_id, Some(active_id));
-        let queue = shared
-            .mailbox(channel)
+        assert!(token.cancelled.load(Ordering::SeqCst));
+        let held = mailbox.snapshot().await;
+        assert_eq!(kickoff.started_requests(), 0);
+        if let Some(child) = child {
+            assert!(
+                held.cancel_token
+                    .is_some_and(|active| Arc::ptr_eq(&active, &token))
+            );
+            assert_eq!(held.active_user_message_id, Some(active_id));
+            let previous = wake::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+            drop(child);
+            kickoff.requests_processed(1, Duration::from_secs(5)).await;
+            wake::set_owner_wake_for_tests(channel, previous);
+            assert_eq!(wake::owner_wakes(channel), before + 1);
+            assert!(mailbox.snapshot().await.cancel_token.is_none());
+        } else {
+            assert!(
+                held.cancel_token
+                    .is_some_and(|active| Arc::ptr_eq(&active, &successor))
+            );
+            assert!(!successor.cancelled.load(Ordering::SeqCst));
+        }
+        if data.provider == ProviderKind::Codex {
+            assert!(data.shared.mailbox(parent).has_active_turn().await.unwrap());
+        }
+        let queue = mailbox
             .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
             .await
             .unwrap();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].message_id, queued_id.get());
         assert_eq!(queue[0].text, "queued after real slash stop");
-        drop(data);
-        drop(shared);
-        drop(transport);
-        pool.close().await;
-        db.drop().await;
-    });
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+mod tool_call_tests {
+    use super::*;
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::discord::commands::{cmd_thinking, cmd_tool_call};
+    use crate::services::tui_o::cutover::{record_thread_child, test_override};
+    use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
+
+    async fn invoke(
+        transport: &ActionTransport,
+        data: &Data,
+        channel: u64,
+        name: &str,
+        action: &str,
+    ) -> Option<String> {
+        let command = match name {
+            "tool-call" => cmd_tool_call(),
+            "thinking" => cmd_thinking(),
+            _ => unreachable!(),
+        };
+        let choice = command.parameters[0]
+            .choices
+            .iter()
+            .position(|c| c.name == action)
+            .unwrap();
+        let answered = invoke_real_slash_action_with_options(
+            &transport.ctx,
+            data,
+            serenity::ChannelId::new(channel),
+            serenity::UserId::new(42),
+            command,
+            name,
+            json!([{"name":"action","type":4,"value":choice}]),
+        )
+        .await;
+        let replies = std::mem::take(&mut *transport.replies.lock().unwrap());
+        assert_eq!(replies.len(), usize::from(answered));
+        let reply = replies.first()?;
+        assert_eq!(reply["type"], 4);
+        assert_eq!(
+            reply["data"]["flags"].as_u64().unwrap() & 64 != 0,
+            action == "status"
+        );
+        Some(reply["data"]["content"].as_str().unwrap().to_owned())
+    }
+
+    #[tokio::test]
+    async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata() {
+        if !test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::claude_and_codex_save_public_toggles_and_report_private_status_metadata"
+        )) {
+            return;
+        }
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+        for (parent, provider, kind) in [
+            (101, ProviderKind::Claude, Some(ClaudeTui)),
+            (201, ProviderKind::Codex, Some(CodexTui)),
+            (301, ProviderKind::Antigravity, None),
+        ] {
+            let _boot = match kind {
+                Some(kind) => test_override::force_channels(&[(parent, kind)]),
+                None => crate::services::discord::catch_up::classification_order_tests::agy_boot(
+                    parent, "book",
+                ),
+            };
+            let _hosts = kind.is_none().then(|| {
+                crate::config::session_hosts::force_for_test(Some("book"), &[(parent, "book")])
+            });
+            let data = Data {
+                shared: crate::services::discord::make_shared_data_for_tests(),
+                token: String::new(),
+                provider,
+            };
+            let thread = parent + 1;
+            let mut payload = discord_mock::guild_channel_json(thread, "child");
+            payload["type"] = json!(11);
+            payload["parent_id"] = json!(parent.to_string());
+            record_thread_child(&serde_json::from_value(payload).unwrap(), true);
+            data.shared.settings.write().await.owner_user_id = Some(42);
+            for channel in [parent, thread] {
+                let call = async |action| {
+                    invoke(&transport, &data, channel, "tool-call", action)
+                        .await
+                        .unwrap()
+                };
+                for (action, level) in [("off", Level::Off), ("detail", Level::Detail)] {
+                    let change = call(action).await;
+                    assert!(change.contains(action) && change.contains("진행 중인 묶음"));
+                    let stored = Display::Tool.status(root.path(), channel).unwrap().unwrap();
+                    assert_eq!((stored.enabled, stored.by), (level, 42));
+                    let status = call("status").await;
+                    assert!(status.contains(&format!("도구 카드: {action} · 근거: 채널 설정")));
+                    assert!(status.contains(data.provider.display_name()));
+                    assert!(status.contains("<@42>"));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn auth_rejection_has_no_reply_or_files() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let _boot = test_override::force_channels(&[(101, ClaudeTui)]);
+        let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+        let data = Data {
+            shared: crate::services::discord::make_shared_data_for_tests(),
+            token: String::new(),
+            provider: ProviderKind::Claude,
+        };
+        for name in ["tool-call", "thinking"] {
+            for action in ["off", "status"] {
+                data.shared.settings.write().await.owner_user_id = None;
+                assert!(invoke(&transport, &data, 101, name, action).await.is_none());
+                data.shared.settings.write().await.owner_user_id = Some(42);
+                let reply = invoke(&transport, &data, 102, name, action).await.unwrap();
+                assert!(reply.contains("O 출력 채널이 아니라"));
+            }
+        }
+        assert!(!root.path().join("o_tool_card_switch").exists());
+    }
 }

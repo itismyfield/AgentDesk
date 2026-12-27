@@ -172,18 +172,15 @@ impl Owner {
     }
 
     pub(super) fn effort_blocks(&self, original: Option<&PendingQueueItem>) -> bool {
-        std::iter::once(&self.snapshot)
-            .chain(self.pending.iter().map(|(_, s)| s))
-            .any(|snapshot| {
-                snapshot.effort_restart.as_ref().is_some_and(|intent| {
-                    intent.pending().is_some_and(|c| {
-                        !intent.ready
-                            || original.is_none_or(|item| {
-                                !source_admission::same_original(item, &c.original)
-                            })
-                    })
+        self.snapshots().any(|snapshot| {
+            snapshot.effort_restart.as_ref().is_some_and(|intent| {
+                intent.pending().is_some_and(|c| {
+                    !intent.ready
+                        || original
+                            .is_none_or(|item| !source_admission::same_original(item, &c.original))
                 })
             })
+        })
     }
 
     pub(super) fn check_effort_admission(
@@ -268,10 +265,6 @@ pub(super) fn close_dropped(next: &mut SnapshotV2, dropped: Dropped<'_>) -> bool
     false
 }
 
-pub(super) fn prepend(next: &mut SnapshotV2) {
-    next.items.rotate_right(1);
-}
-
 pub(super) fn submitted(snapshot: &mut SnapshotV2, members: &[QueueIdentity]) {
     if let Some(c) = snapshot
         .effort_restart
@@ -281,8 +274,4 @@ pub(super) fn submitted(snapshot: &mut SnapshotV2, members: &[QueueIdentity]) {
     {
         c.submitted = true;
     }
-}
-
-pub(super) fn queue_full(len: usize, continuation: bool) -> bool {
-    len >= if continuation { 31 } else { 30 }
 }

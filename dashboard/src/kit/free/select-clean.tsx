@@ -1,52 +1,29 @@
 // Kit provenance: itismyfield/agentdesk-ui-kit@b6d2ab1
 "use client";
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba, updated to c280188a1bd2a30bb2d5cdb1c4429eb5fb1cb6e8), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
-// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop;
-// below the 900px viewport the list opens as a modal bottom sheet (safe-area insets, focus kept inside, focus back to the field);
-// upstream fix: the scrolling list never scrolls sideways.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
-
-/*
- * Select – a single self-contained file, clean style.
- * Pick one option from a list: a field in the Text Field's look that opens a list under it (or above, when there is
- * no room), options with an icon and a quiet second line, a check on the chosen one and a soft highlight that glides
- * to where the pointer or the arrow keys are. Typing a letter jumps to the option. The list sits in the top layer,
- * so a card's overflow never cuts it. Below a 900px viewport the list opens as a modal bottom sheet instead: the page
- * behind it goes inert, Tab stays inside the sheet, and choosing, Esc, the close button or a tap outside return the
- * focus to the field. The styles are injected below, so no extra files are needed.
- */
 
 export type SelectOption = {
   value: string;
   label: string;
-  /** A quiet second line under the label */
   description?: string;
-  /** A 16px icon before the label, e.g. an inline SVG */
   icon?: ReactNode;
   disabled?: boolean;
 };
 
 export type SelectProps = {
   options: SelectOption[];
-  /** The chosen value – makes it controlled */
   value?: string | null;
   defaultValue?: string | null;
   onChange?: (value: string, option: SelectOption) => void;
-  /** Shown while nothing is chosen */
   placeholder?: string;
-  /** Shown above the field and tied to it */
   label?: ReactNode;
-  /** A quiet line under the field – the error takes its place while there is one */
   hint?: ReactNode;
-  /** Marks the field invalid and shows this under it, in place of the hint */
   error?: ReactNode;
-  /** "Optional" next to the label */
   optional?: boolean;
-  /** sm 28 · md 32 · lg 36 high */
   size?: "sm" | "md" | "lg";
   disabled?: boolean;
-  /** Sends the value with a form, through a hidden input */
   name?: string;
   required?: boolean;
   id?: string;
@@ -87,7 +64,6 @@ export function Select({
   const chosen = options.find((o) => o.value === value) ?? null;
 
   const [open, setOpen] = useState(false);
-  // Phone-size viewports get the modal sheet; decided each time the list opens
   const [sheet, setSheet] = useState(false);
   const [active, setActive] = useState(-1);
   const [place, setPlace] = useState<{ top: number; left: number; width: number; maxHeight: number; up: boolean } | null>(null);
@@ -121,7 +97,6 @@ export function Select({
     setOpen(true);
   };
   const hide = (focusBack = true) => {
-    // Leave the modal state first, so the field behind it can take the focus again
     if (sheetBox.current?.open) sheetBox.current.close();
     setOpen(false);
     setGlow(null);
@@ -136,7 +111,6 @@ export function Select({
     hide();
   };
 
-  // Where the list goes: under the field, or above it when there is more room there; as wide as the field
   const measure = () => {
     const t = trigger.current;
     if (!t) return;
@@ -155,7 +129,6 @@ export function Select({
   useLayoutEffect(() => {
     if (!open || !sheet) return;
     const box = sheetBox.current;
-    // A modal dialog: the top layer, and everything outside it is inert for pointers, Tab and screen readers
     if (box && typeof box.showModal === "function" && !box.open) box.showModal();
     list.current?.focus({ preventScroll: true });
     const query = window.matchMedia?.(SHEET_QUERY);
@@ -170,7 +143,6 @@ export function Select({
   useLayoutEffect(() => {
     if (!open || sheet) return;
     const el = list.current;
-    // The top layer, so no overflow cuts it and no z-index fights it
     if (el && "showPopover" in el && !el.matches(":popover-open")) el.showPopover();
     measure();
     const update = () => measure();
@@ -183,7 +155,6 @@ export function Select({
     };
   }, [open, sheet]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A press anywhere else closes it, without taking the focus back
   useEffect(() => {
     if (!open || sheet) return;
     const down = (e: PointerEvent) => {
@@ -195,7 +166,6 @@ export function Select({
     return () => document.removeEventListener("pointerdown", down, true);
   }, [open, sheet]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The highlight glides to the active option, and the list scrolls it into view
   useLayoutEffect(() => {
     if (!open || active < 0) return;
     const row = list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`);
@@ -204,7 +174,6 @@ export function Select({
     row.scrollIntoView({ block: "nearest" });
   }, [active, open, place]);
 
-  // Typing letters jumps to the next option that starts with them, like a native select
   const typeahead = (key: string) => {
     const now = Date.now();
     typed.current.text = now - typed.current.at > 700 ? key : typed.current.text + key;
@@ -230,7 +199,6 @@ export function Select({
     listKeys(e);
   };
 
-  // Keys while the list is open – on the field (the popover list) or on the sheet's own listbox
   const listKeys = (e: KeyboardEvent<HTMLElement>) => {
     switch (e.key) {
       case "ArrowDown":
@@ -259,12 +227,10 @@ export function Select({
         break;
       case "Escape":
         e.preventDefault();
-        // In the sheet, Esc belongs to this sheet only – a surrounding sheet or drawer stays open
         if (sheet) e.stopPropagation();
         hide();
         break;
       case "Tab":
-        // The sheet keeps Tab inside itself (see keepTab); the popover list just closes and lets the focus move on
         if (!sheet) hide(false);
         break;
       default:
@@ -272,12 +238,10 @@ export function Select({
     }
   };
 
-  // Tab and Shift+Tab cycle through the sheet's stops (the close button and the list) and never reach the page behind
   const keepTab = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== "Tab") return;
     const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[data-sheet-stop]"));
     if (!stops.length) return;
-    // Stop here too, so a focus trap of a surrounding sheet or drawer cannot pull the focus out of this one
     e.preventDefault();
     e.stopPropagation();
     const at = stops.indexOf(document.activeElement as HTMLElement);
@@ -326,7 +290,6 @@ export function Select({
       data-invalid={invalid || undefined}
       data-disabled={disabled || undefined}
     >
-      {/* React 19 hoists this into <head> once, no matter how many selects render */}
       <style href="ui-select-clean" precedence="default">
         {css}
       </style>
@@ -401,7 +364,6 @@ export function Select({
             hide();
           }}
           onClick={(e) => {
-            // The dialog fills the viewport, so a tap that lands on it (not on the panel) is a tap outside the sheet
             if (e.target === e.currentTarget) hide();
           }}
           onKeyDown={keepTab}
@@ -441,10 +403,8 @@ export function Select({
 }
 
 const SIZES = ["sm", "md", "lg"];
-/** The dashboard's mobile boundary (56.25rem): below it the list is a modal bottom sheet */
 const SHEET_QUERY = "(max-width: 899px)";
 const sheetViewport = () => typeof window !== "undefined" && Boolean(window.matchMedia?.(SHEET_QUERY).matches);
-/** Text or an element – not true, false, null or an empty string */
 const shows = (v: ReactNode) => v != null && typeof v !== "boolean" && v !== "";
 
 /* Icons: Hugeicons Free (MIT) */
@@ -472,7 +432,6 @@ function CheckIcon() {
 
 const css = /* css */ `
 @layer kit {
-/* Colors and motion as variables – override them on .aui-select-clean (see Theming in the docs) */
 .aui-select-clean {
   --ui-selc-title: var(--aui-ink, rgba(0, 0, 0, 0.88));
   --ui-selc-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
@@ -509,7 +468,6 @@ const css = /* css */ `
 }
 .aui-select-clean[data-size="sm"] { --h: 28px; --px: 8px; --radius: calc(var(--aui-radius, 7px) - 1px); }
 .aui-select-clean[data-size="lg"] { --h: 36px; --px: 12px; --fs: 14px; --radius: calc(var(--aui-radius, 7px) + 1px); }
-/* Touch screens: a comfortable tap height and 16px text */
 @media (pointer: coarse) {
   .aui-select-clean { --fs: 16px; }
   .aui-select-clean[data-size="sm"] { --h: 34px; }
@@ -521,7 +479,6 @@ const css = /* css */ `
 .aui-select-clean__label { min-width: 0; font-weight: 500; color: var(--ui-selc-title); overflow-wrap: anywhere; cursor: default; }
 .aui-select-clean__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-selc-subtle); }
 
-/* The field: the Text Field's look – white, a hairline edge that firms up on hover and while open */
 .aui-select-clean__trigger {
   display: flex;
   align-items: center;
@@ -558,7 +515,6 @@ const css = /* css */ `
 .aui-select-clean__chevron { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-selc-icon); transition: transform 240ms var(--ui-selc-ease); }
 .aui-select-clean[data-open] .aui-select-clean__chevron { transform: rotate(180deg); }
 
-/* The list: a white card in the top layer, at the field's edge */
 .aui-select-clean__list {
   position: fixed;
   inset: auto;
@@ -581,7 +537,6 @@ const css = /* css */ `
 .aui-select-clean__list[data-up] { transform-origin: bottom center; }
 .aui-select-clean__list::backdrop { display: none; }
 
-/* One soft highlight that glides between the rows */
 .aui-select-clean__glow {
   position: absolute;
   top: 0;
@@ -637,8 +592,6 @@ const css = /* css */ `
   from { opacity: 0; transform: translateY(-3px); filter: blur(2px); }
 }
 
-/* Below 900px: a modal bottom sheet. The dialog covers the viewport (a tap on it is a tap outside the panel);
-   the panel keeps clear of all four safe-area insets */
 .aui-select-clean__sheet {
   position: fixed;
   inset: 0;
@@ -705,7 +658,6 @@ const css = /* css */ `
   .aui-select-clean__glow, .aui-select-clean__chevron, .aui-select-clean__trigger { transition-duration: 1ms; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-select-clean {
   --ui-selc-title: var(--aui-ink, rgba(255, 255, 255, 0.92));
   --ui-selc-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
@@ -727,7 +679,6 @@ const css = /* css */ `
 
 :where(.dark, [data-theme="dark"]) .aui-select-clean__sheet::backdrop { background: rgba(0, 0, 0, 0.55); }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-select-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse) {
   .aui-select-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

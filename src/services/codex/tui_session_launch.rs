@@ -22,19 +22,6 @@ pub struct CodexHostedLaunchable {
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl CodexHostedLaunchable {
-    pub fn from_parts_for_test(
-        codex_bin: String,
-        resolution: crate::services::platform::BinaryResolution,
-    ) -> Self {
-        Self {
-            codex_bin,
-            resolution,
-        }
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-impl CodexHostedLaunchable {
     pub fn for_tests(bin: &str) -> Self {
         Self {
             codex_bin: bin.into(),

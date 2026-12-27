@@ -1,7 +1,7 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::super::codex::prefix::{Prefix, Verdict, read, read_identity};
+use super::super::codex::prefix::{Prefix, Verdict, read_identity};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::adoption::quiet;
@@ -10,7 +10,7 @@ const SESSIONLESS: &[&str] = &["file-history-snapshot"];
 const CLEAR_ECHO: &str = "<command-name>/clear</command-name>";
 
 pub(in crate::services::tui_o::writer::late_adopt) fn judge(source: &SourceId) -> Verdict {
-    let bytes = match read(source) {
+    let bytes = match read_identity(source, false) {
         Ok(bytes) => bytes,
         Err(verdict) => return verdict,
     };
@@ -24,9 +24,8 @@ pub(in crate::services::tui_o::writer::late_adopt) fn judge(source: &SourceId) -
     for line in bytes[..complete].split_inclusive(|b| *b == b'\n') {
         let end = start + line.len() as u64;
         match record(line, start, source) {
-            Ok(Line::Blank) => {}
-            Ok(Line::Sessionless) => {}
-            Ok(Line::Meta) => proven = true,
+            Ok(Line::Ignored) => {}
+            Ok(Line::Meta(_)) => proven = true,
             Ok(Line::Prompt) if prompt_end.is_none() => (proven, prompt_end) = (true, Some(end)),
             Ok(Line::Prompt) => return Verdict::Refuse(format!("a second user prompt at {start}")),
             Err(detail) => return Verdict::Refuse(detail),
@@ -56,8 +55,8 @@ pub(super) fn ended_without_output(source: &SourceId) -> bool {
             let checked = record(line, start, source);
             start += line.len() as u64;
             match checked {
-                Ok(Line::Blank | Line::Sessionless | Line::Prompt) => true,
-                Ok(Line::Meta) => serde_json::from_slice(line).is_ok_and(|row| quiet(&row)),
+                Ok(Line::Ignored | Line::Prompt) => true,
+                Ok(Line::Meta(row)) => quiet(&row),
                 Err(_) => false,
             }
         })
@@ -65,15 +64,14 @@ pub(super) fn ended_without_output(source: &SourceId) -> bool {
 }
 
 enum Line {
-    Blank,
-    Sessionless,
-    Meta,
+    Ignored,
+    Meta(Value),
     Prompt,
 }
 
 fn record(line: &[u8], at: u64, source: &SourceId) -> Result<Line, String> {
     if line.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Line::Blank);
+        return Ok(Line::Ignored);
     }
     let value = serde_json::from_slice::<Value>(line).ok();
     let value = value
@@ -83,7 +81,7 @@ fn record(line: &[u8], at: u64, source: &SourceId) -> Result<Line, String> {
         Some(Some(session)) if session == source.session_id => {}
         Some(_) => return Err(format!("record at {at} names another session")),
         None if SESSIONLESS.contains(&value["type"].as_str().unwrap_or("")) => {
-            return Ok(Line::Sessionless);
+            return Ok(Line::Ignored);
         }
         None => return Err(format!("record at {at} names no session")),
     }
@@ -100,5 +98,9 @@ fn record(line: &[u8], at: u64, source: &SourceId) -> Result<Line, String> {
             _ => return Err(format!("output at {at}")),
         }
     }
-    Ok(if prompt { Line::Prompt } else { Line::Meta })
+    Ok(if prompt {
+        Line::Prompt
+    } else {
+        Line::Meta(value)
+    })
 }

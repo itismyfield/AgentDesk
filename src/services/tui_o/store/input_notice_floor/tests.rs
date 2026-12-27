@@ -42,7 +42,7 @@ fn writers_booting_together_on_an_empty_root_all_raise_the_floor() {
                 start.wait();
                 let open = || OStore::open_if_enabled(&StoreConfig { enabled: true }, &runtime);
                 open()?;
-                before_append(&root, true)?;
+                before_append(&root)?;
                 open()?;
                 before_scheduled_append(&root)
             })

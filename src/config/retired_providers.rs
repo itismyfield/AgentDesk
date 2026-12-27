@@ -1,21 +1,16 @@
 use super::{AgentChannelConfig, Config};
-use crate::domain::provider::retired_provider_id;
+use crate::domain::provider::{ProviderKind, retired_provider_id};
 
 fn names_retired(raw: Option<&str>) -> bool {
     raw.and_then(retired_provider_id).is_some()
 }
 
 fn named_provider(key: &str, channel: &AgentChannelConfig) -> String {
-    let provider = channel.provider().unwrap_or_else(|| key.to_owned());
-    provider.trim().to_ascii_lowercase()
+    channel.provider().unwrap_or_else(|| key.to_owned())
 }
 
 pub fn binding_runs(key: &str, channel: &AgentChannelConfig) -> bool {
-    let provider = named_provider(key, channel);
-    let catalog = crate::domain::provider::provider_catalog();
-    catalog
-        .iter()
-        .any(|entry| entry.matches_id_or_alias(&provider))
+    ProviderKind::from_str(&named_provider(key, channel)).is_some()
 }
 
 pub fn channel_binding_stopped(config: &Config, channel: u64) -> bool {

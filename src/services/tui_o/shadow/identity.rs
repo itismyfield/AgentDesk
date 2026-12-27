@@ -110,10 +110,6 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     let index = record.get("apiBlockIndex").and_then(Value::as_u64);
     let mut facts = Vec::new();
     for (position, block) in (0u64..).zip(blocks) {
-        #[cfg(any(test, feature = "test-support"))]
-        if V5_RULE.get() && str_at(block, "type") == Some("thinking") {
-            continue;
-        }
         let (kind, content) = match str_at(block, "type") {
             Some("thinking") if visible_assistant_block_text(block).is_some() => {
                 let content = match (identity_version, claude_body(resumed, block)) {
@@ -182,29 +178,6 @@ impl V3Rule {
 impl Drop for V3Rule {
     fn drop(&mut self) {
         V3_RULE.set(false);
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static V5_RULE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct V5Rule(());
-
-#[cfg(any(test, feature = "test-support"))]
-impl V5Rule {
-    pub fn hold() -> Self {
-        V5_RULE.set(true);
-        Self(())
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for V5Rule {
-    fn drop(&mut self) {
-        V5_RULE.set(false);
     }
 }
 
