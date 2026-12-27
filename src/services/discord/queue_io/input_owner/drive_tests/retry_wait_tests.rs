@@ -856,7 +856,7 @@ async fn native_source_owner_change_rechecks_the_original_after_parent_finishes(
     let persistence =
         QueuePersistenceContext::new(&ProviderKind::Claude, "native-owner-recheck", None);
     let queue = v2_queue(&persistence, id).unwrap();
-    let active = ActivationRoot::activate(&singleton, &base, &queue.1, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(&singleton, &base, &queue.1).unwrap();
     let owners = ChannelOwners::new(active).unwrap();
     let native = owners.channel(channel).await.unwrap();
     let registry = ChannelMailboxRegistry::default();
