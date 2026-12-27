@@ -289,7 +289,7 @@ fn retry_restart_notice(
     });
 }
 
-pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
+pub(in crate::services::discord) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);

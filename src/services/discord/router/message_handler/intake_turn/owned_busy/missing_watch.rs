@@ -12,7 +12,7 @@ pub(in crate::services::discord) fn guard(
     pool: Option<&sqlx::PgPool>,
     host: &TurnHost,
     mailbox: ChannelMailboxHandle,
-    front: Option<&Front>,
+    front: &Front,
 ) -> Option<effect::ProbeGuard> {
     let TurnHost::Hosted(plan) = host else {
         return None;
@@ -29,7 +29,7 @@ pub(in crate::services::discord) fn guard(
     }
     let end = registry::end_reader(record)?;
     record.owner.channel_id.parse::<u64>().ok()?;
-    let expected = front?.clone();
+    let expected = front.clone();
     let pool = pool.cloned();
     Some(Box::new(move |mut read| {
         Box::new(move || {
