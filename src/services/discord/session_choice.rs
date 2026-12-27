@@ -508,16 +508,16 @@ struct Worker {
 }
 
 impl Worker {
-    fn window(&self) -> Option<ChoiceWindow> {
+    fn seen(&self) -> Option<Option<ChoiceWindow>> {
         let windows = CHOICE_WINDOWS.borrow();
-        let window = windows.get(&self.channel)?.as_ref()?;
-        window
-            .belongs(&self.shared, &self.provider)
-            .then(|| window.clone())
+        let window = windows.get(&self.channel)?;
+        let ours = |window: &ChoiceWindow| window.belongs(&self.shared, &self.provider);
+        window.as_ref().is_none_or(ours).then(|| window.clone())
     }
 
     async fn step(&mut self) -> Result<Option<Duration>, Error> {
-        let window = self.window();
+        let seen = self.seen();
+        let window = seen.clone().flatten();
         let nonce = self.nonce.as_ref().or(window.as_ref().map(|w| &w.nonce));
         let Some(nonce) = nonce else { return Ok(None) };
         if let Some(raw) = &self.posting {
@@ -529,12 +529,14 @@ impl Worker {
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;
+        if self.seen() != seen {
+            return Ok(Some(Duration::ZERO));
+        }
         if let Some(row) = &mut row
             && row.card.boot != self.boot
             && matches!(row.card.state, State::Open | State::Clicked)
         {
-            let seen = CHOICE_WINDOWS.borrow().contains_key(&self.channel);
-            if !seen && self.started.elapsed() < SEEN_AGAIN_WITHIN {
+            if seen.is_none() && self.started.elapsed() < SEEN_AGAIN_WITHIN {
                 return Ok(Some(RETRY));
             }
             if let Some(window) = &window {
@@ -556,7 +558,7 @@ impl Worker {
         let Some((window, prompt)) = now else {
             return Ok(None);
         };
-        if self.window().as_ref() != Some(&window) {
+        if self.seen().flatten().as_ref() != Some(&window) {
             return Ok(Some(Duration::ZERO));
         }
         let answered = self.done.is_some_and(|(opened, request)| {
