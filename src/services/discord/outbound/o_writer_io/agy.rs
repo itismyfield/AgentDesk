@@ -313,14 +313,21 @@ pub mod projection {
         }
 
         #[cfg(unix)]
-        async fn requeue(&self, channel: impl Into<ChannelId>, message: u64, framed: &str) -> bool {
-            use crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued;
+        async fn requeue(
+            &self,
+            channel: impl Into<ChannelId>,
+            message: u64,
+            framed: &str,
+        ) -> Result<bool, String> {
+            use crate::services::turn_orchestrator::EnqueueRefusalReason::{
+                ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
+            };
             use discord::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
             let shared = &self.0;
             let Some((author, body)) =
                 crate::services::tui_input::human_frame::author_and_body(framed)
             else {
-                return false;
+                return Ok(false);
             };
             let (id, author_id) = (message.into(), author.into());
             let mut input = soft_input(id, author_id, body.into(), None, None, None);
@@ -329,7 +336,14 @@ pub mod projection {
             drop(settings);
             let (provider, channel) = (&shared.provider, channel.into());
             let outcome = mailbox_enqueue_intervention(shared, provider, channel, input).await;
-            outcome.enqueued || outcome.refusal_reason == Some(SourceIdAlreadyQueued)
+            if let Some(error) = outcome.persistence_error {
+                return Err(error);
+            }
+            match outcome.refusal_reason {
+                None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => Ok(true),
+                Some(SupersededByClear) => Ok(false),
+                Some(refused) => Err(refused.as_str().into()),
+            }
         }
 
         #[cfg(unix)]
@@ -341,7 +355,7 @@ pub mod projection {
             framed: &str,
         ) -> Result<bool, String> {
             let (key, execution) = prompt.ownership();
-            if !self.requeue(key.destination, message, framed).await {
+            if !Box::pin(self.requeue(key.destination, message, framed)).await? {
                 return Ok(false);
             }
             let retracted = steering::retract(pool, key, execution, message).await;
@@ -1195,7 +1209,8 @@ mod tests {
         };
         use crate::services::tui_input::human_frame;
         use crate::services::turn_orchestrator::{
-            QueuePersistenceContext, queued_head::root_test_support::queue,
+            QueuePersistenceContext,
+            queued_head::{root_test_support::queue, v2::Fault},
         };
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
         use serde_json::{Value, json};
@@ -1371,6 +1386,18 @@ mod tests {
             (found.joined, found.refused, found.unread)
         };
         if answer == "late" {
+            let fault = async |next| {
+                let set = mailbox.v2_request(move |slot| {
+                    slot.as_mut().unwrap().fault = next;
+                    Ok(())
+                });
+                set.await.unwrap();
+            };
+            fault(Fault::Before).await;
+            let held = projection.steering(&prompt).await;
+            fault(Fault::None).await;
+            assert!(queue(&mailbox).await.is_empty());
+            assert!(held.is_err(), "an unsaved input was settled as consumed");
             for _ in 0..2 {
                 let found = (settled().await, queue(&mailbox).await);
                 let waiting = vec![(first, "same words".to_owned())];

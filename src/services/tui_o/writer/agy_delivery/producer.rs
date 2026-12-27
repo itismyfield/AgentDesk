@@ -368,7 +368,7 @@ pub async fn prepare_recorded(
     let mut selector = None;
     if let HostedRecord::Known(record) = &current.record {
         let recorded = record.source_ref.initial_source.is_some();
-        if (dialect.streams() && resume == Some(true)) || (!dialect.streams() && recorded) {
+        if (dialect.streams() && resume.is_some()) || (!dialect.streams() && recorded) {
             selector = current
                 .provider_session_ids(pool)
                 .await?

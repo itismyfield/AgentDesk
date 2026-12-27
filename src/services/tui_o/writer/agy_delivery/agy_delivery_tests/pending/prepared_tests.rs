@@ -41,6 +41,12 @@ case "$line" in
   *asks-later*) printf '{"jsonrpc":"2.0","id":"late","method":"session/request_permission","params":{"sessionId":"%s","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$sid" ;;
   *talks-later*) say 'on its own' ;;
   *leaves-tool*) sleep 600 >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
+  *quiet-child*)
+    sleep 3
+    python3 -c 'import os, time; os.setsid(); time.sleep(600)' </dev/null >/dev/null 2>&1 &
+    echo $! > "${0%/*}/tool.pid"
+    sleep 4
+    exit 0 ;;
   *detaches-tool*) python3 -c 'import os, time; os.setsid(); time.sleep(600)' >/dev/null 2>&1 & echo $! > "${0%/*}/tool.pid" ;;
 esac
 while IFS= read -r line; do
@@ -73,7 +79,7 @@ def send(**frame):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **frame}) + "\n")
     sys.stdout.flush()
 
-def update(kind, **fields):
+def update(kind, /, **fields):
     change = {"sessionUpdate": kind, **fields}
     send(method="session/update", params={"sessionId": session, "update": change})
 
@@ -344,6 +350,12 @@ impl Log {
             .collect()
     }
 
+    fn sealed(&self) -> bool {
+        !self
+            .starts(|record| matches!(record, Record::Seal))
+            .is_empty()
+    }
+
     async fn holds(&self, needle: &str) {
         let inbound = |record: &Record| {
             matches!(record, Record::Inbound { raw, .. }
@@ -567,10 +579,16 @@ fn recorded_close_requires_owned_children_gone_pg() {
         }
         log.stopped().await;
         assert!(!alive(tool));
-        assert!(
-            !log.starts(|record| matches!(record, Record::Seal))
-                .is_empty()
-        );
+        assert!(log.sealed());
+    });
+    after_a_settled_turn("quiet-child", async |rig: &Rig, log: Log| {
+        log.stopped().await;
+        let tool = pid_file(&rig.root, "tool.pid");
+        let survived = alive(tool);
+        if survived {
+            unsafe { libc::kill(tool as i32, libc::SIGKILL) };
+        }
+        assert!(log.sealed() && !survived);
     });
 }
 
@@ -651,7 +669,6 @@ fn official_resume_keeps_selector_until_absence_pg() {
         let known = rig.selector().await;
         assert!(known.is_some());
         rig.end(&log).await;
-        let mut relay = None;
         for error in [
             serde_json::json!({"code": -32600, "message": "busy",
                 "data": {"reason": "thread_active_writer"}}),
@@ -659,13 +676,17 @@ fn official_resume_keeps_selector_until_absence_pg() {
         ] {
             std::fs::write(&refuse, error.to_string()).unwrap();
             let (started, held) = rig.send("two", rig.channel + 11).await;
-            relay = started.or(relay);
             assert!(matches!(held, Err(ProduceFailure::Unsent(_))), "{held:?}");
+            let relay = started.unwrap();
+            relay.stopped().await;
+            assert!(relay.sealed());
+            rig.end(&relay).await;
             assert!(unfinished(&rig.root, rig.channel).unwrap().is_empty());
             assert_eq!(rig.selector().await, known);
         }
         std::fs::remove_file(&refuse).unwrap();
-        rig.send("two", rig.channel + 11).await.1.unwrap();
+        let (relay, resumed) = rig.send("two", rig.channel + 11).await;
+        resumed.unwrap();
         assert_eq!(rig.selector().await, known);
         rig.end(&relay.unwrap()).await;
 
@@ -783,8 +804,9 @@ fn official_cards_and_long_leading_space_piece_pg() {
         let indented = plan.body[1].payload.clone();
         assert!(indented.starts_with(' '));
         *rig.wire.lose_ack_for.lock().unwrap() = Some(indented.clone());
-        assert!(rig.finish(&plan).await);
+        assert!(!rig.finish(&plan).await);
         assert!(rig.wire.lose_ack_for.lock().unwrap().is_none());
+        assert!(rig.finish(&plan).await);
         let posts = contents(&rig.wire);
         assert_eq!(posts.iter().filter(|post| **post == indented).count(), 1);
         let thoughts = posts.iter().filter(|post| post.contains("pondering"));

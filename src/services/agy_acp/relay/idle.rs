@@ -48,7 +48,7 @@ pub(super) struct Activity {
     repeating: bool,
     wakes_at: Option<Instant>,
     setup: Option<SetupDeadline>,
-    prompt_admitted: bool,
+    prompt_admitted: Option<u64>,
     unreadable: bool,
 }
 
@@ -66,7 +66,7 @@ impl Activity {
             repeating: false,
             wakes_at: None,
             setup: None,
-            prompt_admitted: false,
+            prompt_admitted: None,
             unreadable: false,
         }
     }
@@ -82,7 +82,6 @@ impl Activity {
             Record::Intent { .. } => {}
             Record::Accepted { action, epoch } => {
                 if action.key.starts_with("foreground-prompt:") {
-                    self.prompt_admitted = true;
                     self.setup = None;
                 } else if !self.has_open_prompt()
                     && action.direction == Direction::Request
@@ -94,11 +93,15 @@ impl Activity {
                     });
                 }
                 let setup = self.rpc(&action.raw, true, Some(action));
+                if self.has_open_prompt() {
+                    self.prompt_admitted.get_or_insert(start);
+                    self.setup = None;
+                }
                 self.writes.insert(start, setup);
             }
             Record::Inbound { raw, .. } => {
                 self.rpc(raw, false, None);
-                if self.prompt_admitted
+                if self.prompt_admitted.is_some()
                     && !self
                         .outgoing
                         .values()
@@ -110,10 +113,15 @@ impl Activity {
             Record::WriteResult {
                 accepted_start,
                 complete,
-                ..
+                unsent,
             } => match self.writes.remove(accepted_start) {
                 None => self.unreadable = true,
                 Some(true) => self.setup_write_failed |= !complete,
+                Some(false) if *unsent && self.prompt_admitted == Some(*accepted_start) => {
+                    self.prompt_admitted = None;
+                    let sent = |kind: &Outgoing| !matches!(kind, Outgoing::Prompt(_));
+                    self.outgoing.retain(|_, kind| sent(kind));
+                }
                 Some(false) => self.unreadable |= !complete,
             },
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
@@ -139,10 +147,6 @@ impl Activity {
                 return false;
             }
             let request = frame["method"].is_string();
-            if outgoing && frame["method"] == "session/prompt" {
-                self.prompt_admitted = true;
-                self.setup = None;
-            }
             if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
                 self.unreadable = true;
                 return false;
@@ -377,9 +381,10 @@ pub(super) fn inactive(
                     || never_started
                     || exited
                         && activity.quiet_with_setup_debt(
-                            !activity.prompt_admitted || activity.setup.is_some(),
+                            activity.prompt_admitted.is_none() || activity.setup.is_some(),
                         ))
-                    && !(require_no_prompt && (activity.prompt_admitted || activity.unreadable))
+                    && !(require_no_prompt
+                        && (activity.prompt_admitted.is_some() || activity.unreadable))
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
             }
@@ -395,7 +400,7 @@ pub(super) fn inactive(
         }
     }
     Ok(!require_seal
-        && !activity.prompt_admitted
+        && activity.prompt_admitted.is_none()
         && !activity.unreadable
         && prefix.durable_end()? == end)
 }

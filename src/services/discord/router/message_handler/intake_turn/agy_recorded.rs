@@ -252,10 +252,10 @@ impl Candidate {
             (self.destination.get(), session_key),
         );
         let moved = switch_resume(self.destination.get()).is_some();
-        let id = match known || moved || shared.provider == ProviderKind::Antigravity {
-            true => selector.await,
-            false => None,
-        };
+        if !known && !moved && shared.provider != ProviderKind::Antigravity {
+            return None;
+        }
+        let id = selector.await;
         self.planned_resume = Some(id.is_some());
         id
     }
@@ -2473,7 +2473,7 @@ mod tests {
                 (drive.handoff)(front.await.unwrap()).await
             };
             let held = hand().await.map_err(String::from);
-            assert_eq!(held, Err("acp_turn_running".into()));
+            assert_eq!(held, Err(r#"NotSent("acp_turn_running")"#.into()));
             assert!(started.lock().unwrap().is_empty());
             assert_eq!(owned_inputs(shared, channel).await, [first.get()]);
             mailbox_finish_turn(shared, &provider, channel).await;

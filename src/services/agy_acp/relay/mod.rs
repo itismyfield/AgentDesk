@@ -508,7 +508,7 @@ impl Relay {
         let listener = Listener::from_std(self.listener);
         #[cfg(windows)]
         let listener = Listener::bind(&self.dir);
-        let (mut listener, stdin, mut stdout) = match listener.and_then(|listener| {
+        let (mut listener, mut stdin, mut stdout) = match listener.and_then(|listener| {
             child
                 .pipes()
                 .map(|(stdin, stdout)| (listener, stdin, stdout))
@@ -545,7 +545,7 @@ impl Relay {
                 self.state.hold_on_error(pump(
                     &self.dir,
                     &self.header,
-                    stdin,
+                    &mut stdin,
                     &self.state,
                     self.progress.clone()
                 )),
@@ -670,19 +670,13 @@ async fn follow(owned: &mut Owned, record: Option<&Path>) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-async fn keep_following(
-    owned: &mut Owned,
-    record: Option<&Path>,
-    mut progress: watch::Receiver<Progress>,
-) {
-    while progress.changed().await.is_ok() {
+async fn keep_following(owned: &mut Owned, record: Option<&Path>) {
+    loop {
         tokio::time::sleep(FOLLOW_EVERY).await;
-        progress.mark_unchanged();
         if let Err(error) = follow(owned, record).await {
             tracing::warn!(%error, "relay tools are not followed");
         }
     }
-    std::future::pending().await
 }
 
 #[cfg(unix)]
@@ -706,11 +700,11 @@ async fn reap(
     let (ended, drain) = tokio::select! {
         biased;
         result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
-        result = wait_retirement(shared, progress.clone()) => { result?; (false, false) }
+        result = wait_retirement(shared, progress) => { result?; (false, false) }
         _ = hangup.recv() => (false, false),
         _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
-        () = keep_following(&mut owned, record.as_deref(), progress) => unreachable!(),
+        () = keep_following(&mut owned, record.as_deref()) => unreachable!(),
     };
     let grace = shared
         .with(move |s| {
@@ -830,7 +824,7 @@ async fn capture(
 async fn pump(
     dir: &Path,
     header: &Header,
-    mut stdin: ChildStdin,
+    stdin: &mut ChildStdin,
     shared: &Shared,
     mut progress: watch::Receiver<Progress>,
 ) -> io::Result<()> {
