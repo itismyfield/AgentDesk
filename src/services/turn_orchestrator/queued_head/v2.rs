@@ -58,7 +58,6 @@ pub struct Owner {
     front_claim: Option<Front>,
     claimed_followers: Vec<PendingQueueItem>,
     claim_number: u64,
-    #[cfg(unix)]
     grant_number: u64,
     held: Option<u64>,
     due_refused: Option<AttemptRef>,
@@ -69,11 +68,9 @@ pub struct Owner {
     last_success_sequence: u64,
     warm: bool,
     warming: bool,
-    #[cfg(unix)]
     drive_changes: tokio::sync::watch::Sender<()>,
 }
 
-#[cfg(unix)]
 pub struct DriveState {
     pub source: Option<(u64, u64)>,
     pub blocked: Option<DriveBlock>,
@@ -278,13 +275,11 @@ impl Owner {
             granted: None,
             unread_boot_holds: None,
             claim_number: 0,
-            #[cfg(unix)]
             grant_number: 0,
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
             warm,
             warming: false,
-            #[cfg(unix)]
             drive_changes: tokio::sync::watch::channel(()).0,
         };
         let mut restored = owner.snapshot.clone();
@@ -537,7 +532,6 @@ impl Owner {
         }
     }
 
-    #[cfg(unix)]
     pub fn front_state(&self) -> Option<FrontState> {
         let original = (self.snapshot.head_injection.as_ref())
             .map(|head| &head.original)
@@ -557,7 +551,6 @@ impl Owner {
         })
     }
 
-    #[cfg(unix)]
     pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
         let front = self.front_state();
         if front.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
@@ -571,7 +564,6 @@ impl Owner {
         })
     }
 
-    #[cfg(unix)]
     pub fn drive_due(&self, notices: bool) -> Option<u64> {
         if notices {
             self.settle_due()
@@ -616,7 +608,6 @@ impl Owner {
         match self.front() {
             Some(now) if is_front(&now, front) && self.retry_waiting(&now) => Ok(false),
             Some(now) if is_front(&now, front) => {
-                #[cfg(unix)]
                 {
                     use std::sync::atomic::{AtomicU64, Ordering};
                     static GRANTS: AtomicU64 = AtomicU64::new(1);
@@ -629,7 +620,6 @@ impl Owner {
         }
     }
 
-    #[cfg(unix)]
     pub fn grant_number_of(&self, front: &Front) -> Option<u64> {
         let granted = (self.front_grant.as_ref()).is_some_and(|g| is_front(g, front));
         (granted && self.front_claim.is_none()).then_some(self.grant_number)
@@ -701,7 +691,6 @@ impl Owner {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub fn hold_unclaimed_front(&mut self, front: &Front, grant: u64) -> Result<(), String> {
         if self.grant_number_of(front) == Some(grant) {
             self.keep_pre_reserve_episode(front)?;
@@ -719,7 +708,6 @@ impl Owner {
         self.grant_number
     }
 
-    #[cfg(unix)]
     pub fn readiness_refused(&self, message: u64, generation: Option<u64>) -> bool {
         self.snapshot
             .closed
@@ -890,3 +878,6 @@ impl From<BeforeEffect> for String {
         }
     }
 }
+
+#[cfg(test)]
+mod recorded_custody_tests;

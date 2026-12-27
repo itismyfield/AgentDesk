@@ -34,7 +34,7 @@ pub fn boot_queue_channels(
         {
             queues.1.push(channel);
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         if snapshot.holds_input() {
             queues.0.push(channel);
         }
@@ -45,7 +45,6 @@ pub fn boot_queue_channels(
     queues
 }
 
-#[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     boot_queue_channels(provider, token_hash).1
 }
