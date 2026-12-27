@@ -32,6 +32,7 @@ export const projectItemFixture = (patch: Partial<ProjectItem> = {}): ProjectIte
   revision: 1,
   status: "running",
   title: "작업",
+  priority: null,
   issue: null,
   board_stage: "implement",
   stage_entered_at: "2026-12-20T00:00:00Z",
