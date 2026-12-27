@@ -22,7 +22,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::hosted_run::{self, HostedRun};
-use crate::services::session_host::{self, HostMutation};
+use crate::services::session_host::{self, HostMutation, Osc7501State};
 use crate::services::turn_orchestrator::native_settlement::{
     NativeControlKind, NativeControlResult,
 };
@@ -217,7 +217,7 @@ pub(super) async fn stop_restarted(
             }
             let turn = match &identity {
                 TurnIdentity::Claude(turn) => {
-                    let now = activity::observe_restarted_stop(&logical, target.working());
+                    let now = activity::observe_for_stop(&logical, target.reported());
                     if !turn.still_current() {
                         return Err(Refused("identity"));
                     }
@@ -268,7 +268,7 @@ pub(super) async fn stop_restarted(
                 if now.opener.as_ref() != Some(row)
                     || input.source.path != path
                     || input.source.ino != source.ino
-                    || !target.working()
+                    || target.reported() != Some(Osc7501State::Working)
                 {
                     return Err(Refused("foreign_prompt"));
                 }
@@ -827,8 +827,11 @@ fn deliver(
             if !held() {
                 return Err(Holder);
             }
-            let foreground = (*provider == ProviderKind::Claude)
-                .then(|| ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce)));
+            let observe = || {
+                let reported = target.reported();
+                ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), reported)
+            };
+            let foreground = (*provider == ProviderKind::Claude).then(observe);
             let mut generation = SpentOnUnwind {
                 generation: Some(
                     token
@@ -869,9 +872,9 @@ fn deliver(
             }
             if !source_current()
                 || (!matches!(provider, ProviderKind::Codex) && !identity_current())
-                || foreground.as_ref().is_some_and(|evidence| {
-                    !evidence.still_active(logical, &binding.output_path, Some(nonce))
-                })
+                || foreground
+                    .as_ref()
+                    .is_some_and(|evidence| !evidence.still_active(&observe()))
             {
                 target.drop_pin();
                 return Err(Identity);
