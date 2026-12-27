@@ -143,8 +143,11 @@ test('voice_silero_tail_keeps_last_packet_deadline', async t => {
 test('voice_unfinished_turn_is_not_lost_after_silence', async t => {
   const f = await room(t, { end: async () => false })
   await f.say()
+  t.mock.timers.tick(999)
+  await setImmediate()
+  assert.deepEqual(f.local, [])
   await f.say('guest')
-  t.mock.timers.tick(2000)
+  t.mock.timers.tick(1000)
   await setImmediate()
   assert.deepEqual(f.local.sort(), ['guest/작업 42 확인', 'owner/작업 42 확인'])
   assert.deepEqual(f.external, ['작업 42 확인'])
