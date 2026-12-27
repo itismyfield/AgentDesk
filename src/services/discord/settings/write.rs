@@ -1,5 +1,8 @@
 use super::*;
 use crate::config::disk_write::{check_round_trip, typed_document, yaml_child, yaml_set};
+use crate::utils::secret_file::ConfigLock;
+
+const SETTINGS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 enum FileSnapshot {
@@ -33,13 +36,10 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let result =
         crate::utils::secret_file::write_secret_file_preserving_parent_mode(&temp_path, bytes)
             .and_then(|()| fs::rename(&temp_path, path));
-    match result {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = fs::remove_file(&temp_path);
-            Err(err)
-        }
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
     }
+    result
 }
 
 fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Result<()> {
@@ -312,13 +312,17 @@ fn save_runtime_bot_settings_checked(
 }
 
 fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
+    let json_path = bot_settings_path()
+        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
+    if let Some(parent) = json_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
     let yaml_path = super::config_path_for_write();
     let yaml_snapshot = yaml_path
         .as_ref()
         .map(|path| capture_file_snapshot(path))
         .transpose()?;
-    let json_path = bot_settings_path()
-        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
     let json_snapshot = capture_file_snapshot(&json_path)?;
 
     persist_bot_auth_to_yaml_checked(token, settings)?;
@@ -384,6 +388,40 @@ mod runtime_settings_tests {
         let loaded = load_bot_settings("fixture-bot");
         assert_eq!(loaded.provider, ProviderKind::Claude);
         assert!(!loaded.allow_all_users);
+    }
+
+    #[test]
+    fn bots_saving_at_the_same_time_keep_each_others_channel_models() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let yaml = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(yaml.parent().unwrap()).unwrap();
+        fs::write(
+            yaml,
+            "server: {port: 8791}\ndiscord:\n  bots:\n    one: {token: bot-one, provider: claude}\n    two: {token: bot-two, provider: codex}\n",
+        )
+        .unwrap();
+        let bots = ["bot-one", "bot-two"];
+        for round in 0..40 {
+            let model = format!("model-{round}");
+            let start = std::sync::Barrier::new(bots.len());
+            std::thread::scope(|scope| {
+                for token in bots {
+                    let (model, start) = (&model, &start);
+                    scope.spawn(move || {
+                        let mut settings = load_bot_settings(token);
+                        settings
+                            .channel_model_overrides
+                            .insert("42".into(), model.clone());
+                        start.wait();
+                        settings.try_save_bot_settings(token).unwrap();
+                    });
+                }
+            });
+            for token in bots {
+                let saved = load_bot_settings(token);
+                assert_eq!(saved.channel_model_overrides.get("42"), Some(&model));
+            }
+        }
     }
 
     #[test]

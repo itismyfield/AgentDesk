@@ -81,6 +81,7 @@ pub struct UnitDeriver {
     pub(super) cards: Option<ToolCardRun>,
     pub(super) summary: Option<TurnSummaryRun>,
     committed_tool_results: Option<HashSet<String>>,
+    image_summaries: HashMap<String, String>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
@@ -117,6 +118,7 @@ impl UnitDeriver {
             cards: None,
             summary: None,
             committed_tool_results: None,
+            image_summaries: HashMap::new(),
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
             boot_backlog: None,
@@ -526,8 +528,7 @@ impl UnitDeriver {
                             .or_else(|| value.pointer("/payload/isError"))
                             .and_then(serde_json::Value::as_bool)
                             .filter(|failed| *failed)
-                            .or_else(|| code_mode_exec_failed(&value))
-                            .or_else(|| self.cards.as_ref()?.script_failed(&value)),
+                            .or_else(|| code_mode_exec_failed(&value)),
                     };
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| {
@@ -572,6 +573,7 @@ impl UnitDeriver {
                 | RecordFact::TurnStart(..)
                 | RecordFact::Idle(..)) => {
                     if let Some(cards) = &mut self.cards {
+                        self.image_summaries.clear();
                         out.extend(cards.close_turn());
                     }
                     if let Some(summary) = &mut self.summary {
@@ -810,6 +812,9 @@ impl UnitDeriver {
             .unwrap_or_default();
         if unit_key.kind == UnitKind::Tool {
             if let (Some(cards), Some(meta)) = (&mut self.cards, meta) {
+                if let Some(text) = meta.repl_summary.as_ref().or(meta.summary.as_ref()) {
+                    self.image_summaries.insert(meta.id.clone(), text.clone());
+                }
                 out.extend(cards.tool(unit_key, meta));
                 return out;
             }
@@ -820,11 +825,12 @@ impl UnitDeriver {
         if unit_key.kind == UnitKind::ToolResult {
             let reason = TOOL_RESULT_INTERNAL.into();
             let id = unit_key.native_key.clone();
+            let summary = self.image_summaries.remove(&id);
             out.extend(
                 images
                     .into_iter()
                     .flatten()
-                    .filter_map(|body| image_work(&unit_key, body)),
+                    .filter_map(|body| image_work(&unit_key, body, summary.as_deref())),
             );
             out.push(Derived::Excluded { unit_key, reason });
             if let Some(cards) = &mut self.cards {
@@ -898,7 +904,7 @@ fn without_uploads(bodies: Vec<ImageBody>, uploads: Option<ShownUploads>) -> Vec
     }
 }
 
-fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
+fn image_work(result: &UnitKey, body: ImageBody, summary: Option<&str>) -> Option<Derived> {
     let (sha256, media_type, bytes) = match body {
         ImageBody::Inline {
             sha256,
@@ -911,7 +917,7 @@ fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
             return None;
         }
     };
-    let (filename, payload) = image_label(&media_type, &sha256)?;
+    let (filename, payload) = image_label(&media_type, &sha256, summary)?;
     let piece = PieceWork {
         tool_card_members: Vec::new(),
         unit_key: UnitKey {

@@ -173,7 +173,7 @@ impl Edits {
         self.settled.clear();
     }
 
-    pub(super) fn fail_settled(&mut self, id: &str) {
+    pub(super) fn fail_settled(&mut self, id: &str, code: i64) {
         let failed = |row: &Row| row.meta.id == id && row.status == '·';
         let settled = self
             .settled
@@ -186,13 +186,14 @@ impl Edits {
         for edit in self.cards.values_mut() {
             if let Some(row) = edit.rows.iter_mut().find(|row| failed(row)) {
                 row.status = '✗';
+                row.meta.exit_code = Some(code);
                 edit.dirty = true;
                 self.due.get_or_insert_with(|| Instant::now() + WINDOW);
             }
         }
     }
 
-    pub(super) fn resolve(&mut self, id: &str, status: char) {
+    pub(super) fn resolve(&mut self, id: &str, status: char, code: Option<i64>) {
         let Some((key, at)) = self.calls.get(id) else {
             return;
         };
@@ -205,6 +206,7 @@ impl Edits {
         }
         self.calls.remove(id);
         row.status = status;
+        row.meta.exit_code = code;
         edit.dirty = true;
         self.schedule();
     }

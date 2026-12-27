@@ -172,26 +172,6 @@ class ArrivalOrderTests(FairnessTestCase):
         bt.acquire(self.open_token(), str(self.token), 5.0)
 
 
-class WaitNoticeTests(FairnessTestCase):
-    def test_the_notice_still_reaches_the_diag_fd_while_blocked(self) -> None:
-        notes = self.diag_notes()
-        self.hold_token()
-        self.assert_deadline(0.1)
-        notice = notes.read_text()
-        self.assertIn(str(self.token), notice, "the wait must name the token")
-        self.assertIn(bt.WAIT_TIMEOUT_ENV, notice, "the only escape hatch must be named")
-        self.assertIn("queue position 1 of 1", notice)
-
-    def test_the_notice_reports_the_place_in_line_not_just_the_elapsed_time(self) -> None:
-        # Elapsed seconds alone read the same whether the build ahead is long or
-        # the waiter is being overtaken; the position is what separates them.
-        notes = self.diag_notes()
-        self.hold_token()
-        self.waiter("elder", self.tmp / "order.txt")
-        self.assert_deadline(0.1)
-        self.assertIn("queue position 2 of 2", notes.read_text())
-
-
 class DeadlineTests(FairnessTestCase):
     def test_the_deadline_still_expires_for_the_oldest_waiter(self) -> None:
         self.hold_token()

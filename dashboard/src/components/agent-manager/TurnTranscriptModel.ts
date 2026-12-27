@@ -11,10 +11,9 @@ const toneFrom = (token: string) => ({
   bar: `color-mix(in oklch, ${token} 18%, transparent)`,
   border: `color-mix(in oklch, ${token} 55%, transparent)`,
   text: `color-mix(in oklch, ${token} 72%, var(--th-text-primary))`,
-  dot: token,
 });
 
-export const TONE_STYLE: Record<TranscriptTone, { bar: string; border: string; text: string; dot: string }> = {
+export const TONE_STYLE: Record<TranscriptTone, { bar: string; border: string; text: string }> = {
   assistant: toneFrom("var(--ok)"),
   thinking: toneFrom("var(--accent-violet)"),
   tool: toneFrom("var(--info)"),

@@ -721,6 +721,8 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         named_tool("masked","run_command",json!({"CommandLine":"cargo test","toolSummary":"Check token usage"})),
         named_tool("large","edit_file",json!({"Path":"c.rs","Target":"x".repeat(300_000),"Replacement":"y"})),
         named_tool("web","search_web",json!({"query":"rust ownership"})),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"failed","kind":"execute",
+            "status":"completed","rawOutput":{"exitCode":7,"combinedOutput":"private output"}})),
         done(1),
     ]);
     let text = payloads(turn).join("\n");
@@ -733,6 +735,7 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         "cargo test",
         "c.rs (+1 −1)",
         "WebSearch  rust ownership",
+        "-# ▸ Bash  exit 7  ✗",
     ] {
         assert!(text.contains(detail), "{text}");
     }
