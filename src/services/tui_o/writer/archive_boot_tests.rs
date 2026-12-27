@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::shadow::CODEX_ASYNC_MESSAGE_VERSION;
+use crate::services::tui_o::shadow::{CODEX_ASYNC_MESSAGE_VERSION, CODEX_ASYNC_QUESTION_VERSION};
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
 
 fn codex_body(id: &str, text: &str) -> Vec<u8> {
@@ -148,6 +148,9 @@ async fn archive_boot_retires_posted_source_after_replaying_a_retired_rendered_q
     for readers in [false, true] {
         let previous_bytes = rendered_question("Which scope?\n- Local\n- All");
         let (h, previous_path, previous, bindings) = fixture(&previous_bytes);
+        for segment in recovery_tests::segments(&h) {
+            recovery_tests::header_version(&segment, Some(CODEX_ASYNC_QUESTION_VERSION - 1));
+        }
         let mut writer = h.writer();
         writer.store().set_retired(&previous, true).unwrap();
         compress_missing(&previous_path, &previous_bytes);
@@ -296,6 +299,43 @@ async fn an_async_message_posts_once_in_order_and_the_writer_rests() {
     );
     polls(3).await;
     let expected = ["before", "sent through the tool", "after"];
+    assert_eq!(message_posts(&h), expected);
+    halt(stop, task).await;
+
+    let log = IdleLog::start();
+    let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
+    assert_eq!(log.after_settling().await, Vec::<String>::new());
+    assert_eq!(message_posts(&h), expected);
+    halt(stop, task).await;
+    assert!(h.alarms.taken().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn async_questions_post_public_text_once_and_rest_after_restart() {
+    let public = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+        "type":"AgentMessage","id":"call_meal","content":[{"type":"Text","text":"점심 메뉴\n- 국수\n- 김밥"}],
+        "phase":"final_answer","delivery":"async","questions":[{"title":"점심 메뉴","options":["국수","김밥"]}]
+    }}});
+    let fallback = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+        "type":"AgentMessage","id":"call_more","phase":"final_answer","delivery":"async",
+        "questions":[{"title":"Drink?","options":["Water","Tea"]},{"title":"Size?","options":["Small","Large"]}]
+    }}});
+    let arguments = serde_json::json!({"questions":public["payload"]["item"]["questions"]}).to_string();
+    let tool = serde_json::json!({"type":"response_item","payload":{"type":"function_call",
+        "id":"fc_meal","call_id":"call_meal","name":"request_user_input_async","arguments":arguments}});
+    let result = serde_json::json!({"type":"response_item","payload":{"type":"function_call_output",
+        "id":"fco_meal","call_id":"call_meal","output":"{\"accepted\":true}"}});
+    let card = super::render_activity_tool("request_user_input_async", &arguments, None, '✓');
+    assert!(card.contains(r"request\_user\_input\_async"));
+    assert!(!card.contains("점심 메뉴") && !card.contains("국수") && !card.contains("김밥"));
+    let (h, path, _, bindings) = fixture(&codex_body("before", "before"));
+    let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings.clone());
+    polls(2).await;
+    let bytes: Vec<_> = [tool, public.clone(), result, fallback.clone(), public, fallback]
+        .into_iter().flat_map(codex_line).collect();
+    append(&path, &bytes);
+    polls(3).await;
+    let expected = ["before", "점심 메뉴\n- 국수\n- 김밥", "Drink?\n- Water\n- Tea\n\nSize?\n- Small\n- Large"];
     assert_eq!(message_posts(&h), expected);
     halt(stop, task).await;
 
