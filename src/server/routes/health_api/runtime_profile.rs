@@ -21,43 +21,30 @@ pub(super) async fn attach_session_cores(json: &mut serde_json::Value) {
 }
 
 fn hosts_health(config: &crate::config::Config) -> serde_json::Value {
-    use crate::config::session_hosts::{BootSessionHosts, with_boot, with_boot_migration};
+    use crate::config::session_hosts::{BootSessionHosts, with_boot};
 
-    with_boot_migration(|metadata| {
-        let view = |boot: &BootSessionHosts| {
-            let channel_endpoints = boot.channel_endpoints();
-            let channels: Vec<String> = channel_endpoints.keys().map(u64::to_string).collect();
-            let admission = match channels.is_empty() {
-                true => "not_evaluated".to_string(),
-                false => match crate::services::hosted_admission::check() {
-                    Ok(()) => "open".to_string(),
-                    Err(cause) => format!("stopped({})", cause.as_str()),
-                },
-            };
-            let mut view = serde_json::json!({
-                "configured_channels": channels,
-                "channel_endpoints": channel_endpoints,
-                "admission": admission,
-                "restart_required": metadata.map_or(boot.config() != &config.session_hosts, |m| m.restart_required(config)),
-            });
-            if let Some(metadata) = metadata
-                && let Some(migration) = metadata.migration()
-            {
-                let candidate = metadata.candidate();
-                view["migration_refused"] =
-                    (migration.reason == "session_hosts_migration_refused").into();
-                view["migration"] = serde_json::json!(migration);
-                view["candidate"] = serde_json::json!(candidate.config());
-                view["candidate_channels"] = serde_json::json!(candidate.channel_endpoints());
-                view["applied"] = serde_json::json!(boot.config());
-            }
-            attach_reconnect(&mut view);
-            view
+    let view = |boot: &BootSessionHosts| {
+        let channel_endpoints = boot.channel_endpoints();
+        let channels: Vec<String> = channel_endpoints.keys().map(u64::to_string).collect();
+        let admission = match channels.is_empty() {
+            true => "not_evaluated".to_string(),
+            false => match crate::services::hosted_admission::check() {
+                Ok(()) => "open".to_string(),
+                Err(cause) => format!("stopped({})", cause.as_str()),
+            },
         };
-        with_boot(|boot| match boot {
-            Some(boot) => view(boot),
-            None => view(&BootSessionHosts::default()),
-        })
+        let mut view = serde_json::json!({
+            "configured_channels": channels,
+            "channel_endpoints": channel_endpoints,
+            "admission": admission,
+            "restart_required": boot.restart_required(config),
+        });
+        attach_reconnect(&mut view);
+        view
+    };
+    with_boot(|boot| match boot {
+        Some(boot) => view(boot),
+        None => view(&BootSessionHosts::default()),
     })
 }
 

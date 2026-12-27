@@ -230,12 +230,28 @@ fn a_bad_channel_assignment_holds_only_that_channel() {
     let duplicate = hosts(&format!(
         "{hc}, rex: {{endpoints: {endpoint}, channels: {{'41': here}}}}"
     ));
-    assert!(
-        super::projection::Projection {
-            hosts: duplicate.session_hosts,
-            local_node: None
-        }
-        .into_hosts()
-        .is_err()
-    );
+    let _duplicate = force_config_for_test(&duplicate);
+    assert!(core_endpoint(41).is_none());
+}
+
+#[test]
+fn refused_configuration_does_not_route_to_the_old_approved_endpoint() {
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host::{self, PolicyHost};
+
+    let root = tempfile::tempdir().unwrap();
+    let socket = serde_json::to_string(&root.path().join("core.sock")).unwrap();
+    let mut config = load(root.path(), &format!(
+        "session_hosts: {{herdr_core: {{endpoints: {{here: {{execution_node: fixture, socket_path: {socket}}}}}, channels: {{'41': here}}}}}}"
+    )).unwrap();
+    let _relation = force_relation_for_test(41, Relation::NotChild);
+    let _prior = force_config_for_test(&config);
+    assert!(core_endpoint(41).is_some());
+    config.agents.clear();
+    let _boot = force_config_for_test(&config);
+    assert!(core_endpoint(41).is_none());
+    assert!(matches!(
+        thread_host::parent_policy(41),
+        PolicyHost::Unknown(_)
+    ));
 }
