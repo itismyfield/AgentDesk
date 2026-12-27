@@ -50,9 +50,14 @@ pub(in crate::services::discord) async fn offer_seat(
     message: u64,
     input: String,
 ) -> recorded_steering::SteeringOffer {
-    seat.offer(pool, &shared.token_hash, message, input, |action| {
-        shared.restart.input_grants.unless_stopped(action).is_some()
-    })
+    seat.offer(
+        pool,
+        &shared.token_hash,
+        message,
+        input,
+        |action| shared.restart.input_grants.unless_stopped(action).is_some(),
+        super::dispatched::record_joined,
+    )
     .await
 }
 

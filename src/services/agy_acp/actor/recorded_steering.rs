@@ -154,6 +154,7 @@ impl Active {
         message: u64,
         original: String,
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
+        record_joined: fn(&crate::domain::provider::ProviderKind, u64, u64) -> Result<(), String>,
     ) -> SteeringOffer {
         let open = self.open.lock().await;
         let gate = &self.gate;
@@ -276,7 +277,7 @@ impl Active {
             Err(_) => Ok(false),
             result => result,
         };
-        match result {
+        let offer = match result {
             Ok(true) if streams => self.judge(pool, message, STEERING_REPLY).await,
             Ok(true) => SteeringOffer::Joined,
             Ok(false) => self.withdraw(pool, message).await,
@@ -284,6 +285,17 @@ impl Active {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");
                 SteeringOffer::Held
             }
+        };
+        if offer == SteeringOffer::Joined && crate::domain::human_input::is_discord_key(message) {
+            let provider = self.dialect.provider();
+            let channel = self.key.destination;
+            let write = move || record_joined(&provider, channel.get(), message);
+            match tokio::task::spawn_blocking(write).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "joined input not recorded"),
+                Err(error) => tracing::warn!(%error, "joined input record panicked"),
+            }
         }
+        offer
     }
 }

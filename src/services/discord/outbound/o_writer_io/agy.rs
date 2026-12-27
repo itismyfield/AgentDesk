@@ -322,6 +322,7 @@ pub mod projection {
                 ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
             };
             use discord::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
+            use discord::runtime_store::dispatched;
             let shared = &self.0;
             let Some((author, body)) =
                 crate::services::tui_input::human_frame::author_and_body(framed)
@@ -334,6 +335,7 @@ pub mod projection {
             input.author_is_bot = settings.allowed_bot_ids.contains(&author.get());
             drop(settings);
             let (provider, channel) = (&shared.provider, channel.into());
+            dispatched::return_to_queue(provider, channel, id)?;
             let outcome = mailbox_enqueue_intervention(shared, provider, channel, input).await;
             if let Some(error) = outcome.persistence_error {
                 return Err(error);
@@ -1360,7 +1362,14 @@ mod tests {
                 act();
                 true
             };
-            let offer = seat.offer(&pool, &shared.token_hash, message, same.clone(), admit);
+            let offer = seat.offer(
+                &pool,
+                &shared.token_hash,
+                message,
+                same.clone(),
+                admit,
+                discord::runtime_store::dispatched::record_joined,
+            );
             let held = SteeringOffer::Held;
             let expected = if answer == "late" {
                 held
@@ -1411,6 +1420,9 @@ mod tests {
             pool.close().await;
             return db.drop().await;
         }
+        let joined =
+            |id| discord::runtime_store::dispatched::joined(&shared.provider, MessageId::new(id));
+        assert!(joined(first) && joined(second));
         let found = (settled().await, queue(&mailbox).await);
         let unread = ([first, second].into(), false, true);
         assert_eq!(found, (unread, Vec::new()));
@@ -1418,6 +1430,7 @@ mod tests {
         std::fs::write(path, [before, turn("t1")].concat()).unwrap();
         for _ in 0..2 {
             assert_eq!(settled().await, ([first].into(), false, false));
+            assert!(joined(first) && !joined(second));
             let waiting = [(second, "same words".to_owned())];
             assert_eq!(queue(&mailbox).await, waiting);
         }
