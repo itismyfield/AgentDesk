@@ -1,70 +1,7 @@
-use super::*;
+use super::super::{Data, Error, commands, serenity};
 use adk_runtime::services::discord_http::admitted;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn run_bot_framework_setup(
-    ctx: &serenity::Context,
-    ready: &serenity::Ready,
-    framework: &poise::Framework<Data, Error>,
-    shared_for_migrate: Arc<SharedData>,
-    shared_clone: Arc<SharedData>,
-    provider_for_setup: ProviderKind,
-    token_owned: String,
-    reconcile: Arc<ReconcileBarrier>,
-) -> Result<Data, Error> {
-    let commands = &framework.options().commands;
-    if !commands.is_empty() {
-        for guild in &ready.guilds {
-            register_commands(ctx, guild.id, commands).await;
-        }
-    }
-    tracing::info!("  ✓ Bot connected");
-    shared_for_migrate
-        .bot_connected
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = shared_for_migrate.http.cached_serenity_ctx.set(ctx.clone());
-    let health_registry_for_setup = &reconcile.health_registry;
-    super::super::chat_cards::recover(&shared_for_migrate, health_registry_for_setup);
-    super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
-    super::super::user_pairing::spawn(&shared_for_migrate);
-    super::spawn_turn_completion_idle_queue_listener(
-        shared_for_migrate.clone(),
-        provider_for_setup.clone(),
-    );
-    health_registry_for_setup
-        .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
-        .await;
-
-    let shared_for_tmux = shared_for_migrate.clone();
-
-    super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup);
-
-    super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
-        ctx,
-        &shared_for_tmux,
-        &provider_for_setup,
-        &reconcile,
-    );
-    super::spawns::run_bot_spawn_periodic_catch_up(
-        ctx.http.clone(),
-        &shared_for_tmux,
-        &provider_for_setup,
-    );
-
-    super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
-
-    super::spawns::run_bot_spawn_stale_session_gc(shared_clone.clone());
-    super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone());
-
-    Ok(Data {
-        shared: shared_clone,
-        token: token_owned,
-        provider: provider_for_setup,
-    })
-}
-
-pub(in crate::services::discord) fn run_bot_build_slash_commands()
--> Vec<poise::Command<Data, Error>> {
+pub(in crate::services::discord) fn slash_commands() -> Vec<poise::Command<Data, Error>> {
     let mut slash_commands = vec![
         commands::cmd_resume(),
         commands::cmd_status(),
@@ -111,7 +48,7 @@ async fn sync_slash_commands<'a, F: Future<Output = ()>>(
     }
 }
 
-pub(super) async fn register_commands(
+pub(in crate::services::discord) async fn register(
     ctx: &serenity::Context,
     guild: serenity::GuildId,
     commands: &[poise::Command<Data, Error>],
@@ -137,7 +74,7 @@ mod slash_command_registration_tests {
 
     #[tokio::test]
     async fn only_production_registers_the_full_slash_command_list() {
-        let commands = run_bot_build_slash_commands();
+        let commands = slash_commands();
         let mut registered = Vec::new();
         for test_instance in [false, true] {
             sync_slash_commands(test_instance, &commands, |sent| {
