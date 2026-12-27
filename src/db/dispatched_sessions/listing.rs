@@ -18,7 +18,7 @@ pub struct DispatchedSessionSnapshot {
     pub avatar_emoji: Option<String>,
     pub channel_id: Option<String>,
     pub thread_channel_id: Option<String>,
-    pub backend: Option<String>,
+    pub hosted_execution: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,8 +55,7 @@ pub async fn list_dispatched_session_snapshots_pg(
             a.avatar_emoji,
             s.channel_id,
             s.thread_channel_id,
-            CASE WHEN s.hosted_execution->>'state' <> 'retired'
-                THEN s.hosted_execution->'location'->>'host' END AS backend
+            s.hosted_execution
          FROM sessions s
          LEFT JOIN agents a ON s.agent_id = a.id",
     );
