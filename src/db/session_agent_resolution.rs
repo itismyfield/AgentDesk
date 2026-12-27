@@ -1,7 +1,12 @@
-use sqlx::{PgPool, Row as SqlxRow};
+use std::collections::BTreeMap;
 
-use crate::db::agents::AgentChannelBindings;
+use sqlx::PgPool;
+
+use crate::db::agents::{
+    AgentChannelBindings, load_all_agent_channel_bindings_pg, resolve_existing_agent_id_with_pg,
+};
 use crate::db::dispatched_session_canonical_identity::resolve_session_row_pg;
+use crate::db::normalized_opt;
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
 use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
@@ -26,111 +31,37 @@ fn parent_session_key_for_thread(session_key: &str) -> Option<String> {
 }
 
 pub fn normalize_thread_channel_id(thread_channel_id: Option<&str>) -> Option<String> {
+    numeric_channel_id(thread_channel_id).map(str::to_owned)
+}
+
+fn numeric_channel_id(thread_channel_id: Option<&str>) -> Option<&str> {
     let trimmed = thread_channel_id?.trim();
-    if trimmed.len() < 15 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    Some(trimmed.to_string())
+    (trimmed.len() >= 15 && trimmed.bytes().all(|b| b.is_ascii_digit())).then_some(trimmed)
 }
 
-fn normalize_nonempty(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-}
-
-async fn resolve_known_agent_id_pg(pool: &PgPool, agent_id: Option<&str>) -> Option<String> {
-    let agent_id = normalize_nonempty(agent_id)?;
-    let exists = sqlx::query("SELECT 1 FROM agents WHERE id = $1 LIMIT 1")
-        .bind(agent_id.as_str())
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .is_some();
-    exists.then_some(agent_id)
-}
-
-async fn resolve_agent_id_from_exact_channel_pg(pool: &PgPool, channel: &str) -> Option<String> {
-    let row = sqlx::query(
-        "SELECT id FROM agents
-         WHERE discord_channel_id = $1 OR discord_channel_alt = $1
-            OR discord_channel_cc = $1 OR discord_channel_cdx = $1
-         LIMIT 1",
-    )
-    .bind(channel)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()?;
-    row.try_get("id").ok()
-}
-
-async fn resolve_agent_id_from_channel_name_pg(
-    pool: &PgPool,
-    channel_name: &str,
-) -> Option<String> {
-    if channel_name.is_empty() {
-        return None;
-    }
-
-    if let Some(agent_id) = resolve_agent_id_from_exact_channel_pg(pool, channel_name).await {
-        return Some(agent_id);
-    }
-
-    let rows = sqlx::query(
-        "SELECT id, provider, provider_channels, discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-         FROM agents",
-    )
-    .fetch_all(pool)
-    .await
-    .ok()?;
-
-    for row in rows {
-        let id: String = row.try_get("id").ok()?;
-        let bindings = AgentChannelBindings::from_row(&row).ok()?;
-        if bindings
-            .all_channels()
-            .iter()
-            .any(|channel| channel_name.contains(channel))
-        {
-            return Some(id);
+fn channel_owner(
+    agents: &BTreeMap<String, AgentChannelBindings>,
+    name: &str,
+) -> Result<Option<String>, ()> {
+    let exact = name.bytes().all(|b| b.is_ascii_digit())
+        || agents.values().any(|bindings| bindings.binds_channel(name));
+    let mut owners = agents.iter().filter(|(_, bindings)| {
+        if exact {
+            return bindings.binds_channel(name);
         }
+        bindings.channel_values().any(|bound| {
+            if bound.bytes().all(|b| b.is_ascii_digit()) {
+                name.split('-').any(|part| part == bound)
+            } else {
+                name.contains(bound)
+            }
+        })
+    });
+    let owner = owners.next();
+    if owners.next().is_some() {
+        return Err(());
     }
-
-    None
-}
-
-async fn resolve_agent_id_from_thread_channel_id_pg(
-    pool: &PgPool,
-    thread_channel_id: &str,
-) -> Option<String> {
-    let thread_channel_id = normalize_thread_channel_id(Some(thread_channel_id))?;
-    resolve_agent_id_from_channel_name_pg(pool, &thread_channel_id).await
-}
-
-async fn resolve_agent_id_from_parent_session_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Option<String> {
-    let parent_key = parent_session_key_for_thread(session_key)?;
-    let (agent_id, _) = load_session_context_pg(pool, &parent_key).await?;
-    resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
-}
-
-async fn resolve_agent_id_from_thread_parent_pg(
-    pool: &PgPool,
-    parent_channel_id: Option<&str>,
-    session_key: Option<&str>,
-) -> Option<String> {
-    if let Some(parent_channel_id) = normalize_thread_channel_id(parent_channel_id)
-        && let Some(agent_id) =
-            resolve_agent_id_from_exact_channel_pg(pool, &parent_channel_id).await
-    {
-        return Some(agent_id);
-    }
-    resolve_agent_id_from_parent_session_pg(pool, session_key?).await
+    Ok(owner.map(|(id, _)| id.clone()))
 }
 
 async fn load_session_context_pg(
@@ -149,7 +80,7 @@ async fn load_session_context_pg(
 
 pub async fn session_row_agent_pg(pool: &PgPool, session_key: &str) -> Option<String> {
     let (agent_id, _) = load_session_context_pg(pool, session_key).await?;
-    normalize_nonempty(agent_id.as_deref())
+    normalized_opt(agent_id.as_deref())
 }
 
 #[derive(Clone, Copy, Default)]
@@ -193,68 +124,65 @@ pub async fn resolve_session_agent_pg(
         channel_id,
         parent_channel_id,
     } = evidence;
-    if let Some(agent_id) = resolve_known_agent_id_pg(pool, explicit_agent_id).await {
+    if let Some(id) = explicit_agent_id.map(str::trim).filter(|id| !id.is_empty())
+        && let Some(agent_id) = resolve_existing_agent_id_with_pg(pool, id).await
+    {
         return Some(agent_id);
     }
 
-    if let Some(channel_id) = normalize_thread_channel_id(channel_id) {
-        if let Some(agent_id) = resolve_agent_id_from_channel_name_pg(pool, &channel_id).await {
+    let mut agents = None;
+    if let Some(channel) = numeric_channel_id(channel_id) {
+        let bindings = load_all_agent_channel_bindings_pg(pool).await.ok()?;
+        if let Some(owner) = channel_owner(&bindings, channel).ok()? {
+            return Some(owner);
+        }
+        agents = Some(bindings);
+    }
+
+    let session_key = session_key.map(str::trim).filter(|key| !key.is_empty());
+    let mut stored_thread = None;
+    if let Some(key) = session_key
+        && let Some((agent_id, thread)) = load_session_context_pg(pool, key).await
+    {
+        if let Some(agent_id) = normalized_opt(agent_id.as_deref()) {
             return Some(agent_id);
         }
+        stored_thread = thread;
     }
 
-    let session_key = session_key.map(str::trim).filter(|value| !value.is_empty());
-    let session_name = session_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let session_key_channel_name = session_key.and_then(parse_channel_name_from_session_key);
-    let session_key_thread_channel_id =
-        session_key.and_then(parse_thread_channel_id_from_session_key);
-    let provided_thread_channel_id = normalize_thread_channel_id(thread_channel_id);
-
-    let (session_agent_id, session_thread_channel_id) = if let Some(session_key) = session_key {
-        load_session_context_pg(pool, session_key)
-            .await
-            .unwrap_or((None, None))
-    } else {
-        (None, None)
-    };
-    let session_agent_id = normalize_nonempty(session_agent_id.as_deref());
-    let session_thread_channel_id =
-        normalize_thread_channel_id(session_thread_channel_id.as_deref());
-
-    if let Some(agent_id) = session_agent_id {
-        return Some(agent_id);
-    }
-
-    for channel_name in [session_name, session_key_channel_name.as_deref()]
+    let key_name = session_key.and_then(parse_channel_name_from_session_key);
+    let names = [session_name.map(str::trim), key_name.as_deref()]
         .into_iter()
         .flatten()
-    {
-        let channel_name = parse_thread_channel_name(channel_name)
-            .map(|(parent, _)| parent)
-            .unwrap_or(channel_name);
-        if let Some(agent_id) = resolve_agent_id_from_channel_name_pg(pool, channel_name).await {
-            return Some(agent_id);
-        }
-    }
-
-    for thread_channel_id in [
-        provided_thread_channel_id.as_deref(),
-        session_key_thread_channel_id.as_deref(),
-        session_thread_channel_id.as_deref(),
+        .filter(|name| !name.is_empty())
+        .map(|name| parse_thread_channel_name(name).map_or(name, |(parent, _)| parent));
+    let key_thread = key_name
+        .as_deref()
+        .and_then(parse_thread_channel_name)
+        .map(|(_, id)| id);
+    let ids = [
+        thread_channel_id,
+        key_thread,
+        stored_thread.as_deref(),
+        parent_channel_id,
     ]
     .into_iter()
-    .flatten()
-    {
-        if let Some(agent_id) =
-            resolve_agent_id_from_thread_channel_id_pg(pool, thread_channel_id).await
-        {
-            return Some(agent_id);
+    .filter_map(numeric_channel_id);
+    let mut candidates = names.chain(ids).peekable();
+    candidates.peek()?;
+    let agents = match agents {
+        Some(agents) => agents,
+        None => load_all_agent_channel_bindings_pg(pool).await.ok()?,
+    };
+    for channel in candidates {
+        if let Some(owner) = channel_owner(&agents, channel).ok()? {
+            return Some(owner);
         }
     }
 
-    resolve_agent_id_from_thread_parent_pg(pool, parent_channel_id, session_key).await
+    let parent_key = parent_session_key_for_thread(session_key?)?;
+    let parent = session_row_agent_pg(pool, &parent_key).await?;
+    agents.contains_key(&parent).then_some(parent)
 }
 
 #[cfg(test)]
@@ -266,8 +194,10 @@ mod tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let seed = crate::db::agents::insert_agent_channels_for_tests;
+        let agy_parent = "1489000000000000099";
+        let exact_parent = "1489000000000000098";
         seed(&pool, "partial-agent", Some("0000000099"), None).await;
-        seed(&pool, "exact-agent", Some("1489000000000000098"), None).await;
+        seed(&pool, "exact-agent", Some(exact_parent), None).await;
         let resolve = |parent| {
             let evidence = super::SessionAgentEvidence {
                 parent_channel_id: Some(parent),
@@ -275,11 +205,26 @@ mod tests {
             };
             super::resolve_session_agent_pg(&pool, evidence)
         };
-        assert_eq!(resolve("1489000000000000099").await, None);
+        assert_eq!(resolve(agy_parent).await, None);
+        assert_eq!(resolve(exact_parent).await.as_deref(), Some("exact-agent"));
+        sqlx::query("INSERT INTO agents (id, name, provider, provider_channels) VALUES ('agy-agent', 'agy', 'antigravity', $1)")
+            .bind(serde_json::json!({"antigravity": agy_parent}))
+            .execute(&pool).await.unwrap();
+        assert_eq!(resolve(agy_parent).await.as_deref(), Some("agy-agent"));
+        let thread = format!("1{agy_parent}");
+        let evidence = super::SessionAgentEvidence {
+            thread_channel_id: Some(&thread),
+            parent_channel_id: Some(exact_parent),
+            ..Default::default()
+        };
         assert_eq!(
-            resolve("1489000000000000098").await.as_deref(),
+            super::resolve_session_agent_pg(&pool, evidence)
+                .await
+                .as_deref(),
             Some("exact-agent")
         );
+        seed(&pool, "shared-agent", None, Some(agy_parent)).await;
+        assert_eq!(resolve(agy_parent).await, None);
         pool.close().await;
         db.drop().await;
     }

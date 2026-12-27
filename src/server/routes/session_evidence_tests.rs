@@ -183,11 +183,14 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
 async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
     let (db, pool) = postgres().await;
     seed(&pool).await;
-    sqlx::query("UPDATE agents SET discord_channel_alt = ' 101 ', discord_channel_cdx = ' ' WHERE id = 'evidence-agent'")
+    sqlx::query("UPDATE agents SET discord_channel_alt = ' 101 ', discord_channel_cdx = ' ', provider_channels = $1 WHERE id = 'evidence-agent'")
+        .bind(serde_json::json!({"antigravity": " 102 "}))
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, status, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'unbound-history', 'idle', 'history-native')")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES ('evidence-agent', 'codex', 'codex-bound', '101', 'idle', 'codex-native')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, raw_provider_session_id) VALUES
+        ('evidence-agent', 'codex', 'codex-bound', '101', 'idle', 'codex-native'),
+        ('evidence-agent', 'antigravity', 'agy-bound', '102', 'idle', 'agy-native')")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, identity_kind, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'scheduled-classified', $1, 'idle', 'scheduled_snapshot', 'scheduled-native'), ('evidence-agent', 'claude', 'claude/hash/host:AgentDesk-claude-scheduled-smsg_abc', $1, 'idle', NULL, 'scheduled-legacy')")
         .bind(SYNTHETIC_CHANNEL_ID)
@@ -201,25 +204,29 @@ async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
         primary.raw_provider_session_id.as_deref(),
         Some("native-selector")
     );
-    let alt = get(State(state.clone()), Path("101".into()))
-        .await
-        .unwrap()
-        .0;
-    assert_eq!(alt.provider.as_deref(), Some("codex"));
-    assert_eq!(alt.raw_provider_session_id.as_deref(), Some("codex-native"));
-    sqlx::query("UPDATE agents SET provider = 'codex' WHERE id = 'evidence-agent'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let primary = get(State(state.clone()), Path("evidence-agent".into()))
-        .await
-        .unwrap()
-        .0;
-    assert_eq!(primary.channel_id.as_deref(), Some("101"));
-    assert_eq!(
-        primary.raw_provider_session_id.as_deref(),
-        Some("codex-native")
-    );
+    for (provider, channel, native) in [
+        ("codex", "101", "codex-native"),
+        ("antigravity", "102", "agy-native"),
+    ] {
+        let alt = get(State(state.clone()), Path(channel.into()))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(alt.agent_id, "evidence-agent");
+        assert_eq!(alt.provider.as_deref(), Some(provider));
+        assert_eq!(alt.raw_provider_session_id.as_deref(), Some(native));
+        sqlx::query("UPDATE agents SET provider = $1 WHERE id = 'evidence-agent'")
+            .bind(provider)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let primary = get(State(state.clone()), Path("evidence-agent".into()))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(primary.channel_id.as_deref(), Some(channel));
+        assert_eq!(primary.raw_provider_session_id.as_deref(), Some(native));
+    }
     sqlx::query("UPDATE agents SET provider = 'claude' WHERE id = 'evidence-agent'")
         .execute(&pool)
         .await
