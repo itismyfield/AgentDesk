@@ -28,27 +28,9 @@ use error::Result;
 pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};
 
+use crate::domain::pipeline::{ProjectInput, ProjectStatus, StopMode};
+
 pub type Workspaces = BTreeMap<String, WorkspaceConfig>;
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-pub enum ProjectStatus {
-    #[default]
-    Planned,
-    Active,
-    Archived,
-}
-
-impl ProjectStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Planned => "planned",
-            Self::Active => "active",
-            Self::Archived => "archived",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,15 +40,6 @@ pub enum Control {
     Running,
     Stopping,
     Stopped,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectStopMode"))]
-pub enum StopMode {
-    Immediate,
-    Finish,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -90,40 +63,6 @@ pub struct Project {
     pub description: String,
     pub private: bool,
     pub owner_user_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ProjectInput {
-    pub id: String,
-    pub workspace_id: String,
-    pub name: String,
-    pub repo: Option<String>,
-    pub umbrella_issue: Option<i64>,
-    pub status: ProjectStatus,
-    pub max_active_items: i32,
-    pub decision_agent: Option<String>,
-    pub description: String,
-    pub private: bool,
-    pub owner_user_id: String,
-}
-
-impl Default for ProjectInput {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            workspace_id: String::new(),
-            name: String::new(),
-            repo: None,
-            umbrella_issue: None,
-            status: ProjectStatus::Planned,
-            max_active_items: 2,
-            decision_agent: None,
-            description: String::new(),
-            private: false,
-            owner_user_id: "u_owner".to_owned(),
-        }
-    }
 }
 
 fn named(id: &str) -> Result<()> {

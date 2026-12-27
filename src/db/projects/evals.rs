@@ -8,11 +8,13 @@ use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
 use super::events::{self, record};
-use super::items::{self, Item, ItemInput};
+use super::items::{self, Item};
 use super::runs::{self, Open};
 use super::{Project, Workspaces, conflict, find, invalid, lock, pipelines};
 use crate::config::JudgeEval;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
+
+use crate::domain::pipeline::ItemInput;
 
 const EVALUATED: &str = "judge_evaluated";
 const TRIES: usize = 4;

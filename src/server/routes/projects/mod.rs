@@ -34,10 +34,9 @@ use crate::config::{Config, WorkspaceConfig, workspaces::ordered};
 use crate::db::decisions::inbox::SNAPSHOT;
 use crate::db::projects::board::{self, ProjectCard, ProjectFilter};
 use crate::db::projects::{
-    self, Cause, Project, ProjectError, ProjectInput, ProjectStatus, StopMode, conflict, control,
-    evals, invalid, missing, pipelines,
+    self, Cause, Project, ProjectError, conflict, control, evals, invalid, missing, pipelines,
 };
-use crate::domain::pipeline::Owner;
+use crate::domain::pipeline::{Command, Owner, ProjectInput, ProjectStatus, StopMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::git::project_repo;
@@ -117,6 +116,7 @@ fn error(error: impl Into<ProjectError>) -> AppError {
         Cause::Conflict => (StatusCode::CONFLICT, ErrorCode::Conflict),
         Cause::Missing => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
         Cause::Database => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Database),
+        Cause::ReadUnavailable => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Database),
     };
     let answer = AppError::new(status, code, error.message);
     let context = error.context.into_iter();
@@ -152,9 +152,9 @@ impl Scope {
 
     async fn card(&self, id: &str) -> AppResult<ProjectCard> {
         let mut tx = self.snapshot().await?;
-        let card = board::project(&mut tx, id, self.sync_minutes()).await;
-        let card = card.map_err(error)?;
-        card.ok_or_else(|| error(missing("project", id)))
+        board::project(&mut tx, id, self.sync_minutes())
+            .await
+            .map_err(error)
     }
 
     async fn response(&self, id: &str, repo: Option<String>) -> AppResult<ProjectResponse> {
@@ -534,7 +534,7 @@ pub async fn stop(
 ) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
     explained(&body.reason)?;
-    let command = control::Command {
+    let command = Command {
         reason: body.reason,
         expected_control_epoch: body.expected_control_epoch,
         expected_pipeline_revision: body.expected_pipeline_revision,
@@ -557,7 +557,7 @@ pub async fn resume(
     scope: Scope,
     Author(actor): Author,
     Path(id): Path<String>,
-    body: Body<control::Command>,
+    body: Body<Command>,
 ) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     explained(&body.reason)?;

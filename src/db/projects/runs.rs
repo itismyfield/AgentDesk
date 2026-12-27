@@ -11,7 +11,7 @@ use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::phases::PhaseClock;
-use super::waiting::{self, Condition};
+use super::waiting;
 use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
     share, write,
@@ -23,6 +23,8 @@ use crate::domain::pipeline::{
     Stage, StageView, State, Tool,
 };
 use crate::utils::github_links::pull_request;
+
+use crate::domain::pipeline::Condition;
 
 mod active_seats;
 pub use active_seats::admits;
