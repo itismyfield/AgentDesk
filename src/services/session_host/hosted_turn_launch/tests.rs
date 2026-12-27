@@ -2190,3 +2190,101 @@ mod recorded_relay {
         planned.admit(create()).unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_created_submit_proves_the_attempt_unsent_before_any_core_key_pg() {
+    use crate::services::claude_tui::owner_input;
+    use crate::services::hosted_launch::clear_epoch::{
+        begin_clear,
+        test_support::{Point, watch},
+    };
+    for (channel, (provider, case)) in (75832310..).zip([
+        (ProviderKind::Claude, "worker"),
+        (ProviderKind::Codex, "worker"),
+        (ProviderKind::Claude, "checked"),
+        (ProviderKind::Codex, "checked"),
+        (ProviderKind::Claude, "commit"),
+        (ProviderKind::Codex, "commit"),
+        (ProviderKind::Codex, "nonce"),
+    ]) {
+        let hc = HostKind::HerdrCore;
+        let rig = Rig::start(hc, provider.clone(), channel).await;
+        rig.answers();
+        let owner = rig.owner.clone();
+        let (tx, rx) = mpsc::channel();
+        let guard = install_launch(Box::new(move |lineage, mut target, _, pane, submit| {
+            assert_eq!(lineage, Lineage::Created);
+            let attempt = json!({"nonce":target["execution_nonce"],"channel":channel});
+            target["_attempt"] = attempt.clone();
+            let original = owner.clone();
+            let clear = move || {
+                drop(begin_clear(
+                    &original.provider,
+                    &original.discord_token_hash,
+                    channel,
+                ));
+            };
+            let _check = if case == "checked" {
+                Some(watch(&owner, Point::Checked, clear))
+            } else {
+                if case == "worker" {
+                    clear();
+                }
+                None
+            };
+            if case == "nonce" {
+                std::fs::write(
+                    session_temp_path(&owner.logical_key, "spawn_nonce"),
+                    uuid::Uuid::new_v4().simple().to_string(),
+                )
+                .unwrap();
+            }
+            let run = move || {
+                let (result, proof) = owner_input::capture_scope(
+                    owner.provider,
+                    target,
+                    channel,
+                    Arc::new(move |_| {
+                        assert_eq!(case, "commit");
+                        Err("payload commit refused".into())
+                    }),
+                    Arc::new(|_, _| Ok(())),
+                    Arc::new(|_| Ok(())),
+                    || {
+                        owner_input::bind_writer(pane.as_deref().unwrap()).unwrap();
+                        submit(PROMPT.into()).map_err(SubmissionError::into_legacy)
+                    },
+                );
+                let why = result.as_ref().unwrap_err();
+                assert!(proof.expect(why).matches_attempt(&attempt));
+                tx.send(why.clone()).unwrap();
+                result
+            };
+            if case == "worker" {
+                std::thread::spawn(run).join().unwrap()
+            } else {
+                run()
+            }
+        }));
+        assert!(
+            guard
+                .finish(rig.turn(), || "missing submit".into())
+                .is_err()
+        );
+        let why = rx.try_recv().unwrap();
+        match case {
+            "worker" if provider == ProviderKind::Claude => {
+                assert!(why.contains("clear changed"), "{why}")
+            }
+            "worker" => assert!(why.contains("clear_epoch_changed"), "{why}"),
+            "nonce" => assert!(why.contains("Pending execution changed"), "{why}"),
+            _ => {}
+        }
+        let world = rig.core(hc).world();
+        assert_eq!(world.sessions.len(), 1);
+        assert!(
+            world.sessions[0].typed.is_empty() && world.sessions[0].keys.is_empty(),
+            "{provider:?} {case}: {why}"
+        );
+    }
+}
