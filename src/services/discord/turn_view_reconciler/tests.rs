@@ -899,7 +899,6 @@ async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_at
 
 #[tokio::test]
 async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_151, 100_000_000_000_152);
@@ -981,7 +980,6 @@ async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
 
 #[tokio::test]
 async fn queued_cancel_ignores_nonmatching_generation() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_161, 100_000_000_000_162);
@@ -1030,7 +1028,6 @@ async fn queued_cancel_ignores_nonmatching_generation() {
 
 #[tokio::test]
 async fn stale_completion_after_newer_turn_started_is_ignored() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target();
@@ -1084,7 +1081,6 @@ async fn stale_completion_after_newer_turn_started_is_ignored() {
 
 #[tokio::test]
 async fn regression_3164_adder_identity_equals_remover_identity_on_thread_target() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let thread = ChannelId::new(100_000_000_000_202);
@@ -1167,7 +1163,6 @@ async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_chan
 
 #[tokio::test]
 async fn regression_4049_late_queued_after_terminal_eviction_is_noop() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_471, 100_000_000_000_472);
@@ -1230,7 +1225,6 @@ async fn regression_4049_late_queued_after_terminal_eviction_is_noop() {
 #[tokio::test]
 async fn regression_3303_success_path_leaves_no_hourglass_residue() {
     use TurnViewState::{Completed, None, Pending};
-    let _root = scoped_runtime_root();
     for states in [&[Pending, Completed][..], &[Pending, None, Completed]] {
         let reconciler = note_sequence(states).await;
         assert_eq!(
@@ -1243,7 +1237,6 @@ async fn regression_3303_success_path_leaves_no_hourglass_residue() {
 
 #[tokio::test]
 async fn queued_terminal_notification_uses_existing_lock_while_prior_terminal_evicts() {
-    let _root = scoped_runtime_root();
     let reconciler = std::sync::Arc::new(TurnViewReconciler::default());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_551, 100_000_000_000_552);
@@ -1332,7 +1325,6 @@ async fn queued_terminal_notification_uses_existing_lock_while_prior_terminal_ev
 
 #[tokio::test]
 async fn regression_4041_duplicate_transitions_are_coalesced() {
-    let _root = scoped_runtime_root();
     let reconciler = note_sequence(&[
         TurnViewState::Pending,
         TurnViewState::Pending,
@@ -1358,7 +1350,6 @@ async fn regression_4041_duplicate_transitions_are_coalesced() {
 
 #[tokio::test]
 async fn failed_queue_marker_apply_leaves_no_persisted_state() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_591, 100_000_000_000_592);
     clear_persisted(target);
@@ -1569,7 +1560,6 @@ async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
 
 #[test]
 fn persisted_provider_mismatch_deletes_file_and_loads_cold() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (index, provider, applied) in [
         (0_u64, "codex", "pending"),
