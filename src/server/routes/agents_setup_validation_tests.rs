@@ -120,7 +120,8 @@ impl Definitions {
 
     async fn boot(&self) {
         let agents = self.config().agents;
-        let sync = crate::db::postgres::sync_agents_from_config_pg(&self.pool, &agents);
+        let sync =
+            crate::services::settings::startup::sync_agents_from_config_pg(&self.pool, &agents);
         assert_eq!(await_within(sync, WAIT_CAP).await, Ok(agents.len()));
     }
 

@@ -112,7 +112,7 @@ impl Node {
     }
 
     async fn force_kill_audits(&self) -> i64 {
-        crate::db::discord_audit::publish_pending(&self.pool, None)
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &self.pool, None)
             .await
             .unwrap();
         sqlx::query_scalar(
