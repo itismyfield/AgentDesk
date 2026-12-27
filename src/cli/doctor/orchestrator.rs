@@ -926,7 +926,7 @@ mod profile_filter_tests {
         use super::CheckStatus::{Fail, Pass};
         use crate::config::session_hosts::CoreConfig;
 
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
         let mut cfg = crate::config::Config::default();
         let hosts = &mut cfg.session_hosts;
         for (section, node) in [(&mut hosts.herdr_core, "one"), (&mut hosts.rex, "two")] {

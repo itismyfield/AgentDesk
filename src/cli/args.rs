@@ -720,7 +720,6 @@ mod tests {
     fn ask_external_serves_only_listed_callers_and_resumes_by_number_pg() {
         run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
-        let _environment = crate::config::test_env::set_agentdesk_root_for_test(root.path());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -789,7 +788,6 @@ mod tests {
     fn a_pipeline_saved_by_an_agent_from_the_cli_reads_back_pg() {
         run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
-        let _environment = crate::config::test_env::set_agentdesk_root_for_test(root.path());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -870,7 +868,6 @@ mod tests {
     fn agent_crud_cli_uses_http_and_registration_replay_does_not_overwrite_pg() {
         run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
-        let environment = crate::config::test_env::set_agentdesk_root_for_test(root.path());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -933,7 +930,6 @@ mod tests {
             database.drop().await;
         });
         assert!(cli_error(api("POST", "/api/agents", Some(create))).contains("Request failed:"));
-        drop(environment);
     }
 
     #[test]

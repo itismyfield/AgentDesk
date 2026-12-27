@@ -339,7 +339,6 @@ fn known(loaded: Loaded) -> (BootSessionHosts, Option<&'static str>) {
 
 #[test]
 fn migration_file_store_round_trips_core_and_recognizes_newer_schema() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let store = FileApprovalStore(
         Some(temp.path().to_owned()),

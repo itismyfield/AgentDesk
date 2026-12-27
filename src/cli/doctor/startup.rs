@@ -540,44 +540,10 @@ fn write_startup_doctor_artifact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::MutexGuard;
-
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
-    fn env_lock() -> MutexGuard<'static, ()> {
-        crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-            let previous = std::env::var_os(key);
-            unsafe { std::env::set_var(key, value) };
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var(self.key, value) },
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
-    }
 
     #[test]
     fn skipped_startup_doctor_writes_current_boot_artifact() {
-        let _env_lock = env_lock();
-        let runtime_root = tempfile::tempdir().unwrap();
-        let _root_guard = EnvVarGuard::set_path(AGENTDESK_ROOT_DIR_ENV, runtime_root.path());
-        let runtime_dir = runtime_root.path().join("runtime");
+        let runtime_dir = crate::config::runtime_root().unwrap().join("runtime");
         std::fs::create_dir_all(&runtime_dir).unwrap();
         std::fs::write(runtime_dir.join("dcserver.pid"), "12345\n").unwrap();
 
@@ -609,10 +575,7 @@ mod tests {
 
     #[test]
     fn only_the_no_provider_skip_is_replaceable() {
-        let _env_lock = env_lock();
-        let runtime_root = tempfile::tempdir().unwrap();
-        let _root_guard = EnvVarGuard::set_path(AGENTDESK_ROOT_DIR_ENV, runtime_root.path());
-        let runtime_dir = runtime_root.path().join("runtime");
+        let runtime_dir = crate::config::runtime_root().unwrap().join("runtime");
         std::fs::create_dir_all(&runtime_dir).unwrap();
         std::fs::write(runtime_dir.join("dcserver.pid"), "12345\n").unwrap();
 
