@@ -164,7 +164,7 @@ runtime witness가 있어야 한다. witness가 없으면 `UNEVALUABLE(precondit
 | 시험 프로필 항목 | 생성/확인 계약 |
 | --- | --- |
 | routing | `cluster.enabled=true`, instance ID는 receipt node; `cluster.intake_routing.enabled=true`, mode=enforce. owner-authority scope를 쓰는 경로는 parent 두 ID만 명시(`src/config/runtime_profile.rs`) |
-| agent/node | paired agent의 두 channel binding과 default_execution_node_id=receipt node. 독립 PG의 그 node만 online/ready로 광고; execution_slots unset으로 무슬롯 primary 조합 생성. runner의 활성 턴1 제한은 슬롯 광고와 별개 |
+| agent/node | paired agent의 두 channel binding과 default_execution_node_id=receipt node. 독립 PG의 그 node만 online/ready로 광고. runner의 활성 턴은 1개로 제한 |
 | busy gates | `ADK_BUSY_INJECT_DISCORD_CHANNELS`는 parent 두 ID. process OnceLock 값이므로 boot 때 적용·관측. 적용 근거는 `intake_gate/busy_inject.rs` |
 | host/output | Herdr parent-only map을 boot 프로필로 생성(§3.5). O/Legacy도 분리. fresh thread에는 host 예외·미리 만든 session을 넣지 않음 |
 
@@ -281,17 +281,17 @@ receipt 없는 host나 provider format은 `BLOCKED_CAPABILITY`다. 10초 경계�
 ### 3.4 새 thread 첫 입력 — R-fresh, #8115
 
 비밀 없는 시험 프로필에서 paired agent의 `default_execution_node_id`를 시험 local node로 지정하고,
-그 node는 ready·heartbeat 유효·provider/auth profile 일치, **execution_capacity v1/slots 미광고**로 만든다.
-`cluster.execution_slots`는 unset이다(`src/config/runtime_profile.rs:193`). preference 자체가
-capacity-aware를 연다(`placement.rs:24`, :96). 기존 owner/session/binding이 없는 **새 public thread**를
+그 node는 online·ready·heartbeat 유효·provider/auth profile 일치로 만든다.
+기본 node를 지정하면 배치 후보는 그 node 하나로 좁혀진다(`src/services/cluster/intake_router_hook/placement.rs:59`).
+그 node가 online·ready면 거기서 시작하고, 아니면 다른 node로 넘기지 않고 막는다
+(`src/services/cluster/placement.rs:86`). 기존 owner/session/binding이 없는 **새 public thread**를
 parent 아래 만들고 첫 입력 하나만 보낸다. 재시도 입력이나 직접 session pre-create로 복구하지 않는다.
 
 첫 입력 뒤 초기 제안 deadline 90초 내 native session start, expected node의 binding, provider 응답 1회를
 모두 확인한다. 첫 메시지 전에 active owner/binding이 있으면 오염으로 평가 불가다.
-main의 새 `rank(..., primary)`는 이미 수정됐으므로 제품 코드는 건드리지 않는다.
-수정 전 비교는 `135a168e6^`의 `execution_capacity.rs:56`–:64(모든 후보에 version1·slots 필수)를
-사용한다. preferred node가 탈락하여 첫 세션이 생기지 않으면 RED. 원인 뮤턴트도 primary 보존 분기만 제거한다.
-ready primary 무슬롯/ready primary 슬롯 있음/primary offline의 세 통제군으로 실패가 단순 auth/준비 부족이 아님을 고정한다.
+#8115 제품 수정은 main에 있으므로 제품 코드는 건드리지 않는다.
+기본 node에서 첫 세션이 생기지 않으면 RED다.
+ready primary/primary offline의 두 통제군으로 실패가 단순 auth/준비 부족이 아님을 고정한다.
 
 ### 3.5 thread·channel 실제 host — R-host, #8118
 
