@@ -134,7 +134,7 @@ fn an_error_description_cannot_grant_or_change_send_proof() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
-    use super::super::drive;
+    use super::super::{drive, notice};
     use crate::services::provider::ProviderKind::{self, Claude, Codex};
     use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
     use crate::services::turn_orchestrator::pending_queue_file_path;
@@ -142,8 +142,15 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
     use tokio::runtime::Handle;
 
     const TEXT: &str = "앞에 남을 첫 질문";
-    async fn check(kind: HostKind, provider: ProviderKind, channel: u64, enabled: bool) {
-        let case = format!("{kind:?} {provider:?} hold={enabled}");
+    async fn check(
+        kind: HostKind,
+        provider: ProviderKind,
+        channel: u64,
+        enabled: bool,
+        during: bool,
+        retry: bool,
+    ) {
+        let case = format!("{kind:?} {provider:?} hold={enabled} during={during} retry={retry}");
         let parent = enabled.then_some(9_307_099);
         let rig = Rig::open(kind, provider.clone(), channel, parent).await;
         rig.answers();
@@ -181,6 +188,31 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
                 (message, 1, TEXT),
                 "{case}"
             );
+            if ready && !retry {
+                let state = mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let due = owner.deadline_due().ok_or("missing hold deadline")?;
+                        owner.tick(due)?;
+                        owner.json()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(state["items"], json!([]), "{case}: {state}");
+                let retained = &state["retained_inputs"][0];
+                assert_eq!(
+                    retained["input"]["original"]["text"], TEXT,
+                    "{case}: {state}"
+                );
+                assert_eq!(
+                    retained["notice"]["kind"], "retained_retry_required",
+                    "{case}"
+                );
+                let drain = || notice::drain(&rig.pool, &mailbox, &engine, channel, None);
+                assert_eq!(drain().await, Ok(1), "{case}");
+                assert_eq!(drain().await, Ok(0), "{case}");
+                return;
+            }
             let claim = drive::claim_turn(&mailbox, message, &front)
                 .await
                 .unwrap()
@@ -211,7 +243,12 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
                         }))
                         .unwrap();
                     if !ready {
-                        world.lock().unwrap().sessions[0].end(None);
+                        let mut world = world.lock().unwrap();
+                        if during {
+                            world.on_input = Some(Box::new(|session| session.end(None)));
+                        } else {
+                            world.sessions[0].end(None);
+                        }
                     }
                     let clock = Arc::new(move || drive::wall_ms(channel));
                     let leaf = created(submit, writer);
@@ -222,8 +259,9 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
             let result = guard.finish(rig.turn(), || "missing owner".into());
             assert_eq!(result.is_ok(), ready, "{case}: {result:?}");
             if !ready {
-                assert!(
-                    rig.core(kind).world().sessions[0].typed.is_empty(),
+                assert_eq!(
+                    rig.core(kind).world().sessions[0].typed.len(),
+                    usize::from(during),
                     "{case}"
                 );
             }
@@ -246,8 +284,10 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         for provider in [Claude, Codex] {
             for enabled in [false, true] {
-                channel += 1;
-                check(kind, provider.clone(), channel, enabled).await;
+                for (during, retry) in [(false, true), (false, false), (true, false)] {
+                    channel += 1;
+                    check(kind, provider.clone(), channel, enabled, during, retry).await;
+                }
             }
         }
     }
