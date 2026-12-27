@@ -435,9 +435,7 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
 
 pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     use super::origin::InputOrigin;
-    let execution = execution(provider, channel);
-    (cfg!(unix) || execution == super::origin::Execution::Acp)
-        && execution.owner_takes(InputOrigin::HttpStart)
+    cfg!(unix) && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
 }
 
 pub async fn adopt(
@@ -461,7 +459,7 @@ async fn adopt_on(
 ) -> Result<bool, String> {
     use super::origin::Execution::{Acp, LocalTui};
     let execution = execution(provider, channel.get());
-    if !(execution == Acp || cfg!(unix) && execution == LocalTui) {
+    if !cfg!(unix) || !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
     let persistence = shared.queue_persistence_context(provider);
