@@ -48,7 +48,7 @@ pub struct CodexLaunchOptions {
     pub(crate) fast_mode_enabled: Option<bool>,
     pub(crate) cwd: Option<String>,
     pub(crate) add_dirs: Vec<String>,
-    pub(crate) still_screen: bool,
+    pub(crate) host_args: &'static [&'static str],
 }
 
 impl CodexLaunchOptions {

@@ -1085,7 +1085,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             hold_start(&holder, channel, &held).await;
             Err(Failure::veto(NoKey::new(
                 Cause::BootstrapWaiting,
-                "herdr_bootstrap_waits",
+                "hosted_bootstrap_waits",
             )))
         }
         (Ok(settlement), _) => settlement,

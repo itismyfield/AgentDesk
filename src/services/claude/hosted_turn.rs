@@ -1,5 +1,4 @@
 pub mod first_input;
-#[path = "herdr_turn/handoff.rs"]
 pub mod handoff;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::first_model_answer_for_test;

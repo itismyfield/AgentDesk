@@ -415,7 +415,7 @@ pub(super) async fn hosted_command_stop_on_row(
     if let Err(refusal) = eligible {
         let observed = HostedStop::Refused(refusal).observation();
         tracing::info!(
-            event = "herdr_stop_result",
+            event = "hosted_stop_result",
             channel_id = channel.get(),
             provider = provider.as_str(),
             turn_nonce = token.turn_nonce(),
@@ -498,7 +498,7 @@ pub(super) async fn hosted_command_stop_on_row(
     let observed = stop.observation();
     let owner = token.hosted_interrupt_state();
     tracing::info!(
-        event = "herdr_stop_result",
+        event = "hosted_stop_result",
         channel_id = channel.get(),
         provider = provider.as_str(),
         logical = owner.as_ref().map(|state| state.owner.logical_key.as_str()),
@@ -938,7 +938,7 @@ fn deliver(
     let result = attempt();
     if result == Err(Unobserved) {
         tracing::info!(
-            event = "herdr_stop_unobserved",
+            event = "hosted_stop_unobserved",
             channel_id = channel,
             provider = provider.as_str(),
             unread = unread.get(),

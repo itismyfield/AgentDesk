@@ -222,5 +222,5 @@ fn config_audit_evidence(report: &Value) -> Value {
 }
 
 #[cfg(test)]
-#[path = "herdr_policy_tests.rs"]
+#[path = "core_checks_tests.rs"]
 mod tests;

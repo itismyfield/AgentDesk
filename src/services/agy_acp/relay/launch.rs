@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use super::journal::{check_socket, create_directory, invalid, open_private};
 use super::{Controller, Header, Prefix, Relay};
+use crate::domain::host_observation as engines;
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::hosted_launch::HostedLaunchEndpoint;
@@ -104,8 +105,9 @@ fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Re
     let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
     let environment = crate::config::test_instance::environment::relay_shell_environment()
         .map_err(io::Error::other)?;
+    let sockets = engines::endpoint_vars().collect::<Vec<_>>().join(" ");
     let child = format!(
-        "unset {CONTEXT_ENV} {RELAY_ENV} HC_SOCKET REX_SERVER REX_RUNTIME_DIR && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+        "unset {CONTEXT_ENV} {RELAY_ENV} {sockets} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
     );
     Ok(format!(
         "/bin/sh -c {} relay {} {} {}",
@@ -432,9 +434,8 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     for key in &spec.unset_env {
         command.env_remove(key);
     }
-    let terminal_env = |key: &[u8]| key.starts_with(b"HC_") || key.starts_with(b"REX_");
     for (key, _) in std::env::vars_os() {
-        if terminal_env(key.as_encoded_bytes()) {
+        if engines::terminal_env(key.as_encoded_bytes()) {
             command.env_remove(key);
         }
     }
@@ -444,7 +445,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     command.envs(
         spec.env
             .into_iter()
-            .filter(|(key, _)| !terminal_env(key.as_bytes())),
+            .filter(|(key, _)| !engines::terminal_env(key.as_bytes())),
     );
     #[cfg(windows)]
     {

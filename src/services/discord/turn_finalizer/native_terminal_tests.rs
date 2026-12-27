@@ -947,14 +947,14 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     db.drop().await;
     let exits: Vec<_> = log
         .lines()
-        .filter(|line| line.contains("herdr_provider_exit"))
+        .filter(|line| line.contains("hosted_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
     let status = exits[0].contains("exit_code=37");
     assert_eq!(status, row != RowAtNotice::PaneClosed, "{}", exits[0]);
     if !row_ended_first {
         for field in [
-            "herdr_event=\"session_ended\"",
+            "hosted_event=\"session_ended\"",
             "provider_pid=",
             "provider_start=",
         ] {

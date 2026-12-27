@@ -222,7 +222,7 @@ impl CleanupHostRefusal {
             Self::RowMissing => "host_row_missing",
             Self::LookupFailed => "host_lookup_failed",
             Self::RowConflict => "host_row_conflict",
-            Self::NotHosted | Self::Unsupported(_) => "host_not_herdr",
+            Self::NotHosted | Self::Unsupported(_) => "host_unsupported",
         }
     }
 
