@@ -3,7 +3,6 @@ use serde_json::Value;
 use super::{
     Check, CheckGroup, CheckTemplate, HealthSnapshot, SecurityExposure, dcserver_log_hint, health,
     health_detail_endpoint, health_endpoint, highest_reason_severity,
-    runtime_checks::reason_summary,
 };
 
 pub(super) fn discord_bot_check_from_health(base: &str, body: &Value) -> Check {
@@ -53,7 +52,7 @@ pub(super) fn discord_bot_check_from_health(base: &str, body: &Value) -> Check {
         if all_connected && let Ok(reasons) = &mut observation {
             reasons.retain(|reason| reason.subsystem == "provider_runtime");
             if !reasons.is_empty() {
-                let detail = reason_summary(reasons);
+                let detail = Check::reason_summary(reasons);
                 return tmpl
                     .warn(
                         format!("overall={overall}, connected={total}/{total}; {detail}"),

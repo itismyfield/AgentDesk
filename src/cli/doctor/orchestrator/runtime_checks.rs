@@ -190,7 +190,7 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
             .with_expected_actual("degraded_reasons classified", "none");
     }
 
-    let detail = reason_summary(&reasons);
+    let detail = Check::reason_summary(&reasons);
     let severity = highest_reason_severity(&reasons);
     let check = match severity {
         Severity::Error | Severity::Critical => {
@@ -206,15 +206,15 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
         .with_degraded_reasons(&reasons)
 }
 
-pub(super) fn reason_summary(reasons: &[health::ClassifiedReason]) -> String {
-    reasons
-        .iter()
-        .map(|reason| reason.summary.as_str())
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
 impl Check {
+    pub(super) fn reason_summary(reasons: &[health::ClassifiedReason]) -> String {
+        reasons
+            .iter()
+            .map(|reason| reason.summary.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     pub(super) fn with_degraded_reasons(self, reasons: &[health::ClassifiedReason]) -> Self {
         let next_steps = reasons
             .iter()
