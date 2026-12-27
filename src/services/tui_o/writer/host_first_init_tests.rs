@@ -409,7 +409,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
             Some(channel),
             Some(native),
             false,
-            Some(root.clone()),
+            Some(root.to_owned()),
         )
         .unwrap()
         .context
