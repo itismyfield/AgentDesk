@@ -576,6 +576,13 @@ fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
     compact_long_shell(masked.lines().next()?.trim(), cwd).or_else(|| text_masked(&masked, 80))
 }
 
+pub fn background_command_name(raw: &str) -> Option<String> {
+    let simple = !raw.contains(['\n', '\r', ';', '&', '|', '=', ':', '$', '`']);
+    (raw.contains('/') && simple && !sensitive_shell(raw))
+        .then(|| code_mode::first_executable(raw.split_whitespace().next()?.rsplit('/').next()?))
+        .flatten()
+}
+
 fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<String> {
     masked.chars().nth(80)?;
     let (label, path) = code_mode::shell_target(masked, cwd)?;

@@ -222,8 +222,28 @@ impl ToolCardRun {
             }
             self.change_repl(id, ReplChange::Dispatch(Some(eval)));
         }
-        for (eval, failed) in settled_evals(value) {
+        let settled = settled_evals(value);
+        let one = settled.len() == 1
+            && result["eventCount"] == 1
+            && value["attachment"]["type"] != "poll_events";
+        for (eval, failed) in settled {
             if let Some(id) = self.pending_repl(eval) {
+                if one
+                    && let Some([block]) = value["message"]["content"].as_array().map(Vec::as_slice)
+                    && block["type"] == "tool_result"
+                    && block["is_error"] == true
+                {
+                    let mut rows = self.rows.iter_mut().skip_while(|row| row.meta.id != id);
+                    if let Some(name) = rows.next().and_then(|row| row.meta.repl_summary.clone())
+                        && let Some(poll) = rows.find(|row| {
+                            row.meta.claude_poll
+                                && row.meta.summary.is_none()
+                                && Some(row.meta.id.as_str()) == block["tool_use_id"].as_str()
+                        })
+                    {
+                        poll.meta.repl_summary = Some(name);
+                    }
+                }
                 self.change_repl(&id, ReplChange::Settled(failed));
             }
         }
@@ -708,7 +728,9 @@ impl Layout {
                     .as_deref()
                     .filter(|_| matches!(self, Self::Full));
                 let repl = meta.repl_summary.as_deref();
-                repl.or(detail).or(meta.summary.as_deref())
+                repl.filter(|_| !meta.claude_poll || row.status == '✗')
+                    .or(detail)
+                    .or(meta.summary.as_deref())
             }
             Self::Labels | Self::PostedPoll => None,
         }
