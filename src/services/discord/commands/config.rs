@@ -636,16 +636,13 @@ mod session_override_cluster_characterization_tests {
         EnvGuard
     }
 
-    pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
+    pub(super) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
     }
 }
-
-#[cfg(test)]
-pub(in crate::services::discord::commands) use session_override_cluster_characterization_tests::test_rt;
 
 #[cfg(test)]
 mod effort_settings_tests;
