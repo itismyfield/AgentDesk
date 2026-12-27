@@ -737,10 +737,10 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                     .unwrap();
             }
             assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
-            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(true));
+            assert_eq!(shared.channel_fast_mode_setting(thread).await, Some(true));
             assert!(fast(thread, false).await.unwrap());
-            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(false));
-            assert_eq!(channel_fast_mode_setting(shared, parent).await, Some(true));
+            assert_eq!(shared.channel_fast_mode_setting(thread).await, Some(false));
+            assert_eq!(shared.channel_fast_mode_setting(parent).await, Some(true));
             let picker = effective_model_snapshot(shared, thread).await;
             assert_eq!(picker.override_model, None);
             assert_eq!(picker.default_model, ASTRA);

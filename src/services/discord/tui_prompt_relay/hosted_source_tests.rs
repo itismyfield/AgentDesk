@@ -7,11 +7,18 @@ use serde_json::{Value, json};
 
 use adk_engine::services::session_selector_validity::selected_provider_session;
 
-use super::*;
+use sqlx::PgPool;
+
 use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedCasOutcome, HostedLookup, HostedOwner, HostedRecord,
+};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, HostedState, retire_pg};
 use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::claude::hosted_turn::load;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, events, uuid};
+use crate::services::discord::recovery_engine::{host_reconcile::HostReconcile, hosted_attach::*};
 use crate::services::hosted_launch::{
     HostedLaunchCommand, HostedLaunchEndpoint, HostedLaunchOutcome, HostedLaunchRequest,
 };
@@ -20,12 +27,20 @@ use crate::services::session_host::HostedMismatch;
 use crate::services::session_host::HostedPaneEvidence;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::{
+    self, HostedEndpointId, HostedExecutionMatch, HostedExecutionReader, HostedPaneReading,
+    with_tmux_source_authority,
+};
+use crate::services::session_host::{
     HostKind, hosted_turn_launch::tests::start_session, registry::session_core_rig_tests::FakeCore,
 };
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::writer::host::test_io::{BindingLogHost, Posts};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{APPEND_FAULT, BindingEvent};
+use crate::services::tui_prompt_dedupe::{
+    self as dedupe, TuiRuntimeBinding,
+    binding_events::{self, BindingTarget, SourceId},
+};
 use crate::services::tui_prompt_dedupe::{
     register_tmux_runtime_binding, runtime_binding_for_tmux_session,
 };
@@ -531,7 +546,14 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
             with_tmux_source_authority(hosted.logical(), |_| {
                 binding_events::record_pending(&proposal).unwrap();
             });
-            assert!(awaits_own_clear(hosted.channel, hosted.logical(), &nonce));
+            assert!(
+                crate::services::claude::hosted_turn::awaited_clear(
+                    hosted.channel,
+                    hosted.logical(),
+                    &nonce
+                )
+                .is_some()
+            );
         }
         let previous = hosted.log();
         let HostedLookup::Found(row) = hosted.rt.block_on(load(&hosted.pool, &hosted.owner)) else {

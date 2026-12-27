@@ -4,20 +4,22 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use super::super::e2e_control::is_e2e_channel;
-use super::super::model_catalog::{
-    SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE, is_default_picker_value,
+use super::super::model_catalog::is_default_picker_value;
+pub(in crate::services::discord) use super::super::model_catalog::launch::{
+    EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
+    model_picker_pending_to_override, replaces_own_effort, resolve_model_for_turn,
+    same_model_override,
 };
+#[cfg(test)]
+use super::super::model_catalog::launch::{channel_effort_level, turn_launch_settings};
 use super::super::settings::{
-    RoleBinding, SettingsChannel, load_last_session_path_async, resolve_role_binding,
-    save_bot_settings,
+    SettingsChannel, load_last_session_path_async, resolve_role_binding, save_bot_settings,
 };
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
     build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
 const MODEL_PICKER_SUBMIT_LABEL: &str = "저장";
@@ -29,31 +31,6 @@ pub(in crate::services::discord) enum ModelPickerAction {
     Submit,
     Reset,
     Cancel,
-}
-
-pub(in crate::services::discord) fn same_model_override(
-    current: Option<&str>,
-    next: Option<&str>,
-) -> bool {
-    match (current, next) {
-        (None, None) => true,
-        (Some(lhs), Some(rhs)) => lhs.eq_ignore_ascii_case(rhs),
-        _ => false,
-    }
-}
-
-fn model_grade<'a>(provider: &ProviderKind, model: Option<&'a str>) -> Option<&'a str> {
-    model
-        .filter(|_| *provider == ProviderKind::Antigravity)
-        .and_then(crate::services::agy_acp::effort_suffix)
-}
-
-fn replaces_own_effort(
-    provider: &ProviderKind,
-    next_override: Option<&str>,
-    has_own_effort: bool,
-) -> bool {
-    has_own_effort && model_grade(provider, next_override).is_some()
 }
 
 fn session_reset_required_for_model_change(
@@ -70,42 +47,6 @@ fn session_reset_required_for_model_change(
     }
 
     true
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::services::discord) struct EffectiveModelSnapshot {
-    pub(in crate::services::discord) override_model: Option<String>,
-    pub(in crate::services::discord) effective: String,
-    pub(in crate::services::discord) source: &'static str,
-    pub(in crate::services::discord) default_model: String,
-    pub(in crate::services::discord) default_source: &'static str,
-    has_own_effort: bool,
-}
-
-impl EffectiveModelSnapshot {
-    fn replaces_own_effort(&self, provider: &ProviderKind, pending_model: Option<&str>) -> bool {
-        replaces_own_effort(provider, pending_model, self.has_own_effort)
-    }
-
-    fn can_save(&self, provider: &ProviderKind, pending_model: Option<&str>) -> bool {
-        model_picker_pending_to_override(pending_model).is_some_and(|next| {
-            self.replaces_own_effort(provider, next.as_deref())
-                || !same_model_override(self.override_model.as_deref(), next.as_deref())
-        })
-    }
-}
-
-fn resolve_effective_model(
-    override_model: Option<&str>,
-    role_model: Option<&str>,
-) -> (String, &'static str) {
-    if let Some(model) = override_model {
-        (model.to_string(), SOURCE_RUNTIME_OVERRIDE)
-    } else if let Some(model) = role_model {
-        (model.to_string(), SOURCE_ROLE_MAP)
-    } else {
-        ("default".to_string(), SOURCE_PROVIDER_DEFAULT)
-    }
 }
 
 pub(in crate::services::discord) async fn channel_target(
@@ -145,133 +86,6 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     channel_target(&data.shared, channel, &data.provider, name).await
 }
 
-pub(in crate::services::discord) async fn channel_fast_mode_setting(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> Option<bool> {
-    let settings = shared.settings.read().await;
-    settings
-        .channel_fast_modes
-        .get(&channel_id.get().to_string())
-        .or_else(|| {
-            provider_settings::feature_settings_parent(channel_id)
-                .and_then(|parent| settings.channel_fast_modes.get(&parent.get().to_string()))
-        })
-        .copied()
-}
-
-pub(in crate::services::discord) async fn effective_model_snapshot(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> EffectiveModelSnapshot {
-    channel_launch_settings(shared, channel_id).await.model
-}
-
-pub(in crate::services::discord) struct ChannelLaunchSettings {
-    channel: serenity::ChannelId,
-    model: EffectiveModelSnapshot,
-    saved_effort: Option<String>,
-    yaml_effort: Option<String>,
-    model_outranks_effort: bool,
-}
-
-impl ChannelLaunchSettings {
-    pub(in crate::services::discord) fn model_for_turn(
-        &self,
-        provider: &ProviderKind,
-    ) -> Option<String> {
-        runtime_model_for_turn(provider, &self.model.effective, self.model.source)
-    }
-
-    fn model_grade_wins(&self, provider: &ProviderKind, model: Option<&str>) -> bool {
-        self.model_outranks_effort && model_grade(provider, model).is_some()
-    }
-
-    pub(in crate::services::discord) async fn model_and_effort(
-        self,
-        provider: &ProviderKind,
-    ) -> (Option<String>, Option<String>) {
-        let model = self.model_for_turn(provider);
-        let effort = channel_effort_level(self, provider, model.as_deref()).await;
-        (model, effort)
-    }
-}
-
-async fn channel_launch_settings(
-    shared: &Arc<SharedData>,
-    channel: serenity::ChannelId,
-) -> ChannelLaunchSettings {
-    let (name, _) = effort::session_facts(shared, channel).await;
-    let binding = resolve_role_binding(&SettingsChannel::of(channel, name.as_deref()));
-    launch_settings(shared, channel, binding.as_ref()).await
-}
-
-pub(in crate::services::discord) async fn model_grade_replaces_configured_effort(
-    shared: &Arc<SharedData>,
-    channel: serenity::ChannelId,
-    provider: &ProviderKind,
-) -> bool {
-    let launch = channel_launch_settings(shared, channel).await;
-    let configured = launch.saved_effort.is_some() || launch.yaml_effort.is_some();
-    configured && launch.model_grade_wins(provider, launch.model_for_turn(provider).as_deref())
-}
-
-pub(in crate::services::discord) async fn turn_launch_settings(
-    shared: &Arc<SharedData>,
-    channel: serenity::ChannelId,
-    binding: Option<&RoleBinding>,
-) -> ChannelLaunchSettings {
-    launch_settings(shared, channel, binding).await
-}
-
-async fn launch_settings(
-    shared: &Arc<SharedData>,
-    channel: serenity::ChannelId,
-    binding: Option<&RoleBinding>,
-) -> ChannelLaunchSettings {
-    let role_model = binding.and_then(|role| role.model.clone());
-    let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
-    let keeps_saved = |id: &serenity::ChannelId| !is_e2e_channel(*id);
-    let own = Some(channel).filter(keeps_saved);
-    let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let parent = parent.filter(keeps_saved);
-    let saved = {
-        let settings = shared.settings.read().await;
-        let models = &shared.overrides.model_overrides;
-        let model = |id: serenity::ChannelId| models.get(&id).map(|v| v.clone());
-        let levels = &settings.channel_effort_levels;
-        let level = |id: serenity::ChannelId| levels.get(&id.to_string()).cloned();
-        (
-            own.and_then(model),
-            parent.and_then(model),
-            own.and_then(level),
-            parent.and_then(level),
-        )
-    };
-    let (override_model, inherited_model, own_effort, inherited_effort) = saved;
-    let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model.as_deref());
-    let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
-    let (default_model, default_source) = resolve(inherited_model.as_deref());
-
-    let model_outranks_effort = own_effort.is_none()
-        && (override_model.is_some() || inherited_model.is_some() && inherited_effort.is_none());
-    let model = EffectiveModelSnapshot {
-        override_model,
-        effective,
-        source,
-        default_model,
-        default_source,
-        has_own_effort: own_effort.is_some(),
-    };
-    ChannelLaunchSettings {
-        model,
-        saved_effort: own_effort.or(inherited_effort),
-        yaml_effort,
-        model_outranks_effort,
-        channel,
-    }
-}
-
 pub(in crate::services::discord) async fn current_working_dir(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -295,41 +109,16 @@ pub(in crate::services::discord) async fn current_working_dir(
     .await
 }
 
-fn runtime_model_for_turn(
-    provider: &ProviderKind,
-    effective_model: &str,
-    source: &'static str,
-) -> Option<String> {
-    if source == SOURCE_PROVIDER_DEFAULT && effective_model.eq_ignore_ascii_case("default") {
-        provider
-            .default_model_behavior()
-            .runtime_model
-            .map(ToString::to_string)
-    } else {
-        Some(effective_model.to_string())
-    }
-}
-
 mod effort;
 pub(super) mod provider_settings;
 #[cfg(test)]
 pub(in crate::services::discord) use effort::channel_model_and_effort;
 pub(in crate::services::discord) use effort::{
-    channel_effort_level, effort_entry_choices, update_channel_effort, validate_effort_entry,
+    effort_entry_choices, update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
     session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };
-
-pub(in crate::services::discord) async fn resolve_model_for_turn(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-) -> Option<String> {
-    channel_launch_settings(shared, channel_id)
-        .await
-        .model_for_turn(provider)
-}
 
 fn prune_model_picker_pending(shared: &Arc<SharedData>) {
     let now = Instant::now();
@@ -375,16 +164,6 @@ pub(in crate::services::discord) fn clear_model_picker_pending(
     message_id: serenity::MessageId,
 ) {
     shared.overrides.model_picker_pending.remove(&message_id);
-}
-
-pub(in crate::services::discord) fn model_picker_pending_to_override(
-    pending_model: Option<&str>,
-) -> Option<Option<String>> {
-    match pending_model {
-        None => None,
-        Some(value) if is_default_picker_value(value) => Some(None),
-        Some(value) => Some(Some(value.to_string())),
-    }
 }
 
 impl ModelPickerAction {
@@ -660,7 +439,7 @@ mod session_override_cluster_characterization_tests {
             channel,
         ));
         assert!(result.is_err());
-        let current = channel_fast_mode_setting(&shared, channel);
+        let current = shared.channel_fast_mode_setting(channel);
         assert!(rt.block_on(current).is_none());
         let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert!(saved.channel_fast_modes.is_empty());

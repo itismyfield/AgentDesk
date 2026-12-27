@@ -22,6 +22,7 @@ pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
 use adk_discord::services::discord::discord_io;
+use adk_discord::services::discord::e2e_channels;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
 pub(crate) use adk_discord::services::discord::formatting;
@@ -36,8 +37,8 @@ pub(crate) use adk_discord::services::discord::host_teardown_gate;
 pub(crate) use adk_discord::services::discord::http;
 use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
+pub(crate) use adk_discord::services::discord::model_catalog;
 pub(crate) use adk_engine::services::discord::internal_api;
-pub(crate) mod model_catalog;
 mod model_picker_interaction;
 pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
@@ -61,7 +62,7 @@ pub(crate) use adk_runtime::services::discord::response_sanitizer;
 mod sidecar_interaction;
 pub(crate) use adk_discord::services::discord::pg_wakeup;
 use adk_discord::services::discord::receipt_settle;
-use adk_discord::services::discord::recovery_engine;
+pub(crate) use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 mod gateway_holder;

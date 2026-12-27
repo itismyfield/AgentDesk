@@ -56,6 +56,7 @@ fn a_cancelled_turn_is_released_only_once_its_core_session_ended() {
 
 #[test]
 fn a_finished_hosted_turn_answers_a_stop_once_a_passing_transition_ends() {
+    use crate::services::claude_tui::activity::FINAL_HOOK_DURING_STOP;
     use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
 
@@ -84,6 +85,11 @@ fn a_finished_hosted_turn_answers_a_stop_once_a_passing_transition_ends() {
             tokio::join!(run_slash_stop(shared, provider, channel), ended).0
         });
 
+        assert_eq!(reply.text(), "중지할 활성 턴이 없어요.");
+        assert_eq!(case.escapes(), 0);
+
+        *FINAL_HOOK_DURING_STOP.lock().unwrap() = Some(case.owner.logical_key.clone());
+        let reply = runtime.block_on(run_slash_stop(shared, provider, channel));
         assert_eq!(reply.text(), "중지할 활성 턴이 없어요.");
         assert_eq!(case.escapes(), 0);
     });
