@@ -60,13 +60,7 @@ impl Children {
             }
         }
         for (id, at) in &previous.stops {
-            if let Some((_, time)) = self.stops.iter_mut().find(|(old, _)| old == id) {
-                *time = (*time).max(*at);
-            } else if self.stops.len() < 4096 {
-                self.stops.push((id.clone(), *at));
-            } else {
-                self.overflow = true;
-            }
+            self.remember_stop(id, *at);
         }
         self.reconcile_stops();
     }
@@ -125,21 +119,16 @@ impl Children {
                 });
             }
         }
-        let results: Vec<_> = blocks
+        let results = blocks
             .into_iter()
             .flatten()
-            .filter(|b| b["type"] == "tool_result" && b["tool_use_id"].is_string())
-            .collect();
-        for (i, block) in results.iter().enumerate() {
-            let Some(id) = block["tool_use_id"].as_str() else {
-                continue;
-            };
-            let aggregate = if block["toolUseResult"].is_object() {
-                *block
-            } else if i == 0 {
+            .filter(|b| b["type"] == "tool_result")
+            .filter_map(|block| Some((block, block["tool_use_id"].as_str()?)));
+        for (i, (block, id)) in results.enumerate() {
+            let aggregate = if i == 0 && !block["toolUseResult"].is_object() {
                 row
             } else {
-                *block
+                block
             };
             let Some(slot) = self.unique_tool(id) else {
                 if events::tool_use_result_is_async_launch(aggregate)
@@ -201,19 +190,24 @@ impl Children {
         }
     }
     fn unique_tool(&mut self, id: &str) -> Option<&mut Slot> {
-        let keys: Vec<_> = self
-            .slots
-            .keys()
-            .filter(|(_, tool)| tool == id)
-            .cloned()
-            .collect();
-        if keys.len() != 1 {
-            if keys.len() > 1 {
-                self.overflow = true;
-            }
+        let mut matches = self.slots.iter_mut().filter(|((_, tool), _)| tool == id);
+        let (_, slot) = matches.next()?;
+        if matches.next().is_some() {
+            self.overflow = true;
             return None;
         }
-        self.slots.get_mut(&keys[0])
+        Some(slot)
+    }
+    fn remember_stop(&mut self, id: &str, at: DateTime<Utc>) -> bool {
+        if let Some((_, old)) = self.stops.iter_mut().find(|(old, _)| old == id) {
+            *old = (*old).max(at);
+        } else if self.stops.len() < 4096 {
+            self.stops.push((id.into(), at));
+        } else {
+            self.overflow = true;
+            return false;
+        }
+        true
     }
     pub(super) fn stop(&mut self, source: &Source, payload: &Value, at: DateTime<Utc>) {
         let Some(id) = payload["agent_id"].as_str() else {
@@ -225,39 +219,21 @@ impl Children {
         if payload["agent_transcript_path"]
             .as_str()
             .map(std::path::Path::new)
-            != Some(expected.as_path())
+            == Some(expected.as_path())
+            && self.remember_stop(id, at)
         {
-            return;
+            self.reconcile_stops();
         }
-        if let Some((_, old)) = self.stops.iter_mut().find(|(old, _)| old == id) {
-            *old = (*old).max(at);
-        } else {
-            if self.stops.len() >= 4096 {
-                self.overflow = true;
-                return;
-            }
-            self.stops.push((id.into(), at));
-        }
-        self.reconcile_stops();
     }
     fn reconcile_stops(&mut self) {
         for (id, at) in &self.stops {
-            let keys: Vec<_> = self
-                .slots
-                .iter()
-                .filter(|(_, s)| {
-                    s.child.agent_id.as_deref() == Some(id)
-                        && s.child.finished.is_none()
-                        && *at >= s.child.at
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
-            if keys.len() > 1 {
-                continue;
-            }
-            if let Some(key) = keys.first()
-                && let Some(slot) = self.slots.get_mut(key)
-                && *at >= slot.child.at
+            let mut matches = self.slots.values_mut().filter(|s| {
+                s.child.agent_id.as_deref() == Some(id)
+                    && s.child.finished.is_none()
+                    && *at >= s.child.at
+            });
+            if let Some(slot) = matches.next()
+                && matches.next().is_none()
             {
                 slot.child.finished = Some(true);
             }
