@@ -67,13 +67,13 @@ pub(super) async fn handle_text_message(
             reply_to_user_message: _,
             defer_watcher_resume: _,
             wait_for_completion,
-            merge_consecutive,
+            merge_consecutive: _,
             reply_context,
             has_reply_boundary,
             dm_hint,
             turn_kind,
             prompt_origin,
-            preserve_on_cancel,
+            preserve_on_cancel: _,
         } = request;
         let verified_human_origin = prompt_origin.verified_human() && !turn_kind.is_background_trigger();
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
@@ -566,10 +566,6 @@ pub(super) async fn handle_text_message(
             .extend(crate::services::discord::decision_drain::approved_origin(user_text));
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.followup_reply_context = prepared_prompt.context.encode();
-        turn.followup_has_reply_boundary = has_reply_boundary;
-        turn.followup_merge_consecutive = merge_consecutive;
-        turn.followup_pending_uploads = pending_uploads.clone();
-        turn.followup_preserve_on_cancel = preserve_on_cancel;
         let context = PromptContext {
             trigger: None,
             reply: prepared_prompt.rendered,

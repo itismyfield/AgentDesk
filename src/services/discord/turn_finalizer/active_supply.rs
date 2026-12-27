@@ -922,7 +922,7 @@ impl Port {
             let id = id.clone();
             move || {
                 let (command, capture) =
-                    capture_evidence(&captured, &id, &proof, None, transcript_version, true)?;
+                    capture_evidence(&captured, &id, &proof, transcript_version, true)?;
                 Ok::<_, String>((command, capture, captured))
             }
         })
@@ -952,7 +952,7 @@ impl Port {
                         .attempt(&peer)
                         .ok_or("native joined attempt missing")?;
                     let (peer_command, peer_capture) =
-                        capture_evidence(entry, &peer, &evidence, None, None, false)?;
+                        capture_evidence(entry, &peer, &evidence, None, false)?;
                     peers.push((peer.clone(), peer_command, peer_capture));
                     let attr = entry
                         .attribution

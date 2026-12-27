@@ -744,7 +744,7 @@ mod retry {
                 let end = row.len() as u64;
                 drop(store);
                 owners
-                    .bind_source_for_tests(self.channel.get(), &id, source, 1)
+                    .bind_source(self.channel.get(), &id, source, 1)
                     .await
                     .unwrap();
                 self.mailbox
