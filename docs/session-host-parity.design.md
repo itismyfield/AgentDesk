@@ -1134,3 +1134,9 @@ tmux·Process 시대의 조사(기준 `f7730305c8`, 2026-11-14)는 [지난 표](
 <!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/monitoring_status_inline_tests.rs -->
+
+## #7583 63번 표시 이름 보완
+
+[사용자 기능 전수표 63번](herdr-parity-next-feature-map.design.md)의 hc 새 세션은 `src/services/session_host/hc/host.rs:90–94`에서 WHERE에 채널(스레드) 이름을 보낸다. 이름에 제어 문자가 포함되면 표시 라벨을 생략한다. hc 주소와 기존 ASCII 이름 검증은 그대로이고, 생성 회수는 `adk_op`와 주소를 계속 쓴다. 기존 세션의 라벨을 바꾸지 않는다.
+
+창 제목은 별도 확인이 남았다. Claude의 [--name 계약](https://code.claude.com/docs/en/cli-reference)은 재개 목록과 이름 기반 재개에도 영향을 주고, Codex의 [tui.terminal_title 계약](https://learn.chatgpt.com/docs/config-file/config-reference)은 표시 항목의 목록이다. 임의 채널 이름을 넣는 창 전용 계약이 확인되기 전에는 시작 인자를 바꾸지 않는다. 현재 변경은 코드 단계이며 실제 WHERE 표시와 창 제목은 아직 관측하지 않았다.
