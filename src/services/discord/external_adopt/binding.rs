@@ -90,7 +90,7 @@ pub(super) async fn bind(
         .await
         .map_err(unavailable)?
         .and_then(|home| home.home_instance_id)
-        .or_else(|| crate::config::session_hosts::core_endpoint(parent).map(|e| e.execution_node));
+        .or_else(|| cutover::with_boot_channels(|boot| Some(boot?.configured_home(parent)?.1)));
     let latest = read_latest_owner_in_tx(&mut tx, &id)
         .await
         .map_err(unavailable)?;
