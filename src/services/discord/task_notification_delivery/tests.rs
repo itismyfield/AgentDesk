@@ -42,18 +42,18 @@ fn finished_background_notice_never_becomes_a_turn() {
 }
 
 fn store_background_calls(root: &std::path::Path, channel: u64) {
-    let row = |id: &str, repl: Option<&str>, described: bool, parent: Option<&str>| {
+    let row = |id: &str, repl: Option<&str>, own: Option<&str>, parent: Option<&str>| {
         serde_json::json!({
             "key": {"channel_id": channel, "provider": "claude", "native_key": id, "kind": "tool"},
             "status": "✓",
-            "meta": {"id": id, "label": "Bash", "summary": null, "repl_summary": repl,
-                "claude_poll": false, "described": described, "repl_parent": parent}
+            "meta": {"id": id, "label": "Bash", "summary": own, "repl_summary": repl,
+                "claude_poll": false, "described": own.is_some(), "repl_parent": parent}
         })
     };
     let rows = [
-        row("repl", Some("저장소 & 점검"), false, None),
-        row("inner", None, false, Some("repl")),
-        row("own", None, true, Some("repl")),
+        row("repl", Some("저장소 & 점검"), None, None),
+        row("inner", None, None, Some("repl")),
+        row("own", None, Some("빌드"), Some("repl")),
     ];
     let line = serde_json::json!({"at": "2026-12-27T00:00:00Z",
         "entry": {"type": "tool_card", "entry": {"state": "closed", "rows": rows}}});
@@ -107,12 +107,12 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         ),
         (
             "completed",
-            r#"Background command "빌드" completed (exit code 0)"#,
+            r#"Background command "cargo build" completed (exit code 0)"#,
             "-# ✅ 끝남 · 빌드",
         ),
         (
             "killed",
-            r#"Background command "빌드" was stopped by Claude"#,
+            r#"Background command "cargo build" was stopped by Claude"#,
             "-# 🛑 멈춤 · 빌드",
         ),
         ("stopped", "", "-# 🛑 작업 멈춤"),
@@ -142,7 +142,7 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         (143, "🛑 멈춤 · 빌드"),
         (144, "🛑 멈춤 · 빌드"),
     ] {
-        let summary = format!(r#"Background command "빌드" failed with exit code {code}"#);
+        let summary = format!(r#"Background command "cargo build" failed with exit code {code}"#);
         let event = event("failed", &summary);
         assert_eq!(
             visible(&event.footer_only_marker_content()),
