@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::health::HerdrReadyChannel;
+use crate::services::discord::health::HostedReadyChannel;
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::intake_dispatch::upload_take::pause_upload_take;
 use crate::services::discord::router::message_handler::OwnerTurn;
@@ -82,7 +82,7 @@ struct Fixture {
     task: tokio::task::JoinHandle<()>,
     writer: tokio::sync::OnceCell<DeliveryWriterGuard>,
     _db: TestPostgresDb,
-    _herdr: HerdrReadyChannel,
+    _hosted: HostedReadyChannel,
     _env: crate::config::TestEnvVarGuard,
     _routing: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
@@ -120,7 +120,7 @@ impl Fixture {
             "disabled".as_ref(),
         );
         let config = local_admission_config_after_shared_test_env_lock(root.path());
-        let herdr = HerdrReadyChannel::codex(channel);
+        let hosted = HostedReadyChannel::codex(channel);
         let channel = ChannelId::new(channel);
         let app = axum::Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
@@ -157,7 +157,7 @@ impl Fixture {
             task,
             writer: tokio::sync::OnceCell::new(),
             _db: db,
-            _herdr: herdr,
+            _hosted: hosted,
             _env: env,
             _routing: routing,
             _config: config,

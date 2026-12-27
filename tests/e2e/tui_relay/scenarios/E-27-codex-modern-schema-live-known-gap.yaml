@@ -2,11 +2,11 @@ id: E-27
 title: Codex modern-schema production parser known gap
 agent_mode: controlled
 coverage_class: unsupported-known-gap
-cells: [codex-herdr]
+cells: [codex-hc]
 isolation: required
 skip_reason: >
   Known gap for #3798: the historical E-25 fixture does not establish a
-  current live Herdr witness for the exact Codex response_item plus
+  current live hc witness for the exact Codex response_item plus
   event_msg/task_complete finalization and first follow-up readiness.
 acceptance_criteria:
   - Exercise response_item and event_msg/task_complete frames through the production parser.

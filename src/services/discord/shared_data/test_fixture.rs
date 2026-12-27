@@ -15,7 +15,7 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
     #[cfg(unix)]
-    attach_restarted_herdr_source: |_, _, _, _| unexpected_port("attach_restarted_herdr_source"),
+    attach_restarted_hosted_source: |_, _, _, _| unexpected_port("attach_restarted_hosted_source"),
     #[cfg(unix)]
     rehydrate_codex_rollout: |_, _, _| unexpected_port("rehydrate_codex_rollout"),
     #[cfg(unix)]
