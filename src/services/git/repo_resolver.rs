@@ -79,19 +79,17 @@ pub(crate) fn looks_like_explicit_repo_path(raw: &str) -> bool {
 }
 
 fn configured_repo_dir(repo_id: &str) -> Option<String> {
-    mapped_dir(&crate::config::runtime_config_optional()?, repo_id)
+    mapped_path(&crate::config::runtime_config_optional()?, repo_id).map(canonical_dir)
 }
 
-fn mapped_dir(config: &crate::config::Config, repo_id: &str) -> Option<String> {
+pub(super) fn mapped_path(config: &crate::config::Config, repo_id: &str) -> Option<PathBuf> {
     let base_dir = config.runtime_source.as_ref()?.path.parent()?;
     let raw = config.github.repo_dirs.get(repo_id)?.trim();
-    if raw.is_empty() {
-        return None;
-    }
+    (!raw.is_empty()).then(|| base_dir.join(crate::utils::format::expand_tilde_path(raw)))
+}
 
-    let path = crate::utils::format::expand_tilde_path(raw);
-    let resolved = base_dir.join(path);
-    Some(safe_canonicalize(&resolved).to_string_lossy().into_owned())
+pub(super) fn canonical_dir(path: PathBuf) -> String {
+    safe_canonicalize(&path).to_string_lossy().into_owned()
 }
 
 pub(crate) fn repo_id_for_dir(repo_dir: &str) -> Option<String> {
@@ -119,17 +117,23 @@ pub fn is_no_repo_mapping_error(error: &str) -> bool {
 
 pub fn resolve_repo_dir_for_id(repo_id: Option<&str>) -> Result<Option<String>, String> {
     match repo_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(id) => resolve_repo_mapping(id, false).map(Some),
+        Some(id) => resolve_repo_mapping(id, configured_repo_dir(id), false).map(Some),
         None => Ok(resolve_repo_dir()),
     }
 }
 
 pub(crate) fn verified_repo_dir(id: &str) -> bool {
-    !id.is_empty() && id.trim() == id && resolve_repo_mapping(id, true).is_ok()
+    !id.is_empty()
+        && id.trim() == id
+        && resolve_repo_mapping(id, configured_repo_dir(id), true).is_ok()
 }
 
-pub(super) fn resolve_repo_mapping(id: &str, require_origin: bool) -> Result<String, String> {
-    if let Some(dir) = configured_repo_dir(id) {
+pub(super) fn resolve_repo_mapping(
+    id: &str,
+    mapped: Option<String>,
+    require_origin: bool,
+) -> Result<String, String> {
+    if let Some(dir) = mapped {
         return check_mapping(id, dir, require_origin);
     }
     resolve_repo_dir()
@@ -157,7 +161,9 @@ fn check_mapping(id: &str, dir: String, require_origin: bool) -> Result<String, 
 
 pub fn repo_warnings(config: &crate::config::Config) -> impl Iterator<Item = String> + '_ {
     config.github.repo_dirs.keys().filter_map(|id| {
-        let dir = mapped_dir(config, id).ok_or_else(|| unmapped(id));
+        let dir = mapped_path(config, id)
+            .map(canonical_dir)
+            .ok_or_else(|| unmapped(id));
         dir.and_then(|dir| check_mapping(id, dir, true)).err()
     })
 }

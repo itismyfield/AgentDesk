@@ -159,7 +159,7 @@ impl Scope {
 
     async fn response(&self, id: &str, repo: Option<String>) -> AppResult<ProjectResponse> {
         let local_repo_warning = match repo {
-            Some(id) => project_repo(id).await.err(),
+            Some(id) => project_repo(&self.config, id).await.err(),
             None => None,
         };
         Ok(ProjectResponse {

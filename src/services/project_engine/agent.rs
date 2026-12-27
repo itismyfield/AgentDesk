@@ -297,7 +297,7 @@ impl Engine {
         let stage = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none());
         let tree = if let Some(stage) = stage {
             let id = open.item.repo.clone().context("project repository")?;
-            let repo = project_repo(id).await;
+            let repo = project_repo(config, id).await;
             let why = repo.as_ref().err();
             if run.evidence["error"].as_str() != why.map(String::as_str)
                 && (why.is_some() || run.evidence["error_at"].is_null())

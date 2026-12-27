@@ -1,3 +1,4 @@
+use crate::config::Config;
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -32,10 +33,12 @@ fn git_stdout_trimmed(dir: impl AsRef<Path>, args: &[&str]) -> Option<String> {
 
 pub struct ProjectRepo(String);
 
-pub async fn project_repo(id: String) -> Result<ProjectRepo, String> {
+pub async fn project_repo(config: &Config, id: String) -> Result<ProjectRepo, String> {
+    let path = repo_resolver::mapped_path(config, id.trim());
     tokio::task::spawn_blocking(move || {
         let id = id.trim();
-        let dir = repo_resolver::resolve_repo_mapping(id, true)?;
+        let mapped = path.map(repo_resolver::canonical_dir);
+        let dir = repo_resolver::resolve_repo_mapping(id, mapped, true)?;
         let path = Path::new(&dir);
         let trusted = !id.is_empty() && path.canonicalize().is_ok_and(|p| p == path);
         trusted

@@ -1680,11 +1680,12 @@ async fn repository_wait_tracks_the_mapping_and_starts_the_same_run_pg() {
         install(config);
     };
     configure("wrong");
-    tick().await;
+    let previous = crate::config::snapshot().unwrap();
+    configure("repo");
+    engine.tick(&previous).await.unwrap();
     let mismatch = world.site.get(path).await["item"]["pending"].take();
     let text = mismatch["text"].as_str().unwrap();
     assert!(text.contains("github.repo_dirs.owner/repo") && text.contains("owner/other"));
-    configure("repo");
     tick().await;
     let turn = world.turn().await;
     assert_eq!(world.site.get(&turn.run()).await["run"]["id"], run);
