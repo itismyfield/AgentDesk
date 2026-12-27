@@ -109,7 +109,7 @@ stages:
   - id: clip
     name: 영상 생성
     each: storyboard.scenes
-    needs: [frame, voice]
+    needs: [frame]
     run: {tool: video_generate}
     outputs: {clip: file}
     limit: 2

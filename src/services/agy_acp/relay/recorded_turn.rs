@@ -2551,17 +2551,25 @@ done"#, [trace.to_string_lossy().into_owned()]);
     }
 
     #[tokio::test]
-    async fn refused_b_does_not_replace_a_successful_terminal_or_become_successful_membership() {
-        await_within(async {
+    async fn a_cancelled_b_ends_the_answer_and_a_refused_b_does_not() {
+        use wire::StopReason::{Cancelled, EndTurn};
+        let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"refused"}}"#;
+        let answered = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#;
+        let cancelled = r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#;
+        for (first, last, stop) in [
+            (refused, answered, EndTurn),
+            (answered, cancelled, Cancelled),
+        ] {
+            await_within(async {
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let relay = TestRelay::scripted(root.path(), r#"
                 IFS= read -r a || exit 1
                 IFS= read -r b || exit 2
-                printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"refused"}}'
+                printf '%s\n' "$1"
                 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A answer"}}}}'
-                printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
+                printf '%s\n' "$2"
                 IFS= read -r stop
-            "#, []);
+            "#, [first.into(), last.into()]);
             let (dir, header, key) = (relay.launch.dir(), relay.launch.header(), relay.key);
             let mut controller = Controller::attach(dir, header).await.unwrap();
             let epoch = controller.steering_epoch().unwrap();
@@ -2587,10 +2595,11 @@ done"#, [trace.to_string_lossy().into_owned()]);
                 end = controller.after(end).await.unwrap();
             };
             assert_eq!(finished.output.body, "A answer");
-            assert!(matches!(finished.terminal, Some((_, output::RecordedTerminal::Stop(wire::StopReason::EndTurn)))));
+            assert_eq!(finished.terminal.unwrap().1, output::RecordedTerminal::Stop(stop));
             assert!(finished.steered.is_empty());
             assert_eq!(relay.accepted("session/prompt"), 2);
         }, WAIT_CAP).await;
+        }
     }
 
     #[tokio::test]

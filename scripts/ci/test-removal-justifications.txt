@@ -1621,6 +1621,7 @@ adk-runtime db::replay_disposition::write_tests::exact_retry_moves_session_off_s
 adk-runtime db::replay_disposition::write_tests::intake_exact_retry_binds_terminal_actor_without_session_key_pg | removed | #7651: 옛 중계만 쓰던 재시도 시작·분류 기록을 삭제했다. 같은 요청의 재등록 거절은 a_source_of_a_started_request_is_not_registered_again_pg가 지킨다.
 adk-runtime db::replay_disposition::write_tests::live_evidence_requires_a_complete_observation_and_one_provider_terminal_pg | removed | #7651: 옛 중계만 쓰던 재시도 시작·분류 기록을 삭제했다. 같은 요청의 재등록 거절은 a_source_of_a_started_request_is_not_registered_again_pg가 지킨다.
 adk-runtime db::replay_disposition::write_tests::same_receipt_new_nonce_rejects_old_terminal_and_no_effect_evidence_pg | removed | #7651: 옛 중계만 쓰던 재시도 시작·분류 기록을 삭제했다. 같은 요청의 재등록 거절은 a_source_of_a_started_request_is_not_registered_again_pg가 지킨다.
+adk-runtime domain::pipeline::tests::simulation::a_voice_longer_than_its_scene_rewrites_that_scene_before_any_clip_of_it | removed | i7438-example-parallel (landing train): test removed by the item, justification row restored at assembly
 adk-runtime domain::pipeline::tests::simulation::the_final_approval_never_cuts_a_long_list_of_scenes | removed | #11634: 서버의 장면 목록 줄임을 없애고 긴 결정 글은 게시 전에 거절한다.
 adk-runtime domain::process_incarnation::tests::every_caller_in_one_process_reads_the_same_uuid | removed | #7651: 전송 임대만 쓰던 프로세스 구분값을 삭제했다.
 adk-runtime domain::provider_error::tests::classify_provider_limits_without_generic_quota_false_positives | removed | #7651: is_provider_outage served only the deleted bridge error reply
@@ -1667,6 +1668,7 @@ adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the
 adk-runtime services::agy_acp::plan::tests::channel_input_uses_acp_regardless_of_author_but_dispatch_does_not | removed | #7651: agy_channel_input_uses_acp_only_while_it_is_enabled(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime services::agy_acp::protocol::tests::agy_native_command_terminal_output | removed | #8339: The direct stream-event adapter is gone; the recorded card decoder owns native command updates.
 adk-runtime services::agy_acp::protocol::tests::native_questions_read_their_choices_and_answer_with_an_option_id | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
+adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::refused_b_does_not_replace_a_successful_terminal_or_become_successful_membership | removed | i10907-cleared-answer-mark (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::test_instance_recorded_acp_spawn_uses_declared_tmpdir | removed | #8120: 시험 서버의 agy 선언을 삭제했다. 자식 환경 차단은 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
 adk-runtime services::agy_acp::retention::retention_tests::pins_verified_unsettled_discord_and_imessage_conversation_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::agy_acp::session_files::tests::a_meta_sidecar_decides_ownership_by_its_exact_cwd | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
