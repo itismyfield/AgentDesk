@@ -4485,6 +4485,17 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         );
     }
 
+    #[test]
+    fn slash_stop_cancels_a_restarted_codex_prompt_once_pg() {
+        check_stops(
+            109740,
+            &[
+                (HerdrCore, Codex, Reply::Permission),
+                (Rex, Codex, Reply::Question),
+            ],
+        );
+    }
+
     fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4598,7 +4609,9 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     chrono::Duration::seconds(8),
                 );
             }
-            if let Some((name, input)) = asked {
+            if let Some((name, input)) = asked
+                && *provider == Claude
+            {
                 case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
                 "timestamp":chrono::Utc::now(),"message":{"role":"assistant","stop_reason":"tool_use",
                 "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));

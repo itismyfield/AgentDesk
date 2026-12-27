@@ -8,7 +8,7 @@
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
-이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. 승인 대기는 `codex_tui/signal.rs`의 `awaits_answer`가 창 제목과 `PermissionRequest` 훅으로 판정한다. 화면은 읽지 않는다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
+이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. 승인·질문 대기 중에도 같은 Esc 한 번을 보내며, 세션 상태를 읽지 못하면 보내지 않는다. 화면은 읽지 않는다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
 #8081 입력 조각 이후 Codex 입력은 화면을 읽지 않는다. 새 세션의 첫 글은 창 제목이 나올 때까지 기다리고, 떠 있는 세션에는 바로 넣으며, 승인 창 동안만 창 제목과 `PermissionRequest` 훅으로 보류한다(`src/services/codex_tui/signal.rs`). 아래 표에서 화면을 판독하던 함수는 모두 삭제됐다. 현재 규칙과 모델은 [Codex 입력 신호 보고서](statecharts/input-single-path/codex-input-signal.report.md)를 따른다.
 
 d3까지는 설계·모델만 다뤘다. 구현은 5절의 조각 순서로 들어가고, 조각 A가 확인한 사실은 **A1** 표시로 적었다.

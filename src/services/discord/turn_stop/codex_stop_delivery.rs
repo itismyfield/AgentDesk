@@ -10,7 +10,7 @@ use super::claude_stop_delivery::{
 };
 
 use super::claude_stop_foreground::ForegroundEvidence;
-use super::codex_stop_verdict::CodexStopTurnIdentity;
+use super::codex_stop_verdict::{CodexStopTurnIdentity, status_readable};
 pub use super::codex_stop_verdict::{HostedDelivery, HostedNotSent, HostedStop};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
@@ -261,14 +261,16 @@ pub(super) async fn stop_restarted(
             if now.stopped(&nonce) {
                 return Err(Idle);
             }
-            turn.unasked(&nonce, &*target)
-                .map_err(|why| Stop(HostedStop::Refused(why)))?;
+            status_readable(&*target).map_err(|why| Stop(HostedStop::Refused(why)))?;
             if !recorded {
                 let (row, input) = receipt.as_ref().ok_or(Refused("no_claim"))?;
                 if now.opener.as_ref() != Some(row)
                     || input.source.path != path
                     || input.source.ino != source.ino
-                    || target.reported() != Some(Osc7501State::Working)
+                    || !matches!(
+                        target.reported(),
+                        Some(Osc7501State::Working | Osc7501State::Blocked)
+                    )
                 {
                     return Err(Refused("foreign_prompt"));
                 }
@@ -468,12 +470,7 @@ pub(super) async fn hosted_command_stop_on_row(
                 delivery
                     if delivery == HostedDelivery::NotSent(HostedNotSent::Pending)
                         || (*provider == ProviderKind::Codex
-                            && matches!(
-                                delivery,
-                                HostedDelivery::NotSent(
-                                    HostedNotSent::Unobserved | HostedNotSent::AwaitingAnswer
-                                )
-                            )) =>
+                            && delivery == HostedDelivery::NotSent(HostedNotSent::Unobserved)) =>
                 {
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     test_hooks::before_late_stop().await;
@@ -573,7 +570,7 @@ fn retries(delivery: Option<HostedDelivery>) -> bool {
     matches!(
         delivery,
         Some(HostedDelivery::NotSent(
-            HostedNotSent::Pending | HostedNotSent::Unobserved | HostedNotSent::AwaitingAnswer
+            HostedNotSent::Pending | HostedNotSent::Unobserved
         ))
     )
 }

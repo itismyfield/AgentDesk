@@ -615,6 +615,7 @@ mod tui_hosting_tests {
         );
 
         assert_eq!(args.first().map(String::as_str), Some("resume"));
+        assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
         assert!(
             args.windows(2)
                 .any(|pair| pair[0] == "-m" && pair[1] == "gpt-5-codex")
