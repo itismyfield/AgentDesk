@@ -461,7 +461,7 @@ _post_deploy_smoke_check_relay_round_trip() {
     rc=0
     python3 "$smoke" cell-reset --base-url "$base_url" --config "$config_path" --cell "$cell" \
         --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --cell "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL" \
-        --queue-runtime-root "$ADK_REL/runtime" \
+        --queue-runtime-root "$ADK_REL/runtime" --deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S" \
         --state-output "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --health-detail-output "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" \
         --sessions-output "$POST_DEPLOY_SMOKE_SESSIONS_BODY" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || rc=$?
     if [ "$rc" -eq 3 ]; then

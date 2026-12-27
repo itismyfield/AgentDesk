@@ -586,9 +586,11 @@ struct HostReading {
     route: ReattachRoute,
     nonce: String,
     turn: Option<u64>,
+    working_from: Option<(u64, u64)>,
     owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     status: Option<Osc7501Record>,
     unread: bool,
+    ended: bool,
 }
 
 #[cfg(unix)]
@@ -603,16 +605,18 @@ impl HostReading {
     }
 
     fn read(unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View) -> Self {
-        let mut unread = false;
+        let (mut unread, mut ended) = (false, false);
         let status = CoreExecution::of(&record).and_then(|core| {
             match core.host().observe_status(core.session()) {
                 HostStatusObservation::Reported(status) => {
                     let live = core.liveness();
                     unread = live == HostLiveness::ProbeError;
+                    ended = live == HostLiveness::DeadOrAbsent;
                     (live == HostLiveness::Live).then_some(status)
                 }
                 seen => {
                     unread = matches!(seen, HostStatusObservation::Unavailable(_));
+                    ended = seen == HostStatusObservation::Exited;
                     None
                 }
             }
@@ -621,9 +625,11 @@ impl HostReading {
             nonce: record.execution_nonce,
             route,
             turn: status.as_ref().and_then(|r| r.turn),
+            working_from: None,
             owner: record.owner,
             status,
             unread,
+            ended,
         }
     }
 
@@ -632,17 +638,33 @@ impl HostReading {
         run: Option<unbound::hosted_bound::View>,
         mut answer: Answer,
     ) -> Answer {
+        use Osc7501State::*;
         let (Some(run), Some(stamp)) = (run, &mut answer.1) else {
             return answer;
         };
         let mut next = Self::read(run);
         let mut guard = lock(watch);
-        let last = guard
-            .osc
-            .as_ref()
-            .filter(|last| last.nonce == next.nonce)
-            .and_then(|last| last.turn);
+        let previous = guard.osc.as_ref().filter(|last| last.nonce == next.nonce);
+        let last = previous.and_then(|last| last.turn);
         next.turn = next.turn.or(last);
+        let baseline = previous
+            .filter(|prior| prior.turn == next.turn)
+            .and_then(|prior| prior.working_from)
+            .filter(|(generation, _)| *generation == guard.generation);
+        let known = answer.0.activity != Activity::Unknown;
+        next.working_from = match next.status.as_ref() {
+            None => baseline,
+            Some(status) if status.rests() => known.then_some((guard.generation, guard.through)),
+            Some(_) if baseline.is_some() || !known => baseline,
+            Some(_) => guard.facts().map(|facts| {
+                let began = previous.is_some_and(|prior| {
+                    let status = prior.status.as_ref();
+                    status.is_some_and(|s| s.rests() || prior.turn != next.turn)
+                });
+                let closed = facts.last_closed_range().filter(|_| began);
+                (guard.generation, closed.map_or(0, |(_, end)| end))
+            }),
+        };
         let next = Arc::new(next);
         let status = next.status.as_ref();
         stamp.osc = Some(next.clone());
@@ -658,8 +680,13 @@ impl HostReading {
             stamp.revision = guard.revision;
         }
         if let Some(status) = status {
-            use Osc7501State::*;
+            let closed = stamp.closed.as_ref().ok().and_then(|end| end.range);
+            let finished = matches!(
+                (next.working_from, closed),
+                (Some((_, from)), Some(((open, _), _))) if open >= from
+            );
             answer.0 = match (status.state, status.kind) {
+                (Working, _) if finished => answer.0,
                 (Working, _) => observed(Activity::Busy, "osc_working"),
                 (Blocked, Some(BlockedKind::Permission)) => {
                     observed(Activity::Busy, "osc_permission")
@@ -671,6 +698,13 @@ impl HostReading {
                 (Done, _) => observed(Activity::Idle, "osc_done"),
                 (Error, _) => observed(Activity::Idle, "osc_error"),
             };
+            stamp.notice.reason = answer.0.reason;
+        }
+        if matches!(answer.0.reason, "closed" | "osc_idle" | "osc_done")
+            && !next.ended
+            && guard.facts().is_some_and(|facts| facts.question_pending)
+        {
+            answer.0.reason = "osc_question";
             stamp.notice.reason = answer.0.reason;
         }
         answer

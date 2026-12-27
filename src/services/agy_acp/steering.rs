@@ -46,21 +46,10 @@ mod recorded {
         let channel = key.destination.to_string();
         let episode = key.id.to_string();
         let message_id = message.to_string();
-        let origin = discord_turn_id(key.destination.get(), message);
-        let delivery = discord_delivery_origin(key.destination.get(), message);
         let mut tx = pool.begin().await?;
         input_fence(&mut tx, &channel).await?;
-        if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM agy_acp_steering
-                        WHERE channel_id=$1 AND message_id=$2)
-                 OR EXISTS(SELECT 1 FROM turns WHERE turn_id=$3 AND terminal_outcome IS NOT NULL
-                        OR consumed_origin_ids @> ARRAY[$4]::TEXT[])
-                 OR EXISTS(SELECT 1 FROM turns_archive WHERE turn_id=$3 AND terminal_outcome IS NOT NULL
-                        OR consumed_origin_ids @> ARRAY[$4]::TEXT[])",
-        )
-        .bind(&channel).bind(&message_id).bind(&origin).bind(delivery)
-        .fetch_one(&mut *tx).await?
-        {
+        let owner = message_owner(&mut *tx, key.destination.get(), message).await?;
+        if owner.is_some() {
             return Ok(Joined::AlreadyOwned);
         }
         sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
@@ -131,16 +120,24 @@ mod recorded {
         channel: u64,
         message: u64,
     ) -> Result<bool, sqlx::Error> {
-        let origin = discord_turn_id(channel, message);
-        let delivery = discord_delivery_origin(channel, message);
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agy_acp_steering WHERE channel_id=$1 AND message_id=$2)
-                  OR EXISTS(SELECT 1 FROM turns WHERE turn_id=$3 AND terminal_outcome IS NOT NULL
-                        OR consumed_origin_ids @> ARRAY[$4]::TEXT[])
-                  OR EXISTS(SELECT 1 FROM turns_archive WHERE turn_id=$3 AND terminal_outcome IS NOT NULL
-                        OR consumed_origin_ids @> ARRAY[$4]::TEXT[])",
-        ).bind(channel.to_string()).bind(message.to_string()).bind(origin).bind(delivery)
-         .fetch_one(pool).await
+        Ok(message_owner(pool, channel, message).await?.is_some())
+    }
+
+    pub(crate) async fn message_owner<'a>(
+        executor: impl sqlx::PgExecutor<'a>,
+        channel: u64,
+        message: u64,
+    ) -> Result<Option<(bool, bool)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT true AS confirmed, turn_id = $3 AS original FROM turns WHERE turn_id=$3 AND terminal_outcome IS NOT NULL
+                        OR consumed_origin_ids @> ARRAY[$4]::TEXT[]
+             UNION ALL SELECT true, turn_id = $3 FROM turns_archive WHERE turn_id=$3 AND terminal_outcome IS NOT NULL
+                        OR consumed_origin_ids @> ARRAY[$4]::TEXT[]
+             UNION ALL SELECT false, false FROM agy_acp_steering WHERE channel_id=$1 AND message_id=$2
+             ORDER BY confirmed DESC, original DESC LIMIT 1",
+        ).bind(channel.to_string()).bind(message.to_string())
+         .bind(discord_turn_id(channel, message)).bind(discord_delivery_origin(channel, message))
+         .fetch_optional(executor).await
     }
 
     pub async fn members<'a>(
@@ -204,5 +201,5 @@ mod recorded {
     }
 }
 
-pub(crate) use recorded::{Joined, join};
+pub(crate) use recorded::{Joined, join, message_owner};
 pub use recorded::{delivered, members, owns_message, retract};

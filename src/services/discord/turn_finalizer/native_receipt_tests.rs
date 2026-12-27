@@ -4371,7 +4371,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use crate::services::claude_tui::activity;
     use crate::services::discord::admin_host_guard::tests::start_writer_session;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
-    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::router::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
     use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
@@ -4481,6 +4481,17 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 (HerdrCore, Claude, Permission),
                 (HerdrCore, Claude, BackgroundPermission),
                 (HerdrCore, Claude, OtherQuestion),
+            ],
+        );
+    }
+
+    #[test]
+    fn slash_stop_cancels_a_restarted_codex_prompt_once_pg() {
+        check_stops(
+            109740,
+            &[
+                (HerdrCore, Codex, Reply::Permission),
+                (Rex, Codex, Reply::Question),
             ],
         );
     }
@@ -4598,7 +4609,9 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     chrono::Duration::seconds(8),
                 );
             }
-            if let Some((name, input)) = asked {
+            if let Some((name, input)) = &asked
+                && *provider == Claude
+            {
                 case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
                 "timestamp":chrono::Utc::now(),"message":{"role":"assistant","stop_reason":"tool_use",
                 "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
@@ -4609,13 +4622,17 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 stop,
                 CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
             );
-            if compact && sent {
+            let codex_prompt = asked.is_some() && *provider == Codex;
+            if (compact || codex_prompt) && sent {
                 assert_eq!(core.world().sessions[0].keys.len(), 1);
                 let again = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
                 assert!(matches!(
                     again.0,
                     CommandStop::Hosted(HostedStop::AlreadyRequested)
                 ));
+                assert_eq!(core.world().sessions[0].keys.len(), 1);
+            }
+            if compact && sent {
                 case.append_claude_row(codex_event("task_complete", "turn-b"));
                 case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg",
                     "payload":{"type":"task_started","turn_id":"direct"}}));

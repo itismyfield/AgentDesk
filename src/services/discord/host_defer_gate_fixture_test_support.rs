@@ -43,10 +43,6 @@ pub async fn postgres() -> (crate::db::test_postgres_db::TestPostgresDb, PgPool)
     (db, pool)
 }
 
-pub fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
-    crate::config::TestRuntimeRootGuard::new()
-}
-
 pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: &str) {
     let session = DiscordSession {
         session_id: None,

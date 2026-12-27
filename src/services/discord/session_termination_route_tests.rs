@@ -122,7 +122,6 @@ fn with_node(
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::store(&rig, stored).await;
         body(&rig, &node).await;
