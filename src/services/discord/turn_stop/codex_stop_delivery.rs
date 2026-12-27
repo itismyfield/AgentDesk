@@ -181,6 +181,10 @@ pub(super) async fn stop_restarted(
         ControlTurn::Restarted {
             execution: &record,
             turn_nonce: turn_nonce.as_deref(),
+            codex_opener: match &identity {
+                TurnIdentity::Codex(turn) if expected.is_none() => turn.opener.as_deref(),
+                _ => None,
+            },
         },
         NativeControlKind::Stop,
         || shared.mailbox_peek(channel),
@@ -197,10 +201,9 @@ pub(super) async fn stop_restarted(
             return Refused("authority");
         }
     };
-    let recorded = claim.is_some();
-    let receipt = match &claim {
-        Some(claim) => claim.user_receipt().await,
-        None => None,
+    let (recorded, receipt) = match &claim {
+        Some(c) => (c.fence().episode().is_some(), c.user_receipt().await),
+        None => (false, None),
     };
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
@@ -266,7 +269,14 @@ pub(super) async fn stop_restarted(
             turn.unasked(&nonce, &*target)
                 .map_err(|_| Refused("codex_approval"))?;
             if !recorded {
-                return Err(Refused("no_claim"));
+                let (row, input) = receipt.as_ref().ok_or(Refused("no_claim"))?;
+                if now.opener.as_ref() != Some(row)
+                    || input.source.path != path
+                    || input.source.ino != source.ino
+                    || target.reported() != Some(Osc7501State::Working)
+                {
+                    return Err(Refused("foreign_prompt"));
+                }
             }
             Ok(None)
         };
