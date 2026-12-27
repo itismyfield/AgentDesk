@@ -1,6 +1,8 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::DiscordBotSettings;
+#[cfg(unix)]
+use crate::services::session_host::registry::session_core_rig_tests::CoreSession;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use adk_discord::services::discord::a2ui::OPENUI;
 
@@ -1236,6 +1238,29 @@ impl Desk<'_> {
         closed.is_some() && closed < next
     }
 
+    async fn renewed(&self, id: u64, old: &Value) -> Value {
+        let edited = async {
+            while buttons(&self.shown(id).await) == buttons(old) {
+                tokio::task::yield_now().await;
+            }
+        };
+        await_within(edited, WAIT_CAP).await;
+        self.shown(id).await
+    }
+
+    async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
+        use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
+        self.stop().await;
+        self.hook("Stop", "", None, json!({})).await;
+        CHOICE_WINDOWS.send_modify(|windows| drop(windows.remove(&self.rig.channel.get())));
+        meanwhile(&mut self.core.world().sessions[0]);
+        self.serving = tokio::spawn(super::super::session_choice::follow(
+            Arc::downgrade(&self.rig.shared),
+            ProviderKind::Claude,
+        ));
+        self.tick().await;
+    }
+
     async fn stop(&mut self) {
         if !self.serving.is_finished() {
             self.serving.abort();
@@ -1477,6 +1502,83 @@ fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
         desk.closed_with(2, "<@77>: 이번 한 번 허용했어요").await;
         assert_eq!(desk.keys(), ["1"]);
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, parent) in [
+        (HostKind::HerdrCore, 86_030_028, Some(86_030_029)),
+        (HostKind::Rex, 86_030_030, None),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            desk.bash("t1", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let old = desk.shown(1).await;
+            desk.restart(|_| {}).await;
+            let again = desk.renewed(1, &old).await;
+            desk.restart(|_| {}).await;
+            let kept = desk.renewed(1, &again).await;
+            assert!(!desk.press(1, &old, 0).await);
+            assert!(desk.press(1, &kept, 0).await);
+            desk.used_bash("t1", "make").await;
+            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+            assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
+
+            desk.tick().await;
+            let tool = "AskUserQuestion";
+            let mut asked = json!({"tool_input":{"questions":[{"question":"Which color?",
+                "options":[{"label":"Red"},{"label":"Blue"}]}]}});
+            for hook in ["PreToolUse", "PermissionRequest"] {
+                desk.hook(hook, tool, Some("q1"), asked.clone()).await;
+            }
+            let shown = "answer: Which color? (Red · Blue)";
+            desk.ask("question", shown).await;
+            let old = desk.shown(2).await;
+            desk.restart(|_| {}).await;
+            let kept = desk.renewed(2, &old).await;
+            assert!(desk.press(2, &kept, 1).await);
+            await_within(desk.keyed.notified(), WAIT_CAP).await;
+            asked["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+            desk.hook("PostToolUse", tool, Some("q1"), asked).await;
+            desk.closed_with(2, "<@77>: 2. Blue").await;
+            assert_eq!((desk.keys().join(" "), desk.posts()), ("1 2".to_owned(), 2));
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_that_changed_while_the_server_was_down_is_not_answered_by_its_old_card_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id) in [
+        (HostKind::HerdrCore, 86_030_031),
+        (HostKind::Rex, 86_030_032),
+    ] {
+        on_desk(kind, (id, None), async |desk| {
+            desk.bash("t1", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            desk.shown(1).await;
+            desk.restart(|session| session.report("idle")).await;
+            desk.closed_with(1, "서버가 다시 시작돼").await;
+            assert_eq!(desk.posts(), 1);
+
+            desk.bash("t2", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let old = desk.shown(2).await;
+            desk.restart(|session| {
+                session.report("working");
+                session.ask("permission", "approve Bash: make");
+            })
+            .await;
+            let bare = desk.card(Method::POST, 3, "터미널에서 답해").await;
+            assert!(buttons(&bare).is_empty());
+            assert!(desk.order(2, "서버가 다시 시작돼", 3));
+            assert!(!desk.press(2, &old, 0).await);
+            assert!(desk.keys().is_empty());
+        });
+    }
 }
 
 #[cfg(unix)]

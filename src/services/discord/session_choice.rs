@@ -21,7 +21,8 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
-    CHOICE_REQUESTS, ChoiceRequest, choice_answer, choice_request, settle_choice_request,
+    CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
+    restore_choice_request, settle_choice_request,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::model::BlockedKind;
@@ -36,6 +37,7 @@ const LONG_PROMPT: &str = "permission prompt";
 const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
 const CONFIRM_EVERY: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(3);
+const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
 const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
@@ -74,6 +76,8 @@ struct Prompt {
     text: String,
     note: Option<String>,
     request: Option<(u64, String)>,
+    reported_at: Option<i64>,
+    kept: Option<KeptChoice>,
     choices: Vec<Answer>,
 }
 
@@ -146,6 +150,8 @@ fn describe(window: &ChoiceWindow) -> Prompt {
         text: "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into(),
         note: None,
         request: None,
+        reported_at: window.record.reported_at,
+        kept: None,
         choices: Vec::new(),
     };
     let Some((seq, id, asked, agent)) =
@@ -157,6 +163,7 @@ fn describe(window: &ChoiceWindow) -> Prompt {
         let who = format!("Claude의 서브에이전트 {}", collapsed(&whole(&agent).0));
         prompt.title = format!("{} · {kind}", who.trim_end());
     }
+    let kept = keep_choice_request(&window.nonce, &id);
     prompt.request = Some((seq, id));
     match asked {
         ChoiceRequest::Permission(tool, target) => {
@@ -167,6 +174,7 @@ fn describe(window: &ChoiceWindow) -> Prompt {
             };
             let (name, _) = whole(&tool);
             let (shown, whole) = whole(text);
+            prompt.kept = kept.filter(|_| whole && text == target);
             prompt.text = format!("{name}\n```\n{shown}\n```");
             if whole && tool == "Bash" {
                 prompt.choices.push(Answer::AllowOnce);
@@ -184,6 +192,7 @@ fn describe(window: &ChoiceWindow) -> Prompt {
             let (shown, whole) = whole(&text);
             prompt.text = shown;
             if whole {
+                prompt.kept = kept;
                 prompt.choices = options
                     .into_iter()
                     .enumerate()
@@ -495,6 +504,7 @@ struct Worker {
     posting: Option<String>,
     done: Option<(Uuid, Option<u64>)>,
     boot: Uuid,
+    started: Instant,
 }
 
 impl Worker {
@@ -518,7 +528,19 @@ impl Worker {
                 .await?;
             self.posting = None;
         }
-        let row = Row::load(&self.pool, nonce).await?;
+        let mut row = Row::load(&self.pool, nonce).await?;
+        if let Some(row) = &mut row
+            && row.card.boot != self.boot
+            && matches!(row.card.state, State::Open | State::Clicked)
+        {
+            let seen = CHOICE_WINDOWS.borrow().contains_key(&self.channel);
+            if !seen && self.started.elapsed() < SEEN_AGAIN_WITHIN {
+                return Ok(Some(RETRY));
+            }
+            if let Some(window) = &window {
+                self.resume(row, window).await?;
+            }
+        }
         let prompt = window.as_ref().map(describe);
         let now = window.zip(prompt);
         let http = self.shared.serenity_http_or_token_fallback();
@@ -546,6 +568,27 @@ impl Worker {
             return Ok(Some(Duration::ZERO));
         }
         Ok(Some(pg_wakeup::FALLBACK))
+    }
+
+    async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
+        let (card, at) = (&row.card, window.record.reported_at);
+        let here = card.nonce == window.nonce && card.channel == self.channel;
+        let same = here && at.is_some() && card.prompt.reported_at == at;
+        let Some(kept) = card.prompt.kept.clone().filter(|_| same) else {
+            return Ok(());
+        };
+        restore_choice_request(&window.nonce, kept);
+        let mut prompt = describe(window);
+        let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
+        if card.state == State::Open && prompt == card.prompt {
+            row.change(&self.pool, |card| {
+                (card.boot, card.opened) = (self.boot, window.opened);
+                card.prompt.request = request;
+                card.revision += 1;
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn post(
@@ -775,6 +818,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 nonce,
                 posting: None,
                 done: None,
+                started: Instant::now(),
             };
             serving.insert(workers.spawn(worker.run()).id(), channel);
         }
