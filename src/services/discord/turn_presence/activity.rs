@@ -673,7 +673,7 @@ impl HostReading {
         }
         if matches!(answer.0.reason, "closed" | "osc_idle" | "osc_done")
             && !next.ended
-            && guard.facts().is_some_and(InputFacts::question_pending)
+            && guard.facts().is_some_and(|facts| facts.question_pending)
         {
             answer.0.reason = "osc_question";
             stamp.notice.reason = answer.0.reason;

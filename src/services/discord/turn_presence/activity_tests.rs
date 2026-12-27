@@ -1118,6 +1118,7 @@ fn codex_async_question_waits_after_the_turn_ends_and_yields_to_the_next_input_p
                 core.world().sessions[0].report(report);
                 supervisor.tick_at(now).await;
                 assert_eq!(shown(), "blocked", "{report}");
+                assert_eq!(supervisor.state()["activity"], "idle", "{report}");
                 now += LiveSupervisor::SUPERVISOR_TICK;
             }
             let open = activity_now(&rig.shared, &provider, rig.channel).await;

@@ -108,7 +108,7 @@ pub struct InputFacts {
     open_range: Option<(u64, u64)>,
     pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
     local: bool,
-    question_pending: bool,
+    pub question_pending: bool,
     compact_pending: bool,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
@@ -277,10 +277,6 @@ impl InputFacts {
 
     pub fn last_closed_range(&self) -> Option<((u64, u64), u64)> {
         self.last_closed_range
-    }
-
-    pub fn question_pending(&self) -> bool {
-        self.question_pending
     }
 
     pub fn pending_receipt(&self) -> bool {
