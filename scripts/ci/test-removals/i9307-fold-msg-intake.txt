@@ -1,0 +1,2 @@
+agentdesk services::discord::router::message_handler::agy_recorded::tests::recorded_handoff_does_not_report_held_delivery_as_complete | removed | #9307 한 번만 쓰던 참·거짓 변환 함수와 그 오류 문구만 대조한다. 보류된 전달과 재시작 뒤 한 번 전달은 같은 모듈의 PG 시험이 확인한다.
+agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::start_wait::tests::root_recovery_requires_the_exact_ended_pane_and_preserves_the_original_row_pg | removed | #9307 제품의 복구 함수를 부르지 않고 시험 도구가 만든 행과 가짜 화면만 다시 읽는다.
