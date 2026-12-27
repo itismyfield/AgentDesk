@@ -18,12 +18,14 @@ pub enum Outcome {
     Indeterminate(String),
 }
 
+pub type BoundCheck<'a> = dyn Fn() -> Option<bool> + 'a;
+
 pub fn submit(
     logical: &str,
     observe: impl Fn() -> HostStatusObservation,
     ready: impl Fn() -> bool,
     send: impl Fn(&str, &dyn Fn() -> bool) -> InputRun,
-    current: &dyn Fn() -> bool,
+    current: &BoundCheck<'_>,
     poll: Duration,
 ) -> Outcome {
     let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
@@ -32,16 +34,18 @@ pub fn submit(
         HostStatusObservation::Reported(now) => now.rests(),
         _ => false,
     };
-    let still_ready = || current() && at_rest(observe()) && ready() && Instant::now() < deadline;
+    let still_ready =
+        || current() == Some(true) && at_rest(observe()) && ready() && Instant::now() < deadline;
     loop {
-        if !current() {
+        let Some(bound) = current() else {
             return replaced("current");
-        }
+        };
         let seen = observe();
         if seen == HostStatusObservation::Exited {
             return replaced("exited");
         }
-        if at_rest(seen)
+        if bound
+            && at_rest(seen)
             && ready()
             && let Some(Some(result)) =
                 composer_lock::try_with_composer_mutation_lock(logical, || {
@@ -51,7 +55,7 @@ pub fn submit(
             return result;
         }
         if Instant::now() >= deadline {
-            return if current() {
+            return if current().is_some() {
                 Outcome::TimedOut
             } else {
                 replaced("current")
@@ -81,7 +85,7 @@ fn outcome(run: InputRun) -> Outcome {
     }
 }
 
-pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+pub fn send(pane: &HerdrTarget, logical: &str, current: &BoundCheck<'_>) -> Outcome {
     submit(
         logical,
         || HostStatusObservation::Silent,
