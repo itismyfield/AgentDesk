@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import React, { act, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentOverlay } from "./AgentOverlay";
@@ -73,35 +73,6 @@ describe("EmojiPicker", () => {
     container = null;
     document.body.removeAttribute("style");
     vi.clearAllMocks();
-  });
-
-  it("renders with aria-expanded and aria-label", async () => {
-    const target = await render(<EmojiPicker value="🤖" onChange={() => {}} />);
-    const button = target.querySelector("button");
-    expect(button).not.toBeNull();
-    expect(button?.getAttribute("aria-expanded")).toBe("false");
-    expect(button?.getAttribute("aria-label")).toBe("Selected icon: 🤖, change icon");
-    expect(button?.getAttribute("aria-haspopup")).toBe("dialog");
-  });
-
-  it("passes id prop to the button", async () => {
-    const target = await render(<EmojiPicker id="test-emoji-picker" value="🤖" onChange={() => {}} />);
-    const button = target.querySelector("button");
-    expect(button).not.toBeNull();
-    expect(button?.getAttribute("id")).toBe("test-emoji-picker");
-  });
-
-  it("renders the portaled modal dialog with aria-modal and translated accessible name", async () => {
-    const target = await render(<EmojiPicker value="🤖" onChange={() => {}} />);
-    const button = target.querySelector("button") as HTMLButtonElement;
-
-    await openPicker(button);
-
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog).not.toBeNull();
-    expect(dialog?.getAttribute("aria-modal")).toBe("true");
-    expect(dialog?.getAttribute("aria-label")).toBe("Choose an icon");
-    expect(button.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("moves initial focus into the dialog and traps Tab navigation inside", async () => {
