@@ -799,4 +799,92 @@ os._exit(0)"#;
             assert!(prefix.iter().any(|e| matches!(e.record, Record::Exit { code: Some(9), .. })));
         }).await.unwrap();
     }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Peer {
+        Finishes,
+        Dies,
+        DiesUnrecorded,
+        Refuses,
+    }
+
+    async fn close_against(peer: Peer) -> (Option<bool>, bool) {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let script = "sleep 600 >/dev/null & echo $! > tool; while read -r line; do :; done";
+        let provider = super::Launch {
+            program: "/bin/sh".into(),
+            resolution: None,
+            args: vec!["-c".into(), script.into()],
+            cwd: root.clone(),
+            env: Vec::new(),
+            unset_env: Vec::new(),
+        };
+        let launch = relay_launch(&root, "antigravity", &provider);
+        let (plan, dir) = (launch.plan(), launch.dir().to_owned());
+        let nonce = plan.execution_nonce.to_string();
+        let mut record = test_support::record(&plan.owner, &nonce, HostedState::Bound);
+        record.source_ref.initial_source = launch.cancel_source();
+        let spec = dir.with_file_name("spec.json");
+        let relay = tokio::spawn(async move {
+            crate::services::agy_acp::relay::launch::serve(&spec, |_, _| {}).await
+        });
+        let mut client = loop {
+            match Controller::attach(&dir, launch.header()).await {
+                Ok(client) => break client,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        };
+        let cause = client.intent(json!("one")).await.unwrap().start;
+        client.accept(action(cause, "one", b"one\n")).await.unwrap();
+        drop(client);
+        let tool = super::pid_file(&root, "tool");
+        if peer == Peer::DiesUnrecorded {
+            std::fs::remove_file(dir.with_file_name("child.json")).unwrap();
+        }
+        let front = (peer != Peer::Finishes).then(|| {
+            let socket = dir.join(SOCKET);
+            std::fs::remove_file(&socket).unwrap();
+            let front = tokio::net::UnixListener::bind(&socket).unwrap();
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+            front
+        });
+        let running = relay.abort_handle();
+        let dropping = tokio::spawn(async move {
+            while let Some(front) = &front {
+                let connection = front.accept().await.unwrap();
+                if peer != Peer::Refuses {
+                    relay.abort();
+                    let _ = relay.await;
+                    return;
+                }
+                drop(connection);
+            }
+        });
+        let close = crate::services::agy_acp::close_relay(&record);
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), close).await;
+        assert_eq!(running.is_finished(), peer != Peer::Refuses);
+        let ended = super::eventually(std::time::Duration::from_secs(1), || !super::alive(tool));
+        dropping.abort();
+        running.abort();
+        if !ended {
+            assert_eq!(unsafe { libc::kill(tool as i32, libc::SIGKILL) }, 0);
+        }
+        (closed.ok().map(|closed| closed.unwrap_or(false)), ended)
+    }
+
+    #[tokio::test]
+    async fn i8834_relay_that_finishes_or_dies_during_the_close_request_ends_closed() {
+        for peer in [Peer::Finishes, Peer::Dies] {
+            assert_eq!(close_against(peer).await, (Some(true), true), "{peer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn i8834_dropped_connection_fails_at_once_while_the_relay_or_a_tool_runs() {
+        for peer in [Peer::Refuses, Peer::DiesUnrecorded] {
+            assert_eq!(close_against(peer).await, (Some(false), false), "{peer:?}");
+        }
+    }
 }
