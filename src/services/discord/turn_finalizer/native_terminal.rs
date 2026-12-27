@@ -1,8 +1,8 @@
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::domain::human_input::native_source::Ticket;
 use crate::services::discord::SharedData;
-use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::claude_row;
+use crate::services::discord::session_termination::{ExecutionEnd, execution_end};
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES, SourceCapture};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId, SourceRange};

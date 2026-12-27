@@ -319,7 +319,7 @@ pub(super) async fn collect_live_host_paths(
         return Ok(None);
     };
     let rows = live_owners::hosted_cwds(pool).await?;
-    run_blocking_filesystem(move || live_owners::with_sessions(live_owners::probe()?, rows)).await
+    run_blocking_filesystem(move || live_owners::with_sessions(rows)).await
 }
 
 pub(super) fn record_removal(
@@ -872,7 +872,7 @@ mod managed_root_recursion_tests {
 mod git_pointer_fallback_tests {
     use super::git_pointer_missing;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use super::live_owners::{probe, with_sessions};
+    use super::live_owners::with_sessions;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::remove_orphan_worktree_blocking;
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -888,9 +888,7 @@ mod git_pointer_fallback_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use crate::services::process::reaping::CommandReapExt;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, SESSION,
-    };
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use serde_json::json;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1215,15 +1213,14 @@ mod git_pointer_fallback_tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn herdr_answer(rig: &HerdrRig, cwd: &Path, foreground: Option<&Path>) {
-        rig.show_panes(&[PANE]);
-        rig.answer(
-            "pane.get",
-            json!({"type":"pane_info","pane":{
-                "pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,
-                "cwd":cwd,"foreground_cwd":foreground
-            }}),
-        );
+    fn owners_at(path: &Path, recorded: Option<String>) -> Option<HashSet<String>> {
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let mut record = hosted::record(&hosted::owner("42"), "live", HostedState::Bound);
+        let _hosts = core.take_over(&mut record, &[]);
+        core.world().sessions[0].cwd = json!(path);
+        let lookup =
+            HostedLookup::Found(HostedObservation::for_test(42, Some(hosted::wire(&record))));
+        with_sessions(vec![(recorded, lookup)])
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1235,10 +1232,7 @@ mod git_pointer_fallback_tests {
                 42,
                 Some(hosted::wire(&retired)),
             ));
-            let owners = with_sessions(
-                HashSet::new(),
-                vec![(Some(path.display().to_string()), lookup)],
-            );
+            let owners = with_sessions(vec![(Some(path.display().to_string()), lookup)]);
             let report = sweep(&path, owners);
             assert_eq!(report.removed_dirs, 1);
             assert!(!path.exists());
@@ -1247,32 +1241,15 @@ mod git_pointer_fallback_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn sweep_keeps_worktree_used_by_live_herdr_execution() {
+    fn sweep_keeps_worktree_used_by_live_core_execution() {
         with_worktree(|path| {
-            let rig = HerdrRig::start();
-            let registry = rig.registry_on_this_thread();
-            herdr_answer(&rig, &path, None);
             let recorded = path.with_file_name("wt-recorded");
             std::fs::create_dir(&recorded).unwrap();
-            let mut owner = hosted::owner("42");
-            owner.owner_node = NODE.into();
-            let mut record = hosted::record(&owner, "live", HostedState::Bound);
-            let location = record.location.as_mut().unwrap();
-            location.execution_node = NODE.into();
-            location.endpoint_config_key = KEY.into();
-            location.socket_addr = rig.socket().display().to_string();
-            location.named_session = SESSION.into();
-            location.pane_id = PANE.into();
-            let lookup =
-                HostedLookup::Found(HostedObservation::for_test(42, Some(hosted::wire(&record))));
-            let owners = probe().and_then(|paths| {
-                with_sessions(paths, vec![(Some(recorded.display().to_string()), lookup)])
-            });
+            let owners = owners_at(&path, Some(recorded.display().to_string()));
             let report = sweep(&path, owners);
             assert!(path.is_dir() && recorded.is_dir());
             assert!(report.scanned_dirs > 0);
             assert_eq!(report.orphan_count, 0);
-            drop(registry);
         });
     }
 
@@ -1284,14 +1261,10 @@ mod git_pointer_fallback_tests {
             std::fs::create_dir(&nested).unwrap();
             let alias = path.with_file_name("alias");
             symlink(&nested, &alias).unwrap();
-            let rig = HerdrRig::start();
-            let registry = rig.registry_on_this_thread();
-            herdr_answer(&rig, Path::new("/other"), Some(&alias));
-            let report = sweep(&path, probe());
+            let report = sweep(&path, owners_at(&alias, None));
             assert!(report.scanned_dirs > 0);
             assert_eq!(report.orphan_count, 0);
             assert!(nested.is_dir());
-            drop(registry);
         });
     }
 
@@ -1325,17 +1298,11 @@ mod git_pointer_fallback_tests {
                 assert_eq!(report.scanned_dirs, 0);
                 assert!(path.is_dir());
             };
-            check(with_sessions(
-                HashSet::new(),
-                vec![(None, HostedLookup::Unknown("invalid".into()))],
-            ));
-            let rig = HerdrRig::start();
-            let registry = rig.registry_on_this_thread();
-            rig.show_panes(&[PANE]);
-            check(probe());
-            herdr_answer(&rig, Path::new("relative"), None);
-            check(probe());
-            drop(registry);
+            check(with_sessions(vec![(
+                None,
+                HostedLookup::Unknown("invalid".into()),
+            )]));
+            check(owners_at(Path::new("relative"), None));
         });
     }
 }

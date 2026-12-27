@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::record_herdr_clear;
+use super::record_hosted_clear;
 use crate::services::session_host;
 use crate::services::tui_o::store::clear_end;
 use crate::services::tui_prompt_dedupe::binding_context;
@@ -8,7 +8,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, Prepar
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingTarget};
 
 #[tokio::test(start_paused = true)]
-async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_bounded() {
+async fn hosted_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_bounded() {
     use crate::config::{TestEnvVarGuard, set_agentdesk_root_for_test};
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
@@ -94,7 +94,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         let mut execution = HostedExecution::pending(owner, nonce.clone(), source_ref);
         execution.state = HostedState::Bound;
         execution.location = Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: host.clone(),
             endpoint_config_key: "proof-test".into(),
             socket_addr: root.join("fixture.sock").display().to_string(),
@@ -174,15 +174,15 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
     pending.location = None;
     pending.expected = None;
     let wrong_nonce = execution_for(&current);
-    record_herdr_clear(channel, &pending);
-    record_herdr_clear(channel, &wrong_nonce);
+    record_hosted_clear(channel, &pending);
+    record_hosted_clear(channel, &wrong_nonce);
     assert!(clear_end::read(root, channel).unwrap().is_empty());
 
     for restart in 1..=5 {
-        record_herdr_clear(channel, &execution);
+        record_hosted_clear(channel, &execution);
         let mut retired = execution.clone();
         retired.state = HostedState::Retired;
-        record_herdr_clear(channel, &retired);
+        record_hosted_clear(channel, &retired);
         let records = clear_end::read(root, channel).unwrap();
         assert_eq!(records.len(), restart);
         let end = records.last().unwrap();
@@ -252,7 +252,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         Some(current.clone()),
         BindingTarget::Source(current.clone()),
     );
-    record_herdr_clear(channel, &execution);
+    record_hosted_clear(channel, &execution);
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
     std::fs::OpenOptions::new()
         .write(true)
@@ -271,7 +271,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
             payload_transcript_path: None,
         },
     );
-    record_herdr_clear(channel, &execution);
+    record_hosted_clear(channel, &execution);
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
     bind(
         channel,
@@ -279,7 +279,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         Some(current.clone()),
         BindingTarget::Source(current.clone()),
     );
-    record_herdr_clear(channel, &execution);
+    record_hosted_clear(channel, &execution);
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
     let pending_seq = bind(
         channel,
@@ -299,7 +299,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
             source: current.clone(),
         },
     );
-    record_herdr_clear(channel, &execution);
+    record_hosted_clear(channel, &execution);
     let records = clear_end::read(root, channel).unwrap();
     assert_eq!(records.len(), 6);
     assert_eq!(records.last().unwrap().binding_seq, resolved);
@@ -323,7 +323,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
             Some(old.clone()),
             BindingTarget::Source(initial.clone()),
         );
-        record_herdr_clear(channel, &execution);
+        record_hosted_clear(channel, &execution);
         let records = clear_end::read(root, channel).unwrap();
         assert_eq!(records.len(), count);
         assert_eq!(records.last().unwrap().binding_seq, settled);

@@ -50,7 +50,7 @@ impl IdleClear<'_> {
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
-    pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
+    pub consent_endpoint: fn(u64) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint>,
 }
 
 pub struct RuntimeHttpCache {
