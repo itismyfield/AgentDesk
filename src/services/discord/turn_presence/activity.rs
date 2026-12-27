@@ -648,6 +648,7 @@ impl HostReading {
         run: Option<unbound::hosted_bound::View>,
         mut answer: Answer,
     ) -> Answer {
+        use BlockedKind::{Auth, Permission, Question};
         use Osc7501State::*;
         let (Some(run), Some(stamp)) = (run, &mut answer.1) else {
             return answer;
@@ -657,23 +658,22 @@ impl HostReading {
         let previous = guard.osc.as_ref().filter(|last| last.nonce == next.nonce);
         let last = previous.and_then(|last| last.turn);
         next.turn = next.turn.or(last);
+        let same_work = last == next.turn
+            || next.status.as_ref().is_some_and(|s| s.state == Blocked)
+                && last.and_then(|turn| turn.checked_add(1)) == next.turn;
         let baseline = previous
-            .filter(|prior| prior.turn == next.turn)
             .and_then(|prior| prior.working_from)
-            .filter(|(generation, _)| *generation == guard.generation);
+            .filter(|(generation, _)| same_work && *generation == guard.generation);
         let known = answer.0.activity != Activity::Unknown;
         next.working_from = match next.status.as_ref() {
-            None => baseline,
             Some(status) if status.rests() => known.then_some((guard.generation, guard.through)),
-            Some(_) if baseline.is_some() || !known => baseline,
-            Some(_) => guard.facts().map(|facts| {
-                let began = previous.is_some_and(|prior| {
-                    let status = prior.status.as_ref();
-                    status.is_some_and(|s| s.rests() || prior.turn != next.turn)
-                });
+            Some(_) if known && baseline.is_none() => guard.facts().map(|facts| {
+                let prior = previous.and_then(|p| p.status.as_ref());
+                let began = prior.is_some_and(|s| s.rests() || !same_work);
                 let closed = facts.last_closed_range().filter(|_| began);
                 (guard.generation, closed.map_or(0, |(_, end)| end))
             }),
+            _ => baseline,
         };
         let next = Arc::new(next);
         let status = next.status.as_ref();
@@ -698,11 +698,9 @@ impl HostReading {
             answer.0 = match (status.state, status.kind) {
                 (Working, _) if finished => answer.0,
                 (Working, _) => observed(Activity::Busy, "osc_working"),
-                (Blocked, Some(BlockedKind::Permission)) => {
-                    observed(Activity::Busy, "osc_permission")
-                }
-                (Blocked, Some(BlockedKind::Question)) => observed(Activity::Busy, "osc_question"),
-                (Blocked, Some(BlockedKind::Auth)) => observed(Activity::Busy, "osc_auth"),
+                (Blocked, Some(Permission)) => observed(Activity::Busy, "osc_permission"),
+                (Blocked, Some(Question)) => observed(Activity::Busy, "osc_question"),
+                (Blocked, Some(Auth)) => observed(Activity::Busy, "osc_auth"),
                 (Blocked, None) => observed(Activity::Busy, "osc_blocked"),
                 (Idle, _) => observed(Activity::Idle, "osc_idle"),
                 (Done, _) => observed(Activity::Idle, "osc_done"),
