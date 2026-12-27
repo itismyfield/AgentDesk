@@ -125,7 +125,7 @@ pub(super) fn after_stream(
         CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource,
         verify_codex_hook_source,
     };
-    use crate::services::session_host::terminal_choice::streamed_until;
+    use crate::services::session_host::terminal_choice::handed_over_at;
     let Some(native) = native else {
         return Ok(StartIntent::Fresh);
     };
@@ -147,18 +147,19 @@ pub(super) fn after_stream(
         dev,
         ino,
     };
-    let length = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
-    let length = length.len();
     let runtime = crate::config::runtime_root().ok_or("no runtime root")?;
     let store = OStore::existing(&runtime).ok_or("no O store")?;
     let operation = format!("stream:{native}");
     Ok(
         match ResumeStart::capture(operation, channel, &source, &store) {
             Ok(start) => StartIntent::Resume(native, start),
-            Err(why) if streamed_until(channel, &native, &source.path) == Some(length) => {
-                return Err(why);
-            }
             Err(why) => {
+                let cursors = store.peek_cursors(channel).map_err(|e| format!("{e:?}"))?;
+                let cursor = cursors.iter().find(|cursor| cursor.source == source);
+                let read = cursor.map_or(0, |cursor| cursor.captured_through);
+                if handed_over_at(channel, &native, &source.path, read).is_some() {
+                    return Err(why);
+                }
                 tracing::warn!(channel, why, "official conversation is not resumable");
                 StartIntent::Fresh
             }

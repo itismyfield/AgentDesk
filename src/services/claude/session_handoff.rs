@@ -43,10 +43,8 @@ pub(super) fn resume_offset(channel: u64, source: &SourceId) -> Result<Option<u6
     let read = crate::services::tui_o::writer::claude_resume_offset(&cursors, source)
         .map_err(|error| format!("O cursor of {path}: {error}"))?;
     Ok(read.or_else(|| {
-        use crate::services::session_host::terminal_choice::streamed_until;
-        let ended = streamed_until(channel, &source.session_id, &source.path)?;
-        let length = std::fs::metadata(&source.path).ok()?.len();
-        (length == ended).then_some(ended)
+        use crate::services::session_host::terminal_choice::handed_over_at;
+        handed_over_at(channel, &source.session_id, &source.path, 0)
     }))
 }
 

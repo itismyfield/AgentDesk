@@ -85,6 +85,7 @@ pub struct Rig {
     cores: [FakeCore; 2],
     home: PathBuf,
     opened: TranscriptStart,
+    pub prompt: &'static str,
     model: Option<&'static str>,
     effort: Option<&'static str>,
     fast: Option<bool>,
@@ -189,6 +190,7 @@ impl Rig {
             cores,
             home,
             opened: TranscriptStart::Missing,
+            prompt: PROMPT,
             model: None,
             effort: None,
             fast: None,
@@ -307,6 +309,75 @@ impl Rig {
         block_in_place(|| Handle::current().block_on(retired)).unwrap();
     }
 
+    pub fn transcript(&self, id: &str) -> PathBuf {
+        if self.provider == ProviderKind::Claude {
+            return claude_transcript_path(&self.home, id, Some(&self.home)).unwrap();
+        }
+        let day = self.home.canonicalize().unwrap();
+        let day = day.join("sessions/2026/12/24");
+        day.join(format!("rollout-2026-12-24T07-00-00-{id}.jsonl"))
+    }
+
+    pub async fn talks_officially(&self, id: &str) -> EffortResume {
+        use crate::db::dispatched_sessions::hosted_execution::test_support::{pending, wire};
+        use crate::services::discord::runtime_store::channel_prefs::change_surface;
+        use crate::services::session_host::terminal_choice::Range;
+
+        let path = self.transcript(id);
+        let from = path.metadata().map_or(0, |file| file.len());
+        if from == 0 && self.provider == ProviderKind::Codex {
+            let header = json!({"timestamp": Utc::now(), "type": "session_meta", "payload": {
+                "id": id, "timestamp": Utc::now(), "source": "vscode", "cwd": self.home,
+                "originator": "agentdesk"}});
+            append(&path, &[header]);
+        }
+        let said = match self.provider {
+            ProviderKind::Codex => json!({"type": "event_msg", "payload": {
+                "type": "task_complete", "turn_id": "official", "last_agent_message": "답"}}),
+            _ => json!({"type": "user", "sessionId": id, "timestamp": Utc::now(),
+                "message": {"role": "user", "content": "official"}}),
+        };
+        append(&path, &[said]);
+        let path = path.canonicalize().unwrap();
+        let spoken = Range {
+            conversation: id.into(),
+            from,
+            to: Some(path.metadata().unwrap().len()),
+            file: Some(path),
+        };
+        let surface = change_surface(&self.pool, self.channel, |surface| {
+            surface.mode = Some(Mode::Stream);
+            surface.ranges.push(spoken);
+        });
+        surface.await.unwrap();
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let mut record = pending(&self.owner, &nonce);
+        record.source_ref.initial_source = Some("relay".into());
+        record.state = HostedState::Retired;
+        assert!(record.is_recorded());
+        let stored = sqlx::query(
+            "UPDATE sessions SET hosted_execution = $1, claude_session_id = $2,
+                    raw_provider_session_id = $2, instance_id = $3 WHERE session_key = $4",
+        );
+        let stored = stored.bind(wire(&record)).bind(id).bind(NODE);
+        let stored = stored.bind(self.session_key()).execute(&self.pool);
+        assert_eq!(stored.await.unwrap().rows_affected(), 1);
+        note_live(self.channel, None);
+        EffortResume {
+            original: None,
+            operation: "restart-operation".into(),
+            native_session: id.into(),
+            retired_nonce: nonce,
+            required: true,
+        }
+    }
+
+    pub fn notes_settings(&self, id: &str) {
+        let applied = json!({"type": "thread_settings_applied", "thread_settings": {}});
+        let applied = json!({"type": "event_msg", "payload": applied});
+        append(&self.transcript(id), &[applied]);
+    }
+
     fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
         let cancel = Arc::new(CancelToken::new());
         let (starts, stop) = (Program::of(self), Arc::clone(&cancel));
@@ -378,7 +449,7 @@ impl Rig {
             channel_id,
             endpoint: endpoint.clone(),
             row,
-            prompt: PROMPT,
+            prompt: self.prompt,
             working_dir,
             session_id,
             force_fresh: false,
@@ -396,7 +467,7 @@ impl Rig {
             channel_id,
             endpoint,
             row,
-            prompt: PROMPT,
+            prompt: self.prompt,
             working_dir,
             system_prompt: None,
             allowed_tools: &[],
@@ -566,11 +637,8 @@ impl Program {
         let fresh = || format!("019e660d-4859-7522-9cee-{}", &session.key[..12]);
         let id = context.expected_native_session_id.unwrap_or_else(fresh);
         session.conversation.clone_from(&id);
-        let day = self
-            .home
-            .canonicalize()
-            .unwrap()
-            .join("sessions/2026/12/24");
+        let day = self.home.canonicalize().unwrap();
+        let day = day.join("sessions/2026/12/24");
         let path = day.join(format!("rollout-2026-12-24T07-00-00-{id}.jsonl"));
         if !path.exists() {
             let header = json!({"timestamp": now, "type": "session_meta", "payload": {
