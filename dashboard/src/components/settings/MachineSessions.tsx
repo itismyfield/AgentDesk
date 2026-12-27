@@ -42,7 +42,7 @@ export function MachineSessions({ node, sessions, failed, localId, stale, tr }: 
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
               <span className="min-w-[10rem] flex-1 text-[13px] leading-5 [overflow-wrap:anywhere]">
                 {session.name || key || session.id}
-                <Cap className="ml-2">{[session.provider, session.status].filter(Boolean).join(" · ")}</Cap>
+                <Cap className="ml-2">{[session.provider, session.backend, session.status].filter(Boolean).join(" · ")}</Cap>
               </span>
               {key && confirming === key ? (
                 <span className="flex flex-wrap items-center gap-2">
