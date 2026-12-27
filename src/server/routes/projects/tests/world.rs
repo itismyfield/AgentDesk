@@ -41,8 +41,8 @@ use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::project_engine::planner::{planner_loop, runner_loop};
 use crate::services::project_engine::{Engine, tool::Runner};
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
@@ -134,7 +134,7 @@ impl RoutineBotHttpPort for Bots {
         &'a self,
         _: &'a RoutineInputTarget,
         _: u64,
-        _: String,
+        _: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async { anyhow::bail!("the engine posts no notices") })
     }
