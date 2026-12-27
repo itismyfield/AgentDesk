@@ -9,22 +9,16 @@ pub use preparation_hold::PreparationHold;
 
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
-pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 pub const PROMPT_READY_CANCELLED_ERROR: &str = super::host_input::LegacyInput::Claude.cancelled();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptReadinessKind {
-    FreshTurn,
-    Followup,
-    ProvenWarmFollowup,
     LocalControl,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static FOLLOWUP_TIMEOUT_FOR_TESTS: std::cell::Cell<Option<Duration>> =
-        const { std::cell::Cell::new(None) };
-    pub static FRESH_TIMEOUT_FOR_TESTS: std::cell::Cell<Option<Duration>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -35,21 +29,11 @@ fn followup_prompt_ready_timeout() -> Duration {
     }
     crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
-fn fresh_prompt_ready_timeout() -> Duration {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(timeout) = FRESH_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
-        return timeout;
-    }
-    FRESH_PROMPT_READY_TIMEOUT
-}
 
 impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {
-            Self::FreshTurn => fresh_prompt_ready_timeout(),
-            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => {
-                followup_prompt_ready_timeout()
-            }
+            Self::LocalControl => followup_prompt_ready_timeout(),
         }
     }
 }

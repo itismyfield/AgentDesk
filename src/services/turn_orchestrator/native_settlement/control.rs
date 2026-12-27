@@ -145,42 +145,27 @@ impl ClearProgress {
                 || self.memory_applied && (self.fence.episode.is_none() || self.effects_finished))
     }
 
-    pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
+    fn owns_episode(&self, attempt: &AttemptId) -> bool {
         self.fence
             .episode
             .as_ref()
             .is_some_and(|owner| &owner.attempt == attempt)
-            || self.fence.targets.reservations.contains(attempt)
+    }
+
+    pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
+        self.owns_episode(attempt) || self.fence.targets.reservations.contains(attempt)
     }
 
     pub(super) fn cancellation_won(&self, attempt: &AttemptId) -> bool {
-        self.cancelled
-            && self
-                .fence
-                .episode
-                .as_ref()
-                .is_some_and(|owner| &owner.attempt == attempt)
+        self.cancelled && self.owns_episode(attempt)
     }
 
     pub(super) fn holds_cancel_effect(&self, attempt: &AttemptId) -> bool {
-        self.fence.queue.is_some()
-            && !self.memory_applied
-            && self
-                .fence
-                .episode
-                .as_ref()
-                .is_some_and(|episode| &episode.attempt == attempt)
+        self.fence.queue.is_some() && !self.memory_applied && self.owns_episode(attempt)
     }
 
     pub(super) fn finished_effects(&mut self, attempt: &AttemptId) {
-        if self
-            .fence
-            .episode
-            .as_ref()
-            .is_some_and(|episode| &episode.attempt == attempt)
-        {
-            self.effects_finished = true;
-        }
+        self.effects_finished |= self.owns_episode(attempt);
     }
 
     pub(super) fn withholds_wake(&self, attempt: &AttemptId) -> bool {
@@ -674,7 +659,7 @@ mod stop_contract {
             observed: &ControlFence,
             current: &ChannelMailboxSnapshot,
         ) -> bool {
-            owner.clear_fence().is_none_or(|clear| clear.confirmed())
+            owner.unconfirmed_clear().is_none()
                 && *observed == self.fence
                 && self
                     .fence

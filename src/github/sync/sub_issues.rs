@@ -10,10 +10,10 @@ use sqlx::{Acquire, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
-use crate::db::projects::control::{self, Action};
-use crate::db::projects::items::{self, Item, ItemInput, Priority};
+use crate::db::projects::control;
+use crate::db::projects::items::{self, Item};
 use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs};
-use crate::domain::pipeline::{Criterion, ItemStatus, Stage};
+use crate::domain::pipeline::{Action, Criterion, ItemInput, ItemStatus, Priority, Stage};
 use crate::github::{GitHubAdapter, issue_format};
 use crate::utils::github_links::pull_request;
 

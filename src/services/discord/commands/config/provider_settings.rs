@@ -294,7 +294,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
             .model_session_reset_pending
             .remove(&channel_id);
     }
-    sync_session_reset_pending(shared, channel_id);
     Ok(Some(ModelChange { effort_reset }))
 }
 
@@ -331,43 +330,20 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         shared.check_settings_owner(provider, channel_id).await?;
     }
     let mut settings = shared.settings.write().await;
-    if channel_fast_mode_enabled(shared, channel_id) == enabled
-        && settings
-            .channel_fast_modes
-            .get(&channel_id.get().to_string())
-            .copied()
-            == Some(enabled)
-    {
+    let key = channel_id.to_string();
+    if settings.channel_fast_modes.get(&key) == Some(&enabled) {
         return Ok(false);
     }
     let mut candidate = settings.clone();
-    candidate
-        .channel_fast_modes
-        .insert(channel_id.get().to_string(), enabled);
-    candidate
-        .channel_fast_mode_reset_pending
-        .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, channel_id, provider));
-    let reset = endpoint.is_none();
-    if reset {
+    candidate.channel_fast_modes.insert(key, enabled);
+    candidate.clear_fast_reset(channel_id, Some(provider));
+    if endpoint.is_none() {
         candidate
             .channel_fast_mode_reset_pending
-            .insert(fast_mode_reset_pending_key(channel_id, provider));
+            .insert(format!("{}:{channel_id}", provider.as_str()));
     }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
-    if enabled {
-        shared.overrides.fast_mode_channels.insert(channel_id);
-    } else {
-        shared.overrides.fast_mode_channels.remove(&channel_id);
-    }
-    clear_fast_mode_reset_pending_for_provider(shared, channel_id, provider);
-    if reset {
-        shared
-            .overrides
-            .fast_mode_session_reset_pending
-            .insert(fast_mode_reset_pending_key(channel_id, provider));
-    }
-    sync_session_reset_pending(shared, channel_id);
     Ok(true)
 }
 
@@ -386,31 +362,14 @@ mod truthful_tests {
         let _env = isolate_persistence(root.path());
         std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
         let shared = make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(648611);
         let rt = test_rt();
-        assert!(
-            rt.block_on(update_channel_fast_mode(
-                &shared,
-                "test-token",
-                channel,
-                &ProviderKind::Codex,
-                true,
-                channel
-            ))
-            .is_err()
-        );
-        assert!(!channel_fast_mode_enabled(&shared, channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
-        rt.block_on(async {
-            let settings = shared.settings.read().await;
-            assert!(
-                !settings
-                    .channel_fast_modes
-                    .contains_key(&channel.get().to_string())
-            );
-        });
+        let [fast, channel] = [648611, 6486].map(serenity::ChannelId::new);
+        let provider = ProviderKind::Codex;
+        let save = update_channel_fast_mode(&shared, "test-token", fast, &provider, true, fast);
+        assert!(rt.block_on(save).is_err());
+        let current = channel_fast_mode_setting(&shared, fast);
+        assert!(rt.block_on(current).is_none());
 
-        let channel = serenity::ChannelId::new(6486);
         let result = rt.block_on(update_channel_model_override(
             &shared,
             "test-token",
@@ -420,7 +379,20 @@ mod truthful_tests {
         ));
         assert!(result.is_err());
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        #[cfg(unix)]
+        rt.block_on(async {
+            let discord =
+                crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+            let reset = crate::services::discord::commands::reset_provider_session_if_pending;
+            for id in [fast, channel] {
+                assert!(
+                    reset(&discord.http, &shared, &provider, id, id, None)
+                        .await
+                        .is_none()
+                );
+            }
+            assert!(discord.take().is_empty());
+        });
     }
 
     #[cfg(unix)]
@@ -454,7 +426,8 @@ mod truthful_tests {
             "{error}"
         );
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        let saved = crate::services::discord::settings::load_bot_settings("test-token");
+        assert!(saved.channel_model_overrides.is_empty());
         pool.close().await;
         db.drop().await;
     }

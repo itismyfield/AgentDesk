@@ -1,2 +1,0 @@
-resolver | src/services/routines/agent_executor.rs
-resolver | src/services/routines/discord_log/test_support.rs

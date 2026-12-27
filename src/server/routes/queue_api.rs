@@ -20,26 +20,14 @@ pub struct CancelTurnQuery {
     pub force: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct CancelTurnBody {
-    #[serde(default)]
-    pub force: bool,
-}
-
-fn resolve_cancel_force(query_force: bool, body: &Bytes) -> bool {
-    if body.is_empty() {
-        return query_force;
-    }
-    match serde_json::from_slice::<CancelTurnBody>(body) {
-        Ok(parsed) => parsed.force || query_force,
-        Err(_) => query_force,
-    }
+fn resolve_cancel_force(query_force: bool, body: &[u8]) -> bool {
+    query_force || serde_json::from_slice::<CancelTurnQuery>(body).is_ok_and(|parsed| parsed.force)
 }
 
 #[cfg(test)]
 thread_local! { pub(crate) static CANCEL_SERVICE_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-fn names_home_stop_envelope(body: &[u8]) -> bool {
+fn names_home_stop_envelope(body: &Value) -> bool {
     const FIELDS: [&str; 6] = [
         "v",
         "request_id",
@@ -48,9 +36,7 @@ fn names_home_stop_envelope(body: &[u8]) -> bool {
         "intent",
         "surface",
     ];
-    let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
-    let object = parsed.as_ref().and_then(serde_json::Value::as_object);
-    object.is_some_and(|object| FIELDS.iter().any(|key| object.contains_key(*key)))
+    FIELDS.iter().any(|key| body.get(*key).is_some())
 }
 
 pub async fn cancel_turn(
@@ -60,8 +46,8 @@ pub async fn cancel_turn(
     Query(query): Query<CancelTurnQuery>,
     body: Bytes,
 ) -> AppResult<Reply> {
-    let envelope = names_home_stop_envelope(&body);
-    if envelope {
+    let parsed = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    if names_home_stop_envelope(&parsed) {
         return Err(
             AppError::bad_request("home stop envelope on a direct cancel")
                 .with_context("code", "home_stop_envelope_on_cancel"),
@@ -71,7 +57,7 @@ pub async fn cancel_turn(
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
-    let expected = expected_message(&body)?;
+    let expected = expected_message(parsed)?;
     if force && (fence.is_some() || expected.is_some()) {
         return Err(AppError::bad_request("delegation_stop_cannot_force"));
     }
@@ -98,8 +84,7 @@ pub async fn cancel_turn(
     Ok(ok(response))
 }
 
-fn expected_message(body: &[u8]) -> AppResult<Option<MessageId>> {
-    let body = serde_json::from_slice::<Value>(body).unwrap_or_default();
+fn expected_message(body: Value) -> AppResult<Option<MessageId>> {
     let Some(raw) = body.get("expected_message_id") else {
         return Ok(None);
     };
@@ -451,11 +436,8 @@ mod cancel_queue_preserve_pg_tests {
         message_id: u64,
         channel: ChannelId,
     ) -> crate::services::turn_orchestrator::PendingQueueItem {
-        serde_json::from_value(serde_json::json!({
-            "author_id": 4242, "message_id": message_id, "source_message_ids": [message_id],
-            "queued_generation": 5, "channel_id": channel.get(), "text": QUEUED_TEXT,
-        }))
-        .unwrap()
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        queue_item(channel.get(), message_id, 4242, 5, QUEUED_TEXT)
     }
 
     async fn seed_queued_message(

@@ -1,0 +1,611 @@
+#![cfg(unix)]
+
+use crate::services::session_host::{self, HostKind, registry::session_core_rig_tests::FakeCore};
+use std::sync::Arc;
+use std::time::Duration;
+
+use poise::serenity_prelude::ChannelId;
+use serde_json::json;
+
+use super::*;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
+};
+use crate::services::claude_tui::hook_bundle::statusline;
+use crate::services::discord::host_defer_gate::tests::map_channel;
+use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SessionFixture};
+use crate::test_support::wait::{WAIT_CAP, await_within};
+
+const CHANNEL: u64 = 7_940_001;
+
+async fn short_wait<F: Future>(command: F) -> F::Output {
+    hosted_settings::COMMAND_WAIT
+        .scope(Duration::from_millis(250), command)
+        .await
+}
+
+#[tokio::test]
+async fn hosted_settings_wait_is_scoped_to_the_command() {
+    use hosted_settings::command_wait;
+    let default = Duration::from_secs(45);
+    assert_eq!(command_wait(), default);
+    short_wait(async {
+        assert_eq!(command_wait(), Duration::from_millis(250));
+        let concurrent = tokio::spawn(async { command_wait() });
+        assert_eq!(concurrent.await.unwrap(), default);
+        assert_eq!(command_wait(), Duration::from_millis(250));
+    })
+    .await;
+    assert_eq!(command_wait(), default);
+}
+
+fn native() -> &'static str {
+    static NATIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NATIVE.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
+const NEXT_STEP: &str = "같은 명령을 다시 실행해 주세요.";
+fn configured_endpoint() -> crate::services::hosted_launch::HostedLaunchEndpoint {
+    use crate::config::session_hosts;
+    let endpoint = session_hosts::core_endpoint(CHANNEL).unwrap();
+    crate::services::turn_host::launch_endpoint(endpoint)
+}
+
+struct Fixture {
+    shared: Arc<SharedData>,
+    record: std::path::PathBuf,
+    logical: String,
+    execution: HostedExecution,
+    db: crate::db::test_postgres_db::TestPostgresDb,
+    source_root: tempfile::TempDir,
+    _claude_home: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new(rig: &SessionFixture, state: HostedState) -> Self {
+        Self::for_provider(rig, state, ProviderKind::Claude).await
+    }
+
+    async fn for_provider(
+        rig: &SessionFixture,
+        state: HostedState,
+        provider: ProviderKind,
+    ) -> Self {
+        let cached = (state == HostedState::Bound).then(native);
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        map_channel(&shared, ChannelId::new(CHANNEL), "hosted-effort").await;
+        {
+            let mut core = shared.core.lock().await;
+            let session = core.sessions.get_mut(&ChannelId::new(CHANNEL)).unwrap();
+            session.session_id = cached.map(String::from);
+            session.current_path = Some("/work".into());
+        }
+        shared.settings.write().await.agent = Some("settings-agent".into());
+        let logical = provider.build_tmux_session_name("hosted-effort");
+        std::fs::write(
+            session_host::session_temp_path(&logical, "host_kind"),
+            "herdr_core",
+        )
+        .unwrap();
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let claude_home = tempfile::tempdir().unwrap();
+        std::fs::write(claude_home.path().join("settings.json"), "{}").unwrap();
+        let source_root = tempfile::tempdir_in(claude_home.path()).unwrap();
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BindingContext, PreparedIncarnation,
+        };
+        let ctx: BindingContext = serde_json::from_value(json!({
+            "schema":1,"provider":provider.as_str(),"created_at":chrono::Utc::now(),"execution_nonce":nonce,
+            "tmux_session":logical,"channel_id":CHANNEL,"owner_runtime_root":"test",
+            "host":"herdr_core","expected_native_session_id":native(),"launch_mode":"fresh",
+            "provider_root":source_root.path()
+        }))
+        .unwrap();
+        PreparedIncarnation::create(ctx).unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&logical, "spawn_nonce"),
+            &nonce,
+        )
+        .unwrap();
+        let owner = HostedOwner {
+            provider: provider.as_str().into(),
+            discord_token_hash: shared.token_hash.clone(),
+            channel_id: CHANNEL.to_string(),
+            logical_key: logical.clone(),
+            owner_node: NODE.into(),
+            runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
+        };
+        let at = configured_endpoint();
+        let mut expected = rig.expected(&nonce);
+        expected.binding_provider = provider.as_str().into();
+        let execution = HostedExecution {
+            ownership: Default::default(),
+            launch: None,
+            schema: 1,
+            state,
+            execution_nonce: nonce.clone(),
+            expected: Some(expected),
+            location: Some(HostedLocation {
+                host: "herdr_core".into(),
+                execution_node: at.execution_node,
+                endpoint_config_key: at.config_key,
+                socket_addr: at.socket_addr,
+                named_session: at.session_name,
+                pane_id: PANE.into(),
+            }),
+            source_ref: SourceRef {
+                runtime_root: owner.runtime_root.clone(),
+                channel: CHANNEL.to_string(),
+                provider: provider.as_str().into(),
+                logical_key: logical.clone(),
+                execution_nonce: nonce,
+                initial_source: None,
+                baseline_event_seq: None,
+            },
+            owner,
+        };
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('settings-agent','Settings'), ('other-agent','Other')").execute(&pool).await.unwrap();
+        let key = crate::services::discord::adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            &provider,
+            &logical,
+        );
+        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,$6,'idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
+            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(cached).bind(serde_json::to_value(&execution).unwrap()).bind(provider.as_str()).execute(&pool).await.unwrap();
+        let record = statusline::record_path(&statusline::record_dir(), native());
+        let _ = std::fs::remove_file(&record);
+        let source = source_root.path().join(format!("{}.jsonl", native()));
+        crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
+        Self {
+            shared,
+            record,
+            logical,
+            execution,
+            db,
+            source_root: source_root,
+            _claude_home: claude_home,
+        }
+    }
+
+    async fn bound(
+        rig: &SessionFixture,
+        core: &FakeCore,
+    ) -> (Self, crate::config::session_hosts::ForcedSessionHosts) {
+        let mut fx = Self::new(rig, HostedState::Bound).await;
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let hosts = core.take_over_stored(pool, &mut fx.execution, &[]).await;
+        let session = &mut core.world().sessions[0];
+        session.cwd = json!("/work");
+        session.report("idle");
+        (fx, hosts)
+    }
+
+    async fn command(&self) -> String {
+        self.command_level("high").await
+    }
+
+    async fn command_level(&self, level: &str) -> String {
+        await_within(
+            effort_save_notice(
+                &self.shared,
+                "test-token",
+                ChannelId::new(CHANNEL),
+                &ProviderKind::Claude,
+                level,
+            ),
+            WAIT_CAP,
+        )
+        .await
+    }
+
+    async fn finish(self) {
+        let _ = std::fs::remove_file(self.record);
+        self.shared.pg_pool.as_ref().unwrap().close().await;
+        self.db.drop().await;
+    }
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+fn runtime_with(
+    rig: &SessionFixture,
+    core_threads: impl Fn() + Send + Sync + 'static,
+) -> tokio::runtime::Runtime {
+    let socket = rig.socket().to_owned();
+
+    let install = move || {
+        std::mem::forget(crate::config::session_hosts::force_at_for_test(
+            Some(NODE),
+            &[(CHANNEL, NODE)],
+            &socket,
+            Some(KEY),
+        ));
+        std::mem::forget(crate::services::hosted_admission::force_for_test(
+            crate::services::hosted_admission::Admission::new(
+                true,
+                Some(std::env::temp_dir().join("adk-i7940-no-stop")),
+            ),
+        ));
+    };
+    install();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            core_threads();
+        })
+        .build()
+        .unwrap()
+}
+
+fn settings_env() -> (
+    crate::config::TestEnvVarGuard,
+    crate::config::TestEnvVarGuard,
+) {
+    let node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        std::ffi::OsStr::new(NODE),
+    );
+    let config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CONFIG",
+        &crate::config::runtime_root().unwrap().join("missing.yaml"),
+    );
+    (config, node)
+}
+
+struct SettingsFixture {
+    _hosting: crate::services::discord::health::test_support::HostingConfig,
+    _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
+    _env: (
+        crate::config::TestEnvVarGuard,
+        crate::config::TestEnvVarGuard,
+    ),
+    _temp: Option<crate::config::TestEnvVarGuard>,
+    _root: crate::config::TestRuntimeRootGuard,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl SettingsFixture {
+    fn new(fast: bool) -> Self {
+        let lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let temp = fast.then(|| {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "TMPDIR",
+                root.path(),
+            )
+        });
+        let env = settings_env();
+        let hosts = (!fast)
+            .then(|| crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]));
+        let hosting =
+            crate::services::discord::health::test_support::HostingConfig::tui(&["claude"]);
+        Self {
+            _hosting: hosting,
+            _hosts: hosts,
+            _env: env,
+            _temp: temp,
+            _root: root,
+            _lock: lock,
+        }
+    }
+}
+
+#[test]
+fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
+    use super::super::{
+        channel_fast_mode_setting, config::update_channel_fast_mode, fast_save_notice,
+    };
+    use crate::services::discord::settings::load_bot_settings;
+
+    let settings = SettingsFixture::new(false);
+    let rig = SessionFixture::start();
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let (fx, _hosts) = Fixture::bound(&rig, &core).await;
+        let (token, codex, shared) = ("test-token", ProviderKind::Codex, &fx.shared);
+        let save_off = || update_channel_fast_mode(shared, token, channel, &codex, false, channel);
+        assert!(save_off().await.unwrap());
+        let path = fx.record.clone();
+        let report = move |enabled: bool| {
+            let taken = json!({"session_id": native(), "written_at": now(), "fast_mode": enabled});
+            std::fs::write(&path, taken.to_string()).unwrap();
+        };
+        std::fs::create_dir_all(fx.record.parent().unwrap()).unwrap();
+        report(false);
+        let config = settings._root.path().join("missing.yaml");
+        core.world().on_input = Some(Box::new(move |_| {
+            report(true);
+            std::fs::write(&config, "[").unwrap();
+        }));
+        let live = fast_save_notice(shared, token, channel, &provider, async { channel });
+        let error = await_within(live, WAIT_CAP).await.unwrap_err();
+        assert_eq!(core.world().sessions[0].typed, ["/fast on"]);
+        assert!(error.to_string().contains("채널 설정 저장 실패"), "{error}");
+        let current = channel_fast_mode_setting(shared, channel).await;
+        assert_eq!(current, Some(false));
+        assert!(!save_off().await.unwrap());
+        let saved = load_bot_settings(token);
+        assert!(!saved.channel_fast_modes[&channel.to_string()]);
+        assert!(saved.channel_fast_mode_reset_pending.is_empty());
+        let discord = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+        for target in [&provider, &codex] {
+            let reset = super::super::reset_provider_session_if_pending;
+            let pending = reset(&discord.http, shared, target, channel, channel, None);
+            assert!(pending.await.is_none());
+        }
+        assert!(discord.take().is_empty());
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn a_session_core_takes_effort_and_compact_at_rest_pg() {
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        let _settings = SettingsFixture::new(false);
+        let (rig, core) = (SessionFixture::start(), FakeCore::start(kind));
+        let configured = CHANNEL.to_string();
+        let core_threads = core.thread_installer((NODE, &configured, &ProviderKind::Claude), &[]);
+        runtime_with(&rig, core_threads).block_on(async {
+            let (fx, _hosts) = Fixture::bound(&rig, &core).await;
+            let path = fx.record.clone();
+            core.world().on_input = Some(Box::new(move |_| {
+                let taken = json!({"session_id": native(), "written_at": now(),
+                    "effort": {"level": "high"}});
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, taken.to_string()).unwrap();
+            }));
+            let told = fx.command().await;
+            assert_eq!(told, "effort 설정을 적용했습니다: `high`.", "{kind:?}");
+            {
+                let session = &mut core.world().sessions[0];
+                assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
+                assert_eq!(std::mem::take(&mut session.keys), ["ctrl+s", "enter"]);
+                session.report("working");
+            }
+
+            let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+            let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+            let rest = async {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let session = &mut core.world().sessions[0];
+                assert!(session.typed.is_empty(), "{:?}", session.typed);
+                session.report("idle");
+            };
+            let (told, ()) = tokio::join!(compact, rest);
+            assert_eq!(told, "압축을 시작했어요.", "{kind:?}");
+            {
+                let session = &core.world().sessions[0];
+                assert_eq!(session.typed, ["/compact"], "{kind:?}");
+                assert_eq!(session.keys, ["ctrl+s", "enter"], "{kind:?}");
+            }
+            assert!(rig.keys().is_empty());
+            fx.finish().await;
+        });
+    }
+}
+
+#[test]
+fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, HostedLookupKey, bind_published_source_pg,
+        load_hosted_execution_pg,
+    };
+    use crate::services::claude_tui::input::compact::Outcome;
+    use std::os::unix::fs::MetadataExt;
+
+    let _settings = SettingsFixture::new(false);
+    let (rig, core) = (
+        SessionFixture::start(),
+        FakeCore::start(HostKind::HerdrCore),
+    );
+    let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let fx = Fixture::new(&rig, HostedState::Pending).await;
+        let mut record = fx.execution.clone();
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.cwd = json!("/work");
+            session.report("idle");
+        }
+        let approved = compact::prepare(&fx.shared, &provider, channel, &fx.logical)
+            .await
+            .unwrap();
+        let (checked, signal) = tokio::sync::oneshot::channel();
+        core.world().before_read = Some(Box::new(move || {
+            let _ = checked.send(());
+        }));
+        {
+            let send = approved.send(&fx.shared, channel);
+            tokio::pin!(send);
+            tokio::select! {
+                outcome = &mut send => panic!("before binding: {outcome:?}"),
+                seen = await_within(signal, WAIT_CAP) => seen.unwrap(),
+            }
+            assert!(core.world().sessions[0].typed.is_empty());
+            let key = crate::services::discord::adk_session::build_namespaced_session_key(
+                &fx.shared.token_hash,
+                &provider,
+                &fx.logical,
+            );
+            let HostedLookup::Found(row) =
+                load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
+            else {
+                panic!()
+            };
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let terminal = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            std::fs::write(&source, format!("{terminal}\n")).unwrap();
+            let file = source.metadata().unwrap();
+            let proof = (native(), source.as_path(), (file.dev(), file.ino()));
+            let bound = bind_published_source_pg(
+                pool,
+                &row,
+                &record.owner,
+                &record.execution_nonce,
+                Some(proof),
+            )
+            .await
+            .unwrap();
+            assert_eq!(bound, HostedCasOutcome::Written);
+            assert_eq!(send.await, Outcome::Sent);
+        }
+        assert_eq!(core.world().sessions[0].typed, ["/compact"]);
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn compact_targets_only_the_verified_codex_pane_pg() {
+    verified_compact(ProviderKind::Codex);
+}
+
+#[test]
+fn compact_targets_only_the_verified_claude_pane_pg() {
+    verified_compact(ProviderKind::Claude);
+}
+
+fn verified_compact(provider: ProviderKind) {
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let _settings = SettingsFixture::new(false);
+    let rig = SessionFixture::start();
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let channel = ChannelId::new(CHANNEL);
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let fx = Fixture::for_provider(&rig, HostedState::Bound, provider.clone()).await;
+        let mut record = fx.execution.clone();
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.cwd = json!("/work");
+            session.ask("approval", "Approve?");
+        }
+        let foreign = compact::notice(&fx.shared, &provider, channel, "foreign-pane").await;
+        assert!(
+            foreign.starts_with("/compact를 전달하지 않았어요"),
+            "{foreign}"
+        );
+        assert!(
+            compact::prepare(
+                &fx.shared,
+                &provider,
+                ChannelId::new(CHANNEL + 1),
+                &fx.logical
+            )
+            .await
+            .is_err()
+        );
+        let send = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let session = &mut core.world().sessions[0];
+            assert!(session.typed.is_empty() && session.keys.is_empty());
+            session.report("idle");
+        };
+        let (reply, ()) = tokio::join!(send, release);
+        assert_eq!(reply, "압축을 시작했어요.");
+        {
+            let session = &core.world().sessions[0];
+            assert_eq!(session.typed, ["/compact"]);
+            if provider == ProviderKind::Codex {
+                assert_eq!(session.keys, ["enter"]);
+            } else {
+                assert_eq!(session.keys, ["ctrl+s", "enter"]);
+            }
+        }
+        assert!(rig.keys().is_empty());
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let _settings = SettingsFixture::new(false);
+    for case in ["channel", "cwd", "agent", "pane-cwd", "pending"] {
+        let (rig, core) = (
+            SessionFixture::start(),
+            FakeCore::start(HostKind::HerdrCore),
+        );
+        let threads =
+            core.thread_installer((NODE, &CHANNEL.to_string(), &ProviderKind::Claude), &[]);
+        runtime_with(&rig, threads).block_on(async {
+            let state = if case == "pending" {
+                HostedState::Pending
+            } else {
+                HostedState::Bound
+            };
+            let fx = Fixture::new(&rig, state).await;
+            let mut record = fx.execution.clone();
+            let pool = fx.shared.pg_pool.as_ref().unwrap();
+            let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+            {
+                let session = &mut core.world().sessions[0];
+                session.cwd = json!(if case == "pane-cwd" {
+                    "/other"
+                } else {
+                    "/work"
+                });
+                session.report("idle");
+            }
+            match case {
+                "channel" => {
+                    record.owner.channel_id = (CHANNEL + 1).to_string();
+                    record.source_ref.channel = record.owner.channel_id.clone();
+                    sqlx::query("UPDATE sessions SET hosted_execution=$1")
+                        .bind(serde_json::to_value(&record).unwrap())
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                "cwd" => {
+                    sqlx::query("UPDATE sessions SET cwd='/other'")
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                "agent" => {
+                    sqlx::query("UPDATE sessions SET agent_id='other-agent'")
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let notice = short_wait(fx.command()).await;
+            {
+                let session = &core.world().sessions[0];
+                assert!(
+                    session.typed.is_empty() && session.keys.is_empty(),
+                    "{case}: {notice}"
+                );
+            }
+            assert!(!notice.contains("적용했습니다"), "{case}: {notice}");
+            assert!(
+                notice.to_ascii_lowercase().contains("pane")
+                    || notice.contains("cwd")
+                    || notice.contains("agent")
+                    || notice.contains("입력")
+                    || notice.contains("refused"),
+                "{case}: {notice}"
+            );
+            fx.finish().await;
+        });
+    }
+}

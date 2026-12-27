@@ -16,19 +16,15 @@ pub(super) fn resolve_with(
     cwd: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> PathBuf {
+    if let Some(path) = explicit {
+        return path;
+    }
     let release_root = home.map(|home| home.join(".adk").join("release"));
-    let roots: Vec<PathBuf> = [runtime_root.clone(), cwd, release_root]
-        .into_iter()
-        .flatten()
-        .collect();
-    search(explicit, &roots).unwrap_or_else(|| config_file_path(&runtime_root.unwrap_or_default()))
-}
-
-pub(super) fn search(explicit: Option<PathBuf>, roots: &[PathBuf]) -> Option<PathBuf> {
-    explicit.or_else(|| {
-        roots
-            .iter()
-            .map(|root| config_file_path(root))
-            .find(|path| path.is_file())
-    })
+    runtime_root
+        .iter()
+        .chain(&cwd)
+        .chain(&release_root)
+        .map(|root| config_file_path(root))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| config_file_path(&runtime_root.unwrap_or_default()))
 }

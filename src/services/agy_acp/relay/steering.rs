@@ -36,13 +36,15 @@ pub(crate) enum Steered {
     Absent,
     Silent,
     Joined,
+    Started,
     Declined,
     Refused,
 }
 
 pub(super) fn steered(outcome: &Result<Value, RpcError>) -> Steered {
     match outcome.as_ref().map(|reply| reply["outcome"].as_str()) {
-        Ok(Some("injected" | "startedNewTurn")) => Steered::Joined,
+        Ok(Some("injected")) => Steered::Joined,
+        Ok(Some("startedNewTurn")) => Steered::Started,
         Ok(Some("promptRequired" | "failed")) => Steered::Declined,
         _ => Steered::Refused,
     }

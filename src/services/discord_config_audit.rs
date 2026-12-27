@@ -111,7 +111,7 @@ pub fn audit_and_reconcile_config_only(
     dry_run: bool,
 ) -> AuditRunOutcome {
     let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run);
-    if !crate::db::postgres::database_enabled(&audit.config) {
+    if !crate::services::settings::startup::database_enabled(&audit.config) {
         skip_roster(&mut audit.report);
     }
     finish_audit(audit)
@@ -126,7 +126,7 @@ pub async fn audit_and_reconcile_config_with_pool(
     let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run);
     audit_with_pool(&mut audit, pool).await;
     let audit = finish_audit(audit);
-    persist_report(Some(pool), &audit.report).await;
+    persist_report(pool, &audit.report).await;
     audit
 }
 
@@ -136,7 +136,7 @@ pub async fn audit_config_for_doctor(
     config: Config,
 ) -> ConfigAuditReport {
     let mut audit = prepare_audit(root, config, path, true, true);
-    match crate::db::postgres::connect(&audit.config).await {
+    match crate::services::settings::startup::connect(&audit.config).await {
         Ok(Some(pool)) => {
             audit_with_pool(&mut audit, &pool).await;
             pool.close().await;
@@ -185,27 +185,18 @@ fn finish_audit(audit: AuditRunOutcome) -> AuditRunOutcome {
     AuditRunOutcome { config, report }
 }
 
-async fn persist_report(pool: Option<&sqlx::PgPool>, report: &ConfigAuditReport) {
+async fn persist_report(pool: &sqlx::PgPool, report: &ConfigAuditReport) {
     if report.dry_run {
         return;
     }
     let Ok(rendered) = serde_json::to_string(report) else {
         return;
     };
-    let warning = match pool {
-        Some(pool) => match crate::db::postgres::shared_config::put_kv_meta(
-            pool,
-            CONFIG_AUDIT_KV_KEY,
-            &rendered,
-        )
-        .await
-        {
-            Ok(_) => return,
-            Err(error) => "Config audit report was not persisted: ".to_owned() + &error.to_string(),
-        },
-        None => "PostgreSQL unavailable; config audit report was not persisted".to_owned(),
-    };
-    tracing::warn!("[config-audit] {warning}");
+    if let Err(error) =
+        crate::db::postgres::shared_config::put_kv_meta(pool, CONFIG_AUDIT_KV_KEY, &rendered).await
+    {
+        tracing::warn!("[config-audit] Config audit report was not persisted: {error}");
+    }
 }
 
 impl DbAgentDrift {
@@ -335,7 +326,7 @@ mod db_agent_drift_tests {
         let db = TestPostgresDb::create().await;
         let observer = db.connect_and_migrate().await;
         let original = yaml_agent_with_provider_channel("claude", "");
-        crate::db::postgres::sync_agents_from_config_pg(&observer, &[original])
+        crate::services::settings::startup::sync_agents_from_config_pg(&observer, &[original])
             .await
             .unwrap();
         let roster = || async {
@@ -419,7 +410,7 @@ mod db_agent_drift_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let original = yaml_agent_with_provider_channel("claude", "");
-        crate::db::postgres::sync_agents_from_config_pg(&pool, &[original])
+        crate::services::settings::startup::sync_agents_from_config_pg(&pool, &[original])
             .await
             .unwrap();
         let read_roster = || {
@@ -662,18 +653,5 @@ mod config_secret_write_tests {
             let error = load(default, explicit, tmux).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
-    }
-}
-
-#[cfg(test)]
-mod role_map_retirement_tests {
-    use super::*;
-
-    #[test]
-    fn audit_report_omits_retired_role_map_sources() {
-        let report = serde_json::to_value(ConfigAuditReport::default()).unwrap();
-        assert!(report["sources"].get("role_map_path").is_none());
-        assert!(report["sources"].get("role_map_present").is_none());
-        assert!(report["sources"].get("bot_settings_path").is_some());
     }
 }

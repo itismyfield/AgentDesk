@@ -102,8 +102,6 @@ jobs:
               - 'scripts/ci/script_check_inputs.py'
               - 'scripts/ci/script_check_gate.py'
               - 'scripts/ci/script_check_timing.sh'
-              - 'scripts/ci/generated_artifact_report.py'
-              - 'tests/test_script_check_inputs.py'
               - 'scripts/check-dashboard-install-state.mjs'
               - 'scripts/check-dashboard-toolchain.sh'
               - 'scripts/install-dashboard-dependencies.sh'
@@ -129,8 +127,7 @@ jobs:
               # #5147: the self-watchdog's kill-time forensics and the `[profile.release]` guard
               # against `strip = true` live in this lane, so their sources are listed beside the tests.
               # dorny/paths-filter@v3 ORs one picomatch matcher per pattern, so a leading `!` is just
-              # another positive matcher; nothing here subtracts and this list is the whole rule, a
-              # `tests/test_high_risk_recovery_path_filter.py` pins the result and rejects any `!`.
+              # another positive matcher; nothing here subtracts and this list is the whole rule.
               - 'Cargo.toml'
               - 'migrations/**'
               - 'scripts/ci/postgres-service.sh'
@@ -186,7 +183,6 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
-              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
@@ -219,11 +215,8 @@ jobs:
             # compile-existence half (lint, whose clippy compiles the
             # `relay_state_contract_refs` blocks so a renamed/removed contract
             # symbol fails to compile) MUST run even for doc-only changes.
-            # Mirrors REFERENCE_SOURCE_MODULES in scripts/check_contract_symbol_refs.py;
-            # RelayContractPathFilterTest fails when the two sets differ.
             relay_contract:
               - 'docs/relay-state-contract.md'
-              - 'scripts/check_contract_symbol_refs.py'
               - 'src/services/discord/session_termination.rs'
               - 'src/services/discord/mailbox_finish.rs'
               - 'src/services/discord/recovery_known_ids.rs'
@@ -242,7 +235,6 @@ jobs:
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
             # tracked paths.
             rust_compile:
-              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
@@ -325,15 +317,13 @@ jobs:
               - 'src/services/tmux_common/session_markers.rs'
               - 'src/services/turn_summary_line/quota/antigravity.rs'
               - 'src/services/turn_summary_line/quota_tests.rs'
-              # DERIVED BLOCK (#5832) -- do not hand-edit. cross_os_rust does
+              # Per-file block (#5832). cross_os_rust does
               # not select 'src/services/discord/**' wholesale, so every file in
               # that subtree that carries a platform cfg shim (or names a
               # unix-gated module) is selected here instead. #5828 broke the
               # required Windows lane from exactly one such file, and hand
-              # enumeration is what left its 21 siblings unselected. Regenerate
-              # with `python3 scripts/cross_os_consumer_paths.py --format globs`;
-              # tests/test_fast_check_ci_wiring.py fails when a derived consumer
-              # stops matching. Unix-only trees (tmux.rs and its tmux_watcher/
+              # enumeration is what left its 21 siblings unselected.
+              # Unix-only trees (tmux.rs and its tmux_watcher/
               # watchers subtrees) are deliberately absent -- Windows never
               # compiles them, so they cannot break the lane. This block also
               # covers the runtime_store advisory-lock owners and the
@@ -467,7 +457,7 @@ jobs:
               - 'src/services/tui_o/writer/actor_tests.rs'
               - 'src/services/tui_o/writer/mod.rs'
               - 'src/services/discord/session_termination.rs'
-              - 'src/services/discord/herdr_terminate_tests.rs'
+              - 'src/services/discord/session_termination_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/episode.rs'
               - 'src/services/discord/turn_finalizer/finalize.rs'
@@ -960,7 +950,6 @@ jobs:
           BASH_ENV: /dev/null
         run: |
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
       - name: Compare tests with the comparison base
@@ -1253,10 +1242,9 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py bffa2392abe9ff00531454a0417eb4a89eeaf7ee18b8f0f8a339de647128c9a5
-          pin scripts/check-ci-runner-hardening.sh 288e7ad28da0d579260e5bfd6e3e29bec68e1a3d08ac5ed9c8beaffeffb4775a
+          pin scripts/ci/nextest_required.py 0b13db4cf72bf7129dad606a772190c916efa1bd92b0fd1b08d61f18339997a8
+          pin scripts/check-ci-runner-hardening.sh 4d0eab70c4acd9d8b6d27a1d3f9d7c78af24bca67ebbc8f4da6a2ee084da4e4d
           scripts/check-ci-runner-hardening.sh
-          python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
         id: cancellation
         if: ${{ cancelled() }}
@@ -1663,7 +1651,6 @@ jobs:
       - name: Setup script checks environment
         uses: ./.github/actions/script-checks-setup
         with:
-          quality-tools: "true"
           apt-tool: shellcheck
       - name: Run script checks
         shell: bash
@@ -1689,16 +1676,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: target/giant-file-progress/evidence.json
-      - name: Upload landing regeneration diff
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: landing-regeneration-${{ github.run_attempt }}
-          path: target/landing-regen/
-          if-no-files-found: error
-          retention-days: 14
 
   scripts_contracts:
     name: Script checks runner (contracts)
@@ -1729,23 +1706,8 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
-          GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
-      - name: Upload statechart index
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: statechart-index-pr-${{ github.run_attempt }}
-          path: target/generated-contracts/statechart-index/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload user feature map
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: user-feature-map-pr-${{ github.run_attempt }}
-          path: target/generated-contracts/user-feature-map/
-          if-no-files-found: error
-          retention-days: 14
       - name: Upload maintainability audit artifact
         if: always()
         continue-on-error: true

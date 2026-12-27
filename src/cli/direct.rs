@@ -109,7 +109,7 @@ pub(super) fn prepare_runner(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("cannot check the runner configuration location".into()),
     }
-    let options = crate::db::postgres::connect_options(&config)
+    let options = crate::services::settings::startup::connect_options(&config)
         .map_err(|_| "invalid local PostgreSQL connection settings")?
         .ok_or("local PostgreSQL connection settings required")?;
     if PostgresTarget::from_options(&options).as_ref() != Some(&request.postgres) {
@@ -166,31 +166,6 @@ fn install_runner_config(path: &std::path::Path, config: &Config) -> Result<(), 
     Ok(())
 }
 
-#[cfg(test)]
-mod runner_config_tests {
-    use super::{PostgresTarget, RunnerJoin, install_runner_config};
-
-    #[test]
-    fn cluster_join_installs_config_loadable_with_server_defaults() {
-        let config = RunnerJoin {
-            hub_id: "hub".into(),
-            hub_origin: "https://node-a.tail1234.ts.net".into(),
-            runner_id: "runner".into(),
-            runner_origin: "https://100.64.0.5".into(),
-            postgres: PostgresTarget::new("db.example.test", 5433, "runner_test").unwrap(),
-        }
-        .prepare()
-        .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("runner.yaml");
-        install_runner_config(&path, &config).unwrap();
-        let loaded = crate::config::load_from_path(&path).unwrap();
-        assert_eq!(loaded.server, config.server);
-        assert_eq!(loaded.database, config.database);
-        assert_eq!(loaded.cluster, config.cluster);
-    }
-}
-
 fn print_json(value: &Value) {
     println!(
         "{}",
@@ -200,10 +175,10 @@ fn print_json(value: &Value) {
 
 pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     let config = crate::config::load().map_err(|error| format!("load release config: {error}"))?;
-    if !crate::db::postgres::database_enabled(&config) {
+    if !crate::services::settings::startup::database_enabled(&config) {
         return Err("PostgreSQL is disabled; release migrations cannot be applied".to_string());
     }
-    let pool = crate::db::postgres::connect_for_bootstrap(&config)
+    let pool = crate::services::settings::startup::connect_for_bootstrap(&config)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "PostgreSQL connection unavailable".to_string())?;
@@ -255,7 +230,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     } = loaded;
     if let Some(root) = runtime_root
         .as_ref()
-        .filter(|_| !crate::db::postgres::database_enabled(&config))
+        .filter(|_| !crate::services::settings::startup::database_enabled(&config))
     {
         config = crate::services::discord_config_audit::audit_and_reconcile_config_only(
             root,
@@ -267,7 +242,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
         .config;
     }
 
-    let pg_pool = crate::db::postgres::connect(&config).await?;
+    let pg_pool = crate::services::settings::startup::connect(&config).await?;
     if let Some(pool) = pg_pool.as_ref() {
         crate::db::postgres::with_startup_advisory_lock(pool, || async {
             crate::db::postgres::migrate(pool).await?;

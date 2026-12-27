@@ -32,15 +32,13 @@ mod idle_queue_backlog_tests {
     }
 
     async fn backlog(shared: &crate::services::discord::SharedData, channel: ChannelId, id: u64) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let handle = shared.mailbox(channel);
         let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
         let (path, namespace) = v2_queue(&persistence, channel).unwrap();
         handle.v2_adopt(path, namespace).await.unwrap();
-        let item: PendingQueueItem = serde_json::from_value(serde_json::json!({
-            "author_id":7,"message_id":id,"source_message_ids":[id],"channel_id":channel.get(),
-            "queued_generation":5,"text":"queued before completion"
-        }))
-        .unwrap();
+        let item: PendingQueueItem =
+            queue_item(channel.get(), id, 7, 5, "queued before completion");
         handle
             .v2_admit_ticket(item, format!("t-{id}"))
             .await

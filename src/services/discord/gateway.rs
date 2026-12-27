@@ -17,10 +17,6 @@ pub use self::outbound_messages::{
     edit_outbound_message_classified, send_outbound_message_with_nonce_classified,
 };
 
-fn outbound_policy() -> DiscordOutboundPolicy {
-    DiscordOutboundPolicy::preserve_inline_content().without_idempotency()
-}
-
 pub(super) fn gateway_outbound_message(
     channel_id: ChannelId,
     content: impl Into<String>,
@@ -30,7 +26,7 @@ pub(super) fn gateway_outbound_message(
         "gateway:no-idempotency",
         content,
         channel_id,
-        outbound_policy(),
+        DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
     )
 }
 

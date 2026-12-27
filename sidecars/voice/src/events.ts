@@ -5,6 +5,8 @@ export interface VoiceFrame {
   generation: number
   userId: string
   pcm16: Buffer
+  microphone?: true
+  stream?: 'chunk' | 'end'
 }
 
 export type VoiceEvent =

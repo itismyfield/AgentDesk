@@ -1,10 +1,10 @@
 use super::*;
 
 pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json_at(&api_base(), method, path, body, Caller::Client)
+    request_json_at(&api_base(), method, path, body, Caller::Client).map_err(|error| error.message)
 }
 
-pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
+pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, RequestError> {
     request_json_at(base, "GET", path, None, Caller::Client)
 }
 
@@ -14,7 +14,8 @@ pub fn cmd_api(
     body: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))?;
+    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))
+        .map_err(|error| error.message)?;
     print_json(&value);
     Ok(())
 }
@@ -24,13 +25,28 @@ enum Caller<'a> {
     Api(Option<&'a str>),
 }
 
+#[derive(Debug)]
+pub(crate) struct RequestError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        Self {
+            status: None,
+            message,
+        }
+    }
+}
+
 fn request_json_at(
     base: &str,
     method: &str,
     path: &str,
     body: Option<&str>,
     caller: Caller<'_>,
-) -> Result<Value, String> {
+) -> Result<Value, RequestError> {
     config::test_instance::environment::validate_api_target(base)?;
     let url = if path.starts_with('/') {
         format!("{base}{path}")
@@ -49,7 +65,7 @@ fn request_json_at(
         "PATCH" => a.patch(&url),
         "PUT" => a.put(&url),
         "DELETE" => a.delete(&url),
-        other => return Err(format!("Unsupported method: {other}")),
+        other => return Err(format!("Unsupported method: {other}").into()),
     };
     if let Some(token) = auth_token() {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -77,23 +93,31 @@ fn request_json_at(
                 && let Ok(json) = serde_json::from_str::<Value>(&body)
                 && let Some(context) = json.get("context")
             {
-                return Err(format!("{message}\n{context}"));
+                return Err(RequestError {
+                    status: Some(code),
+                    message: format!("{message}\n{context}"),
+                });
             }
-            return Err(message);
+            return Err(RequestError {
+                status: Some(code),
+                message,
+            });
         }
         Err(ureq::Error::Transport(err)) => {
             return Err(connection_error_hint(
                 &format!("Request failed: {err}"),
                 base,
                 "AGENTDESK_API_URL",
-            ));
+            )
+            .into());
         }
     };
 
     if config::test_instance::requested() && (300..400).contains(&resp.status()) {
-        return Err("test instance API redirect rejected".to_string());
+        return Err("test instance API redirect rejected".to_string().into());
     }
-    resp.into_json().map_err(|e| format!("Parse error: {e}"))
+    resp.into_json()
+        .map_err(|e| RequestError::from(format!("Parse error: {e}")))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,16 +157,6 @@ pub(crate) fn post_local_with(
     local_request(base, path, Sent::Json(body), read_timeout, header)
 }
 
-pub(crate) fn put_local_with(
-    base: &str,
-    path: &str,
-    body: &Value,
-    read_timeout: std::time::Duration,
-    header: (&str, &str),
-) -> Result<(u16, Value), LocalPostError> {
-    local_request(base, path, Sent::Put(body), read_timeout, Some(header))
-}
-
 pub(crate) fn get_local_with(
     base: &str,
     path: &str,
@@ -152,23 +166,7 @@ pub(crate) fn get_local_with(
     local_request(base, path, Sent::Nothing, read_timeout, Some(header))
 }
 
-pub(crate) fn put_local_file(
-    base: &str,
-    path: &str,
-    (file, media): (std::fs::File, &str),
-    read_timeout: std::time::Duration,
-    header: (&str, &str),
-) -> Result<(u16, Value), LocalPostError> {
-    local_request(
-        base,
-        path,
-        Sent::File(file, media),
-        read_timeout,
-        Some(header),
-    )
-}
-
-enum Sent<'a> {
+pub(in crate::cli) enum Sent<'a> {
     Nothing,
     Json(&'a Value),
     Put(&'a Value),
@@ -193,7 +191,7 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
             "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
         }
     };
-    let (status, reply) = post_local(&base, path, &body, LOCAL_POST_READ).map_err(failure)?;
+    let (status, reply) = post_json_local_at(&base, path, &body).map_err(failure)?;
     if !(200..300).contains(&status) {
         if action == "discord-sendcard"
             && let Some(detail) = reply["detail"].as_str()
@@ -211,7 +209,7 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
     Ok(())
 }
 
-fn local_request(
+pub(in crate::cli) fn local_request(
     base: &str,
     path: &str,
     body: Sent<'_>,

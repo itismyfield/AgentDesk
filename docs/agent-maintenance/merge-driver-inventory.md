@@ -40,7 +40,7 @@ checks consume them, so no merge driver is needed for either file.
 **Deliberately excluded** (hand-authored, or emitted by a different generator —
 the driver would clobber real content): `docs/generated/README.md`,
 `maintainability-audit.md` (written by `audit_maintainability.py`, not the
-inventory generator), `pg-audit-checklist.md`.
+inventory generator).
 `ARCHITECTURE.md` is also excluded because it is a
 mixed hand-authored + marker-generated file; regenerating it would not resolve a
 conflict located in its hand-authored prose.
@@ -104,8 +104,6 @@ partially-generated content.
   scripts/giant_file_progress.py` with workspace document refresh enabled.
   Unregistered giants, raw growth, and planning fields warn; unreadable inputs,
   malformed documents, and invalid Git provenance still fail measurement.
-  `check_agent_maintenance_docs.py` consumes the freshly generated, untracked
-  module inventory and warns about giant-surface membership or threshold drift.
 - **Local convenience — the pre-push hook.** `.githooks/pre-push` regenerates
   inventory docs when `src` changed and blocks/amends before push, so most
   tracked drift never leaves the machine. It is a convenience only: it is

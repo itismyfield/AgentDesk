@@ -1,2 +1,0 @@
-key: 460-tui-o-writer-adoption
-| `tui-o-writer` writer adoption (#7651 stage 1, #8705 L1①c) | `870c5ce84b` | Obsolete waits prevent adoption; using a stale source pin violates the exact-pin invariant. | Stable transcript and active custody fence control adoption; the normal EOF start does not replay the old prefix. Stage-1 configs remain historical. [Report](tui-o-writer/writer-adoption.report.md) |

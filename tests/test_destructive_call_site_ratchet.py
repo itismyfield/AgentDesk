@@ -62,7 +62,7 @@ class SourceContractTests(unittest.TestCase):
             "src/services/discord/queue_io/input_owner/effect/codex.rs",
         ]
         for path in paths:
-            code = ratchet.RUST_LEXER._production_text(ROOT / path)
+            code = ratchet._production_text(ROOT / path)
             for category, pattern in ratchet.TMUX_BOUNDARY_PATTERNS.items():
                 with self.subTest(path=path, category=category):
                     self.assertNotRegex(code, pattern)
@@ -518,7 +518,7 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
             write(root, "src/plain.rs", "fn plain() { compute(); }\n")
             with mock.patch.object(ratchet, "_stripped_text") as strip, mock.patch.object(
                 ratchet, "host_terminate_count"
-            ) as literals, mock.patch.object(ratchet.RUST_LEXER, "_production_text") as production:
+            ) as literals, mock.patch.object(ratchet, "_production_text") as production:
                 ratchet.scan(root)
             for lexer in (strip, literals, production):
                 lexer.assert_not_called()
@@ -788,12 +788,30 @@ class ManagedTmuxKillTests(unittest.TestCase):
                 "src/services/discord/test_fixtures/discord_http.rs",
             ):
                 write(root, rel, self.CALL)
+            mount = '#[cfg(test)]\n#[path = "test_fixtures/discord_http.rs"]\nmod discord_http;\n'
+            write(root, "src/services/discord/mod.rs", mount)
             write(root, "src/services/probe.rs", "#[cfg(test)]\nmod tests {\n" + self.CALL + "}\n")
             write(root, "src/services/another.rs", "#[cfg(test)]\nfn test_only() {\n" + self.CALL + "}\n")
             lookalike = "src/services/platform/tmux_extra.rs"
             write(root, lookalike, self.CALL)
             actual, subcounts = ratchet.scan(root)
         self.assertEqual(actual[self.CATEGORY], {lookalike: 1, "src/services/session_host/tmux_host.rs": 1})
+
+    def test_only_files_compiled_solely_for_tests_escape_the_unlink_count(self) -> None:
+        unlink = 'pub fn bad() { std::fs::remove_file("x").ok(); }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "src/lib.rs", "#[cfg(not(test))]\nmod prod;\nmod foo;\n")
+            write(root, "src/prod.rs", '#[cfg(any(test, feature = "test-support"))]\nmod danger;\n')
+            write(root, "src/prod/danger.rs", unlink)
+            write(root, "src/foo.rs", "#[cfg(test)]\nmod tests;\n")
+            write(root, "src/foo/tests.rs", "")
+            write(root, "src/foo/tests/extra.rs", unlink)
+            write(root, "src/upper_lib.rs", "#[cfg(test)]\nmod foo { mod tests { mod extra; } }\n")
+            write(root, "src/bar_tests.rs", "mod helper;\n")
+            write(root, "src/bar_tests/helper.rs", unlink)
+            actual, _ = ratchet.scan(root)
+        self.assertEqual(actual["fs_unlink"], {"src/prod/danger.rs": 1})
 
     def test_fixed_non_managed_limits_allow_decreases_and_refuse_growth(self) -> None:
         allowed = {

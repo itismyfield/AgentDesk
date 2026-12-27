@@ -2,7 +2,7 @@ use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
-    native_terminal::{ended_rows, exact_tail, unanswered},
+    native_terminal::{ended_rows, exact_tail, input_seen, source_id},
     source_binding::{bind_channel_pending, channel_attempt as attempt},
     source_evidence,
 };
@@ -17,6 +17,7 @@ use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::session_host::hosted_run;
+use crate::services::tui_input::input_key::is_real_discord_message_id_value as is_discord_message;
 use crate::services::tui_o::writer::{
     actor::native_input::{
         EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
@@ -31,8 +32,9 @@ use crate::services::tui_o::writer::{
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
-    NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
+    AttemptId, AttemptPhase, Barrier, ChannelSettlement, ChannelStore, Command, Control,
+    Disposition, EffectCapture, EffectReason, NativeControlResult, Receipt, ReceiptKind, Refusal,
+    StoreError,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::{future::Future, pin::Pin};
@@ -168,6 +170,81 @@ pub async fn canonical_host(
     .await
 }
 
+pub async fn recover_head(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    now: u64,
+) -> Result<(), String> {
+    use crate::services::discord::outbound::recovery_notice::enqueue;
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, latest_logged_read};
+    let mailbox = shared.mailbox(channel);
+    let active = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().and_then(|queue| queue.interrupted())))
+        .await?;
+    let Some((key, bootstrap)) = active else {
+        return Ok(());
+    };
+    let mut store = owner.lock().await;
+    let id = AttemptId {
+        namespace: store.namespace().into(),
+        key: key.attempt.nonce.clone(),
+    };
+    let Some(attr) = store.restart_keyed(&id).filter(|a| a.key == key) else {
+        return Ok(());
+    };
+    let pool = shared.pg_pool.as_ref().ok_or("missing outbox")?;
+    let ticket = store.native_ticket(&id).ok_or("missing input")?;
+    let hash = attr.frame_class_hash.clone();
+    let target = &key.attempt.target;
+    let current = latest_logged_read(channel.get(), &target.owner);
+    let seen = if let (Some(source), Ok(Some(event))) = (ticket.source, current)
+        && event.provider == source.provider
+        && event.execution_nonce.as_ref() == Some(&target.execution_nonce)
+        && let BindingTarget::Source(bound) | BindingTarget::Resolved { source: bound, .. } =
+            event.new
+        && bound == source_id(&source)
+        && let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await
+        && let HostedRecord::Known(host) = row.record
+        && host.state == HostedState::Bound
+        && host.holds_target(&ticket.key.target())
+    {
+        let read = store.effect_io(move || input_seen(Some(source), &hash, false));
+        read.await.ok().flatten()
+    } else {
+        None
+    };
+    if bootstrap && seen == Some(false) {
+        return store.return_ended(&mailbox, id).await.map_err(store_error);
+    }
+    let delivered = seen == Some(true);
+    if !delivered {
+        let body = "이 글이 전달되지 않았을 수 있으니 다시 보내 주세요.";
+        let provider = shared.provider.as_str();
+        for msg in attr.originals() {
+            enqueue(pool, provider, channel, msg.into(), msg, body).await?;
+        }
+    }
+    let (key, members) = attr.original_group();
+    mailbox
+        .v2_request(move |slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            if delivered {
+                queue.settle_native(&key, &members, now)
+            } else {
+                queue.retain_native_custody(&key, &members, true)
+            }
+        })
+        .await?;
+    drop(store);
+    if delivered {
+        NativeEffectPorts::new(shared)
+            .settle_if_answered(owner, &id)
+            .await;
+    }
+    Ok(())
+}
+
 pub async fn restart_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -238,6 +315,8 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             Ok(held.filter_map(|entry| entry.untold_native()).collect())
         })
         .await?;
+    let view = &shared.turn_view_reconciler;
+    let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
     let result = async {
         for key in inputs {
@@ -254,22 +333,17 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             let (hash, source) = (attr.frame_class_hash.clone(), ticket.source.clone());
             if pending
                 || matches!(
-                    store.effect_io(move || unanswered(source, &hash)).await,
-                    Ok(Some(true))
+                    store
+                        .effect_io(move || input_seen(source, &hash, true))
+                        .await,
+                    Ok(Some(false))
                 )
             {
                 store
                     .return_ended(&mailbox, id)
                     .await
                     .map_err(store_error)?;
-                markers.extend(originals.into_iter().map(|message| {
-                    shared.turn_view_reconciler.native_marker(
-                        shared,
-                        channel,
-                        message.into(),
-                        Queued,
-                    )
-                }));
+                markers.extend(originals.into_iter().map(queued));
             } else {
                 drop(store);
                 NativeEffectPorts::new(shared)
@@ -293,15 +367,6 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
         (shared.router_ports.owner_wake)(shared, channel);
     }
     result
-}
-
-pub async fn recover_ended(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    owner: &ChannelOwner,
-    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-) -> Result<Option<HashSet<AttemptId>>, String> {
-    recover_channel(shared, channel, owner, clear, None).await
 }
 
 pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce: &str) -> bool {
@@ -349,7 +414,7 @@ fn active_hosted(
         .collect()
 }
 
-async fn recover_channel(
+pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
@@ -547,28 +612,11 @@ impl NativeEffectPorts<'_> {
     }
 }
 
-async fn recover_terminated(
-    owner: &ChannelOwner,
-    deferred: &HashSet<AttemptId>,
-) -> Result<(), String> {
-    let attempts = {
-        let state = owner.lock().await;
-        state
-            .settlement()
-            .attempts()
-            .filter(|(id, attempt)| {
-                !deferred.contains(*id)
-                    && attempt.phase.unresolved()
-                    && state.settlement().native_control_result(id)
-                        == Some(NativeControlResult::Ended)
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>()
-    };
-    for id in attempts {
-        cancel_captured(owner, &id).await?;
-    }
-    Ok(())
+fn awaits_idle(state: &ChannelSettlement, id: &AttemptId, phase: &AttemptPhase) -> bool {
+    matches!(phase, AttemptPhase::Barriered { .. })
+        || matches!(phase, AttemptPhase::Keyed { .. })
+            && phase.source().is_some()
+            && state.native_control_result(id) == Some(NativeControlResult::InterruptAccepted)
 }
 
 pub async fn cancel_captured(owner: &ChannelOwner, id: &AttemptId) -> Result<(), String> {
@@ -691,7 +739,7 @@ impl Port {
             registry_revisions: vec![state.revision()],
             has_open_barrier: state
                 .attempts()
-                .any(|(_, input)| matches!(input.phase, AttemptPhase::Barriered { .. })),
+                .any(|(id, input)| awaits_idle(state, id, &input.phase)),
         }))
     }
 
@@ -994,11 +1042,23 @@ impl Port {
         {
             return Err("native idle binding superseded".into());
         }
-        let ids: Vec<_> = state.settlement().attempts().filter_map(|(id, a)| {
-            matches!(&a.phase, AttemptPhase::Barriered { source, .. } if ordinals.contains(&source.ordinal))
-                .then_some(id.clone())
-        }).collect();
-        for id in ids {
+        let ledger = state.settlement();
+        let ids: Vec<_> = ledger
+            .attempts()
+            .filter_map(|(id, a)| {
+                let source = a.phase.source()?;
+                let keyed = matches!(a.phase, AttemptPhase::Keyed { .. });
+                (ordinals.contains(&source.ordinal)
+                    && awaits_idle(ledger, id, &a.phase)
+                    && (!keyed || current.through > source.range[0] && current.receipts.is_empty()))
+                .then(|| (id.clone(), keyed))
+            })
+            .collect();
+        for (id, keyed) in ids {
+            if keyed {
+                super::native_control::cancel_attempt(&mut state, &id).await?;
+                continue;
+            }
             let capture = EffectCapture {
                 joined: Vec::new(),
                 origins: Vec::new(),
@@ -1047,8 +1107,14 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        let deferred = match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None)
-            .await
+        let deferred = match recover_ended(
+            &self.shared,
+            ChannelId::new(self.channel),
+            &owner,
+            None,
+            None,
+        )
+        .await
         {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
@@ -1070,39 +1136,58 @@ impl Port {
             }
         };
         self.observe_exit(&owner).await;
-        if let Err(detail) = recover_terminated(&owner, &deferred).await {
-            tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
-        }
+        self.drive_pending(&owner, &deferred).await;
+    }
+
+    async fn drive_pending(&self, owner: &ChannelOwner, deferred: &HashSet<AttemptId>) {
         let (unbound, effects) = {
-            let handle = owner.lock().await;
+            let mut handle = owner.lock().await;
             let state = handle.settlement();
-            let unbound: Vec<_> = state
+            let answered = state
                 .attempts()
-                .filter(|(id, _)| !deferred.contains(*id))
-                .filter(|(_, input)| matches!(input.phase, AttemptPhase::Keyed { .. }))
-                .filter_map(|(id, _)| Some((id.clone(), handle.native_ticket(id)?)))
-                .collect();
-            let effects: Vec<_> = state
-                .attempts()
-                .filter(|(id, _)| !deferred.contains(*id))
-                .filter(|(_, a)| {
-                    matches!(
-                        a.phase,
-                        AttemptPhase::OutcomeCommitted { .. } | AttemptPhase::CleanupDone { .. }
-                    )
+                .filter_map(|(_, input)| {
+                    let AttemptPhase::Retired { disposition, .. } = input.phase else {
+                        return None;
+                    };
+                    let id = input.ticket.input;
+                    (disposition == Disposition::Executed && is_discord_message(id)).then_some(id)
                 })
-                .map(|(id, _)| id.clone())
-                .collect();
+                .max()
+                .unwrap_or_default();
+            let (mut unbound, mut effects, mut cancel) = (Vec::new(), Vec::new(), Vec::new());
+            for (id, input) in state.attempts().filter(|(id, _)| !deferred.contains(*id)) {
+                let phase = &input.phase;
+                let keyed = matches!(phase, AttemptPhase::Keyed { .. });
+                let message = input.ticket.input;
+                let superseded = message < answered && is_discord_message(message);
+                let terminated =
+                    state.native_control_result(id) == Some(NativeControlResult::Ended);
+                if phase.unresolved() && (terminated || superseded && keyed) {
+                    if handle.native_ticket(id).is_some() {
+                        cancel.push((id.clone(), superseded));
+                    }
+                } else if keyed && let Some(ticket) = handle.native_ticket(id) {
+                    unbound.push((id.clone(), ticket));
+                } else if phase.outcome().is_some() {
+                    let cancelled = matches!(phase.control(), Some(Control::Cancelled { .. }));
+                    effects.push((id.clone(), superseded && cancelled));
+                }
+            }
+            for (id, ended) in cancel {
+                if let Err(detail) = super::native_control::cancel_attempt(&mut handle, &id).await {
+                    tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
+                } else {
+                    effects.push((id, ended));
+                }
+            }
             (unbound, effects)
         };
         for (id, ticket) in unbound {
             self.bind_pending(&id, &ticket).await;
         }
-        for id in effects {
-            if let Err(detail) = NativeEffectPorts::new(&self.shared)
-                .drive(&owner, &id)
-                .await
-            {
+        let ports = NativeEffectPorts::new(&self.shared);
+        for (id, ended) in effects {
+            if let Err(detail) = ports.drive_execution(owner, &id, ended).await {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");
             }
         }
@@ -1166,7 +1251,7 @@ impl Port {
                 if no_debt(channel.get(), &sources).await.is_err() {
                     return;
                 }
-                recover_channel(&shared, channel, &owner, None, seen.as_ref()).await
+                recover_ended(&shared, channel, &owner, None, seen.as_ref()).await
             };
             match checked {
                 Ok(None) => return,

@@ -552,19 +552,7 @@ pub async fn enqueue_lifecycle_notification_pg(
         reason_code: normalized_reason_code(Some(reason_code)),
         session_key: session_key.as_deref(),
     };
-    let outcome = enqueue_outbox_pg_with_ttl_origin(
-        pool,
-        message,
-        LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS,
-        None,
-        None,
-        None,
-    )
-    .await?;
-    let OutboxEnqueueOutcome::Enqueued { .. } = outcome else {
-        return Ok(false);
-    };
-    Ok(true)
+    enqueue_outbox_pg(pool, message).await
 }
 
 #[cfg(test)]

@@ -3,22 +3,14 @@ use super::*;
 use crate::services::discord::router::message_handler::OwnerTurn;
 
 fn user_intervention(id: u64, text: &str) -> Intervention {
-    Intervention {
-        author_id: UserId::new(id),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: text.to_string(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+    use crate::services::turn_orchestrator::test_support::queue_input;
+    queue_input(
+        id,
+        id,
+        crate::services::discord::runtime_store::process_generation(),
+        text,
+        Instant::now,
+    )
 }
 
 #[tokio::test]

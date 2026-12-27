@@ -2,21 +2,6 @@ use super::*;
 use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 
 impl TuiPromptDedupeState {
-    pub(super) fn record_recent_observed_prompt(
-        &mut self,
-        provider: &str,
-        tmux_session_name: &str,
-        prompt: &str,
-    ) {
-        self.recent_observed_by_tmux
-            .entry(PromptKey::new(provider, tmux_session_name))
-            .or_default()
-            .push_back(TimedValue {
-                value: prompt.to_string(),
-                recorded_at: Instant::now(),
-            });
-    }
-
     pub(super) fn purge_expired(&mut self) {
         let now = Instant::now();
         self.recent_observed_by_tmux.retain(|_, queue| {

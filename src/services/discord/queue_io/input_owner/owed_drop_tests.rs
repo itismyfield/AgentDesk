@@ -12,11 +12,8 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::json;
 
 fn original(channel: u64, id: u64) -> PendingQueueItem {
-    serde_json::from_value(
-        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
-        "channel_id":channel,"queued_generation":5,"text":format!("input {id}")}),
-    )
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel, id, 1, 5, format!("input {id}"))
 }
 
 async fn admit(handle: &ChannelMailboxHandle, channel: u64, id: u64, origin: &str) {

@@ -15,6 +15,20 @@ impl AdmissionTicket {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    #[cfg(unix)]
+    pub(super) async fn retry_original(
+        self,
+        mailbox: &ChannelMailboxHandle,
+        original: PendingQueueItem,
+    ) -> Result<(PendingQueueItem, Self), String> {
+        mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_ref().ok_or("V2 not adopted")?;
+                Ok((owner.retry_original(self.as_str(), &original)?, self))
+            })
+            .await
+    }
 }
 
 impl Default for AdmissionTicket {
@@ -30,14 +44,8 @@ pub enum Admission {
     Rejected(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdmissionState {
-    Committed,
-    Pending,
-    Absent,
-}
-
 pub use crate::services::turn_orchestrator::TurnBind;
+pub use crate::services::turn_orchestrator::queued_head::v2::source_admission::TicketStatus as AdmissionState;
 
 #[cfg(any(test, feature = "test-support"))]
 pub async fn admit(
@@ -59,12 +67,7 @@ pub async fn status(
     handle: &ChannelMailboxHandle,
     ticket: &AdmissionTicket,
 ) -> Result<AdmissionState, String> {
-    let status = handle.v2_admission_status(ticket.0.clone()).await?;
-    Ok(match (status.committed(), status.pending()) {
-        (true, _) => AdmissionState::Committed,
-        (false, true) => AdmissionState::Pending,
-        (false, false) => AdmissionState::Absent,
-    })
+    handle.v2_admission_status(ticket.0.clone()).await
 }
 
 pub async fn exact_turn(
@@ -117,11 +120,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn input(id: u64, text: &str) -> PendingQueueItem {
-        serde_json::from_value(
-            serde_json::json!({"author_id":7,"message_id":id,"channel_id":7272,
-            "source_message_ids":[id],"queued_generation":5,"text":text}),
-        )
-        .unwrap()
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        queue_item(7272, id, 7, 5, text)
     }
 
     async fn owner(

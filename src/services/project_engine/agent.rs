@@ -1,16 +1,15 @@
 use anyhow::{Context, Error as AnyError, Result};
 use chrono::{DateTime, Duration, Utc};
-use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Engine, end, mark, work};
+use super::{ChannelProfiles, Engine, end, mark, work};
 use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
-use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, State};
-use crate::services::discord::internal_api;
+use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
+use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
@@ -48,10 +47,15 @@ pub async fn parent_of<'e>(
     Ok((route.provider.as_str().to_owned(), parent))
 }
 
-fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i64> {
-    use crate::services::discord::org_schema::channel_launch_profiles;
+fn channel_limit(
+    read: ChannelProfiles,
+    parent: u64,
+    provider: &str,
+    danger: u64,
+    now: i64,
+) -> Option<i64> {
     use crate::services::provider_usage::auth_profiles::profile_reset;
-    let configured = channel_launch_profiles(parent.try_into().ok()?);
+    let configured = read(parent.try_into().ok()?);
     let Some((_, profiles)) = configured.filter(|(kind, _)| kind.as_str() == provider) else {
         return profile_reset(provider, "default", danger, now);
     };
@@ -59,14 +63,8 @@ fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i
     profiles.iter().map(reset).min().flatten()
 }
 
-async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
+async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> Result<String> {
     use crate::services::git::worktree_resolver::project_tree;
-    let def = &open.case.definition;
-    let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
-    let Some(stage) = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none()) else {
-        return Ok(None);
-    };
-    let repo = open.item.repo.clone().context("project repository")?;
     let branch = stage.commits().then(|| work::item_branch(&open.item));
     let name = format!("project-{}", run.item_uid);
     let (name, base) = match stage.judges() {
@@ -78,7 +76,7 @@ async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
     };
     let base = base.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
-        project_tree(&repo, &name, branch.as_deref(), base.as_deref()).map(Some)
+        project_tree(repo, &name, branch.as_deref(), base.as_deref())
     })
     .await?
 }
@@ -89,17 +87,10 @@ async fn opened(
     known: Option<u64>,
     name: &str,
 ) -> Result<u64> {
-    if let Some(known) = known {
-        let awake = EditThread::new().archived(false).locked(false);
-        match adk_runtime::services::discord_http::admitted(
-            ChannelId::new(known).edit_thread(&target.owner_http, awake),
-        )
-        .await
-        {
-            Ok(_) => return Ok(known),
-            Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
-            Err(error) => return Err(error.into()),
-        }
+    if let Some(known) = known
+        && target.reopen_thread(known).await?
+    {
+        return Ok(known);
     }
     target.open_thread(parent, name).await
 }
@@ -122,6 +113,7 @@ fn allowed(
     run: &Run,
     parent: u64,
     danger: Option<u64>,
+    read_profiles: ChannelProfiles,
 ) -> RoutineInputClaim {
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
@@ -153,7 +145,7 @@ fn allowed(
                 Some(now)
             } else if routed {
                 let danger = danger.context("provider pressure unavailable")?;
-                channel_limit(parent, &provider, danger, now)
+                channel_limit(read_profiles, parent, &provider, danger, now)
             } else {
                 None
             };
@@ -209,7 +201,13 @@ impl Engine {
             let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
             let now = open.case.now.timestamp();
             let danger = danger.context("provider pressure unavailable")?;
-            if let Some(reset) = channel_limit(parent, provider, danger, now) {
+            if let Some(reset) = channel_limit(
+                self.agent_ports.channel_profiles,
+                parent,
+                provider,
+                danger,
+                now,
+            ) {
                 let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
                 let withdraw = |latest: &mut Open| {
                     latest.case.withdraw(run, until);
@@ -276,7 +274,7 @@ impl Engine {
         let over = match thread_of(run) {
             None => true,
             Some(_) if self.over(run, by).await? => true,
-            Some(thread) => internal_api::end_channel_turn(thread).await == Ok(false),
+            Some(thread) => (self.agent_ports.end_turn)(thread).await == Ok(false),
         };
         match over {
             true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
@@ -297,6 +295,30 @@ impl Engine {
         };
         let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
         let target = bots.input_target(&provider, parent, true).await?;
+        let def = &open.case.definition;
+        let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
+        let stage = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none());
+        let tree = if let Some(stage) = stage {
+            let id = open.item.repo.clone().context("project repository")?;
+            let repo = project_repo(config, id).await;
+            let why = repo.as_ref().err();
+            if run.evidence["error"].as_str() != why.map(String::as_str)
+                && (why.is_some() || run.evidence["error_at"].is_null())
+            {
+                mark(&self.pool, config, run, |run, _| {
+                    run.evidence["error"] = json!(why);
+                    run.evidence["error_at"] = Value::Null;
+                })
+                .await?;
+                if let Some(error) = why {
+                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+                }
+            }
+            let Ok(repo) = repo else { return Ok(()) };
+            Some((stage, repo))
+        } else {
+            None
+        };
         let mut run = run.clone();
         if run.state == State::Reserved {
             let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
@@ -307,7 +329,10 @@ impl Engine {
             *slots -= 1;
             run = taken;
         }
-        let cwd = workspace(open, &run).await?;
+        let cwd = match tree {
+            Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
+            None => None,
+        };
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
             let same = old
@@ -332,7 +357,14 @@ impl Engine {
         }
         let request = RoutineTurnStartRequest {
             interrupt_policy: None,
-            admission: allowed(&self.pool, open, &run, parent, danger),
+            admission: allowed(
+                &self.pool,
+                open,
+                &run,
+                parent,
+                danger,
+                self.agent_ports.channel_profiles,
+            ),
             provider,
             parent_channel_id: parent,
             channel_id: thread,

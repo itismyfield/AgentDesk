@@ -1,12 +1,12 @@
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
-#[derive(PartialEq, Eq)]
-enum HeldWait {
-    Ordinary,
-    Readiness,
-}
 impl InputAttempt {
+    fn discord_author(&self) -> bool {
+        use crate::services::tui_input::input_key::is_real_discord_message_id_value;
+        !self.original.author_is_bot && is_real_discord_message_id_value(self.original.message_id)
+    }
+
     pub(super) fn same_members(&self, originals: &[QueueIdentity]) -> bool {
         self.members()
             .map(sources::identity)
@@ -29,19 +29,24 @@ impl SnapshotV2 {
             .map(|input| input.original.message_id)
     }
 
-    fn retain_unconfirmed(&mut self) -> Result<(), String> {
+    fn retain_unconfirmed(&mut self, native_notice: Option<bool>) -> Result<(), String> {
         let input = self
             .head_injection
             .take()
             .ok_or("active head disappeared")?;
         remove_members(self, &input)?;
+        let kind = if native_notice == Some(false) {
+            ""
+        } else {
+            "unconfirmed"
+        };
         self.retained_inputs.push(RetainedInput {
             input,
             reason: RetainedReason::Unconfirmed,
-            disposition: None,
+            disposition: native_notice.map(|_| RetainedDisposition::NativeHeld),
             notice: NoticeIntent {
-                kind: "unconfirmed".into(),
-                enqueued: false,
+                kind: kind.into(),
+                enqueued: native_notice.unwrap_or(false),
             },
         });
         Ok(())
@@ -58,7 +63,7 @@ impl Owner {
             .as_ref()
             .is_some_and(|head| head.phase != HeadPhase::Reserved && head.has_native_intent())
         {
-            next.retain_unconfirmed()?;
+            next.retain_unconfirmed(None)?;
         }
         self.commit(next)
     }
@@ -128,11 +133,11 @@ impl Owner {
     }
 
     pub fn tick(&mut self, now: u64) -> Result<(), String> {
-        self.refuse_expired_front(now)?;
+        self.settle_expired_front(now)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {
-            next.retain_unconfirmed()?;
+            next.retain_unconfirmed(None)?;
         }
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
@@ -150,17 +155,14 @@ impl Owner {
         &mut self,
         key: &AttemptRef,
         originals: &[QueueIdentity],
+        enqueued: bool,
     ) -> Result<(), String> {
         self.recover()?;
         if originals.first() != Some(&key.identity) || key.attempt.nonce.is_empty() {
             return Err("native custody original identity changed".into());
         }
-        if let Some(entry) = self
-            .snapshot
-            .retained_inputs
-            .iter()
-            .find(|entry| key.matches(&entry.input))
-        {
+        let mut held = self.snapshot.retained_inputs.iter();
+        if let Some(entry) = held.find(|entry| key.matches(&entry.input)) {
             return (entry.native_held() && entry.input.same_members(originals))
                 .then_some(())
                 .ok_or_else(|| "native retained originals changed".into());
@@ -168,29 +170,26 @@ impl Owner {
         if self.native_receipts_match(key, originals)? {
             return Ok(());
         }
+        if !self.snapshot.head_injection.as_ref().is_some_and(|head| {
+            key.matches(head) && head.phase != HeadPhase::Reserved && head.same_members(originals)
+        }) {
+            return Err("native held head or originals changed".into());
+        }
         let mut next = self.snapshot.clone();
-        let input = next
-            .head_injection
-            .take()
-            .filter(|input| {
-                key.matches(input)
-                    && input.phase != HeadPhase::Reserved
-                    && input.same_members(originals)
-            })
-            .ok_or("native held head or originals changed")?;
-        remove_members(&mut next, &input)?;
-        next.retained_inputs.push(RetainedInput {
-            input,
-            reason: RetainedReason::Unconfirmed,
-            disposition: Some(RetainedDisposition::NativeHeld),
-            notice: NoticeIntent {
-                kind: String::new(),
-                enqueued: false,
-            },
-        });
+        next.retain_unconfirmed(Some(enqueued))?;
         self.commit(next)?;
         self.revoke_front();
         Ok(())
+    }
+
+    pub fn interrupted(&self) -> Option<(AttemptRef, bool)> {
+        let head = self.snapshot.head_injection.as_ref()?;
+        let key = self.active_attempt().ok()?;
+        let before = self.bootstrapping(&key.attempt.nonce);
+        (head.phase != HeadPhase::Reserved
+            && !self.restarting(&key.attempt.target.execution_nonce)
+            && head.discord_author())
+        .then_some((key, before))
     }
 
     pub(crate) fn reconcile_restart_keyed_notices(
@@ -204,11 +203,7 @@ impl Owner {
             let Some(nonce) = entry.untold_native() else {
                 continue;
             };
-            let original = &entry.input.original;
-            let owed = !original.author_is_bot
-                && crate::services::tui_input::input_key::is_real_discord_message_id_value(
-                    original.message_id,
-                )
+            let owed = entry.input.discord_author()
                 && groups.get(&nonce).is_some_and(|(key, originals)| {
                     !self.restarting(&key.attempt.target.execution_nonce)
                         && key.matches(&entry.input)
@@ -220,7 +215,7 @@ impl Owner {
             }
         }
         if changed {
-            self.commit(next)?
+            self.commit(next)?;
         }
         Ok(())
     }
@@ -401,24 +396,14 @@ impl Owner {
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
+        self.hold_not_sent_with_due(key, proof, None)
     }
 
-    pub fn hold_readiness_not_sent(
+    pub fn hold_not_sent_with_due(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: u64,
-    ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, HeldWait::Readiness)
-    }
-
-    fn hold_not_sent_with_due(
-        &mut self,
-        key: &AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: u64,
-        wait: HeldWait,
+        readiness_at: Option<u64>,
     ) -> Result<(), String> {
         let pre_key_hold = super::readiness_hold::uncapped_channel(proof.channel());
         if self.routine_delivery_closed(key) {
@@ -431,23 +416,26 @@ impl Owner {
             .take_if(|head| key.matches(head))
             .ok_or("stale held attempt")?;
         let message = head.original.message_id;
-        if wait == HeldWait::Readiness {
+        if let Some(now) = readiness_at {
             use crate::services::claude_tui::input::PreparationHold;
-            next.remember_readiness_hold(
+            let hold = next.remember_readiness_hold(
                 head.members(),
                 PreparationHold::IDLE_EVIDENCE_PENDING,
                 now,
             )?;
+            if !pre_key_hold
+                && head
+                    .preparation_hold
+                    .as_ref()
+                    .is_some_and(|p| p["reason"] == PreparationHold::COLD_PANE_UNOBSERVED)
+            {
+                hold.cause = PreparationHold::COLD_PANE_UNOBSERVED.into();
+            }
         }
-        if pre_key_hold
-            && head
-                .payload
-                .as_ref()
-                .is_none_or(|payload| payload.attribution.get("native_intent").is_none())
-        {
+        if pre_key_hold && !head.has_native_intent() {
             next.remember_unkeyed_attempt(key);
         }
-        if pre_key_hold && wait == HeldWait::Ordinary {
+        if pre_key_hold && readiness_at.is_none() {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }

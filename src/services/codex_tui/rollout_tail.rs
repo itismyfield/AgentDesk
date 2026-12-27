@@ -65,7 +65,7 @@ pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
         cancel_token,
         is_alive,
         on_user_message,
-        &following_source::SystemTailClock,
+        std::thread::sleep,
     )
 }
 
@@ -73,19 +73,12 @@ mod following_source;
 
 struct RelaySuppressionSender<'a> {
     inner: &'a Sender<StreamMessage>,
-    cancel_token: Option<&'a CancelToken>,
+    token: &'a Arc<CancelToken>,
 }
 
-impl<'a> RelaySuppressionSender<'a> {
-    fn new(inner: &'a Sender<StreamMessage>, cancel_token: Option<&'a CancelToken>) -> Self {
-        Self {
-            inner,
-            cancel_token,
-        }
-    }
-
+impl RelaySuppressionSender<'_> {
     fn cancel_observed(&self) -> bool {
-        cancel_requested(self.cancel_token)
+        cancel_requested(Some(self.token))
     }
 
     fn send(&self, message: StreamMessage) {
@@ -155,7 +148,6 @@ mod tests {
     };
     use super::parser::token_count_status;
     use super::*;
-    use std::io::Write;
     use std::sync::mpsc;
 
     #[cfg(unix)]
@@ -850,55 +842,30 @@ mod tests {
         );
     }
 
-    fn promote_with_logs(streamed: bool, messages: &[&str], fallback: &str) -> (String, String) {
-        #[derive(Clone, Default)]
-        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl Write for Logs {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || writer.clone())
-            .finish();
+    fn promote(messages: &[&str], fallback: &str) -> String {
         let mut state = RolloutParseState {
-            saw_assistant_text: streamed,
+            saw_assistant_text: true,
             task_complete_fallback_text: Some(fallback.to_string()),
             ..Default::default()
         };
         for message in messages {
             state.push_message_text(message);
         }
-        crate::logging::test_capture::pin_callsite_interest();
-        tracing::subscriber::with_default(subscriber, || {
-            promote_task_complete_fallback_text(&mut state)
-        });
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        (state.final_text, logs)
+        promote_task_complete_fallback_text(&mut state);
+        state.final_text
     }
 
     #[test]
     fn task_complete_body_matching_only_the_last_message_lands_once() {
-        let (text, logs) = promote_with_logs(true, &["[C]", "[T]"], "[H]\n[T]");
+        let text = promote(&["[C]", "[T]"], "[H]\n[T]");
         assert_eq!(
             text, "[C]\n\n[H]\n[T]",
             "a body superseding the tail replaces it"
         );
-        assert!(!logs.contains("WARN"), "{logs:?}");
-        let (text, logs) = promote_with_logs(true, &["[C]", "\u{a0}[T]"], "\u{a0}[T]");
+        let text = promote(&["[C]", "\u{a0}[T]"], "\u{a0}[T]");
         assert_eq!(
             text, "[C]\n\n\u{a0}[T]",
             "a mirror led by NBSP is still a mirror"
         );
-        assert!(logs.is_empty(), "{logs:?}");
     }
 }

@@ -1,4 +1,4 @@
-use super::SelectorFileActivity;
+use super::{SelectorFileActivity, normalized};
 use crate::db::dispatched_sessions::ProviderSessionIds;
 use crate::domain::provider::{SessionFile, provider_catalog};
 use crate::services::agy_acp::session_files;
@@ -15,56 +15,33 @@ pub fn selected_provider_session<'a>(
     ids: &'a ProviderSessionIds,
     claude_home: Option<&std::path::Path>,
 ) -> Option<&'a str> {
-    if provider_is_claude(provider_name) {
-        selected_provider_resume_selector_with_claude_home(ids, claude_home)
-    } else if provider_name.is_some_and(|name| name.eq_ignore_ascii_case("antigravity")) {
-        raw_provider_resume_selector(ids)
-    } else {
-        selected_provider_resume_selector(ids)
-    }
-}
-
-fn selected_provider_resume_selector(ids: &ProviderSessionIds) -> Option<&str> {
-    ids.claude_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .or_else(|| raw_provider_resume_selector(ids))
-}
-
-pub(crate) fn raw_provider_resume_selector(ids: &ProviderSessionIds) -> Option<&str> {
-    ids.raw_provider_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
-fn selected_provider_resume_selector_with_claude_home<'a>(
-    ids: &'a ProviderSessionIds,
-    claude_home: Option<&std::path::Path>,
-) -> Option<&'a str> {
-    let cached = ids
-        .claude_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
     let raw = raw_provider_resume_selector(ids);
-    let cwd = ids
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    if provider_name.is_some_and(|name| name.eq_ignore_ascii_case("antigravity")) {
+        return raw;
+    }
+    let cached = normalized(ids.claude_session_id.as_deref());
+    if !provider_is_claude(provider_name) {
+        return cached.or(raw);
+    }
+
+    let cwd = normalized(ids.cwd.as_deref());
     let cached_activity = cwd.zip(cached).and_then(|(cwd, selector)| {
         claude_selector_file_activity(cwd, selector, claude_home, None, false)
     });
     let raw_activity = cwd.zip(raw).and_then(|(cwd, selector)| {
-        let evidence = raw_transcript_persisted_growth_evidence(ids, selector);
+        let watermark_matches =
+            normalized(ids.raw_provider_transcript_watermark_session_id.as_deref())
+                == Some(selector);
+        let watermark = ids
+            .raw_provider_transcript_len_watermark
+            .filter(|value| watermark_matches && *value > 0)
+            .and_then(|value| u64::try_from(value).ok());
         claude_selector_file_activity(
             cwd,
             selector,
             claude_home,
-            evidence.len_watermark,
-            evidence.growth_proven,
+            watermark,
+            watermark_matches && ids.raw_provider_transcript_growth_proven,
         )
     });
 
@@ -76,6 +53,10 @@ fn selected_provider_resume_selector_with_claude_home<'a>(
         ids.cache_entry_age_secs,
         crate::services::tui_turn_state::STALE_USER_SUBMITTED_RECLAIM_SECS,
     )
+}
+
+pub(crate) fn raw_provider_resume_selector(ids: &ProviderSessionIds) -> Option<&str> {
+    normalized(ids.raw_provider_session_id.as_deref())
 }
 
 fn claude_selector_file_activity(
@@ -120,40 +101,6 @@ pub(crate) fn claude_selector_file_activity_sample(
         mtime_age_secs: file_mtime_age_secs(&metadata),
         observed_growth_since_previous_sample: false,
     })
-}
-
-fn positive_raw_transcript_len_watermark(ids: &ProviderSessionIds) -> Option<u64> {
-    ids.raw_provider_transcript_len_watermark
-        .and_then(|value| u64::try_from(value).ok())
-        .filter(|value| *value > 0)
-}
-
-struct RawTranscriptPersistedGrowthEvidence {
-    len_watermark: Option<u64>,
-    growth_proven: bool,
-}
-
-fn raw_transcript_persisted_growth_evidence(
-    ids: &ProviderSessionIds,
-    raw_provider_session_id: &str,
-) -> RawTranscriptPersistedGrowthEvidence {
-    let raw_provider_session_id = raw_provider_session_id.trim();
-    let watermark_matches_raw_id = !raw_provider_session_id.is_empty()
-        && ids
-            .raw_provider_transcript_watermark_session_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|watermark_session_id| watermark_session_id == raw_provider_session_id);
-    if !watermark_matches_raw_id {
-        return RawTranscriptPersistedGrowthEvidence {
-            len_watermark: None,
-            growth_proven: false,
-        };
-    }
-    RawTranscriptPersistedGrowthEvidence {
-        len_watermark: positive_raw_transcript_len_watermark(ids),
-        growth_proven: ids.raw_provider_transcript_growth_proven,
-    }
 }
 
 fn file_mtime_age_secs(metadata: &std::fs::Metadata) -> Option<i64> {

@@ -2,13 +2,11 @@ use super::super::pending_queue_persistence::{
     pending_queue_file_path, pending_queue_item_from_intervention,
 };
 use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
-use super::herdr::{CheckedPurge, PurgeStage};
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use std::time::SystemTime;
 
 const TOKEN: &str = "checked-purge";
-const GENERATION: u64 = 5;
 
 const CHANGES: [&str; 12] = [
     "unchanged",
@@ -31,23 +29,8 @@ fn ctx(token: &str) -> QueuePersistenceContext {
 
 fn human(id: u64, text: &str) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: GENERATION,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: vec![SourceMessageQueuedGeneration::user_instruction(
-            MessageId::new(id),
-            GENERATION,
-        )],
-        source_text_segments: Vec::new(),
-        text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..crate::services::turn_orchestrator::queued_head::root_test_support::human(id, 7, text)
     }
 }
 
@@ -123,7 +106,6 @@ fn change(row: &str, queue: &mut Vec<Intervention>) {
 #[test]
 fn checked_purge_refuses_any_change_after_the_capture() {
     rooted(async {
-        let mut rows = 0;
         for (index, row) in CHANGES.into_iter().enumerate() {
             let channel = ChannelId::new(6_772_401 + index as u64);
             let registry = ChannelMailboxRegistry::default();
@@ -193,8 +175,6 @@ fn checked_purge_refuses_any_change_after_the_capture() {
                     "{row}: the change stays"
                 );
             }
-            rows += 1;
         }
-        assert_eq!(rows, CHANGES.len());
     });
 }

@@ -1,5 +1,0 @@
-input-single-path/AgyOwnerInputAfter.cfg	AgyOwnerInput	-	-
-input-single-path/AgyOwnerInputMutChargeWait.cfg	AgyOwnerInput	OnlyFailuresSpendBudget	-
-input-single-path/AgyOwnerInputMutIgnoreJoined.cfg	AgyOwnerInput	AcceptedOnce	-
-input-single-path/AgyOwnerInputMutIgnoreJournal.cfg	AgyOwnerInput	AcceptedOnce	-
-input-single-path/AgyOwnerInputMutSettleFirst.cfg	AgyOwnerInput	NothingLost	-

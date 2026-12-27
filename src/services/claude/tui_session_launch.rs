@@ -52,6 +52,20 @@ fn launch_code_mode(
 }
 
 #[cfg(unix)]
+pub fn official_code_mode(
+    channel: u64,
+    (cwd, home): (&std::path::Path, Option<&std::path::Path>),
+    resume: Option<&str>,
+) -> Result<Option<bool>, String> {
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    let transcript = resume
+        .map(|session| claude_transcript_path(cwd, session, home))
+        .transpose()?;
+    let conversation = (resume.unwrap_or_default(), transcript.as_deref());
+    launch_code_mode(Some(channel), resume.is_some(), conversation, None)
+}
+
+#[cfg(unix)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn prepare_hosted_for_login_test(
     prepared: &PreparedIncarnation,
@@ -382,7 +396,7 @@ agents:
   - {{id: launch-off, name: Other, claude: {{code_mode: {other}}}, channels: {{claude: '75233'}}}}
 "#)).unwrap();
             assert!(matches!(
-                crate::config_live_reload::reload_from_path(&config),
+                crate::config_live_reload::reload_from_path(&config, crate::services::tui_o::channel_policy::writer_boot),
                 crate::config_live_reload::ReloadOutcome::Applied { restart_required }
                     if restart_required.is_empty()
             ));

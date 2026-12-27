@@ -5,20 +5,20 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::herdr_gate::{
+use super::host_action_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
 use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};
-#[cfg(unix)]
-use super::hosted::transport::socket_witness;
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
+pub use super::traits::CoreEngineUsability;
 use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
+    herdr_core::HerdrCoreHost, rex::RexHost, traits::ServerProbe,
 };
 use super::{HostedGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
@@ -26,25 +26,32 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
     ProcessStamp,
 };
+pub use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::hosted_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
 use crate::services::tui_input::writer_lease;
 
+#[cfg(unix)]
+const LIST_WAIT: Duration = Duration::from_secs(5);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(50);
 const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
 
 type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
-struct Registered {
+pub(super) struct Registered {
     kind: HostKind,
-    default_socket: Option<fn() -> Option<PathBuf>>,
-    open: fn(&Path) -> Opened,
-    input_waits_for_still_screen: bool,
+    default_socket: fn() -> Option<PathBuf>,
     #[cfg(unix)]
-    list: Option<fn(&mut Command, Option<&Path>)>,
-    onboarding: Option<(&'static str, EngineInstall)>,
+    open: fn(&Path) -> Opened,
+    choice_windows: bool,
+    pub(super) codex_args: &'static [&'static str],
+    list_args: &'static [&'static str],
+    #[cfg(unix)]
+    target: for<'a> fn(&'a mut Command, &Path) -> &'a mut Command,
+    note: &'static str,
+    install: EngineInstall,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -58,6 +65,8 @@ pub enum EngineInstall {
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(serde::Serialize)]
 pub struct OnboardingEngine {
+    #[serde(skip)]
+    pub list: String,
     pub engine: &'static str,
     pub note: &'static str,
     pub usability: CoreEngineUsability,
@@ -86,133 +95,115 @@ const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
     )
 };
 
-const HOSTS: [Registered; 2] = [
+const HOSTS: &[Registered] = &[
     Registered {
         kind: HostKind::HerdrCore,
-        default_socket: Some(hc_socket),
-        open: herdr_core,
-        input_waits_for_still_screen: true,
+        default_socket: hc_socket,
         #[cfg(unix)]
-        list: Some(list_hc),
-        onboarding: Some((
-            "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
-            install_script!(
-                "https://releases.herdr.dev/core/install.sh",
-                "",
-                r#"'mktemp() { if [ "$*" = -d ] && [ -n "${TMPDIR:-}" ]; then set -- -d "$TMPDIR/hc.XXXXXX"; fi; command mktemp "$@"; }' "#
-            ),
-        )),
+        open: |socket| {
+            let hc = |at: &Path| core_binary("hc", at);
+            Ok(Some(Box::new(HerdrCoreHost::new(socket.into(), hc))))
+        },
+        choice_windows: true,
+        codex_args: &["-c", "tui.animations=false"],
+        list_args: &["ls"],
+        #[cfg(unix)]
+        target: |cmd, path| cmd.env("HC_SOCKET", path),
+        note: "hc는 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
+        install: install_script!(
+            "https://releases.herdr.dev/core/install.sh",
+            "",
+            r#"'mktemp() { if [ "$*" = -d ] && [ -n "${TMPDIR:-}" ]; then set -- -d "$TMPDIR/hc.XXXXXX"; fi; command mktemp "$@"; }' "#
+        ),
     },
     Registered {
         kind: HostKind::Rex,
-        default_socket: Some(rex_socket),
-        open: rex,
-        input_waits_for_still_screen: false,
+        default_socket: rex_socket,
         #[cfg(unix)]
-        list: Some(list_rex),
-        onboarding: Some((
-            "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
-            REX_INSTALL,
-        )),
+        open: |socket| {
+            let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
+            Ok(Some(Box::new(RexHost::new(binary, socket.into()))))
+        },
+        choice_windows: true,
+        codex_args: &[],
+        list_args: &["--autostart=false", "ls"],
+        #[cfg(unix)]
+        target: |cmd, path| cmd.args(["-S", &format!("unix://{}", path.display())]),
+        note: "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
+        install: REX_INSTALL,
     },
 ];
 
-fn registered(kind: HostKind) -> Option<&'static Registered> {
+pub(super) fn registered(kind: HostKind) -> Option<&'static Registered> {
     HOSTS.iter().find(|host| host.kind == kind)
 }
 
-pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
-    HOSTS.iter().map(|host| host.kind)
-}
-
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "state", content = "error", rename_all = "snake_case")]
-pub enum CoreEngineUsability {
-    Absent,
-    Usable,
-    Unanswered(String),
-}
-
 #[cfg(unix)]
-fn check_engine(host: &Registered, socket: Option<&Path>) -> Option<CoreEngineUsability> {
-    let list = host.list?;
-    let label = host.kind.label();
-    let root = crate::config::runtime_root().unwrap_or_default();
-    let binary = core_binary(label, &root.join(label));
-    Some(probe_engine(
-        binary,
-        |command| list(command, socket),
-        Duration::from_secs(5),
-    ))
+impl InteractiveSessionHost for ServerProbe<'_> {
+    fn kind(&self) -> HostKind {
+        self.0
+    }
+
+    fn liveness(&self, _: HostSessionRef<'_>) -> HostLiveness {
+        HostLiveness::ProbeError
+    }
+
+    fn socket(&self) -> Option<&Path> {
+        self.1
+    }
+
+    fn list_response(&self, timeout: Duration) -> CoreEngineUsability {
+        use crate::domain::host_observation::endpoint_vars;
+        use CoreEngineUsability::*;
+        let label = self.0.label();
+        let root = crate::config::runtime_root().unwrap_or_default();
+        let binary = core_binary(label, &root.join(label));
+        let Some((host, binary)) = registered(self.0).zip(binary) else {
+            return Absent;
+        };
+        let Some(home) = crate::utils::home_path::env_first_home_dir() else {
+            return Unanswered("HOME unavailable".into());
+        };
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .envs(super::hosted::server_env::server_env(&home));
+        let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME";
+        for key in paths.split_ascii_whitespace().chain(endpoint_vars()) {
+            if let Some(value) = std::env::var_os(key)
+                && (Path::new(&value).is_absolute()
+                    || value.to_string_lossy().starts_with("unix:///"))
+            {
+                command.env(key, value);
+            }
+        }
+        command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
+        if let Some(path) = self.1 {
+            (host.target)(&mut command, path);
+        }
+        command.args(host.list_args);
+        run_bounded(command, timeout, "list command timed out").map_or_else(Unanswered, |_| Usable)
+    }
 }
 
 pub fn onboarding_engines(_cores: &[ChannelEndpoint]) -> Vec<OnboardingEngine> {
     #[cfg(unix)]
     return HOSTS
         .iter()
-        .filter_map(|host| {
-            let (note, install) = host.onboarding?;
+        .map(|host| {
             let core = _cores.iter().find(|core| core.host == host.kind);
-            let usability = check_engine(host, core.map(|core| core.socket_path.as_path()))?;
-            Some(OnboardingEngine {
+            OnboardingEngine {
                 engine: host.kind.label(),
-                note,
-                usability,
-                install,
-            })
+                list: format!("{} {}", host.kind.label(), host.list_args.join(" ")),
+                note: host.note,
+                usability: ServerProbe(host.kind, core.map(|c| c.socket_path.as_path()))
+                    .list_response(LIST_WAIT),
+                install: host.install,
+            }
         })
         .collect();
     #[cfg(not(unix))]
     Vec::new()
-}
-
-#[cfg(unix)]
-fn list_hc(command: &mut Command, socket: Option<&Path>) {
-    command.arg("ls");
-    if let Some(socket) = socket {
-        command.env("HC_SOCKET", socket);
-    }
-}
-
-#[cfg(unix)]
-fn list_rex(command: &mut Command, socket: Option<&Path>) {
-    if let Some(socket) = socket {
-        command.args(["-S", &format!("unix://{}", socket.display())]);
-    }
-    command.args(["--autostart=false", "ls"]);
-}
-
-#[cfg(unix)]
-fn probe_engine(
-    binary: Option<PathBuf>,
-    list: impl FnOnce(&mut Command),
-    timeout: Duration,
-) -> CoreEngineUsability {
-    use CoreEngineUsability::*;
-
-    let Some(binary) = binary else { return Absent };
-    let Some(home) = crate::utils::home_path::env_first_home_dir() else {
-        return Unanswered("HOME unavailable".into());
-    };
-    let mut command = Command::new(binary);
-    command
-        .env_clear()
-        .envs(super::hosted::server_env::server_env(&home));
-    let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
-    for key in paths.split_whitespace() {
-        if let Some(value) = std::env::var_os(key)
-            && (Path::new(&value).is_absolute() || value.to_string_lossy().starts_with("unix:///"))
-        {
-            command.env(key, value);
-        }
-    }
-    command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
-    list(&mut command);
-    match run_bounded(command, timeout, "list command timed out") {
-        Ok(()) => Usable,
-        Err(detail) => Unanswered(detail),
-    }
 }
 
 #[cfg(unix)]
@@ -257,10 +248,9 @@ fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Resu
 }
 
 pub fn install_engine(label: &str) -> Result<(), String> {
-    let host = HostKind::from_label(label).and_then(registered);
-    match host.and_then(|host| host.onboarding) {
-        Some((_, install)) => install_selected(install),
-        _ => Err("No install command for this selection".into()),
+    match HOSTS.iter().find(|host| host.kind.label() == label) {
+        Some(host) => install_selected(host.install),
+        None => Err("No install command for this selection".into()),
     }
 }
 
@@ -284,39 +274,21 @@ fn run_install(_: &str, _: Duration) -> Result<(), String> {
     Err("engine install is not supported on this platform".into())
 }
 
+pub fn reports_choice_windows(kind: HostKind) -> bool {
+    registered(kind).is_some_and(|host| host.choice_windows)
+}
+
 pub fn takes_turns(kind: HostKind, _: &ProviderKind) -> bool {
     registered(kind).is_some()
 }
 
-pub fn input_waits_for_still_screen(kind: HostKind) -> bool {
-    registered(kind).is_some_and(|host| host.input_waits_for_still_screen)
-}
-
+#[cfg(unix)]
 pub fn core_host(kind: HostKind, socket: &Path) -> Opened {
     registered(kind).map_or(Ok(None), |host| (host.open)(socket))
 }
 
-#[cfg(unix)]
-fn herdr_core(socket: &Path) -> Opened {
-    let hc = |socket: &Path| core_binary("hc", socket);
-    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned(), hc);
-    Ok(Some(Box::new(host)))
-}
-
-#[cfg(unix)]
-fn rex(socket: &Path) -> Opened {
-    let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
-    let host = super::rex::RexHost::new(binary, socket.to_owned());
-    Ok(Some(Box::new(host)))
-}
-
 #[cfg(not(unix))]
-fn herdr_core(_: &Path) -> Opened {
-    Ok(None)
-}
-
-#[cfg(not(unix))]
-fn rex(_: &Path) -> Opened {
+pub fn core_host(_: HostKind, _: &Path) -> Opened {
     Ok(None)
 }
 
@@ -354,9 +326,9 @@ pub fn onboarding_core(_kind: HostKind, _cores: &[ChannelEndpoint]) -> Option<Pa
             .iter()
             .find(|core| core.host == _kind)
             .map(|core| core.socket_path.clone())
-            .or_else(host.default_socket?)?;
-        if socket.is_absolute() && check_engine(host, Some(&socket))? == CoreEngineUsability::Usable
-        {
+            .or_else(host.default_socket)?;
+        let probe = ServerProbe(_kind, Some(&socket));
+        if socket.is_absolute() && probe.list_response(LIST_WAIT) == CoreEngineUsability::Usable {
             return Some(socket);
         }
     }
@@ -438,17 +410,16 @@ pub fn live_process(
         HostLiveness::Live => {}
     }
     let unread = || HostError::Protocol("the session's process is unreadable".into());
-    let pid = host.execution_pid(session)?.ok_or_else(unread)?;
-    let start = HostOs.start(pid).map_err(|_| unread())?;
-    Ok(Some(ProcessStamp {
-        pid,
-        start: start_text(start.identity),
-    }))
-}
-
-#[cfg(unix)]
-fn shown<T>(read: Result<T, impl std::fmt::Debug>) -> Result<T, String> {
-    read.map_err(|why| format!("{why:?}"))
+    let root = host.execution_pid(session)?;
+    if let Some(pid) = root
+        && let Ok(start) = HostOs.start(pid)
+    {
+        let start = start_text(start.identity);
+        return Ok(Some(ProcessStamp { pid, start }));
+    }
+    let exited = root.is_some_and(|pid| HostOs.exists(pid) == Ok(false))
+        || host.liveness(session) == HostLiveness::DeadOrAbsent;
+    exited.then_some(None).ok_or_else(unread)
 }
 
 pub struct CoreExecution {
@@ -645,6 +616,11 @@ impl CoreExecution {
         }
     }
 
+    #[cfg(unix)]
+    pub fn check_child_close(&self) -> Result<(), String> {
+        self.closable().map_err(|why| format!("{why:?}"))
+    }
+
     pub fn fence(&self) -> Result<TerminationFence, HostedGateRefusal> {
         self.closable()?;
         close_recorded(&self.at, &self.nonce)
@@ -754,13 +730,6 @@ impl RecordedExecution for CoreExecution {
     fn capture(&self, history_lines: u32) -> Option<Captured> {
         let screen = self.host().capture_screen(self.session(), history_lines);
         (self.liveness() == HostLiveness::Live).then(|| (self.host().kind().as_str(), screen))
-    }
-}
-
-impl CoreExecution {
-    #[cfg(unix)]
-    pub fn check_child_close(&self) -> Result<(), String> {
-        shown(self.closable())
     }
 }
 
@@ -904,7 +873,7 @@ impl HostedExecutionReader for CoreReader {
     }
 
     fn read_pane_with_peer(&self, handle: &str) -> (HostedPaneReading, Option<ServerWitness>) {
-        let peer = socket_witness(Path::new(&self.endpoint.socket_addr)).ok();
+        let peer = self.core.host().server_witness().ok();
         (self.read_pane(handle), peer)
     }
 }

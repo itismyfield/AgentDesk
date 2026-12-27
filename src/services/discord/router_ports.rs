@@ -1,9 +1,5 @@
 #[cfg(unix)]
-use std::collections::HashSet;
-use std::future::Future;
-#[cfg(unix)]
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::path::Path;
 use std::sync::Arc;
 
 use poise::serenity_prelude::{self as serenity, ChannelId};
@@ -24,9 +20,8 @@ use crate::services::turn_orchestrator::Intervention;
 
 use super::super::SharedData;
 
-pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
-
-pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use futures::future::BoxFuture as PortFuture;
+pub type PromoteBlockedFuture<'a> = PortFuture<'a, bool>;
 
 #[cfg(unix)]
 type AgyCompact = for<'a> fn(
@@ -56,6 +51,8 @@ pub struct RouterPorts {
     #[cfg(unix)]
     pub agy_compact: AgyCompact,
     #[cfg(unix)]
+    pub open_conversation: AgyCompact,
+    #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
@@ -64,12 +61,6 @@ pub struct RouterPorts {
     pub attach_restarted_hosted_source: AttachRestartedHostedSource,
     #[cfg(unix)]
     pub rehydrate_codex_rollout: fn(&str, &Path, Option<String>) -> Option<TuiRuntimeBinding>,
-    #[cfg(unix)]
-    pub other_session_claimed_claude_transcripts: fn(&Arc<SharedData>, &str) -> HashSet<PathBuf>,
-    #[cfg(unix)]
-    pub resolve_rehydrated_claude_channel: fn(&str) -> Option<u64>,
-    #[cfg(unix)]
-    pub claude_tui_launch_context: fn(&str) -> Option<(PathBuf, std::time::SystemTime)>,
     #[cfg(unix)]
     pub owner_start_session_key: for<'a> fn(
         &'a Arc<SharedData>,

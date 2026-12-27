@@ -84,6 +84,32 @@ fn a_close_ends_nothing_but_the_recorded_process() {
 }
 
 #[test]
+fn a_program_that_exited_before_its_host_noticed_is_gone() {
+    each_record(|core, record| {
+        let mut program = Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        core.world().pid = Some(program.id());
+        let mut record = record.clone();
+        let start = HostOs.start(program.id()).unwrap();
+        record.expected.as_mut().unwrap().root = ProcessStamp {
+            pid: program.id(),
+            start: start_text(start.identity),
+        };
+        let running = CoreExecution::of(&record).unwrap();
+        assert_eq!(running.liveness(), HostLiveness::Live);
+        drop(program.stdin.take());
+        program.wait().unwrap();
+        assert!(core.world().sessions[0].live);
+        assert!(running.gone(), "{:?}", core.kind());
+        if core.kind() == HostKind::HerdrCore {
+            assert!(running.close().is_ok());
+        }
+    });
+}
+
+#[test]
 fn a_program_that_took_the_place_of_the_recorded_one_gets_no_input() {
     each(|core, running| {
         core.world().pid = Some(std::os::unix::process::parent_id());
@@ -216,22 +242,17 @@ fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
 fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
     use std::os::unix::fs::PermissionsExt;
 
-    let directory = tempfile::tempdir().unwrap();
-    let script = directory.path().join("engine-probe");
+    let directory = crate::config::TestRuntimeRootGuard::new();
+    let script = directory.path().join("hc");
+    let host = ServerProbe(HostKind::HerdrCore, None);
+    let wait = Duration::from_secs(2);
+    assert_eq!(host.list_response(wait), CoreEngineUsability::Absent);
+    use_core_binary_for_test(script.clone(), script.clone());
     let probe = |body: &str, timeout| {
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        probe_engine(
-            Some(script.clone()),
-            |command| list_hc(command, None),
-            timeout,
-        )
+        host.list_response(timeout)
     };
-    let wait = Duration::from_secs(2);
-    assert_eq!(
-        probe_engine(None, |command| list_hc(command, None), wait),
-        CoreEngineUsability::Absent
-    );
     assert_eq!(probe("test \"$*\" = ls", wait), CoreEngineUsability::Usable);
     assert_eq!(
         probe(
@@ -271,8 +292,8 @@ fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
 fn install_reports_the_scripts_own_reason() {
     let wait = Duration::from_secs(5);
     assert_eq!(run_install("exit 0", wait), Ok(()));
-    for host in &HOSTS {
-        if let Some((_, EngineInstall::Run(script))) = host.onboarding {
+    for host in HOSTS {
+        if let EngineInstall::Run(script) = host.install {
             let failed = format!("curl() {{ echo offline >&2; return 6; }}; {script}");
             assert_eq!(run_install(&failed, wait), Err("offline\n".into()));
         }
@@ -299,9 +320,7 @@ case "$2" in "$TMPDIR"/*) exec /usr/bin/mktemp "$@" ;; *) exit 1 ;; esac
     )
     .unwrap();
     std::fs::set_permissions(mktemp, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (_, EngineInstall::Run(script)) =
-        registered(HostKind::HerdrCore).unwrap().onboarding.unwrap()
-    else {
+    let EngineInstall::Run(script) = registered(HostKind::HerdrCore).unwrap().install else {
         panic!("hc needs an installer")
     };
     let status = Command::new("/bin/sh")

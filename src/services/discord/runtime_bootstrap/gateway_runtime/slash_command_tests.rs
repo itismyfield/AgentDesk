@@ -229,7 +229,7 @@ impl Rig {
         focused: Option<(&str, &str)>,
         autocomplete: bool,
     ) -> Value {
-        let mut commands = run_bot_build_slash_commands();
+        let mut commands = commands::registration::slash_commands();
         commands.extend(self.extra.map(|command| command()));
         let options = run_bot_framework_options(commands);
         let registered = options.commands.iter().find(|c| c.name == name).unwrap();
@@ -956,7 +956,7 @@ fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
 
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
-    let commands = run_bot_build_slash_commands();
+    let commands = commands::registration::slash_commands();
     for (command, parameter, expected) in [
         (
             "tool-call",
@@ -967,6 +967,7 @@ fn registered_choices_cover_every_fixed_slash_parameter() {
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
         ("terminal", "engine", vec!["hc", "rex"]),
+        ("tuimode", "mode", vec!["on", "off"]),
     ] {
         let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered
@@ -1644,7 +1645,7 @@ fn registered_census(
 #[test]
 fn registered_slash_census_matches_documented_parameters_and_string_completion() {
     let document = include_str!("../../../../../docs/discord-slash-autocomplete.md");
-    assert_census_matches(&run_bot_build_slash_commands(), document);
+    assert_census_matches(&commands::registration::slash_commands(), document);
 }
 
 fn assert_census_matches(commands: &[poise::Command<Data, Error>], document: &str) {

@@ -62,7 +62,7 @@ async fn repost_reply_travels_as_the_message_reference() {
     let mut envelope = envelope();
     envelope.set_reply_to_for_test(Some(4242));
     let report = send_within(&mock.port(), &envelope, always(), Duration::from_secs(5)).await;
-    assert_eq!((report.wire, report.counted), (1, 1));
+    assert_eq!((report.wire_for_test(), report.counted_for_test()), (1, 1));
     let requests = mock.requests();
     let body: Value = serde_json::from_slice(&requests[0].1).unwrap();
     assert_eq!(body["message_reference"]["message_id"], json!("4242"));
@@ -75,7 +75,7 @@ async fn repost_reply_travels_as_the_message_reference() {
 }
 
 fn summary(report: &DispatchReport) -> Summary {
-    let kind = match &report.outcome {
+    let kind = match &report.outcome_for_test() {
         WireOutcome::Created(_) => "created",
         WireOutcome::Refused(_) => "refused",
         WireOutcome::Throttled(_) => "throttled",
@@ -84,7 +84,12 @@ fn summary(report: &DispatchReport) -> Summary {
         WireOutcome::Unsent(_) => "unsent",
         WireOutcome::TimedOut => "timed_out",
     };
-    (kind, report.wire, report.counted, report.throttled)
+    (
+        kind,
+        report.wire_for_test(),
+        report.counted_for_test(),
+        report.throttled_for_test(),
+    )
 }
 
 #[tokio::test]
@@ -169,9 +174,13 @@ async fn bounded_create_counts_one_post_and_sends_again_only_after_a_confirmed_4
         let report = dispatch(&mock.port(), always()).await;
         assert_eq!(summary(&report), expected, "{name}: {report:?}");
         let requests = mock.requests();
-        assert_eq!(requests.len() as u32, report.wire, "{name}: wire count");
+        assert_eq!(
+            requests.len() as u32,
+            report.wire_for_test(),
+            "{name}: wire count"
+        );
         assert!(requests.iter().all(|(path, _)| *path == messages), "{name}");
-        assert!(report.counted <= 1, "{name}");
+        assert!(report.counted_for_test() <= 1, "{name}");
     }
 }
 
@@ -246,7 +255,7 @@ async fn repost_body_respects_agent_preview_policy_and_card_does_not() {
     for body in [true, false] {
         envelope.set_body_for_test(body);
         let report = send_within(&port, &envelope, always(), Duration::from_secs(5)).await;
-        assert!(matches!(report.outcome, WireOutcome::Created(_)));
+        assert!(matches!(report.outcome_for_test(), WireOutcome::Created(_)));
     }
     let flags: Vec<_> = mock
         .requests()
@@ -291,7 +300,7 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     let mut created_messages = Vec::new();
     for envelope in [&additional, &additional, &original] {
         let report = send_within(&port, envelope, always(), Duration::from_secs(10)).await;
-        let WireOutcome::Created(message) = report.outcome else {
+        let WireOutcome::Created(message) = report.outcome_for_test() else {
             panic!("{report:?}");
         };
         created_messages.push(message);

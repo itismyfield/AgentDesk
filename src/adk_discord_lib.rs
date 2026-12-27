@@ -193,7 +193,7 @@ pub mod services {
         pub mod host_teardown_gate;
         #[cfg(unix)]
         #[cfg(test)]
-        #[path = "execution_identity/herdr_observation_tests.rs"]
+        #[path = "execution_identity/hosted_observation_tests.rs"]
         mod hosted_observation_tests;
         pub mod http;
         pub mod id_bridge;
@@ -219,6 +219,8 @@ pub mod services {
         pub mod metrics;
         #[cfg(unix)]
         pub mod native_owners;
+        #[cfg(unix)]
+        pub mod official_range;
         pub mod outbound;
         pub mod pg_wakeup;
         pub mod placeholder_sweeper;

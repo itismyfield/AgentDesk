@@ -6,7 +6,6 @@ mod boot_sigterm;
 mod commit_latch;
 pub(super) use commit_latch::{committed_nonce, latch_commit};
 mod deferred_restart;
-mod framework_setup;
 mod gateway_handback_breaker;
 #[cfg(test)]
 mod gateway_handback_integration_tests;
@@ -45,7 +44,6 @@ mod shutdown;
 mod spawns;
 mod startup_doctor;
 
-pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;
 use self::framework_setup::run_bot_framework_setup;
 use self::gateway_handback_breaker::GatewayHandbackBreaker;
 use self::gateway_lease::{
@@ -60,12 +58,72 @@ pub(in crate::services::discord) use self::restored_state::{
 };
 #[cfg(test)]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
-use self::shared_data::{
-    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, run_bot_build_shared_data,
-};
+use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
+
+mod framework_setup {
+    use super::*;
+
+    pub(super) async fn run_bot_framework_setup(
+        ctx: &serenity::Context,
+        ready: &serenity::Ready,
+        framework: &poise::Framework<Data, Error>,
+        shared: Arc<SharedData>,
+        provider_for_setup: ProviderKind,
+        token_owned: String,
+        reconcile: Arc<ReconcileBarrier>,
+    ) -> Result<Data, Error> {
+        let commands = &framework.options().commands;
+        if !commands.is_empty() {
+            for guild in &ready.guilds {
+                commands::registration::register(ctx, guild.id, commands).await;
+            }
+        }
+        tracing::info!("  ✓ Bot connected");
+        shared
+            .bot_connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
+        let health_registry_for_setup = &reconcile.health_registry;
+        super::super::chat_cards::recover(&shared, health_registry_for_setup);
+        super::super::decisions::worker::spawn(&shared, health_registry_for_setup.clone());
+        super::super::user_pairing::spawn(&shared);
+        super::spawn_turn_completion_idle_queue_listener(
+            shared.clone(),
+            provider_for_setup.clone(),
+        );
+        health_registry_for_setup
+            .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
+            .await;
+
+        super::spawns::run_bot_spawn_skills_hot_reload(&shared, &provider_for_setup);
+
+        super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
+            ctx,
+            &shared,
+            &provider_for_setup,
+            &reconcile,
+        );
+        super::spawns::run_bot_spawn_periodic_catch_up(
+            ctx.http.clone(),
+            &shared,
+            &provider_for_setup,
+        );
+
+        super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
+
+        super::spawns::run_bot_spawn_stale_session_gc(shared.clone());
+        super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared.clone());
+
+        Ok(Data {
+            shared,
+            token: token_owned,
+            provider: provider_for_setup,
+        })
+    }
+}
 
 #[async_trait::async_trait]
 trait StartupDoctorEffects: Send + Sync + 'static {
@@ -273,7 +331,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let provider_for_framework = provider.clone();
 
     let restored_model_overrides = restored_model_overrides(&bot_settings);
-    let restored_fast_mode_channels = restored_enabled_channels(&bot_settings.channel_fast_modes);
+    let fast_mode_count = restored_fast_mode_count(&bot_settings.channel_fast_modes);
 
     owner_execution::prepare(&provider, pg_pool.as_ref()).await;
     let shared = run_bot_build_shared_data(
@@ -291,10 +349,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             global_finalizing,
             shutdown_remaining: shutdown_remaining.clone(),
         },
-        RestoredSessionState {
-            model_overrides: &restored_model_overrides,
-            fast_mode_channels: &restored_fast_mode_channels,
-        },
+        &restored_model_overrides,
     );
     if let Some(root) = replay_restart {
         let _ = shared.restart.replay_restart.set(root);
@@ -334,6 +389,8 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         spawns::run_bot_spawn_execution_runtime_tasks(&shared, &provider);
         run_bot_spawn_sigterm_handler(&shared, provider.clone());
         o_writer_host::spawn_execution(&shared, &provider, Some(tui_o));
+        #[cfg(unix)]
+        spawns::run_bot_spawn_recorded_recovery(&shared).await;
         queued_recovery::restore_worker_queues(&shared, &provider).await;
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         reconcile.arrive(Some(&provider)).await;
@@ -392,7 +449,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         gateway_waiter,
         handback_breaker,
         &restored_model_overrides,
-        &restored_fast_mode_channels,
+        fast_mode_count,
     )
     .await;
 }
@@ -405,6 +462,8 @@ pub(in crate::services::discord) async fn start_standby_runtime(
     token_hash: &str,
     handback_breaker: GatewayHandbackBreaker,
 ) {
+    #[cfg(unix)]
+    spawns::run_bot_spawn_recorded_recovery(shared).await;
     register_standby_and_settle_reconcile(health_registry, provider, shared, || {
         o_writer_host::spawn_execution(shared, provider, Some(tui_o));
         spawns::run_bot_spawn_execution_runtime_tasks(shared, provider);
@@ -438,13 +497,6 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 #[cfg(test)]
 mod bootstrap_tests {
     use super::*;
-
-    fn sorted_channel_ids(channels: Vec<ChannelId>) -> Vec<u64> {
-        channels
-            .into_iter()
-            .map(|channel_id| channel_id.get())
-            .collect()
-    }
 
     #[test]
     fn startup_doctor_barrier_arrive_decrements_once_until_release() {
@@ -499,7 +551,7 @@ mod bootstrap_tests {
     }
 
     #[test]
-    fn restored_settings_filters_sort_parse_and_drop_disabled_entries() {
+    fn restored_settings_count_only_enabled_channels() {
         let mut settings = DiscordBotSettings::default();
         settings.channel_fast_modes.insert("20".to_string(), true);
         settings.channel_fast_modes.insert("100".to_string(), true);
@@ -507,38 +559,8 @@ mod bootstrap_tests {
         settings
             .channel_fast_modes
             .insert("not-a-channel".to_string(), true);
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("codex:500".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("400".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("claude:400".to_string());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert("bad-reset-entry".to_string());
 
-        assert_eq!(
-            sorted_channel_ids(restored_enabled_channels(&settings.channel_fast_modes)),
-            vec![20, 100]
-        );
-        let (entries, channels) = restored_fast_mode_resets(&settings);
-        let mut entries: Vec<_> = entries.into_iter().collect();
-        entries.sort_unstable();
-        assert_eq!(
-            entries,
-            vec![
-                "400".to_string(),
-                "bad-reset-entry".to_string(),
-                "claude:400".to_string(),
-                "codex:500".to_string(),
-            ]
-        );
-        let mut channels = sorted_channel_ids(channels.into_iter().collect());
-        channels.sort_unstable();
-        assert_eq!(channels, vec![400, 500]);
+        assert_eq!(restored_fast_mode_count(&settings.channel_fast_modes), 2);
     }
 
     #[test]
@@ -575,26 +597,6 @@ mod bootstrap_tests {
             started.elapsed()
         );
         drop(listener);
-    }
-
-    #[test]
-    fn bootstrap_session_reset_pending_excludes_restored_model_overrides() {
-        let model_only_channel = ChannelId::new(123);
-        let fast_mode_reset_channel = ChannelId::new(456);
-        let mut settings = DiscordBotSettings::default();
-        settings
-            .channel_model_overrides
-            .insert(model_only_channel.to_string(), "gpt-5.5".into());
-        settings
-            .channel_fast_mode_reset_pending
-            .insert(fast_mode_reset_channel.to_string());
-        let (_, pending) = restored_fast_mode_resets(&settings);
-
-        assert!(
-            !pending.contains(&model_only_channel),
-            "restoring a persisted model override must not force a fresh provider session"
-        );
-        assert!(pending.contains(&fast_mode_reset_channel));
     }
 
     #[test]
@@ -727,10 +729,7 @@ mod restart_lifecycle_characterization_tests {
                 global_finalizing: Arc::new(AtomicUsize::new(0)),
                 shutdown_remaining: shutdown_remaining.clone(),
             },
-            RestoredSessionState {
-                model_overrides: &[],
-                fast_mode_channels: &[],
-            },
+            &[],
         )
     }
 

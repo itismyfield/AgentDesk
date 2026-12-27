@@ -1,0 +1,1 @@
+agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::a_turn_finished_without_its_start_in_memory_keeps_its_tokens_pg | removed | #9307 도달하지 않는 완료 함수의 직접 시험을 native_completion_after_restart_records_owned_metadata_once_pg에 통합했다. Claude와 Codex의 재시작 후 토큰, 기간, 스레드 귀속과 완료 기록 한 건을 확인한다.

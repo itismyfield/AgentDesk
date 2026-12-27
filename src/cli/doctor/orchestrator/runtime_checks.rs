@@ -1,5 +1,5 @@
 use super::{
-    BTreeSet, Check, CheckGroup, CheckStatus, CheckTemplate, FixSafety, HealthSnapshot,
+    BTreeSet, Check, CheckGroup, CheckTemplate, FixSafety, HealthFailure, HealthSnapshot,
     SecurityExposure, Severity, Value, dcserver_log_hint, health, health_detail_endpoint,
     health_endpoint, highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
 };
@@ -37,18 +37,18 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
         Some(body) => {
             let ver = body
                 .get("version")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("unknown");
             let status = body
                 .get("status")
                 .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| {
-                    let ok = body.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                    let db = body.get("db").and_then(Value::as_bool).unwrap_or(false);
-                    Some(if ok && db { "healthy" } else { "degraded" }.to_string())
-                })
-                .unwrap_or_else(|| "unknown".to_string());
+                .unwrap_or_else(|| {
+                    if super::snapshot_is_healthy(snapshot) {
+                        "healthy"
+                    } else {
+                        "degraded"
+                    }
+                });
             let detail = format!("{status} v{ver} on {}", snapshot.base);
             let with_path = tmpl.with_path(health_endpoint(&snapshot.base));
             if status == "healthy" {
@@ -62,14 +62,14 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
                 let reason_detail = if let Err(issue) = observation.as_ref() {
                     format!("{detail}; reasons={}", issue.describe())
                 } else if reasons.is_empty() {
-                    detail.clone()
+                    detail
                 } else {
                     format!(
                         "{}; reasons={}",
                         detail,
                         reasons
                             .iter()
-                            .map(|reason| reason.raw.clone())
+                            .map(|reason| reason.raw.as_str())
                             .collect::<Vec<_>>()
                             .join(",")
                     )
@@ -80,8 +80,8 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
                         "The health endpoint responded, but the service status is not healthy. Check the subsystem for each degraded reason first.",
                     )
                     .with_subsystem("health")
-                    .with_severity(highest_reason_severity(&reasons))
-                    .with_fix_safety(highest_reason_fix_safety(&reasons))
+                    .with_severity(highest_reason_severity(reasons))
+                    .with_fix_safety(highest_reason_fix_safety(reasons))
                     .with_security_exposure(SecurityExposure::OperationalMetadata)
                     .with_evidence(match &observation {
                         Ok(reasons) => health::reasons_evidence(reasons),
@@ -95,29 +95,23 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
             }
         }
         None => {
-            let error = snapshot
-                .error
-                .clone()
-                .unwrap_or_else(|| "unknown error".to_string());
-            let (status, severity, guidance) = if error.contains("(401)") || error.contains("(403)")
-            {
-                (
+            let error = snapshot.error.as_deref().unwrap_or("unknown error");
+            let (status, severity, guidance) = match snapshot.failure {
+                Some(HealthFailure::Status(401 | 403)) => (
                     "unauthorized",
                     Severity::Error,
                     "check the auth token or /api/health/detail permissions.",
-                )
-            } else if error.contains("--allow-remote") {
-                (
+                ),
+                Some(HealthFailure::RemoteBlocked) => (
                     "blocked_remote_token",
                     Severity::Critical,
                     "non-loopback URL에 token을 보내려면 명시적으로 --allow-remote를 사용하세요.",
-                )
-            } else {
-                (
+                ),
+                _ => (
                     "unreachable",
                     Severity::Error,
                     "Check if the dcserver/axum server is running and if the firewall/port is accessible.",
-                )
+                ),
             };
             tmpl.fail(format!("{status} — {} ({error})", snapshot.base), guidance)
                 .with_subsystem("server")
@@ -173,8 +167,8 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
             .fail(
                 snapshot
                     .error
-                    .clone()
-                    .unwrap_or_else(|| "health endpoint unavailable".to_string()),
+                    .as_deref()
+                    .unwrap_or("health endpoint unavailable"),
                 "could not classify degraded reasons because the health endpoint is unavailable.",
             )
             .with_security_exposure(SecurityExposure::OperationalMetadata)
@@ -193,48 +187,45 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
             .with_expected_actual("degraded_reasons classified", "none");
     }
 
-    let detail = reasons
-        .iter()
-        .map(|reason| reason.summary.clone())
-        .collect::<Vec<_>>()
-        .join("; ");
-    let next_steps = reasons
-        .iter()
-        .map(|reason| reason.next_step.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let status = if reasons
-        .iter()
-        .any(|reason| matches!(reason.severity, Severity::Error | Severity::Critical))
-    {
-        CheckStatus::Fail
-    } else {
-        CheckStatus::Warn
+    let detail = Check::reason_summary(&reasons);
+    let severity = highest_reason_severity(&reasons);
+    let check = match severity {
+        Severity::Error | Severity::Critical => {
+            tmpl.fail(&detail, "resolve error/critical degraded reasons first.")
+        }
+        Severity::Info | Severity::Warning => {
+            tmpl.warn(&detail, "check health degraded reasons by subsystem.")
+        }
     };
-    let mut check = match status {
-        CheckStatus::Pass => unreachable!(),
-        CheckStatus::Warn => tmpl.warn(
-            detail.clone(),
-            "check health degraded reasons by subsystem.",
-        ),
-        CheckStatus::Fail => tmpl.fail(
-            detail.clone(),
-            "resolve error/critical degraded reasons first.",
-        ),
-    };
-    check = check
-        .with_subsystem(
-            reasons
-                .first()
-                .map(|reason| reason.subsystem)
-                .unwrap_or("health"),
-        )
-        .with_severity(highest_reason_severity(&reasons))
-        .with_evidence(health::reasons_evidence(&reasons))
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_fix_safety(highest_reason_fix_safety(&reasons))
-        .with_expected_actual("no degraded reasons", detail)
-        .with_next_steps(next_steps);
     check
+        .with_expected_actual("no degraded reasons", detail)
+        .with_severity(severity)
+        .with_degraded_reasons(&reasons)
+}
+
+impl Check {
+    pub(super) fn reason_summary(reasons: &[health::ClassifiedReason]) -> String {
+        reasons
+            .iter()
+            .map(|reason| reason.summary.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    pub(super) fn with_degraded_reasons(self, reasons: &[health::ClassifiedReason]) -> Self {
+        let next_steps = reasons
+            .iter()
+            .map(|reason| reason.next_step.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let subsystem = reasons
+            .first()
+            .map_or(self.subsystem, |reason| reason.subsystem);
+        self.with_subsystem(subsystem)
+            .with_evidence(health::reasons_evidence(reasons))
+            .with_security_exposure(SecurityExposure::OperationalMetadata)
+            .with_fix_safety(highest_reason_fix_safety(reasons))
+            .with_next_steps(next_steps)
+    }
 }

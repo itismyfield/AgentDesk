@@ -92,10 +92,7 @@ pub mod test_rest {
 
 pub struct SessionOverrideState {
     pub model_overrides: dashmap::DashMap<ChannelId, String>,
-    pub fast_mode_channels: dashmap::DashSet<ChannelId>,
-    pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
     pub model_session_reset_pending: dashmap::DashSet<ChannelId>,
-    pub session_reset_pending: dashmap::DashSet<ChannelId>,
     pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
@@ -113,132 +110,6 @@ impl DispatchRoutingState {
         let parent = crate::services::tui_o::cutover::writer_policy_channel(channel);
         self.admissions.entry(parent).or_default().clone()
     }
-}
-
-pub fn fast_mode_reset_pending_key(
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-) -> String {
-    format!("{}:{}", provider.as_str(), channel_id.get())
-}
-
-pub(in crate::services::discord) fn parse_fast_mode_reset_pending_entry(
-    entry: &str,
-) -> Option<(Option<&str>, serenity::ChannelId)> {
-    if let Some((provider_id, raw_channel_id)) = entry.split_once(':') {
-        let channel_id = raw_channel_id
-            .parse::<u64>()
-            .ok()
-            .map(serenity::ChannelId::new)?;
-        return Some((Some(provider_id), channel_id));
-    }
-
-    entry
-        .parse::<u64>()
-        .ok()
-        .map(serenity::ChannelId::new)
-        .map(|channel_id| (None, channel_id))
-}
-
-fn fast_mode_reset_entry_matches_channel(entry: &str, channel_id: serenity::ChannelId) -> bool {
-    parse_fast_mode_reset_pending_entry(entry)
-        .map(|(_, entry_channel_id)| entry_channel_id == channel_id)
-        .unwrap_or(false)
-}
-
-pub fn fast_mode_reset_entry_matches_provider(
-    entry: &str,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-) -> bool {
-    parse_fast_mode_reset_pending_entry(entry)
-        .map(|(provider_id, entry_channel_id)| {
-            entry_channel_id == channel_id
-                && provider_id
-                    .map(|entry_provider| entry_provider.eq_ignore_ascii_case(provider.as_str()))
-                    .unwrap_or(true)
-        })
-        .unwrap_or(false)
-}
-
-pub fn fast_mode_reset_pending_for_provider(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-) -> bool {
-    shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .iter()
-        .any(|entry| fast_mode_reset_entry_matches_provider(entry.key(), channel_id, provider))
-}
-
-pub fn any_fast_mode_reset_pending(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .iter()
-        .any(|entry| fast_mode_reset_entry_matches_channel(entry.key(), channel_id))
-}
-
-pub fn clear_fast_mode_reset_pending_for_provider(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-) -> bool {
-    let provider_key = fast_mode_reset_pending_key(channel_id, provider);
-    shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .remove(&provider_key)
-        .is_some()
-}
-
-pub fn clear_fast_mode_reset_pending_for_channel(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    let keys: Vec<String> = shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .iter()
-        .filter_map(|entry| {
-            fast_mode_reset_entry_matches_channel(entry.key(), channel_id)
-                .then(|| entry.key().clone())
-        })
-        .collect();
-
-    let had_entries = !keys.is_empty();
-    for key in keys {
-        shared
-            .overrides
-            .fast_mode_session_reset_pending
-            .remove(&key);
-    }
-    had_entries
-}
-
-pub fn sync_session_reset_pending(shared: &Arc<SharedData>, channel_id: serenity::ChannelId) {
-    if any_fast_mode_reset_pending(shared, channel_id)
-        || shared
-            .overrides
-            .model_session_reset_pending
-            .contains(&channel_id)
-    {
-        shared.overrides.session_reset_pending.insert(channel_id);
-    } else {
-        shared.overrides.session_reset_pending.remove(&channel_id);
-    }
-}
-
-pub fn channel_fast_mode_enabled(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared.overrides.fast_mode_channels.contains(&channel_id)
 }
 
 pub struct RestartLifecycle {

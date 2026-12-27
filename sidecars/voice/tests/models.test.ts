@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { modelConfig, price, type InteractionRequest } from '../src/model_config.ts'
-import { classify, turnRequest, VoiceScope } from '../src/classify.ts'
+import { modelConfig, price, ttsFrameBytes, type InteractionRequest, type VoiceTransport } from '../src/model_config.ts'
+import { classify, turnRequest, VoiceScope, type Classified } from '../src/classify.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { voiceTransport } from '../src/transport.ts'
 import { answer } from '../src/answer.ts'
+import type { SpokenClip } from '../src/tts.ts'
 
 const owner = { generation: 1, userId: 'owner', text: '가벼운 대화', confidence: 0.99 }
 const now = Date.UTC(2026, 11, 27)
@@ -33,7 +34,9 @@ function sse(...frames: object[]) {
   return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
 }
 const spoken = '안녕하세요. 좋은 하루 되세요. 또 봐요!'
-const audio = () => sse(start(1, 'model_output'), delta(1, { type: 'audio', data: Buffer.alloc(3200).toString('base64'), mime_type: 'audio/l16', sample_rate: 16000, channels: 1 }), success({ total_input_tokens: 10, total_output_tokens: 3, total_tokens: 13 }))
+const audio = (request: InteractionRequest) => request.response_format.type !== 'audio' || Number(request.response_format.sample_rate) !== 24000
+  ? new Response(null, { status: 400 })
+  : sse(start(1, 'model_output'), delta(1, { type: 'audio', data: Buffer.alloc(4800).toString('base64'), mime_type: 'audio/l16', sample_rate: 24000, channels: 1 }), success({ total_input_tokens: 10, total_output_tokens: 3, total_tokens: 13 }))
 
 test('voice_model_config_contract', async t => {
   const w = world(t)
@@ -48,23 +51,26 @@ test('voice_model_config_contract', async t => {
     assert.equal(path, '/v1beta/interactions?alt=sse')
     const request = body as InteractionRequest
     requests.push(request)
-    return request.response_format.type === 'text' ? sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage)) : audio()
+    return request.response_format.type === 'text' ? sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage)) : audio(request)
   }), () => {}, false)
   assert.equal(result.text, spoken)
+  assert.equal(result.audio, 'ready')
   assert.deepEqual(requests.map(x => [x.model, x.generation_config.thinking_level, x.generation_config.speech_config?.[0].voice]), [
     ['gemini-3.5-flash-lite', 'low', undefined], ['gemini-3.8-flash-tts', undefined, 'Puck'],
   ])
   assert.ok(requests.every(x => !x.store))
+  assert.equal(w.budget.usage().find(r => r.model === settings.tts)?.audio_ms, 100)
+  assert.equal(audio({ ...requests[1], response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: 16000 as never } }).status, 400)
 })
 
 test('voice_split_answer_contract', async t => {
   const w = world(t), clips: string[] = []
   const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
     const request = body as InteractionRequest
-    if (request.response_format.type === 'audio') return audio()
+    if (request.response_format.type === 'audio') return audio(request)
     return sse(start(0, 'thought'), delta(0, { type: 'text', text: 'never speak' }), start(1, 'model_output'),
       delta(1, { type: 'text', text: '안녕하세요. ' }), delta(1, { type: 'text', text: '좋은 하루 되세요. 또 봐요!' }), success(usage))
-  }), clip => clips.push(clip.text))
+  }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
   assert.deepEqual(clips, ['안녕하세요. ', '좋은 하루 되세요. 또 봐요!'])
   assert.equal(clips.join(''), result.text)
   assert.equal(result.completed, true)
@@ -78,7 +84,7 @@ test('voice_external_failure', async t => {
     const request = body as InteractionRequest
     return request.response_format.type === 'audio' ? new Response(null, { status: 429 })
       : sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-  }), clip => clips.push(clip.text))
+  }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
   assert.equal(result.audio, 'rate-limit')
   assert.equal(result.text, spoken)
   assert.deepEqual(clips, [])
@@ -103,15 +109,23 @@ test('voice_approval_once', async t => {
   for (const [intent, text] of [['work', '삭제해'], ['approval', '응, 해']]) {
     const voice = { ...owner, text }
     const result = await classify(w.scope, voice, decide(intent))
-    assert.equal(result?.route, 'approval-draft')
-    assert.deepEqual(turnRequest(w.scope, voice, result!), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
+    assert.deepEqual(result, { intent, route: 'approval-draft' })
+    assert.deepEqual(turnRequest(w.scope, voice, result as Classified), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   }
   for (const intent of ['status', 'research', 'stop']) {
     const result = await classify(w.scope, owner, decide(intent))
     assert.deepEqual(result, { intent, route: 'direct' })
-    assert.deepEqual(turnRequest(w.scope, owner, result!), intent === 'stop' ? undefined
+    assert.deepEqual(turnRequest(w.scope, owner, result as Classified), intent === 'stop' ? undefined
       : { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' })
-    assert.equal((await classify(w.scope, owner, decide(intent, 0.4)))?.route, 'approval-draft')
+    assert.equal(await classify(w.scope, owner, decide(intent, 0.4)), 'clarify')
+  }
+  const draft = await classify(w.scope, owner, decide('work', 0.8))
+  assert.deepEqual(draft, { intent: 'work', route: 'approval-draft' })
+  assert.deepEqual(turnRequest(w.scope, owner, draft as Classified), { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
+  assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
+  assert.equal(await classify(w.scope, owner, decide('work', 0.79)), 'clarify')
+  for (const intent of ['status', 'research', 'stop', 'chat', 'approval']) {
+    assert.equal(await classify(w.scope, owner, decide(intent, 0.89)), 'clarify')
   }
   w.scope.leave()
   assert.equal(await classify(w.scope, owner, decide('status')), undefined)
@@ -132,7 +146,7 @@ test('voice_normal_month_survives_classification_and_interrupted_answers', async
     }), () => {}, true, interruption.signal)
     assert.equal(result.audio, 'cancelled')
   }
-  for (let i = 0; i < 400; i++) assert.equal((await classify(w.scope, owner, chat))?.route, 'conversation')
+  for (let i = 0; i < 400; i++) assert.deepEqual(await classify(w.scope, owner, chat), { intent: 'chat', route: 'conversation' })
 })
 
 test('voice_budget_reserves_before_send_and_survives_restart', t => {
@@ -154,8 +168,8 @@ test('voice limit on second synthesis preserves the written answer without addin
   const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_path, body) => {
     const request = body as InteractionRequest
     if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-    return request.input === '안녕하세요. ' ? audio() : new Response(null, { status: 429 })
-  }), clip => clips.push(clip.text))
+    return request.input === '안녕하세요. ' ? audio(request) : new Response(null, { status: 429 })
+  }), clip => { if (clip.stream !== 'chunk') clips.push(clip.text) })
   assert.equal(result.text, spoken)
   assert.equal(result.completed, true)
   assert.equal(result.audio, 'rate-limit')
@@ -181,4 +195,91 @@ test('voice_budget_shared', t => {
   const january = open(Date.UTC(2027, 0, 1))
   january.reserve('gemini-decision-2', 400)
   assert.throws(() => january.reserve('gemini-decision-2', 1))
+})
+
+test('voice TTS emits a playable chunk before completion, retains frame boundaries and settles once', async t => {
+  for (const fail of [false, true]) {
+    const w = world(t), got = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    const clips: SpokenClip[] = [], requests: InteractionRequest[] = []
+    const first = Buffer.alloc(ttsFrameBytes + 1, 1), last = Buffer.alloc(ttsFrameBytes - 1, 2)
+    const io: VoiceTransport = {
+      decision: async () => ({ status: 400, body: null }),
+      async *interaction(_, request) {
+        requests.push(request)
+        if (request.response_format.type === 'text') {
+          yield { type: 'text', text: spoken }
+          yield { type: 'complete', usage }
+          return
+        }
+        yield { type: 'audio', pcm16: first }
+        got.resolve()
+        await release.promise
+        if (fail) { yield { type: 'error', status: 429 }; return }
+        yield { type: 'audio', pcm16: last }
+        yield { type: 'complete', usage: { total_input_tokens: 10, total_output_tokens: 3, total_tokens: 13 } }
+      },
+    }
+    const running = answer(w.scope, owner, modelConfig(), io, clip => clips.push(clip), false)
+    await got.promise
+    try {
+      assert.equal(clips.length, 1)
+      assert.equal(clips[0].stream, 'chunk')
+      assert.deepEqual(clips[0].pcm16, first.subarray(0, ttsFrameBytes))
+    } finally { release.resolve() }
+    const result = await running
+    assert.equal(requests.length, 2)
+    assert.equal(result.audio, fail ? 'rate-limit' : 'ready')
+    const entry = w.budget.usage().find(r => r.model === modelConfig().tts)!
+    if (fail) {
+      assert.deepEqual(clips.map(c => c.stream), ['chunk'])
+      assert.equal(entry.limited, 1)
+      assert.equal(entry.generated, 0)
+      assert.ok(Number(entry.charged) >= 16_384 * 6)
+    } else {
+      assert.deepEqual(clips.map(c => c.stream), ['chunk', 'chunk', 'end'])
+      assert.deepEqual(Buffer.concat(clips.map(c => c.pcm16)), Buffer.concat([first, last]))
+      assert.equal(entry.generated, 1)
+      assert.equal(entry.audio_ms, 40)
+    }
+  }
+})
+
+test('voice TTS rejects a mismatched response rate and never plays it', async t => {
+  const w = world(t), clips: SpokenClip[] = []
+  const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_, body) =>
+    (body as InteractionRequest).response_format.type === 'text'
+      ? sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
+      : sse(start(1, 'model_output'), delta(1, { type: 'audio', data: Buffer.alloc(ttsFrameBytes).toString('base64'), sample_rate: 16000 }), success(usage))),
+  clip => clips.push(clip), false)
+  assert.equal(result.audio, 'external')
+  assert.deepEqual(clips, [])
+})
+
+test('aborting a streamed reply discards later chunks while retaining unknown usage', async t => {
+  const w = world(t), clips: SpokenClip[] = [], stop = new AbortController()
+  const got = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const io: VoiceTransport = {
+    decision: async () => ({ status: 400, body: null }),
+    async *interaction(_, request) {
+      if (request.response_format.type === 'text') {
+        yield { type: 'text', text: spoken }
+        yield { type: 'complete', usage }
+      } else {
+        yield { type: 'audio', pcm16: Buffer.alloc(ttsFrameBytes) }
+        got.resolve()
+        await release.promise
+        yield { type: 'audio', pcm16: Buffer.alloc(ttsFrameBytes) }
+        yield { type: 'complete', usage }
+      }
+    },
+  }
+  const result = answer(w.scope, owner, modelConfig(), io, clip => clips.push(clip), false, stop.signal)
+  await got.promise
+  stop.abort()
+  release.resolve()
+  assert.equal((await result).audio, 'cancelled')
+  assert.deepEqual(clips.map(c => c.stream), ['chunk'])
+  const tts = w.budget.usage().find(r => r.model === modelConfig().tts)!
+  assert.equal(tts.generated, 0)
+  assert.ok(Number(tts.charged) >= 16_384 * 6)
 })

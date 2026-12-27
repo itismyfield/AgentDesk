@@ -82,11 +82,6 @@ impl SharedData {
     pub fn set_token_hash_for_test(&mut self, hash: &str) {
         self.token_hash = hash.to_string();
     }
-
-    #[cfg(unix)]
-    pub fn token_hash_for_test(&self) -> &str {
-        &self.token_hash
-    }
 }
 
 impl SharedData {
@@ -183,18 +178,11 @@ impl SharedData {
             return;
         }
 
-        match self.channel_rosters.entry(channel_id) {
-            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
-                let roster = entry.get_mut();
-                if let Some(existing) = roster.iter_mut().find(|user| user.id == user_id) {
-                    existing.name = record.name;
-                } else if roster.len() < CHANNEL_ROSTER_MAX_USERS {
-                    roster.push(record);
-                }
-            }
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                entry.insert(vec![record]);
-            }
+        let mut roster = self.channel_rosters.entry(channel_id).or_default();
+        if let Some(existing) = roster.iter_mut().find(|user| user.id == user_id) {
+            existing.name = record.name;
+        } else if roster.len() < CHANNEL_ROSTER_MAX_USERS {
+            roster.push(record);
         }
     }
 
@@ -221,24 +209,17 @@ pub fn make_shared_data_for_tests_with_ports(
 ) -> Arc<SharedData> {
     super::runtime_store::allocate_process_generation_if_unset_for_tests();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
-    let mut prepared_bot_state = None;
     let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {
         let core = tokio::sync::Mutex::new(CoreState {
             sessions: std::collections::HashMap::new(),
         });
-        let mailboxes = ChannelMailboxRegistry::default();
-        let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
-        let api_timestamps = dashmap::DashMap::new();
-        prepared_bot_state = Some((settings, api_timestamps));
-        (core, mailboxes)
+        (core, ChannelMailboxRegistry::default())
     });
-    let (settings, api_timestamps) =
-        prepared_bot_state.expect("bootstrap storage initialized once");
     Arc::new(SharedData {
         engine: engine_runtime,
         prior_selector_cwds: Default::default(),
-        settings,
-        api_timestamps,
+        settings: Default::default(),
+        api_timestamps: Default::default(),
         tmux_relay_coords,
         restart: RestartLifecycle {
             timer_woken: Default::default(),
@@ -275,10 +256,7 @@ pub fn make_shared_data_for_tests_with_ports(
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {
             model_overrides: dashmap::DashMap::new(),
-            fast_mode_channels: dashmap::DashSet::new(),
-            fast_mode_session_reset_pending: dashmap::DashSet::new(),
             model_session_reset_pending: dashmap::DashSet::new(),
-            session_reset_pending: dashmap::DashSet::new(),
             model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),

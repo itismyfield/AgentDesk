@@ -15,6 +15,11 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         ).await
     }),
     #[cfg(unix)]
+    open_conversation: |ctx, shared, token, channel, author| Box::pin(super::start_reserved_headless_turn_with_owner(
+        ctx, channel, "", &author.name, author.id, shared, token, None, None, None, None,
+        super::HeadlessTurnReservation::opening(),
+    )),
+    #[cfg(unix)]
     owner_wake: super::message_handler::owner_wake,
     promote_readiness_blocked,
     owned_original: super::input_payload::owned_original,
@@ -26,12 +31,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     },
     #[cfg(unix)]
     rehydrate_codex_rollout: crate::services::discord::tui_prompt_relay::rehydration::codex_tui_rehydrated_binding_from_rollout_path,
-    #[cfg(unix)]
-    other_session_claimed_claude_transcripts: crate::services::discord::tui_prompt_relay::other_session_claimed_transcripts,
-    #[cfg(unix)]
-    resolve_rehydrated_claude_channel: crate::services::discord::tui_prompt_relay::resolve_rehydrated_claude_tmux_channel_id,
-    #[cfg(unix)]
-    claude_tui_launch_context: crate::services::discord::tui_prompt_relay::claude_tui_launch_context,
     #[cfg(unix)]
     owner_start_session_key,
 };

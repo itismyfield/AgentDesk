@@ -21,9 +21,9 @@ use self::injected_prompt_policy::{
 use super::session_notice::injected_prompt_policy;
 mod hook_observer;
 mod task_notification_prompt;
-use self::hook_observer::spawn_tui_prompt_relay_observer;
 #[cfg(test)]
-use self::hook_observer::{HookObserverProbe, spawn_tui_prompt_relay_observer_inner};
+use self::hook_observer::HookObserverProbe;
+use self::hook_observer::spawn_tui_prompt_relay_observer;
 
 mod scheduled_prompt;
 mod slash_command_output;
@@ -48,8 +48,6 @@ pub(in crate::services::discord) mod rehydration;
 pub(in crate::services::discord) mod hosted_source;
 #[cfg(unix)]
 mod launch_script;
-#[cfg(unix)]
-use self::launch_script::parse_claude_tui_launch_script;
 
 #[cfg(unix)]
 mod codex_idle_rollout;
@@ -60,21 +58,11 @@ mod synthetic_start_wiring;
 
 #[cfg(unix)]
 mod claude_idle_runtime;
-#[cfg(unix)]
-mod claude_source;
 mod session_rotation_settle;
 #[cfg(unix)]
 mod source_tick;
 #[cfg(unix)]
-use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
-#[cfg(unix)]
-pub(super) use self::claude_idle_runtime::resolve_rehydrated_claude_tmux_channel_id;
-#[cfg(unix)]
 pub(super) use self::claude_idle_runtime::spawn_claude_idle_transcript_relay;
-#[cfg(unix)]
-pub(in crate::services::discord) use self::claude_source::{
-    claude_tui_launch_context, other_session_claimed_transcripts,
-};
 #[cfg(unix)]
 pub(in crate::services::discord) use self::session_rotation_settle::follow_pending_rotation_selector;
 #[cfg(unix)]
@@ -110,6 +98,8 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         provider.as_str().to_string(),
         subscribe_hook_events(),
         relay,
+        #[cfg(test)]
+        None,
     );
 }
 
@@ -244,10 +234,8 @@ fn slash_command_control_turn_is_first_sighting(tmux_session_name: &str, kind: &
     guard.retain(|_, posted_at| {
         now.duration_since(*posted_at) < SLASH_COMMAND_CONTROL_DEDUPE_WINDOW
     });
-    if let Some(posted_at) = guard.get(&key) {
-        if now.duration_since(*posted_at) < SLASH_COMMAND_CONTROL_DEDUPE_WINDOW {
-            return false;
-        }
+    if guard.contains_key(&key) {
+        return false;
     }
     guard.insert(key, now);
     true

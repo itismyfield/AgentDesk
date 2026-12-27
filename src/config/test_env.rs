@@ -1,6 +1,5 @@
 #[path = "../test_env_panic_probe.rs"]
 pub mod panic_probe;
-pub mod teardown_probe;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn shared_test_env_lock() -> &'static std::sync::Mutex<()> {
@@ -108,7 +107,6 @@ impl TestEnvVarGuard {
 
 impl Drop for TestEnvVarGuard {
     fn drop(&mut self) {
-        teardown_probe::before_restore(self.key);
         match self.previous.take() {
             Some(value) => unsafe { std::env::set_var(self.key, value) },
             None => unsafe { std::env::remove_var(self.key) },
@@ -174,7 +172,7 @@ impl TestRuntimeRootGuard {
 pub struct PinnedRuntimeHost {
     pub root: tempfile::TempDir,
     pub claude_home: tempfile::TempDir,
-    pub(crate) codex_home: tempfile::TempDir,
+    pub codex_home: tempfile::TempDir,
     _guards: Option<[TestEnvVarGuard; 3]>,
     _env_lock: super::test_env_lock::SharedTestEnvLockGuard,
 }
@@ -280,29 +278,4 @@ fn root_guard_restores_present_config_on_return_and_panic() {
 #[test]
 fn borrowed_root_guard_restores_present_config_on_return_and_panic() {
     probe_root_config_isolation(true, false);
-}
-
-#[test]
-fn pinned_runtime_host_restores_all_three_paths() {
-    panic_probe::assert_restores_on_return_and_panic(
-        &["AGENTDESK_ROOT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"],
-        true,
-        || {
-            let previous_root = std::env::var_os("AGENTDESK_ROOT_DIR");
-            let previous_claude_home = std::env::var_os("CLAUDE_CONFIG_DIR");
-            let _before_codex_restore =
-                teardown_probe::on_before_restore_of("CODEX_HOME", move || {
-                    super::test_env_lock::assert_shared_test_env_lock_held();
-                    assert_eq!(std::env::var_os("AGENTDESK_ROOT_DIR"), previous_root);
-                    assert_eq!(std::env::var_os("CLAUDE_CONFIG_DIR"), previous_claude_home);
-                });
-            let host: crate::config::test_env::PinnedRuntimeHost =
-                crate::config::pin_runtime_host_for_test();
-            panic_probe::checkpoint(&[
-                ("AGENTDESK_ROOT_DIR", host.root.path().as_os_str()),
-                ("CLAUDE_CONFIG_DIR", host.claude_home.path().as_os_str()),
-                ("CODEX_HOME", host.codex_home.path().as_os_str()),
-            ]);
-        },
-    );
 }

@@ -168,16 +168,13 @@ mod hard_stop_completion_event_tests {
         id: u64,
         text: &str,
     ) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let mailbox = shared.mailbox(channel);
         mailbox
             .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
             .await
             .unwrap();
-        let item = serde_json::from_value(serde_json::json!({
-            "author_id": id, "message_id": id, "source_message_ids": [id],
-            "channel_id": channel.get(), "queued_generation": 1, "text": text,
-        }))
-        .unwrap();
+        let item = queue_item(channel.get(), id, id, 1, text.to_string());
         mailbox
             .v2_admit_ticket(item, format!("recovery-{id}"))
             .await

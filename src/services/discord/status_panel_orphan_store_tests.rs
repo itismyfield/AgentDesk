@@ -12,7 +12,7 @@ fn enqueue_in_root(
         id: panel_msg_id,
         kind: StatusPanelOrphanKind::SubagentCard,
     };
-    let _ = upsert_entry_in_root(root, provider, token_hash, channel_id, entry);
+    upsert_entry_in_root(root, provider, token_hash, channel_id, entry);
 }
 
 fn load_pending_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {

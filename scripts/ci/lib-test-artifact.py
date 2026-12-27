@@ -204,7 +204,7 @@ def prepare_nextest(directory, source, root=ROOT):
         ignored_ids.add(name)
     metadata["build"] = NEXTEST_BUILD
     _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, inventories[ROOT_PACKAGE],
-             {name: (path, inventories[name]) for name, path in binaries.items()})
+             {name: (path, inventories[name]) for name, path in binaries.items() if inventories[name][0]})
     print("lib-test artifact: reused validated nextest archive (no build)", file=sys.stderr)
 
 

@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use super::BootSessionHosts;
 use super::projection::{self, Decoded, Projection};
 use crate::domain::file_sync;
-use crate::services::discord::runtime_store;
 
 pub enum Loaded {
     Missing,
@@ -27,7 +26,10 @@ pub trait ApprovalStore {
     }
 }
 
-pub struct FileApprovalStore(pub Option<PathBuf>);
+pub struct FileApprovalStore(
+    pub Option<PathBuf>,
+    pub fn(&std::path::Path, &str) -> Result<(), String>,
+);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,8 +39,22 @@ struct PendingMarker {
 }
 
 impl FileApprovalStore {
-    pub fn runtime() -> Self {
-        Self(crate::config::runtime_root().map(|root| root.join("runtime/session_hosts_approval")))
+    pub fn runtime(write: fn(&std::path::Path, &str) -> Result<(), String>) -> Self {
+        Self(
+            crate::config::runtime_root().map(|root| root.join("runtime/session_hosts_approval")),
+            write,
+        )
+    }
+
+    fn write_atomic_checked(&self, path: &std::path::Path, data: &str) -> Result<(), String> {
+        (self.1)(path, data).inspect_err(|error| {
+            tracing::error!(
+                store = "session_hosts_approval",
+                path = %path.display(),
+                error = %error,
+                "recovery-critical atomic write failed"
+            );
+        })
     }
 
     fn write(&self, name: &str, hosts: &BootSessionHosts) -> Result<(), String> {
@@ -50,7 +66,7 @@ impl FileApprovalStore {
             "schema": projection::SCHEMA, "projection": Projection::of(hosts)
         }))
         .map_err(|error| error.to_string())?;
-        write_atomic_checked(&path, &bytes)?;
+        self.write_atomic_checked(&path, &bytes)?;
         #[cfg(any(test, feature = "test-support"))]
         if name == "current.json" && FAIL_CURRENT_SYNC.with(|fault| fault.replace(false)) {
             return Err("injected current snapshot directory sync failure".into());
@@ -133,14 +149,15 @@ impl ApprovalStore for FileApprovalStore {
         let root = self.0.as_ref().ok_or("runtime root unavailable")?;
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
         let pending = root.join("pending");
-        write_atomic_checked(&pending, &marker)?;
+        self.write_atomic_checked(&pending, &marker)?;
         file_sync::fsync_parent_dir(&pending).map_err(|error| error.to_string())?;
         self.write("current.json", hosts)?;
-        write_atomic_checked(&pending, "committed")?;
+        self.write_atomic_checked(&pending, "committed")?;
         if let Err(error) = cleanup_sync(&pending) {
-            write_atomic_checked(&pending, &marker).map_err(|restore| {
-                format!("approval marker sync: {error}; restore pending: {restore}")
-            })?;
+            self.write_atomic_checked(&pending, &marker)
+                .map_err(|restore| {
+                    format!("approval marker sync: {error}; restore pending: {restore}")
+                })?;
             file_sync::fsync_parent_dir(&pending).map_err(|restore| {
                 format!("approval marker sync: {error}; restore sync: {restore}")
             })?;
@@ -197,17 +214,6 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static FAIL_CURRENT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn write_atomic_checked(path: &std::path::Path, data: &str) -> Result<(), String> {
-    runtime_store::atomic_write(path, data).inspect_err(|error| {
-        tracing::error!(
-            store = "session_hosts_approval",
-            path = %path.display(),
-            error = %error,
-            "recovery-critical atomic write failed"
-        );
-    })
 }
 
 fn cleanup_sync(path: &std::path::Path) -> std::io::Result<()> {

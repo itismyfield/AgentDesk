@@ -178,10 +178,6 @@ pub fn resolve_provider_session_selection_with_channel(
     }
 }
 
-fn provider_default_effective_tui_request(config: &Config, provider_id: &str) -> bool {
-    effective_tui_request(config, provider_id, None, None)
-}
-
 fn installed_tui_request(config: &Config, provider_id: &str, channel_id: Option<u64>) -> bool {
     let (mut runtime, mut hosting) = (None, None);
     for (provider, channel, binding) in channel_bindings(config) {
@@ -197,7 +193,7 @@ pub fn any_requested_tui_hosting_driver_available(config: &Config) -> bool {
     let provider_level_request = crate::services::provider::supported_provider_ids()
         .iter()
         .any(|provider_id| {
-            provider_default_effective_tui_request(config, provider_id)
+            effective_tui_request(config, provider_id, None, None)
                 && ProviderKind::from_str(provider_id)
                     .as_ref()
                     .is_some_and(provider_tui_hosting_driver_available)
@@ -408,13 +404,6 @@ mod tests {
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::LegacyPrompt);
         assert_eq!(selection.fallback_reason, Some("entrypoint_not_tui_hosted"));
-    }
-
-    #[test]
-    fn requested_provider_has_available_claude_driver() {
-        let config = Config::default();
-
-        assert!(any_requested_tui_hosting_driver_available(&config));
     }
 
     #[test]

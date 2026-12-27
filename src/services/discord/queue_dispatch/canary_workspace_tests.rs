@@ -8,11 +8,8 @@ use crate::services::turn_orchestrator::PendingQueueItem;
 const ORIGINAL_MESSAGE: u64 = 900_000_000_084_769_002;
 
 fn original(channel: ChannelId, message: u64) -> PendingQueueItem {
-    serde_json::from_value(serde_json::json!({
-        "author_id":7,"message_id":message,"channel_id":channel.get(),
-        "source_message_ids":[message],"queued_generation":322,"text":"original input"
-    }))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel.get(), message, 7, 322, "original input")
 }
 
 async fn queue_original(fixture: &CanaryFixture, channel: ChannelId) {
@@ -49,7 +46,10 @@ fn break_workspace(fixture: &CanaryFixture) {
         "an unvalidated disk edit keeps the last published workspace"
     );
     assert!(matches!(
-        crate::config_live_reload::reload_from_path(&config),
+        crate::config_live_reload::reload_from_path(
+            &config,
+            crate::services::tui_o::channel_policy::writer_boot
+        ),
         crate::config_live_reload::ReloadOutcome::Applied { .. }
     ));
 }

@@ -62,7 +62,7 @@ pub(crate) fn admit_recorded<T>(channel: u64, action: impl FnOnce() -> T) -> std
     let cells = CELLS.lock().unwrap_or_else(|e| e.into_inner());
     let related: Vec<_> = cells
         .iter()
-        .filter(|((provider, _, id), _)| provider == "antigravity" && *id == channel)
+        .filter(|((_, _, id), _)| *id == channel)
         .filter_map(|(_, cell)| cell.upgrade())
         .collect();
     let states: Vec<_> = related
@@ -241,12 +241,6 @@ pub struct Launching {
 }
 
 impl Launching {
-    #[cfg(any(unix, test))]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn enter_for_test(owner: &HostedOwner) -> Result<Self, String> {
-        Self::enter(owner)
-    }
-
     #[cfg(any(unix, test))]
     pub(crate) fn enter(owner: &HostedOwner) -> Result<Self, String> {
         let mut guard = Self::for_launch(owner)?;

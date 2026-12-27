@@ -1,4 +1,4 @@
-import type { InteractionEvent, VoiceTransport } from './model_config.ts'
+import { ttsSampleRate, type InteractionEvent, type VoiceTransport } from './model_config.ts'
 
 type Post = (path: '/api/decision' | '/v1beta/interactions?alt=sse', body: unknown, signal: AbortSignal) => Promise<Response>
 
@@ -37,7 +37,7 @@ async function* events(response: Response): AsyncGenerator<InteractionEvent> {
         if (delta?.type === 'text' && typeof delta.text === 'string') yield { type: 'text', text: delta.text }
         else if (delta?.type === 'audio' && typeof delta.data === 'string' && !delta.uri
           && (!delta.mime_type || delta.mime_type === 'audio/l16')
-          && (!delta.sample_rate || delta.sample_rate === 16000) && (!delta.channels || delta.channels === 1)
+          && (!delta.sample_rate || delta.sample_rate === ttsSampleRate) && (!delta.channels || delta.channels === 1)
           && /^[A-Za-z0-9+/]+={0,2}$/.test(delta.data)) yield { type: 'audio', pcm16: Buffer.from(delta.data, 'base64') }
         else throw new Error('unexpected voice output')
       } else if (value.event_type === 'interaction.completed') {

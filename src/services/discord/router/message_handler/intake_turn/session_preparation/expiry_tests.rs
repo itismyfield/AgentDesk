@@ -75,15 +75,15 @@ fn expired_live_hosted_cannot_close_or_retire_without_terminate_opt_in() {
     assert!(CloseAuthority::expiry_switch_permits_for_test(None));
     assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
     assert_eq!(
-        super::retained_expiry_reason("expired_herdr_termination_disabled"),
+        super::retained_expiry_reason("expired_hosted_termination_disabled"),
         Some("termination_disabled"),
     );
     assert_eq!(
-        super::retained_expiry_reason("expired_herdr_not_closed"),
+        super::retained_expiry_reason("expired_hosted_not_closed"),
         Some("live_pane_retained")
     );
     assert_eq!(
-        super::retained_expiry_reason("expired_herdr_retirement_changed"),
+        super::retained_expiry_reason("expired_hosted_retirement_changed"),
         None
     );
 }
@@ -598,7 +598,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
             (root.as_path(), shared.token_hash.as_str()),
             (channel.get(), Some(key.as_str())),
         );
-        recorded_resume_selector(&pool, scope, row)
+        recorded_resume_selector(&pool, &provider, scope, row)
     };
     let transition = shared
         .session_transition_locks
@@ -674,7 +674,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
         [
             (Ok(false), Some(current)),
             (Ok(true), None),
-            (Err("expired_herdr_row_changed"), Some(rebound)),
+            (Err("expired_hosted_row_changed"), Some(rebound)),
             (Ok(true), None),
         ]
     );
@@ -774,6 +774,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                         retired_nonce: "expired".into(),
                         required: true,
                     }),
+                    mode: None,
                 };
                 begin_terminal_move(&pool, number, &note).await.unwrap();
                 thread_host::begin_switch(number, HostKind::Rex, note.resume);
@@ -802,6 +803,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                         .await
                         .unwrap();
                 let (_, note) = notes.into_iter().find(|(at, _)| *at == number).unwrap();
+                let note = note.unwrap();
                 assert_eq!(note.host, "rex");
                 assert!(note.resume.is_none());
                 thread_host::end_switch(number, false);

@@ -15,13 +15,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use poise::serenity_prelude::{self as serenity, ChannelId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres, Transaction};
-
-use adk_discord::services::discord::session_runtime::timed_channel_read;
 
 use super::etag::revalidated;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
@@ -34,12 +31,12 @@ use crate::config::{Config, WorkspaceConfig, workspaces::ordered};
 use crate::db::decisions::inbox::SNAPSHOT;
 use crate::db::projects::board::{self, ProjectCard, ProjectFilter};
 use crate::db::projects::{
-    self, Cause, Project, ProjectError, ProjectInput, ProjectStatus, StopMode, conflict, control,
-    evals, invalid, missing, pipelines,
+    self, Cause, Project, ProjectError, conflict, control, evals, invalid, missing, pipelines,
 };
-use crate::domain::pipeline::Owner;
+use crate::domain::pipeline::{Command, Owner, ProjectInput, ProjectStatus, StopMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
+use crate::services::git::project_repo;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
@@ -116,6 +113,7 @@ fn error(error: impl Into<ProjectError>) -> AppError {
         Cause::Conflict => (StatusCode::CONFLICT, ErrorCode::Conflict),
         Cause::Missing => (StatusCode::NOT_FOUND, ErrorCode::NotFound),
         Cause::Database => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Database),
+        Cause::ReadUnavailable => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Database),
     };
     let answer = AppError::new(status, code, error.message);
     let context = error.context.into_iter();
@@ -151,9 +149,20 @@ impl Scope {
 
     async fn card(&self, id: &str) -> AppResult<ProjectCard> {
         let mut tx = self.snapshot().await?;
-        let card = board::project(&mut tx, id, self.sync_minutes()).await;
-        let card = card.map_err(error)?;
-        card.ok_or_else(|| error(missing("project", id)))
+        board::project(&mut tx, id, self.sync_minutes())
+            .await
+            .map_err(error)
+    }
+
+    async fn response(&self, id: &str, repo: Option<String>) -> AppResult<ProjectResponse> {
+        let local_repo_warning = match repo {
+            Some(id) => project_repo(&self.config, id).await.err(),
+            None => None,
+        };
+        Ok(ProjectResponse {
+            project: self.card(id).await?,
+            local_repo_warning,
+        })
     }
 
     fn sync(&self, project: &Project) {
@@ -198,16 +207,10 @@ impl Scope {
                 let target = bots.input_target(provider.as_str(), *channel, false).await;
                 let unknown = |by| conflict("decision_target_unknown", format!("{by}"));
                 let target = target.map_err(|by| error(unknown(by)))?;
-                let (http, channel) = (&target.owner_http, ChannelId::new(*channel));
-                match timed_channel_read(http, channel, "decision_target").await {
-                    Ok(read) => read.guild().is_some_and(|by| by.parent_id.is_some()),
-                    Err(serenity::Error::Http(gone))
-                        if gone.status_code() == Some(StatusCode::NOT_FOUND) =>
-                    {
-                        false
-                    }
-                    Err(by) => return Err(error(unknown(by.into()))),
-                }
+                target
+                    .has_category(*channel)
+                    .await
+                    .map_err(|by| error(unknown(by)))?
             }
             (route, _) => route.is_some(),
         };
@@ -251,6 +254,9 @@ pub struct ProjectListResponse {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectResponse {
     project: ProjectCard,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    local_repo_warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -324,8 +330,7 @@ pub async fn list(scope: Scope, headers: HeaderMap, query: Asked<Wanted>) -> App
 }
 
 pub async fn get(scope: Scope, headers: HeaderMap, Path(id): Path<String>) -> AppResult<Response> {
-    let project = scope.card(&id).await?;
-    revalidated(&headers, ProjectResponse { project })
+    revalidated(&headers, scope.response(&id, None).await?)
 }
 
 pub async fn sync(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
@@ -373,8 +378,10 @@ pub async fn create(
     if project.umbrella_issue.is_some() {
         scope.sync(&project);
     }
-    let project = scope.card(&project.id).await?;
-    Ok((StatusCode::CREATED, Json(ProjectResponse { project })))
+    Ok((
+        StatusCode::CREATED,
+        Json(scope.response(&project.id, project.repo).await?),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -391,6 +398,7 @@ pub async fn patch(
     body: Body<Patch>,
 ) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
+    let starting = body.fields.get("status") == Some(&json!("active"));
     let moved = ["repo", "umbrella_issue"].map(|field| body.fields.contains_key(field));
     if let Some(agent) = body.fields.get("decision_agent") {
         let project = scope.project(&id).await?;
@@ -402,8 +410,8 @@ pub async fn patch(
     if moved.contains(&true) && project.umbrella_issue.is_some() {
         scope.sync(&project);
     }
-    let project = scope.card(&id).await?;
-    Ok(Json(ProjectResponse { project }))
+    let repo = project.repo.filter(|_| starting);
+    Ok(Json(scope.response(&id, repo).await?))
 }
 
 async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, String)> {
@@ -517,7 +525,7 @@ pub async fn stop(
 ) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
     explained(&body.reason)?;
-    let command = control::Command {
+    let command = Command {
         reason: body.reason,
         expected_control_epoch: body.expected_control_epoch,
         expected_pipeline_revision: body.expected_pipeline_revision,
@@ -540,14 +548,13 @@ pub async fn resume(
     scope: Scope,
     Author(actor): Author,
     Path(id): Path<String>,
-    body: Body<control::Command>,
+    body: Body<Command>,
 ) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     explained(&body.reason)?;
     let resumed = control::resume(&scope.pool, &id, &actor, body).await;
-    resumed.map_err(error)?;
-    let project = scope.card(&id).await?;
-    Ok(Json(ProjectResponse { project }))
+    let project = resumed.map_err(error)?;
+    Ok(Json(scope.response(&id, project.repo).await?))
 }
 
 #[derive(Deserialize)]
@@ -567,12 +574,19 @@ pub async fn own(
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
     if body.owner == Owner::Server {
-        let proven = evals::proven(&scope.pool, &scope.config.projects.judge_eval, &id, &stage);
+        let rule = &scope.config.projects.judge_eval;
+        let proven = evals::proven(
+            &scope.pool,
+            rule.min_samples,
+            rule.min_agreement,
+            rule.max_false_pass,
+            &id,
+            &stage,
+        );
         proven.await.map_err(error)?;
     }
     let workspaces = &scope.config.workspaces;
     let owned = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
     owned.map_err(error)?;
-    let project = scope.card(&id).await?;
-    Ok(Json(ProjectResponse { project }))
+    Ok(Json(scope.response(&id, None).await?))
 }

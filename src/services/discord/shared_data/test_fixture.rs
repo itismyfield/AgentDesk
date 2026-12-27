@@ -11,6 +11,8 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     agy_compact: |_, _, _, _, _| unexpected_port("agy_compact"),
     #[cfg(unix)]
+    open_conversation: |_, _, _, _, _| unexpected_port("open_conversation"),
+    #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
@@ -18,14 +20,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     attach_restarted_hosted_source: |_, _, _, _| unexpected_port("attach_restarted_hosted_source"),
     #[cfg(unix)]
     rehydrate_codex_rollout: |_, _, _| unexpected_port("rehydrate_codex_rollout"),
-    #[cfg(unix)]
-    other_session_claimed_claude_transcripts: |_, _| {
-        unexpected_port("other_session_claimed_claude_transcripts")
-    },
-    #[cfg(unix)]
-    resolve_rehydrated_claude_channel: |_| unexpected_port("resolve_rehydrated_claude_channel"),
-    #[cfg(unix)]
-    claude_tui_launch_context: |_| unexpected_port("claude_tui_launch_context"),
     #[cfg(unix)]
     owner_start_session_key: |_, _, _| unexpected_port("owner_start_session_key"),
 };

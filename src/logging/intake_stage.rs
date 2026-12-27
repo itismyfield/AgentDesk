@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::services::tui_input::input_key::is_discord_key;
+use crate::domain::human_input::is_discord_key;
 
 pub(super) const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 
@@ -47,10 +47,6 @@ tokio::task_local! {
     static DEFERRED: Arc<Mutex<Vec<Line<'static>>>>;
 }
 
-fn since_created_ms(message: u64, now_ms: u64) -> u64 {
-    now_ms.saturating_sub((message >> 22) + DISCORD_EPOCH_MS)
-}
-
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -58,7 +54,9 @@ fn now_ms() -> u64 {
 }
 
 fn write_line(message: u64, note: &Line<'_>, merged: Option<(u64, u64)>) {
-    let since = since_created_ms(message, note.at_ms);
+    let since = note
+        .at_ms
+        .saturating_sub((message >> 22) + DISCORD_EPOCH_MS);
     let stage = note.stage;
     let mut line = format!("intake_stage msg_id={message} stage={stage} since_created_ms={since}");
     if let Some(wait) = note.wait_ms {
@@ -320,14 +318,5 @@ mod tests {
                 "deferred intake frame: {bytes} bytes (observe={observe})"
             );
         }
-    }
-
-    #[test]
-    fn since_created_counts_from_snowflake_and_floors_future_at_zero() {
-        let created = 1_764_029_880_123;
-        let message = ((created - DISCORD_EPOCH_MS) << 22) | 0x3f_ffff;
-        assert_eq!(since_created_ms(message, created), 0);
-        assert_eq!(since_created_ms(message, created + 7_400), 7_400);
-        assert_eq!(since_created_ms(message, created - 1), 0);
     }
 }

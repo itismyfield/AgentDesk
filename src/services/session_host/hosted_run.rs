@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use super::HostedMutation;
 use super::model::{
-    BlockedKind, HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation,
-    InterruptOutcome, LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest,
+    HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation, InterruptOutcome,
+    LiveSetting, Osc7501Record, Osc7501State, SettingApplied, SettingError, SettingRequest,
     SubmitAck,
 };
 use super::registry::CoreExecution;
@@ -71,11 +71,11 @@ impl CodexPane for CoreExecution {
         self.execution_nonce()
     }
 
-    fn blocked_on(&self) -> Result<Option<BlockedKind>, HostError> {
+    fn blocked_on(&self) -> Result<Option<Osc7501Record>, HostError> {
         match self.host().observe_status(self.session()) {
             HostStatusObservation::Unavailable(error) => Err(error),
             HostStatusObservation::Reported(now) if now.state == Osc7501State::Blocked => {
-                Ok(Some(now.kind.unwrap_or(BlockedKind::Question)))
+                Ok(Some(now))
             }
             _ => Ok(None),
         }
@@ -99,7 +99,7 @@ impl HostedRun for CoreExecution {
     }
 
     fn cancel_wait(&self) -> Duration {
-        super::herdr_gate::CORE_MUTATION_WAIT
+        super::host_action_gate::CORE_MUTATION_WAIT
     }
 
     fn pin_cancel(&self, wait: Duration) -> bool {

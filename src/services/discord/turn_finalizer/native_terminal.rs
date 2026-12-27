@@ -12,7 +12,7 @@ use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take};
 
-fn source_id(source: &Source) -> SourceId {
+pub(crate) fn source_id(source: &Source) -> SourceId {
     SourceId {
         session_id: source.session_id.clone(),
         path: source.transcript.clone(),
@@ -61,7 +61,7 @@ pub(crate) fn ended_rows(
     Some((read.ok()?, seen, origin))
 }
 
-pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
+pub(crate) fn input_seen(source: Option<Source>, hash: &str, answered: bool) -> Option<bool> {
     use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
     use crate::services::tui_o::shadow::{
         CaptureOutcome, CaptureSource, MAX_READ_BYTES,
@@ -84,7 +84,9 @@ pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
             let value: serde_json::Value = serde_json::from_slice(&row.line).ok()?;
             let input = match native::classify(&value) {
                 Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
-                Some(QueueRecord::Enqueue(_) | QueueRecord::Withdraw(_)) => None,
+                Some(QueueRecord::Delivered(body)) if !answered => Some(body),
+                Some(QueueRecord::Enqueue(_)) if answered => None,
+                Some(QueueRecord::Withdraw(_)) => None,
                 _ => native::receipt_input(&value),
             };
             found |= input.is_some_and(|body| frame_hashes(&body).iter().any(|h| h == hash));
@@ -102,7 +104,7 @@ pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
         }
     }
     capture.verify_eof(end, &capture.prefix_hash()).ok()?;
-    Some(!output)
+    Some(if answered { output } else { found })
 }
 
 pub(in crate::services::discord::turn_finalizer) fn stamp(

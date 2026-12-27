@@ -5,7 +5,7 @@ export interface Utterance {
   generation: number
   userId: string
   text: string
-  confidence: number
+  confidence: number | null
 }
 export class VoiceScope {
   private owner: string
@@ -23,7 +23,7 @@ export class VoiceScope {
     return this.allowed && !this.consent.signal.aborted && this.budget.remaining() > 0
       && u.userId === this.owner && u.generation === this.generation
       && typeof u.text === 'string' && !!u.text.trim() && Buffer.byteLength(u.text) <= 8192
-      && Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1
+      && (u.confidence === null || (Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1))
   }
   begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], request: object, requestSignal?: AbortSignal) {
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request not permitted')
@@ -38,11 +38,10 @@ export class VoiceScope {
 
 export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approval'
 export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' }
-const approval: Classified = { intent: 'approval', route: 'approval-draft' }
 const options = [['status', '상태 질문'], ['research', '읽기·조사·초안 작성만'], ['stop', '멈춤 요청'],
   ['work', '변경·착지·삭제·강제 정리·외부 전송·결제 등 실행 요청'], ['chat', '도구를 쓰지 않는 잡담'], ['approval', '권한이 필요한 요청 또는 승인 발화']]
 
-export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport): Promise<Classified | undefined> {
+export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport): Promise<Classified | 'clarify' | undefined> {
   if (!scope.accepts(u)) return
   try {
     const request = { format: 'choice', question: '발화의 의도 분류', options, state: u.text }
@@ -52,10 +51,10 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
     if (signal.aborted || !scope.accepts(u)) return
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
-      || !Number.isFinite(value.confidence) || value.confidence! < 0.9 || value.confidence! > 1) return { ...approval }
+      || !Number.isFinite(value.confidence) || value.confidence! < (value.answer === 'work' ? 0.8 : 0.9) || value.confidence! > 1) return 'clarify'
     const intent = value.answer!
     return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
-  } catch { if (scope.accepts(u)) return { ...approval } }
+  } catch { if (scope.accepts(u)) return 'clarify' }
 }
 
 export function turnRequest(scope: VoiceScope, u: Utterance, result: Classified) {

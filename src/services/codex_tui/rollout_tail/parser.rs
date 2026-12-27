@@ -5,8 +5,8 @@ use crate::domain::provider_error::task_complete_error;
 use crate::services::agent_protocol::{
     CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id, same_codex_turn,
 };
-use crate::services::provider::ReadOutputResult;
 use crate::services::provider::cancel_token_claude_interrupt::skip_prior_codex_end;
+use crate::services::provider::{CancelToken, ReadOutputResult};
 
 use super::RelaySuppressionSender;
 use std::path::Path;
@@ -111,8 +111,6 @@ pub(super) struct RolloutParseState {
     pub(super) turn_complete_seen: bool,
     pub(super) task_complete_fallback_text: Option<String>,
     pub(super) terminal_error: Option<CodexTurnError>,
-    pub(super) agent_message_item_completed_seen: bool,
-    pub(super) last_emitted_text_ended_with_newline: Option<bool>,
     pub(super) last_message_start: usize,
     pub(super) started_turn: Option<Option<String>>,
     pub(super) prior_turn: Option<String>,
@@ -136,8 +134,10 @@ impl RolloutParseState {
         }
     }
 
-    pub(super) fn record(&mut self, line_len: usize) {
-        self.bytes_read += line_len as u64;
+    pub(super) fn accept_next_record(&self, token: &CancelToken) -> bool {
+        self.terminal_error.is_none()
+            && (crate::services::provider::hosted_provider_terminal_only(Some(token)).is_none()
+                || hosted_terminal_kind(self).is_none())
     }
 
     pub(super) fn has_pending_tool_call(&self) -> bool {
@@ -145,10 +145,16 @@ impl RolloutParseState {
     }
 
     pub(super) fn push_message_text(&mut self, text: &str) -> String {
-        let chunk = join_streamed_message_boundary(self.last_emitted_text_ended_with_newline, text);
+        let chunk = if self.final_text.is_empty()
+            || self.final_text.ends_with('\n')
+            || text.starts_with('\n')
+        {
+            text.to_owned()
+        } else {
+            format!("\n\n{text}")
+        };
         self.last_message_start = self.final_text.len() + chunk.len() - text.len();
         self.final_text.push_str(&chunk);
-        self.last_emitted_text_ended_with_newline = Some(text.ends_with('\n'));
         chunk
     }
 
@@ -156,15 +162,15 @@ impl RolloutParseState {
         self.final_text.truncate(start);
         self.final_text.push_str(text);
         self.last_message_start = start;
-        self.last_emitted_text_ended_with_newline = Some(text.ends_with('\n'));
     }
 }
 
 pub(super) fn process_rollout_line_bytes(
     line: &[u8],
-    sender: &RelaySuppressionSender<'_>,
+    sender: Option<&RelaySuppressionSender<'_>>,
     state: &mut RolloutParseState,
 ) {
+    state.bytes_read += line.len() as u64;
     let Ok(line) = std::str::from_utf8(line) else {
         tracing::debug!("ignoring non-UTF-8 Codex rollout line");
         return;
@@ -177,8 +183,11 @@ pub(super) fn process_rollout_line_bytes(
         tracing::debug!("ignoring malformed Codex rollout line");
         return;
     };
-    for message in rollout_messages(&json, state) {
-        sender.send(message);
+    let messages = rollout_messages(&json, state);
+    if let Some(sender) = sender {
+        for message in messages {
+            sender.send(message);
+        }
     }
 }
 
@@ -187,7 +196,6 @@ fn rollout_messages(json: &Value, state: &mut RolloutParseState) -> Vec<StreamMe
         "session_meta" => session_meta_message(json, state).into_iter().collect(),
         "response_item" => response_item_messages(json, state),
         "event_msg" => event_msg_message(json, state).into_iter().collect(),
-        "item.completed" => item_completed_message(json, state).into_iter().collect(),
         "turn.completed" => {
             state.turn_complete_seen = true;
             Vec::new()
@@ -217,21 +225,15 @@ fn response_item_messages(json: &Value, state: &mut RolloutParseState) -> Vec<St
         return Vec::new();
     };
     let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
-    let content = match kind {
-        "message" => payload.get("role").and_then(Value::as_str) == Some("assistant"),
-        "function_call" | "custom_tool_call" | "tool_search_call" | "reasoning" => true,
-        "function_call_output" | "custom_tool_call_output" | "tool_search_output" => true,
-        _ => false,
-    };
-    state.mixed_turn |= content && state.started_turn.is_none();
-    match kind {
-        "message" => response_message_items(payload, state),
+    let call_id = payload["call_id"].as_str().filter(|id| !id.is_empty());
+    let messages = match kind {
+        "message" if payload["role"] == "assistant" => response_message_items(payload, state),
         "function_call" | "custom_tool_call" | "tool_search_call" => {
-            match payload.get("call_id").and_then(Value::as_str) {
-                Some(id) if !id.is_empty() => {
+            match call_id {
+                Some(id) => {
                     state.pending_tool_calls.insert(id.to_string());
                 }
-                _ => {
+                None => {
                     state.pending_tool_calls_unkeyed =
                         state.pending_tool_calls_unkeyed.saturating_add(1);
                 }
@@ -239,11 +241,11 @@ fn response_item_messages(json: &Value, state: &mut RolloutParseState) -> Vec<St
             tool_call_message(payload).into_iter().collect()
         }
         "function_call_output" | "custom_tool_call_output" | "tool_search_output" => {
-            match payload.get("call_id").and_then(Value::as_str) {
-                Some(id) if !id.is_empty() => {
+            match call_id {
+                Some(id) => {
                     state.pending_tool_calls.remove(id);
                 }
-                _ => {
+                None => {
                     state.pending_tool_calls_unkeyed =
                         state.pending_tool_calls_unkeyed.saturating_sub(1);
                 }
@@ -251,26 +253,13 @@ fn response_item_messages(json: &Value, state: &mut RolloutParseState) -> Vec<St
             tool_result_message(payload).into_iter().collect()
         }
         "reasoning" => vec![StreamMessage::redacted_thinking()],
-        _ => Vec::new(),
-    }
-}
-
-pub(super) fn join_streamed_message_boundary(
-    prev_ended_with_newline: Option<bool>,
-    text: &str,
-) -> String {
-    match prev_ended_with_newline {
-        None => text.to_string(),
-        Some(true) => text.to_string(),
-        Some(false) if text.starts_with('\n') => text.to_string(),
-        Some(false) => format!("\n\n{text}"),
-    }
+        _ => return Vec::new(),
+    };
+    state.mixed_turn |= state.started_turn.is_none();
+    messages
 }
 
 fn response_message_items(payload: &Value, state: &mut RolloutParseState) -> Vec<StreamMessage> {
-    if payload.get("role").and_then(Value::as_str) != Some("assistant") {
-        return Vec::new();
-    }
     let Some(content) = payload.get("content").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -283,25 +272,17 @@ fn response_message_items(payload: &Value, state: &mut RolloutParseState) -> Vec
                 state.dropped_assistant_content = true;
                 return None;
             }
-            let text = item.get("text").and_then(Value::as_str)?.to_string();
+            let text = item.get("text").and_then(Value::as_str)?;
             if text.is_empty() {
                 return None;
             }
-            let emitted = state.push_message_text(&text);
+            let emitted = state.push_message_text(text);
             if !commentary_phase {
                 state.saw_assistant_text = true;
             }
             Some(StreamMessage::Text { content: emitted })
         })
         .collect()
-}
-
-fn item_completed_message(json: &Value, state: &mut RolloutParseState) -> Option<StreamMessage> {
-    let item = json.get("item")?;
-    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
-        state.agent_message_item_completed_seen = true;
-    }
-    None
 }
 
 pub(super) fn tool_call_message(payload: &Value) -> Option<StreamMessage> {
@@ -416,9 +397,13 @@ fn started_turn_named_by(state: &RolloutParseState, payload: &Value) -> bool {
     same_codex_turn(started, codex_payload_turn_id(payload))
 }
 
-pub(super) fn promote_own_task_complete_fallback_text(state: &mut RolloutParseState) {
-    state.task_complete_fallback_text = state.own_task_complete_fallback_text.take();
-    super::promote_task_complete_fallback_text(state);
+fn finish_hosted_turn(state: &mut RolloutParseState) -> Option<NativeTerminalKind> {
+    let kind = hosted_terminal_kind(state)?;
+    if kind == NativeTerminalKind::Completed && state.terminal_error.is_none() {
+        state.task_complete_fallback_text = state.own_task_complete_fallback_text.take();
+        super::promote_task_complete_fallback_text(state);
+    }
+    Some(kind)
 }
 
 pub(super) fn hosted_terminal_kind(state: &RolloutParseState) -> Option<NativeTerminalKind> {
@@ -437,23 +422,16 @@ pub(super) fn hosted_eof(
     sender: &RelaySuppressionSender<'_>,
     (state, partial_line): (&mut RolloutParseState, &mut Vec<u8>),
     rollout_path: &Path,
-    (source_start, turn_nonce, logical): (u64, Option<&str>, &str),
-    accept: &RecordAcceptance<'_>,
+    turn: (u64, Option<&str>, &str),
     is_alive: &mut dyn FnMut() -> bool,
     wait_for_append: impl FnOnce(),
 ) -> Option<ReadOutputResult> {
-    let actor = accept.token;
-    if let Some(kind) = hosted_terminal_kind(state) {
-        let terminal = HostedTerminal {
-            kind,
-            actor,
-            logical,
-        };
-        let turn = (source_start, turn_nonce);
-        let offset = emit_hosted_terminal(sender, state, terminal, rollout_path, turn);
+    let actor = sender.token;
+    if let Some(kind) = finish_hosted_turn(state) {
+        let offset = emit_hosted_terminal(sender, state, kind, rollout_path, turn);
         return Some(ReadOutputResult::Completed { offset });
     }
-    let progress = source_start.saturating_add(state.bytes_read);
+    let progress = turn.0.saturating_add(state.bytes_read);
     if let Some(Some(turn_id)) = state.started_turn.as_ref()
         && !state.mixed_turn
         && let Some(hosted) = actor.hosted_interrupt_state()
@@ -461,7 +439,7 @@ pub(super) fn hosted_eof(
         hosted.own_start_observed(progress, turn_id);
     }
     let gone = || !is_alive();
-    if hosted_replay::take_whole_tail(partial_line, (sender, state), accept, gone) {
+    if hosted_replay::take_whole_tail(partial_line, Some(sender), state, actor, gone) {
         return None;
     }
     let submitted = actor.hosted_interrupt_state().is_some_and(|hosted| {
@@ -475,51 +453,14 @@ pub(super) fn hosted_eof(
     None
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NextRecord {
-    Accept,
-    StopBefore,
-}
-
-pub(super) struct RecordAcceptance<'a> {
-    token: &'a std::sync::Arc<crate::services::provider::CancelToken>,
-}
-
-impl<'a> RecordAcceptance<'a> {
-    pub(super) fn new(token: &'a std::sync::Arc<crate::services::provider::CancelToken>) -> Self {
-        Self { token }
-    }
-
-    pub(super) fn accept_next_record(&self, state: &RolloutParseState) -> NextRecord {
-        if state.terminal_error.is_some() {
-            return NextRecord::StopBefore;
-        }
-        if crate::services::provider::hosted_provider_terminal_only(Some(self.token)).is_some()
-            && hosted_terminal_kind(state).is_some()
-        {
-            return NextRecord::StopBefore;
-        }
-        NextRecord::Accept
-    }
-}
-
-struct HostedTerminal<'a> {
-    kind: NativeTerminalKind,
-    actor: &'a std::sync::Arc<crate::services::provider::CancelToken>,
-    logical: &'a str,
-}
-
 fn emit_hosted_terminal(
     sender: &RelaySuppressionSender<'_>,
     state: &mut RolloutParseState,
-    terminal: HostedTerminal<'_>,
+    kind: NativeTerminalKind,
     rollout_path: &Path,
-    (source_start, turn_nonce): (u64, Option<&str>),
+    (source_start, turn_nonce, logical): (u64, Option<&str>, &str),
 ) -> u64 {
     let complete_record_end = source_start.saturating_add(state.bytes_read);
-    if terminal.kind == NativeTerminalKind::Completed && state.terminal_error.is_none() {
-        promote_own_task_complete_fallback_text(state);
-    }
     let (source_file_dev, source_file_ino) =
         crate::services::provider::cancel_token_claude_interrupt::opened_file_identity(
             state.source_file.as_ref(),
@@ -529,7 +470,7 @@ fn emit_hosted_terminal(
         result: state.final_text.clone(),
         session_id: state.session_id.clone(),
         rollout_path: rollout_path.display().to_string(),
-        tmux_session_name: terminal.logical.to_owned(),
+        tmux_session_name: logical.to_owned(),
         turn_nonce: turn_nonce.unwrap_or_default().to_owned(),
         source_start,
         complete_record_end,
@@ -537,9 +478,9 @@ fn emit_hosted_terminal(
             generation_mtime_ns: 0,
             source_file_dev,
             source_file_ino,
-            actor: std::sync::Arc::downgrade(terminal.actor),
+            actor: std::sync::Arc::downgrade(sender.token),
         }),
-        kind: terminal.kind,
+        kind,
     });
     complete_record_end
 }
@@ -592,5 +533,4 @@ fn compact_json_or_string(value: &Value) -> String {
 mod hosted_replay;
 
 #[cfg(all(test, unix))]
-#[path = "parser/herdr_terminal_tests.rs"]
 pub(super) mod hosted_terminal_tests;

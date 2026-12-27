@@ -1,5 +1,5 @@
 use super::*;
-use waiting::{Condition, Hold};
+use crate::domain::pipeline::{Condition, Hold};
 
 const AT: (&str, &str) = ("code", "issue");
 const BODY: &str = "설계\n완료 기준 2개 중 0개 끝남\n## DoD\n- [ ] 저장\n- [ ] 복구";

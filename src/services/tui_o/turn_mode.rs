@@ -1,40 +1,15 @@
 use std::collections::BTreeSet;
 use std::sync::{OnceLock, RwLock};
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TurnConfig {
-    pub channels: BTreeSet<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub all_owned: Option<bool>,
-}
-
-impl TurnConfig {
-    pub fn off() -> Self {
-        Self {
-            channels: BTreeSet::new(),
-            all_owned: Some(false),
-        }
-    }
-
-    pub(crate) fn all_owned(&self) -> bool {
-        self.all_owned.unwrap_or(self.channels.is_empty())
-    }
-
-    pub fn selects_any(&self) -> bool {
-        self.all_owned() || !self.channels.is_empty()
-    }
-
-    pub fn selects(&self, channel: u64) -> bool {
-        channel != 0 && (self.all_owned() || self.channels.contains(&channel))
-    }
-}
+pub use crate::config::runtime_settings::TurnConfig;
 
 static CONFIRMED: OnceLock<RwLock<BTreeSet<u64>>> = OnceLock::new();
 
 pub fn transcript_turns(channel: u64) -> bool {
+    confirmed(channel) && !crate::services::session_host::surface_policy::relayed(channel)
+}
+
+pub(crate) fn confirmed(channel: u64) -> bool {
     CONFIRMED.get().is_some_and(|channels| {
         channels
             .read()
@@ -75,7 +50,7 @@ pub struct TestConfirmation(u64);
 #[cfg(any(test, feature = "test-support"))]
 impl TestConfirmation {
     pub fn new(channel: u64) -> Self {
-        assert!(!transcript_turns(channel));
+        assert!(!confirmed(channel));
         confirm(channel);
         Self(channel)
     }

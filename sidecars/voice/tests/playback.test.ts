@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { voicePlayer } from '../src/player.ts'
 import { fillerCache, fillerCycle } from '../src/fillers.ts'
+import { ttsFrameBytes } from '../src/model_config.ts'
 import type { VoiceFrame } from '../src/events.ts'
 
 function fixture(t: TestContext) {
@@ -125,4 +126,76 @@ test('possible playback echo is only marked while a matching clip is active or p
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), true)
   f.player.speechDecision(1, 'one', speech, 'continued')
   assert.equal(f.player.echoCandidate('지금 상태를 차근차근 확인해볼게'), false)
+})
+
+test('streamed text is acknowledged only after all audio and the final marker are sent', t => {
+  const f = fixture(t), text = '완료된 문장'
+  const play = f.player.stream(1, 'one')
+  play({ text, pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
+  f.finish()
+  assert.equal(f.player.history(), '')
+  play({ text, pcm16: Buffer.alloc(0), stream: 'end' })
+  assert.equal(f.player.history(), '')
+  f.finish()
+  assert.equal(f.player.history(), text)
+  play.close()
+  const next = f.player.stream(1, 'one')
+  next({ text: '중단', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
+  f.progress(120)
+  const id = f.observe('speechStart')!
+  f.player.speechDecision(1, 'one', id, 'continued')
+  const count = f.played.length
+  next({ text: '중단', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
+  next({ text: '중단', pcm16: Buffer.alloc(0), stream: 'end' })
+  assert.equal(f.played.length, count)
+  assert.equal(f.player.history(), text)
+  const missing = f.player.stream(1, 'one')
+  missing({ text: '미확인', pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' })
+  f.player.observe({ type: 'playbackStopped', generation: 1, userId: 'one', reason: 'finished' })
+  missing({ text: '미확인', pcm16: Buffer.alloc(0), stream: 'end' })
+  assert.equal(f.player.history(), text)
+})
+
+test('a concurrent stream cannot interleave with playback gaps in the current sentence', t => {
+  const f = fixture(t), a = f.player.stream(1, 'one'), b = f.player.stream(1, 'one')
+  a({ text: '먼저', pcm16: Buffer.alloc(ttsFrameBytes, 1), stream: 'chunk' })
+  f.finish()
+  b({ text: '다음', pcm16: Buffer.alloc(ttsFrameBytes, 2), stream: 'chunk' })
+  b({ text: '다음', pcm16: Buffer.alloc(0), stream: 'end' })
+  b.close()
+  assert.equal(f.played.length, 1)
+  a({ text: '먼저', pcm16: Buffer.alloc(ttsFrameBytes, 3), stream: 'chunk' })
+  f.finish()
+  a({ text: '먼저', pcm16: Buffer.alloc(0), stream: 'end' })
+  a.close()
+  f.finish()
+  assert.equal(f.player.history(), '먼저')
+  assert.equal(f.played.at(-1)!.pcm16[0], 2)
+  f.finish()
+  f.finish()
+  assert.equal(f.player.history(), '먼저 다음')
+})
+
+test('a sentence waiting for its next chunk stays current and releases the call when cut short', t => {
+  const f = fixture(t), text = '지금 상태를 차근차근 확인해볼게.'
+  const chunk = { text, pcm16: Buffer.alloc(ttsFrameBytes), stream: 'chunk' as const }
+  const failed = f.player.stream(1, 'one')
+  failed(chunk)
+  f.finish()
+  assert.equal(f.player.playing(), text)
+  assert.equal(f.player.echoCandidate(text), true)
+  assert.equal(f.stops(), 0)
+  failed.close()
+  assert.equal(f.player.playing(), '')
+  assert.ok(f.stops() > 0)
+  for (const cut of [() => f.observe('speechStart'), () => f.player.classified('stop', 1, 'one')]) {
+    f.player.stream(1, 'one')(chunk)
+    f.finish()
+    const before = f.stops()
+    cut()
+    assert.ok(f.stops() > before)
+    const id = f.observe('speechStart')!
+    f.player.speechDecision(1, 'one', id, 'continued')
+    assert.equal(f.player.playing(), '')
+  }
 })

@@ -8,8 +8,6 @@ pub mod hosted {
     pub mod provenance;
     #[cfg(unix)]
     pub mod server_env;
-    #[cfg(unix)]
-    pub mod transport;
 }
 pub mod adopted;
 pub use adopted::EXTERNAL_OWNED;
@@ -19,7 +17,7 @@ mod call_failure;
 pub mod event_stream;
 #[cfg(unix)]
 mod herdr_core;
-pub mod herdr_gate;
+pub mod host_action_gate;
 pub mod host_decision;
 pub mod hosted_run;
 #[cfg(unix)]
@@ -31,7 +29,7 @@ mod pane_state;
 #[cfg(unix)]
 mod recover;
 pub mod surface_policy;
-pub(crate) mod terminal_choice;
+pub mod terminal_choice;
 pub mod thread_host;
 pub mod thread_launch;
 #[cfg(unix)]
@@ -57,11 +55,11 @@ pub mod terminal_switch;
 pub mod test_support;
 pub mod traits;
 #[cfg(any(test, feature = "test-support"))]
-pub use herdr_gate::shut_execution_for_test;
-pub use herdr_gate::{
+pub use host_action_gate::shut_execution_for_test;
+pub use host_action_gate::{
     HostedGateRefusal, Mutation as HostedMutation, PaneProvider, PaneReading, TerminationFence,
 };
-pub use herdr_gate::{
+pub use host_action_gate::{
     close_execution_fence, execution_closing, execution_detached, restore_execution_fence,
     try_notice_fence,
 };
@@ -70,7 +68,7 @@ pub use hosted::observe::RestoreUnverified;
 pub use hosted::pane_probe::START_SLACK;
 pub use hosted::policy;
 #[cfg(unix)]
-pub use hosted::provenance::{StartIdentity, boot_time};
+pub use hosted::provenance::StartIdentity;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,

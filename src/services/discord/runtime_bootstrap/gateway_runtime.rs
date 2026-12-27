@@ -29,7 +29,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     gateway_waiter: Option<GatewayWaiterGuard>,
     handback_breaker: GatewayHandbackBreaker,
     restored_model_overrides: &[(ChannelId, String)],
-    restored_fast_mode_channels: &[ChannelId],
+    fast_mode_count: usize,
 ) {
     {
         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -43,11 +43,8 @@ pub(super) async fn run_bot_start_gateway_runtime(
                 restored_model_overrides.len()
             );
         }
-        if !restored_fast_mode_channels.is_empty() {
-            tracing::info!(
-                "  [{ts}] ⚡ restored fast mode channels: {} channel(s)",
-                restored_fast_mode_channels.len()
-            );
+        if fast_mode_count > 0 {
+            tracing::info!("  [{ts}] ⚡ restored fast mode channels: {fast_mode_count} channel(s)");
         }
     }
 
@@ -55,7 +52,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let shared_clone = shared.clone();
     let reconcile_for_setup = reconcile.clone();
 
-    let mut slash_commands = run_bot_build_slash_commands();
+    let mut slash_commands = commands::registration::slash_commands();
     let _ = shared
         .known_slash_commands
         .set(slash_commands.iter().map(|c| c.name.to_string()).collect());
@@ -65,13 +62,11 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let framework = poise::Framework::builder()
         .options(run_bot_framework_options(slash_commands))
         .setup(move |ctx, _ready, framework| {
-            let shared_for_migrate = shared_clone.clone();
             let provider_for_setup = provider_for_framework.clone();
             Box::pin(run_bot_framework_setup(
                 ctx,
                 _ready,
                 framework,
-                shared_for_migrate,
                 shared_clone,
                 provider_for_setup,
                 token_owned,
@@ -190,7 +185,7 @@ impl serenity::Framework for CommandBot {
                     Err(_) => tracing::warn!("Command gateway channel names unavailable"),
                 }
                 if self.leader() {
-                    framework_setup::register_commands(&ctx, self.guild, &self.options.commands)
+                    commands::registration::register(&ctx, self.guild, &self.options.commands)
                         .await;
                 }
             }
@@ -221,7 +216,7 @@ impl CommandBot {
             guild,
             manager: None,
             options: poise::FrameworkOptions {
-                commands: run_bot_build_slash_commands(),
+                commands: commands::registration::slash_commands(),
                 ..Default::default()
             },
         }
@@ -455,7 +450,10 @@ impl CommandBot {
             "status" => args
                 .iter()
                 .any(|arg| matches!(arg.value, serenity::ResolvedValue::Boolean(true))),
-            "compact" => data.provider == ProviderKind::Antigravity,
+            "compact" => crate::services::session_host::surface_policy::uses_relay(
+                &data.provider,
+                c.channel_id.get(),
+            ),
             _ => false,
         };
         let ack =
