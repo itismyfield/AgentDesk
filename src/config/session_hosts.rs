@@ -31,10 +31,14 @@ impl BootSessionHosts {
     pub fn from_config(config: &Config) -> Result<Self> {
         test_instance_validation::validate_session_hosts(config).map_err(anyhow::Error::msg)?;
         let assigned = validate_effective(config)?;
+        for error in assigned.held.values() {
+            tracing::warn!(%error);
+        }
         let local_node = config.cluster.instance_id.as_deref().map(str::trim);
         Ok(Self {
             config: config.session_hosts.clone(),
             cores: assigned.cores,
+            held: assigned.held,
             local_node: local_node.filter(|id| !id.is_empty()).map(str::to_owned),
         })
     }
@@ -114,21 +118,27 @@ pub fn onboarding_default(config: &Config) -> Option<&'static str> {
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {
     let mut assignments = configured_assignments(&config.session_hosts)?;
-    for (&channel, core) in &assignments.cores {
-        let key = format!("session_hosts.{}.channels", core.host.as_str());
-        bound_as_tui(config, &key, channel)?;
-    }
     if let Some(default) = assignments.default.clone() {
         for channel in assignments.unassigned_tui_channels(config) {
-            bound_as_tui(config, DEFAULT_KEY, channel)?;
             assignments.cores.insert(channel, default.clone());
         }
     }
+    for (&channel, core) in &assignments.cores {
+        let key = format!("session_hosts.{}.channels", core.host.as_str());
+        if let Err(error) = bound_as_tui(config, &key, channel) {
+            assignments.held.insert(channel, error.to_string());
+        }
+    }
+    let held = &assignments.held;
+    assignments.cores.retain(|id, _| !held.contains_key(id));
     Ok(assignments)
 }
 
 pub fn audit_tui_hosts(config: &Config) -> Result<()> {
-    let assignments = configured_assignments(&config.session_hosts)?;
+    let assignments = validate_effective(config)?;
+    if let Some(error) = assignments.held.values().next() {
+        anyhow::bail!("{error}");
+    }
     if assignments.default.is_none() {
         let unassigned = assignments.unassigned_tui_channels(config);
         ensure!(
@@ -139,16 +149,18 @@ pub fn audit_tui_hosts(config: &Config) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
 struct HostAssignments {
     cores: BTreeMap<u64, ChannelEndpoint>,
     default: Option<ChannelEndpoint>,
+    held: BTreeMap<u64, String>,
 }
 
 impl HostAssignments {
     fn unassigned_tui_channels(&self, config: &Config) -> BTreeSet<u64> {
         tui_binding_ids(config, config.agy_acp.enabled && self.default.is_some())
             .flatten()
-            .filter(|id| !self.cores.contains_key(id))
+            .filter(|id| !self.cores.contains_key(id) && !self.held.contains_key(id))
             .collect()
     }
 }
@@ -177,12 +189,11 @@ impl ChannelEndpoint {
     }
 }
 fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments> {
-    let mut default = None;
+    let mut assigned = HostAssignments::default();
     ensure!(
         hosts.tmux_channels.is_empty(),
         "{TMUX_KEY}: tmux session hosting has been retired"
     );
-    let mut cores = BTreeMap::new();
     let mut nodes = BTreeSet::new();
     let configured: Vec<_> = hosts.core_endpoints().collect();
     for core in &configured {
@@ -218,21 +229,25 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
         if let Some(key) = &section.default_endpoint {
             let at = format!("{at}.default_endpoint");
             ensure!(
-                default.is_none(),
+                assigned.default.is_none(),
                 "{at}: another host is the default already"
             );
-            default = Some(named(key, &at)?);
+            assigned.default = Some(named(key, &at)?);
         }
         for (raw, key) in &section.channels {
             let at = format!("{at}.channels");
             let channel = parse_channel_id(raw, &at)?;
-            ensure!(
-                cores.insert(channel, named(key, &at)?).is_none(),
-                "{at}: channel {channel} is listed twice"
-            );
+            let endpoint = named(key, &at)?;
+            let cores = &mut assigned.cores;
+            if assigned.held.contains_key(&channel) || cores.insert(channel, endpoint).is_some() {
+                assigned
+                    .held
+                    .insert(channel, format!("{at}: channel {channel} is listed twice"));
+                cores.remove(&channel);
+            }
         }
     }
-    Ok(HostAssignments { cores, default })
+    Ok(assigned)
 }
 
 fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
@@ -269,7 +284,8 @@ impl BootMigration {
     pub fn restart_required(&self, config: &Config) -> bool {
         self.candidate.config != config.session_hosts
             || validate_effective(config).map_or(true, |assigned| {
-                assigned.default.is_some() && assigned.cores != self.candidate.cores
+                assigned.held != self.candidate.held
+                    || assigned.default.is_some() && assigned.cores != self.candidate.cores
             })
     }
 
@@ -367,6 +383,7 @@ pub fn force_at_for_test(
     let boot = BootSessionHosts {
         config,
         cores: channels,
+        held: BTreeMap::new(),
         local_node: local_node.map(str::to_owned),
     };
     ForcedSessionHosts(

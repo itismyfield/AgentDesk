@@ -22,11 +22,8 @@ impl ChannelMailboxHandle {
 
 impl SnapshotV2 {
     fn seed_bind(&self, index: usize) -> Option<&AdmissionBind> {
-        self.queued_binds(index).find(|bind| {
-            ChannelMailboxHandle::restart_seed_input(
-                bind.context.as_ref().and_then(|c| c.execution.as_ref()),
-            )
-        })
+        self.queued_binds(index)
+            .find(|bind| ChannelMailboxHandle::restart_seed_input(bind.execution()))
     }
 
     pub(in super::super) fn queued_seed(&self) -> Option<usize> {
@@ -47,7 +44,7 @@ impl Owner {
         self.snapshot
             .queued_seed()
             .and_then(|i| self.snapshot.seed_bind(i))
-            .and_then(|b| b.context.as_ref()?.execution.as_ref())
+            .and_then(AdmissionBind::execution)
             .is_some_and(|c| c["metadata"]["restart_seed"]["target_nonce"] == nonce)
     }
 
@@ -79,8 +76,7 @@ impl Owner {
             .receipt
             .rsplit_once(':')
             .map_or("", |(_, digest)| digest);
-        let joined = format!("{}{whole}", ticket.prefix());
-        alias.receipt = joined;
+        alias.receipt = ticket.receipt_for(whole);
         if next.knows_receipt(&alias.receipt) {
             return Ok(Some(Admitted::Duplicate));
         }
@@ -184,20 +180,15 @@ impl Owner {
     }
 
     fn seed_claimed(&self, front: &Front, number: u64) -> bool {
-        number == self.claim_number
-            && self.claimed(front.1.message_id, front)
-            && self.snapshot.head_injection.is_none()
-            && self.seed_front()
+        self.owns_claim(front, number) && self.seed_front()
     }
 
     pub fn seed_attempt(&self, key: &AttemptRef) -> bool {
         let head = self.snapshot.head_injection.as_ref();
         head.is_some_and(|head| key.matches(head))
             && self.snapshot.admission_binds.iter().any(|b| {
-                of_attempt(b, key)
-                    && ChannelMailboxHandle::restart_seed_input(
-                        b.context.as_ref().and_then(|c| c.execution.as_ref()),
-                    )
+                b.for_attempt(&key.attempt)
+                    && ChannelMailboxHandle::restart_seed_input(b.execution())
             })
     }
 
@@ -239,7 +230,7 @@ impl Owner {
                 let head = next.head_injection.take().ok_or(STALE_SEED)?;
                 next.owe_attempt(&head, TerminalOutcome::Cancelled, origin::now_ms());
                 super::super::retained::remove_members(&mut next, &head)?;
-                (next.admission_binds).retain(|b| !of_attempt(b, &attempt));
+                next.drop_attempt_binds(&attempt.attempt);
             }
         }
         self.commit(next)?;
@@ -250,10 +241,6 @@ impl Owner {
 }
 
 const STALE_SEED: &str = "stale seed settlement";
-
-fn of_attempt(bind: &AdmissionBind, key: &AttemptRef) -> bool {
-    matches!(&bind.at, BindAt::Attempt { attempt, .. } if *attempt == key.attempt)
-}
 
 pub enum SeedStopAuthority {
     Claimed {

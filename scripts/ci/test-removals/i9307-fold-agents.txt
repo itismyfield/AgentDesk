@@ -1,0 +1,5 @@
+adk-engine services::agents::delegation::tests::delegation_stage_labels_distinguish_accept_start_and_completion | removed | #9307 상태별 표시 문구 반복을 지운다. 카드 조작 권한과 결과 단일 전달 시험은 남긴다.
+adk-engine services::agents::query::tests::* | removed | #9307 빈 벡터를 그대로 돌려주는 두 시험과 세션 응답·snowflake 검증에서 이미 확인하는 링크 조합 반복을 지운다.
+adk-engine services::dispatched_sessions::listing::recovery_identifier_tests::* | removed | #9307 삭제한 한 단계 감싸기의 키 해석은 session_identity와 실제 목록 응답에서 확인한다.
+adk-engine services::dispatched_sessions::output::tests::windows_missing_process_is_unavailable_instead_of_empty_tmux_success | removed | [platform=windows] #9307 삭제한 미연결 응답 생성 함수의 상수만 검사하고 프로세스 조회는 실행하지 않는다.
+agentdesk services::discord::stall_recovery::ke_queue_tests::dispatched_sessions_listing::listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_pg | removed | #9307 목록에서 읽지 않는 옛 호스트 표지 파일만 바꿔 반복한다. heartbeat 판정과 tmux 미호출은 실제 목록 조회 시험에 남긴다.

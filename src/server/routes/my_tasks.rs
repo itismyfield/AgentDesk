@@ -1,7 +1,7 @@
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,8 @@ use super::request_actor::{
     OriginRule, RequestActor, SignedIn, Unresolved, resolve, same_origin, signed_in,
 };
 use super::respond::{
-    cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
-    strict_body, strict_query,
+    cursor_position, database_unavailable, default_limit, next_cursor, page_limit, present,
+    refusal, strict_body, strict_query,
 };
 use crate::db::integration_sync::{Source, SourceError, SourceStatus};
 use crate::db::my_tasks::{self, DeviceList, Failure, Patch, Task, TaskFields};
@@ -58,6 +58,9 @@ async fn writer(state: &Site, origin: &OriginRule, headers: &HeaderMap) -> AppRe
         Ok(RequestActor::User(user)) => {
             let user = owner(state, *user)?;
             same_origin(origin, headers)?;
+            if state.config.integrations.reminders.is_none() {
+                return Err(disabled());
+            }
             Ok(user)
         }
         Ok(RequestActor::Agent(_)) | Err(Unresolved::Required) => Err(owner_required()),
@@ -173,15 +176,9 @@ pub(super) struct Update {
     title: Option<String>,
     notes: Option<String>,
     list_id: Option<String>,
-    #[serde(default, deserialize_with = "present_due")]
+    #[serde(default, deserialize_with = "present")]
     due_at: Option<Option<DateTime<Utc>>>,
     completed: Option<bool>,
-}
-
-fn present_due<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Option<DateTime<Utc>>>, D::Error> {
-    Option::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -196,64 +193,44 @@ pub(super) struct MyTaskResponse {
     task: Task,
 }
 
-fn mutation(result: my_tasks::Mutation) -> AppResult<impl IntoResponse> {
-    let task = result.map_err(|failure| match failure {
-        Failure::Missing => refusal(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "task_not_found",
-            "task not found",
-        ),
-        Failure::MissingList => refusal(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "list_not_found",
-            "reminders list not found",
-        ),
-        Failure::Conflict(current) => refusal(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "task_revision_conflict",
-            "task revision conflict",
-        )
-        .with_context("current_revision", current),
-        Failure::Idempotency => refusal(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "idempotency_conflict",
-            "idempotency key already used",
-        ),
-        Failure::Pending => refusal(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "task_pending",
-            "wait for the pending device command",
-        ),
-        Failure::Uncertain => refusal(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "device_identity_unconfirmed",
-            "task has no verified device identity",
-        ),
+fn task_error(failure: Failure) -> AppError {
+    match failure {
+        Failure::Missing => {
+            AppError::not_found("task not found").with_context("reason", "task_not_found")
+        }
+        Failure::MissingList => {
+            AppError::not_found("reminders list not found").with_context("reason", "list_not_found")
+        }
+        Failure::Conflict(current) => AppError::conflict("task revision conflict")
+            .with_context("reason", "task_revision_conflict")
+            .with_context("current_revision", current),
+        Failure::Idempotency => AppError::conflict("idempotency key already used")
+            .with_context("reason", "idempotency_conflict"),
+        Failure::Pending => AppError::conflict("wait for the pending device command")
+            .with_context("reason", "task_pending"),
+        Failure::Uncertain => AppError::conflict("task has no verified device identity")
+            .with_context("reason", "device_identity_unconfirmed"),
         Failure::Invalid => refusal(
             StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::Validation,
             "invalid_task",
             "invalid task fields",
         ),
-    })?;
-    Ok((StatusCode::ACCEPTED, Json(MyTaskResponse { task })))
+    }
+}
+
+fn mutation(
+    user: SignedIn,
+    result: Result<my_tasks::Mutation, sqlx::Error>,
+) -> AppResult<Response> {
+    let task = result
+        .map_err(|_| database_unavailable("reminders storage unavailable"))?
+        .map_err(task_error)?;
+    Ok(user.answer((StatusCode::ACCEPTED, Json(MyTaskResponse { task }))))
 }
 
 fn task_id(id: &str) -> AppResult<Uuid> {
-    Uuid::parse_str(id).map_err(|_| {
-        refusal(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "task_not_found",
-            "task not found",
-        )
-    })
+    Uuid::parse_str(id).map_err(|_| task_error(Failure::Missing))
 }
 
 pub(super) async fn create(
@@ -263,12 +240,6 @@ pub(super) async fn create(
     body: Result<Json<Create>, JsonRejection>,
 ) -> AppResult<Response> {
     let user = writer(&state, &origin, &headers).await?;
-    state
-        .config
-        .integrations
-        .reminders
-        .as_ref()
-        .ok_or_else(disabled)?;
     let body = strict_body(body)?;
     let fields = TaskFields {
         list_id: body.list_id,
@@ -284,9 +255,8 @@ pub(super) async fn create(
         &body.idempotency_key,
         fields,
     )
-    .await
-    .map_err(|_| database_unavailable("reminders storage unavailable"))?;
-    Ok(user.answer(mutation(result)?))
+    .await;
+    mutation(user, result)
 }
 
 pub(super) async fn update(
@@ -297,12 +267,6 @@ pub(super) async fn update(
     body: Result<Json<Update>, JsonRejection>,
 ) -> AppResult<Response> {
     let user = writer(&state, &origin, &headers).await?;
-    state
-        .config
-        .integrations
-        .reminders
-        .as_ref()
-        .ok_or_else(disabled)?;
     let input = strict_body(body)?;
     let patch = Patch {
         title: input.title,
@@ -319,9 +283,8 @@ pub(super) async fn update(
         input.expected_revision,
         Some(patch),
     )
-    .await
-    .map_err(|_| database_unavailable("reminders storage unavailable"))?;
-    Ok(user.answer(mutation(result)?))
+    .await;
+    mutation(user, result)
 }
 
 pub(super) async fn remove(
@@ -332,12 +295,6 @@ pub(super) async fn remove(
     query: Result<Query<Delete>, QueryRejection>,
 ) -> AppResult<Response> {
     let user = writer(&state, &origin, &headers).await?;
-    state
-        .config
-        .integrations
-        .reminders
-        .as_ref()
-        .ok_or_else(disabled)?;
     let input = strict_query(query)?;
     let result = my_tasks::change(
         state.dashboard.pool()?,
@@ -347,7 +304,6 @@ pub(super) async fn remove(
         input.expected_revision,
         None,
     )
-    .await
-    .map_err(|_| database_unavailable("reminders storage unavailable"))?;
-    Ok(user.answer(mutation(result)?))
+    .await;
+    mutation(user, result)
 }

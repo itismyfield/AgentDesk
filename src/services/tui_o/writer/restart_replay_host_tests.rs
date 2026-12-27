@@ -9,10 +9,6 @@ use crate::services::tui_o::writer::pieces::{PieceWork, SummaryInputs};
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use std::io::{BufWriter, Write};
-use std::time::{Duration, Instant};
-
-const SETTLED: usize = 20_000;
-static STARTUP_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fixture(settled: usize) -> (Harness, SourceId, PieceWork) {
     fixture_records(settled, None)
@@ -169,126 +165,6 @@ fn fixture_with_debt(
     (harness, source, fresh_piece.unwrap())
 }
 
-async fn observe_host(settled: usize) -> Duration {
-    let _fixture = STARTUP_FIXTURE.lock().await;
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-    let (harness, _, _) = fixture(settled);
-    harness.gate.acquired();
-    let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    let first = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&first);
-    let started = Instant::now();
-    *harness.port.on_post.lock().unwrap() = Some(Box::new(move || {
-        seen.lock().unwrap().get_or_insert(started.elapsed());
-    }));
-    boot::capture();
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(log.reopen().unwrap())
-        .finish();
-    let _subscriber = tracing::subscriber::set_default(subscriber);
-    let mut handles = managed(&harness, &io, &ready);
-    assert_eq!(handles.len(), 1, "actual managed host must be selected");
-    let timeout = tokio::time::timeout(Duration::from_secs(30), async {
-        while first.lock().unwrap().is_none() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    handles.pop().unwrap().stop_and_join().await.unwrap();
-    p5::set_test_root(None);
-    timeout.expect("managed host never posted the fresh piece");
-    assert_eq!(harness.port.posts(), ["new piece"], "settled reposts = 0");
-    let channel = harness.channel();
-    assert_eq!(channel.ledger().violation(), None);
-    assert_eq!(channel.ledger().next_serial(), settled as u64 + 1);
-    let observed = first.lock().unwrap().unwrap();
-    let events = boot::events();
-    for stage in [
-        "recover",
-        "port",
-        "hosted",
-        "resume",
-        "resume_replay",
-        "first_drain",
-        "first_post",
-        "first_posted",
-    ] {
-        assert!(
-            events.iter().any(|event| event.channel == CHANNEL
-                && event.stage == stage
-                && event.status == "ok"),
-            "missing stage {stage}: {events:?}"
-        );
-    }
-    let output = std::fs::read_to_string(log.path()).unwrap();
-    let channel_field = format!("channel={CHANNEL}");
-    let resume = output
-        .lines()
-        .filter(|line| line.contains("[tui_o] writer boot stage"))
-        .find(|line| {
-            let fields: Vec<_> = line.split_ascii_whitespace().collect();
-            fields.contains(&channel_field.as_str())
-                && fields.contains(&"stage=\"resume\"")
-                && fields.contains(&"status=\"ok\"")
-        })
-        .expect("expected a successful writer resume log");
-    for field in ["pieces", "latest", "excluded", "gc", "resolved", "sealed"] {
-        let key = format!("{field}_bytes_estimate=");
-        let bytes = resume
-            .split_ascii_whitespace()
-            .find_map(|part| part.strip_prefix(&key))
-            .and_then(|value| value.parse::<usize>().ok());
-        assert!(bytes.is_some_and(|bytes| bytes > 0), "{key} in {resume}");
-    }
-    let mut replay_events = events
-        .iter()
-        .filter(|event| event.channel == CHANNEL && event.stage == "resume_replay");
-    let resumed = replay_events.next().unwrap();
-    assert!(replay_events.next().is_none());
-    let costs = resumed.details.resume_replay.as_ref().unwrap();
-    assert_eq!(costs.sources, 1);
-    assert_eq!(costs.spool_calls, 1);
-    assert_eq!(resumed.details.records, settled as u64 + 1);
-    assert_eq!(resumed.details.replay.posted, settled);
-    assert_eq!(
-        resumed.details.replay.kept,
-        if settled == 0 { 2 } else { 1 }
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.stage == "first_post")
-            .count(),
-        1
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.stage == "first_posted")
-            .count(),
-        1
-    );
-    eprintln!(
-        "restart_replay_host settled={settled} first_post_ms={} post_count=1",
-        observed.as_millis()
-    );
-    observed
-}
-
-#[tokio::test]
-async fn restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms() {
-    let elapsed = observe_host(SETTLED).await;
-    if elapsed >= Duration::from_secs(2) {
-        eprintln!(
-            "restart_replay_host first_post_ms={} exceeds_2s_slo=true",
-            elapsed.as_millis()
-        );
-    }
-}
-
 fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
     let harness = Harness::new();
     let mut store = harness.channel();
@@ -357,10 +233,6 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
 }
 
 fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
-    replay_linked_mode(harness, false)
-}
-
-fn replay_linked_mode(harness: &Harness, native: bool) -> (VecDeque<Derived>, usize, boot::Event) {
     let mut writer = harness.writer();
     let ledger = writer.store().ledger();
     let provider = ShadowProvider::Claude;
@@ -371,7 +243,7 @@ fn replay_linked_mode(harness: &Harness, native: bool) -> (VecDeque<Derived>, us
     });
     p5::set_test_root(Some(harness._runtime.path()));
     let log = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
-    let mut sources = Sources::new(CHANNEL, provider, log).with_native_inputs(native);
+    let mut sources = Sources::new(CHANNEL, provider, log).with_native_inputs(false);
     let mut owed = VecDeque::new();
     boot::capture();
     let result = sources.resume(&mut writer, &mut deriver, &mut owed);
@@ -382,28 +254,6 @@ fn replay_linked_mode(harness: &Harness, native: bool) -> (VecDeque<Derived>, us
         .find(|event| event.stage == "resume_replay" && event.status == "ok")
         .unwrap();
     (owed, sources.owe_key_builds, event)
-}
-
-#[test]
-fn native_boot_opens_only_active_originals_and_keeps_retired_debt() {
-    let bodies = ["old", "another", "current", "last"].map(String::from);
-    let harness = linked_spools(bodies.len(), &bodies);
-    let mut store = harness.channel();
-    let retired = store
-        .cursors()
-        .find(|c| c.source.session_id == "replay-0")
-        .unwrap()
-        .source
-        .clone();
-    store.set_retired(&retired, true).unwrap();
-    drop(store);
-    let (owed, _, event) = replay_linked_mode(&harness, true);
-    assert_eq!(event.details.resume_replay.unwrap().source_opens, 3);
-    let pieces = owed.iter().filter_map(|work| match work {
-        Derived::Piece(piece) => Some(&piece.payload),
-        _ => None,
-    });
-    assert!(pieces.eq(bodies.iter()));
 }
 
 #[test]
@@ -572,80 +422,6 @@ fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
         Ok(())
     })
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
-}
-
-#[tokio::test]
-async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-    let bodies: Vec<_> = (0..128)
-        .map(|index| format!("replay body {index:03}"))
-        .collect();
-    let requested: Vec<_> = bodies
-        .iter()
-        .map(|body| (unit(&format!("{body}:0")), 0))
-        .collect();
-    let mut checks = Vec::new();
-    for source_count in [16, 64, 128] {
-        let harness = linked_spools(source_count, &bodies);
-        harness.gate.acquired();
-        let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-        boot::capture();
-        let mut handles = managed(&harness, &io, &ready);
-        assert_eq!(handles.len(), 1);
-        let posted = poll_within(
-            async || {
-                (harness.port.posts().len() >= bodies.len())
-                    .then_some(())
-                    .ok_or_else(|| format!("host has not posted replay: {:?}", io.alarms.halted()))
-            },
-            WAIT_CAP,
-            "restart replay delivery",
-        )
-        .await;
-        await_within(handles.pop().unwrap().stop_and_join(), WAIT_CAP)
-            .await
-            .unwrap();
-        p5::set_test_root(None);
-        posted.unwrap();
-
-        let resume = boot::events()
-            .into_iter()
-            .find(|event| {
-                event.channel == CHANNEL && event.stage == "resume_replay" && event.status == "ok"
-            })
-            .expect("actual host must replay its retained spool");
-        let inspected = resume.details.replay.order_links_checked;
-        eprintln!(
-            "restart_replay_host sources={source_count} records={} order_links_checked={inspected} resume_replay_ms={}",
-            resume.details.records, resume.elapsed_ms
-        );
-        assert_eq!(resume.details.records, bodies.len() as u64);
-        assert_eq!(
-            harness.port.posts(),
-            bodies,
-            "replay order, bodies and no duplicate POSTs"
-        );
-        let store = harness.channel();
-        assert_eq!(store.ledger().violation(), None);
-        assert_eq!(store.ledger().next_serial(), bodies.len() as u64);
-        for (piece, message) in requested
-            .iter()
-            .zip(harness.port.history.lock().unwrap().iter())
-        {
-            assert_eq!(
-                confirmed_post(harness._runtime.path(), CHANNEL, piece, BOT),
-                Some(message.id)
-            );
-        }
-        checks.push((source_count, inspected));
-    }
-    for (source_count, inspected) in checks {
-        assert!(
-            (1..=2 * source_count).contains(&inspected),
-            "{source_count} sources: inspected {inspected} links, expected at most {}",
-            2 * source_count
-        );
-    }
 }
 
 #[tokio::test]

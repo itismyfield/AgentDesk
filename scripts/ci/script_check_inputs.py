@@ -54,6 +54,7 @@ RUST_SCAN_INPUTS = (
     "scripts/check_durable_frontier_writer_call_sites.py",
     "scripts/check_intake_outbox_done_writer_call_sites.py",
     "scripts/ci/rust_test_sources.py",
+    "scripts/ci/clippy_diff.py",
 )
 
 INPUT_GROUPS = {"@script-tests": SCRIPT_TEST_INPUTS, "@user-feature-map": USER_FEATURE_MAP_INPUTS}
@@ -117,7 +118,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/crate_cfg_test_baseline.txt",
         "scripts/production_cfg_baseline.json",
         "scripts/crate_split/cfg_test_attach.tsv",
-        "scripts/crate_split/extract_cfg_test_attach.py",
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),

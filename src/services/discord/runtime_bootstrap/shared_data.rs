@@ -21,17 +21,12 @@ pub(super) struct ProcessLifecycleCounters {
     pub(super) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-pub(super) struct RestoredSessionState<'a> {
-    pub(super) model_overrides: &'a [(ChannelId, String)],
-    pub(super) fast_mode_channels: &'a [ChannelId],
-}
-
 pub(super) fn run_bot_build_shared_data(
     bot_settings: DiscordBotSettings,
     provider: &ProviderKind,
     services: RuntimeServices,
     counters: ProcessLifecycleCounters,
-    restored: RestoredSessionState<'_>,
+    restored_model_overrides: &[(ChannelId, String)],
 ) -> Arc<SharedData> {
     let RuntimeServices {
         initial_skills,
@@ -46,10 +41,6 @@ pub(super) fn run_bot_build_shared_data(
         global_finalizing,
         shutdown_remaining,
     } = counters;
-    let RestoredSessionState {
-        model_overrides: restored_model_overrides,
-        fast_mode_channels: restored_fast_mode_channels,
-    } = restored;
     let (fast_mode_session_reset_pending, session_reset_pending) =
         restored_fast_mode_resets(&bot_settings);
     let process_generation = runtime_store::allocate_process_generation();
@@ -114,7 +105,6 @@ pub(super) fn run_bot_build_shared_data(
                 restore_model_overrides(&map, restored_model_overrides);
                 map
             },
-            fast_mode_channels: restored_fast_mode_channels.iter().copied().collect(),
             fast_mode_session_reset_pending,
             model_session_reset_pending: dashmap::DashSet::new(),
             session_reset_pending,
@@ -165,10 +155,7 @@ pub(crate) fn shared_data_without_policy_for_tests(
             global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         },
-        RestoredSessionState {
-            model_overrides: &[],
-            fast_mode_channels: &[],
-        },
+        &[],
     );
     #[cfg(unix)]
     let mut shared = shared;
@@ -435,10 +422,7 @@ mod tests {
                     global_finalizing: Arc::new(0.into()),
                     shutdown_remaining: Arc::new(1.into()),
                 },
-                RestoredSessionState {
-                    model_overrides: &[],
-                    fast_mode_channels: &[],
-                },
+                &[],
             );
             assert_original_engine_allocation(allocations, &shared);
             let allocations = EngineRuntime::record_allocations_for_tests();

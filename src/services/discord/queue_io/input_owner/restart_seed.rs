@@ -39,16 +39,11 @@ impl Seed {
             "source_message_ids":[message],"channel_id":channel,
             "queued_generation":generation,"text":PROMPT}))
         .map_err(|error| error.to_string())?;
-        let stored = raw.clone();
-        let original = mailbox
-            .v2_request(move |slot| {
-                slot.as_ref()
-                    .ok_or("V2 not adopted")?
-                    .retry_original(&stored, &original)
-            })
+        let (original, ticket) = AdmissionTicket::stored(&raw)
+            .retry_original(mailbox, original)
             .await?;
         Ok(Self {
-            ticket: AdmissionTicket::stored(&raw),
+            ticket,
             original,
             context: serde_json::Value::Null,
         })

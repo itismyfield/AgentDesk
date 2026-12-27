@@ -83,21 +83,15 @@ impl PermissionProof {
     }
 }
 
-mod completed_pass {
-    use super::{EvidenceScope, Instant, PermissionProof};
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct CompletedPass {
-        pub(super) scope: EvidenceScope,
-        pub(super) number: u8,
-        pub(super) upper: Option<u64>,
-        pub(super) started_at: Instant,
-        pub(super) completed_at: Instant,
-        pub(super) proof: PermissionProof,
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompletedPass {
+    scope: EvidenceScope,
+    number: u8,
+    upper: Option<u64>,
+    started_at: Instant,
+    completed_at: Instant,
+    proof: PermissionProof,
 }
-
-pub(crate) use completed_pass::CompletedPass;
 
 impl CompletedPass {
     pub(super) fn new(
@@ -117,20 +111,8 @@ impl CompletedPass {
         }
     }
 
-    pub(crate) fn upper(&self) -> Option<u64> {
-        self.upper
-    }
-
-    pub(crate) fn started_at(&self) -> Instant {
-        self.started_at
-    }
-
     pub(crate) fn completed_at(&self) -> Instant {
         self.completed_at
-    }
-
-    pub(crate) fn proof(&self) -> &PermissionProof {
-        &self.proof
     }
 }
 
@@ -163,10 +145,6 @@ impl NotFoundEvidence {
 
     pub(crate) fn scope(&self) -> &EvidenceScope {
         &self.passes[0].scope
-    }
-
-    pub(crate) fn passes(&self) -> &[CompletedPass; 2] {
-        &self.passes
     }
 
     pub(crate) fn validate_current(

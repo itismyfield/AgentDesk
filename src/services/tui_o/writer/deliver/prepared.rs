@@ -247,31 +247,25 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     self.alarms
                         .raise(self.channel, WriterAlarm::ContentTransform { serial });
                 }
+                let piece = self.store.ledger().piece(serial);
                 LedgerEntry::Posted {
                     serial,
                     msg_id: message.id,
-                    tool_card_members: self
-                        .store
-                        .ledger()
-                        .piece(serial)
+                    tool_card_members: piece
                         .map(|piece| piece.tool_card_members.clone())
                         .unwrap_or_default(),
-                    confirmation: (message.id != 0 && content_matches)
-                        .then(|| {
-                            self.store
-                                .ledger()
-                                .piece(serial)
-                                .filter(|piece| piece.payload == payload)
-                                .map(|piece| {
-                                    Box::new(PostConfirmation::new(
-                                        serial,
-                                        piece,
-                                        message.id,
-                                        self.port.bot_id(),
-                                    ))
-                                })
+                    confirmation: piece
+                        .filter(|piece| {
+                            message.id != 0 && content_matches && piece.payload == payload
                         })
-                        .flatten(),
+                        .map(|piece| {
+                            Box::new(PostConfirmation::new(
+                                serial,
+                                piece,
+                                message.id,
+                                self.port.bot_id(),
+                            ))
+                        }),
                     settled_coord,
                 }
             }

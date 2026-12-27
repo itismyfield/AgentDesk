@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, CalendarDays } from 'lucide-react';
 
 // Clean-room implementation from clean-specs/usage-meter (11/17 revision).
@@ -7,86 +7,54 @@ import { ArrowLeft, ArrowRight, CalendarDays } from 'lucide-react';
 export interface UsageCategory { label: string; value: number; color?: string }
 export interface UsageLimit {
   label: string;
-  /**
-   * null is an unmeasured limit (unsupported or stale source): no fill and a dash instead of a number. Earlier versions
-   * typed this as `number`; code that reads `used` back must handle null.
-   */
   used: number | null;
-  /** null, undefined or a non-finite value is unlimited. */
   total?: number | null;
   unit?: string;
   decimals?: number;
-  /** `limits` layout: rows with the same group sit under one heading, e.g. a provider name. Unique per group + label. */
   group?: string;
-  /** `limits` layout: short line under the row, e.g. when the limit resets. */
   detail?: string;
   pace?: number | null;
 }
-export interface UsageDay { label: string; /** null is an unmeasured day, rather than a measured zero. */ value: number | null }
+export interface UsageDay { label: string; value: number | null }
 export type UsageMeterState = 'ok' | 'warn' | 'limit';
 export interface UsageMeterLabels {
-  /** Warning dot name and footer heading at or over the limit. */
   limitReached: string;
-  /** Warning dot name close to the limit. */
   nearLimit: string;
-  /** Footer heading close to the limit. */
   nearLimitStatus: string;
-  /** Warning dot name and spoken suffix at or over `dangerAt`. */
   danger: string;
-  /** Footer heading at or over `dangerAt`. */
   dangerStatus: string;
-  /** Polite announcement when the reading reaches the `dangerAt` level. */
   announceDanger: (title: string, actual: string, percent: number) => string;
-  /** Footer tail over the limit, from the formatted amount with unit. */
   over: (amount: ReactNode) => ReactNode;
-  /** Footer tail with what is left, from the formatted amount with unit. */
   remaining: (amount: ReactNode) => ReactNode;
   resetToday: string;
   resetTomorrow: string;
   resetInDays: (days: number) => string;
-  /** Reset more than 60 days away, or the absolute reset date in the tooltip. */
   resetOn: (date: string) => string;
-  /** Polite announcement when the state changes. */
   announce: (state: UsageMeterState, title: string, actual: string, percent: number) => string;
-  /** Accessible name of the period switch. */
   periods: string;
-  /** Accessible name of the stacked bar, from "used / total". */
   barHint: (actual: string) => string;
-  /** Accessible name of the total meter. */
   meter: string;
-  /** Accessible name of the bar when the plan total is zero. */
   zeroTotal: (amount: string) => string;
-  /** Accessible name of the category list. */
   categories: string;
   empty: string;
   daily: string;
-  /** Daily heading readout without a selected day, from the formatted average. */
   average: (amount: string) => ReactNode;
-  /** Accessible name of the daily bars. */
   dailyHint: (title: string, average: string) => string;
   dayTools: string;
   previousDay: string;
   nextDay: string;
   daySelect: string;
   averageOption: string;
-  /** Added to a day option without a value. */
   unmeasuredDay: string;
-  /** Accessible name of the limit list. */
   limits: string;
   pace: (ahead: number) => string;
   unlimited: string;
   notMeasured: string;
 }
 export interface UsageMeterProps {
-  /** Plan total of the `meter` layout. Ignored by the `limits` layout. */
   total?: number;
-  /** Usage by category of the `meter` layout. Ignored by the `limits` layout. */
   used?: UsageCategory[];
   limits?: UsageLimit[];
-  /**
-   * `meter` (default): plan total, stacked bar, categories, daily bars and limit tiles. `limits`: only the header and a
-   * compact list of small limit bars (for example 5-hour and weekly ratios per provider, grouped by `group`).
-   */
   layout?: 'meter' | 'limits';
   periods?: { id: string; label: string }[];
   period?: string;
@@ -94,31 +62,20 @@ export interface UsageMeterProps {
   onPeriodChange?: (id: string) => void;
   resetAt?: Date | string | number;
   daily?: UsageDay[];
-  /** Shows the upgrade / top-up button. Without it there is no button. */
   onUpgrade?: (state: UsageMeterState) => void;
   title?: string;
   plan?: string;
   unit?: string;
-  /** Ratio (0–1) where the warning level starts. Defaults to 0.8. */
   warnAt?: number;
-  /**
-   * Optional ratio between `warnAt` and the limit where a stronger danger level starts, for example an auto-pause rule at
-   * 0.9: red fill, value and dot, a threshold tick on limit bars, its own footer heading and announcement. Values at or below
-   * `warnAt` start it at `warnAt`; 1 or more never reach it. Omitted keeps the two levels. `onUpgrade` and
-   * `labels.announce` still receive `'warn'` for it.
-   */
   dangerAt?: number;
   upgradeLabel?: string;
   topUpLabel?: string;
-  /** Number and absolute-date formatting locale. Defaults to ko-KR. */
   locale?: string;
-  /** Every other visible and spoken text. Missing keys keep the Korean defaults. */
   labels?: Partial<UsageMeterLabels>;
   className?: string;
 }
 
 type UsageState = UsageMeterState;
-/** `danger` only exists with `dangerAt`; it is a stronger `warn`. */
 type UsageLevel = UsageState | 'danger';
 
 export const usageMeterDefaultLabels: UsageMeterLabels = {
@@ -159,13 +116,11 @@ type UsageRow = UsageCategory & { color: string; exiting: boolean; entering: boo
 type NumericSnapshot = Record<string, number>;
 const palette = Array.from({ length: 5 }, (_, i) => `var(--aui-usage-meter-color-${i + 1})`);
 const clean = (value: number) => Number.isFinite(value) ? Math.max(0, value) : 0;
-/** Non-finite becomes 0; negatives are kept (used for limit usage and day values). */
 const finiteOrZero = (value: number | null | undefined) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 const limitIsInfinite = (value: number | null | undefined) => value == null || !Number.isFinite(value);
 const usageState = (ratio: number, threshold: number): UsageState => ratio >= 1 ? 'limit' : ratio >= threshold ? 'warn' : 'ok';
 const nkey = (kind: string, label: string) => `${kind}:${label}`;
-/** Group-qualified identity, so "5h" under two providers stays two rows. */
 const limitKey = (limit: UsageLimit) => `${limit.group ?? ''}\u0001${limit.label}`;
 
 function useReducedMotion() {
@@ -181,15 +136,12 @@ function useReducedMotion() {
   return reduced;
 }
 
-/** A single animation clock keeps every numeric value in the same telemetry snapshot. */
-function useUsageNumbers(target: NumericSnapshot, root: RefObject<HTMLElement | null>, reduced: boolean) {
+function useUsageNumbers(target: NumericSnapshot, reduced: boolean) {
   const key = JSON.stringify(target);
-  const [entered] = useState(true);
   const [numbers, setNumbers] = useState<NumericSnapshot>(() => ({ ...target }));
   const displayed = useRef(numbers);
   const hasStarted = useRef(false);
   useEffect(() => {
-    if (!entered) return;
     const destination = JSON.parse(key) as NumericSnapshot;
     const publish = (next: NumericSnapshot) => { displayed.current = next; setNumbers(next); };
     if (!hasStarted.current || reduced) { hasStarted.current = true; publish(destination); return; }
@@ -207,8 +159,8 @@ function useUsageNumbers(target: NumericSnapshot, root: RefObject<HTMLElement | 
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [key, entered, reduced]);
-  return { numbers, entered };
+  }, [key, reduced]);
+  return numbers;
 }
 
 const levelName = (level: UsageLevel, labels: UsageMeterLabels) => level === 'limit' ? labels.limitReached : level === 'danger' ? labels.danger : level === 'warn' ? labels.nearLimit : '';
@@ -222,7 +174,6 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
   const text: UsageMeterLabels = { ...usageMeterDefaultLabels, ...labelsProp };
   const limitsLayout = layout === 'limits';
   const id = useId();
-  const root = useRef<HTMLElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const periodTrack = useRef<HTMLDivElement>(null);
@@ -253,13 +204,10 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
   const maximum = clean(total);
   const knownTotal = maximum > 0;
   const threshold = Number.isFinite(warnAt) ? clamp(warnAt, 0, 1) : 0.8;
-  // A zero plan with positive usage is already over its limit.
   const ratio = knownTotal ? amount / maximum : amount > 0 ? Infinity : 0;
   const meterState = usageState(ratio, threshold);
   const dangerLine = typeof dangerAt === 'number' && Number.isFinite(dangerAt) ? clamp(dangerAt, threshold, 1) : null;
   const levelOf = (state: UsageState, reading: number): UsageLevel => state === 'warn' && dangerLine !== null && reading >= dangerLine ? 'danger' : state;
-  // Days without an explicit value are still to come; malformed numbers count as measured zeros.
-  // Finite daily numbers keep their sign for the average and the selected reading; bar heights floor at 4%.
   const measured = daily.filter((day) => day.value !== null && day.value !== undefined);
   const dayValue = (day: UsageDay) => finiteOrZero(day.value);
   const average = measured.length ? measured.reduce((sum, day) => sum + dayValue(day), 0) / measured.length : 0;
@@ -269,11 +217,9 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     return new Intl.NumberFormat(locale, { minimumFractionDigits: fixed ? places : 0, maximumFractionDigits: places }).format(finiteOrZero(value));
   };
   const withUnit = (value: number) => `${format(value)}\u00a0${unit}`;
-  /** Category values between 0 and 1 read as <1 regardless of the animation frame. */
   const categoryText = (target: number, shown: number) => target > 0 && target < 1 ? '<1' : format(shown);
   const percentText = (shown: number) => shown > 999 ? '>999%' : `${format(shown)}%`;
 
-  /** One reading per limit for both layouts; unmeasured and unlimited limits never warn. */
   const limitModels = limits.map((limit) => {
     const key = limitKey(limit);
     const measured = limit.used !== null && limit.used !== undefined;
@@ -295,10 +241,8 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
   const state: UsageState = limitsLayout ? worstLimit?.limitState ?? 'ok' : meterState;
   const level: UsageLevel = limitsLayout ? worstLimit?.limitLevel ?? 'ok' : levelOf(meterState, ratio);
   const previousLevel = useRef(level);
-  /** Threshold tick on single-fill limit bars when a danger level is set. */
   const dangerTick = (finiteBar: boolean) => dangerLine !== null && dangerLine < 1 && finiteBar ? <span className="aui-usage-meter-danger-tick" aria-hidden="true" style={{ left: `${dangerLine * 100}%` }} /> : null;
 
-  // Removed rows stay at their previous index. Reappearing names cancel their exit timer.
   useLayoutEffect(() => {
     const next = JSON.parse(categoryKey) as UsageRow[];
     const nextNames = new Set(next.map((item) => item.label));
@@ -332,7 +276,7 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     if (!model.infinite) targets[nkey('maximum', model.key)] = model.limitTotal;
   });
   daily.forEach((day, index) => { targets[nkey('day', String(index))] = dayValue(day); });
-  const { numbers, entered } = useUsageNumbers(targets, root, reduced);
+  const numbers = useUsageNumbers(targets, reduced);
   const value = (name: string) => numbers[name] ?? 0;
   const scale = Math.max(maximum, amount, 1);
   const sumOfRows = rows.reduce((sum, row) => sum + value(nkey('category', row.label)), 0);
@@ -362,7 +306,6 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [level]);
 
-  // An observed inner box gives the outer card an animatable explicit height.
   useLayoutEffect(() => {
     const outer = card.current;
     const inner = content.current;
@@ -549,7 +492,7 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     </div>)}
   </div>;
 
-  return <section ref={root} className={`aui-usage-meter ${className}`} aria-labelledby={`${id}-title`} data-entered={entered || undefined} data-layout={layout} data-danger-scale={dangerLine !== null || undefined}>
+  return <section className={`aui-usage-meter ${className}`} aria-labelledby={`${id}-title`} data-entered data-layout={layout} data-danger-scale={dangerLine !== null || undefined}>
     <style>{usageMeterStyles}</style>
     <div ref={card} className="aui-usage-meter-card">
       <div ref={content} className="aui-usage-meter-content">
@@ -799,7 +742,6 @@ const usageMeterStyles = `
   .aui-usage-meter-period { min-width: 44px; height: 44px; }
   .aui-usage-meter-category { min-height: 44px; height: 44px; }
   .aui-usage-meter-bar-area { display: flex; align-items: center; min-height: 44px; margin-top: 4px; padding: 10px 0; }
-  /* Keep the touch target intact when a host restores the 34px visual height. */
   .aui-usage-meter-sparkline { min-height: 44px; height: 44px; padding-top: 10px; }
   .aui-usage-meter-day-toggle { width: 44px; height: 44px; }
   .aui-usage-meter-upgrade { min-width: 44px; height: 44px; border-radius: calc(var(--aui-usage-meter-m) + 3px); }

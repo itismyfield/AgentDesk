@@ -199,16 +199,18 @@ impl Owner {
             TerminalOutcome::Cancelled,
             at,
         );
-        let inputs: Vec<_> = next
+        for entry in self
+            .snapshot
             .retained_inputs
             .iter()
             .filter(|entry| control::owes_cancelled(entry))
-            .map(|entry| entry.input.clone())
-            .collect();
-        for input in inputs {
-            next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
+        {
+            next.owe_attempt(&entry.input, TerminalOutcome::Cancelled, at);
         }
-        let mut waiting: Vec<PendingQueueItem> = next.items.iter().skip(kept).cloned().collect();
+        if active == ActivePolicy::Release {
+            next.admission_binds = next.stored_binds();
+        }
+        let mut waiting = next.items.split_off(kept.min(next.items.len()));
         let retained: Vec<PendingQueueItem> = next
             .retained_inputs
             .iter()
@@ -222,10 +224,6 @@ impl Owner {
         {
             waiting.push(pending.original.clone());
         }
-        if active == ActivePolicy::Release {
-            next.admission_binds = next.stored_binds();
-        }
-        next.items.truncate(kept);
         next.head_injection = head;
         next.retained_inputs.clear();
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
@@ -260,7 +258,7 @@ impl Owner {
         Ok(Cleared {
             waiting: ids(&waiting),
             retained: ids(&retained),
-            inputs: [waiting, retained].concat(),
+            inputs: waiting.into_iter().chain(retained).collect(),
         })
     }
 }

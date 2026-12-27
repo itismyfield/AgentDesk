@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
 use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
+use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedNotSent {
@@ -46,6 +47,7 @@ pub(super) struct CodexStopTurnIdentity {
     started_at: u64,
     turn_id: String,
     pub(super) started_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) opener: Option<String>,
     activity: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -79,10 +81,18 @@ impl CodexStopTurnIdentity {
                 return Some(active);
             }
             offset += read as u64;
-            if !line.ends_with('\n') {
-                return None;
+            let line = line.strip_suffix('\n')?;
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let payload = &record["payload"];
+            if let Some(turn) = active.as_mut()
+                && turn.opener.is_none()
+                && MembershipReceipt::codex_user(&record)
+                && payload["internal_chat_message_metadata_passthrough"]["turn_id"]
+                    .as_str()
+                    .is_none_or(|id| id == turn.turn_id)
+            {
+                turn.opener = Some(MembershipReceipt::codex_row(position, line.as_bytes()).0);
             }
-            let record: serde_json::Value = serde_json::from_str(&line).ok()?;
             let at = record["timestamp"].as_str().and_then(|at| at.parse().ok());
             if let Some(turn) = active.as_mut()
                 && crate::services::codex_tui::busy_inject::records_activity(&record, &turn.turn_id)
@@ -93,25 +103,22 @@ impl CodexStopTurnIdentity {
             if record["type"].as_str() != Some("event_msg") {
                 continue;
             }
-            let payload = &record["payload"];
+            let id = payload["turn_id"].as_str();
             match payload["type"].as_str() {
                 Some("task_started") => {
-                    let id = payload["turn_id"].as_str().filter(|id| !id.is_empty())?;
+                    let id = id.filter(|id| !id.is_empty())?;
                     active = Some(Self {
                         path: path.to_owned(),
                         file: identity,
                         started_at: position,
                         turn_id: id.to_owned(),
                         started_time: at,
+                        opener: None,
                         activity: None,
                     });
                 }
                 Some("task_complete" | "turn_aborted") => {
-                    if payload["turn_id"].as_str().is_none()
-                        || active.as_ref().is_some_and(|turn| {
-                            payload["turn_id"].as_str() == Some(turn.turn_id.as_str())
-                        })
-                    {
+                    if id.is_none() || id == active.as_ref().map(|turn| turn.turn_id.as_str()) {
                         active = None;
                     }
                 }

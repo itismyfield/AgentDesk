@@ -21,6 +21,7 @@ use crate::services::turn_orchestrator::Intervention;
 
 #[derive(Clone)]
 struct ActionProxyState {
+    fail_followup: bool,
     backend: String,
     replies: Arc<Mutex<Vec<Value>>>,
     client: reqwest::Client,
@@ -37,12 +38,18 @@ async fn acknowledge(
 async fn followup(
     State(state): State<ActionProxyState>,
     axum::Json(body): axum::Json<Value>,
-) -> axum::Json<Value> {
+) -> (StatusCode, axum::Json<Value>) {
     state
         .replies
         .lock()
         .expect("slash responses")
         .push(json!({"type":"followup", "data":body}));
+    if state.fail_followup {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"code":50013,"message":"Missing Permissions"})),
+        );
+    }
     let response = state
         .client
         .post(format!(
@@ -54,7 +61,10 @@ async fn followup(
         .send()
         .await
         .expect("followup response");
-    axum::Json(response.json().await.expect("followup message"))
+    (
+        StatusCode::OK,
+        axum::Json(response.json().await.expect("followup message")),
+    )
 }
 
 async fn relay(State(state): State<ActionProxyState>, request: Request<Body>) -> Response {
@@ -96,9 +106,17 @@ impl Drop for ActionTransport {
 
 impl ActionTransport {
     pub(super) async fn new(mock: discord_mock::DiscordMockState) -> Self {
+        Self::with_followup_failure(mock, false).await
+    }
+
+    async fn with_followup_failure(
+        mock: discord_mock::DiscordMockState,
+        fail_followup: bool,
+    ) -> Self {
         let (backend_url, gateway, backend) = discord_mock::start(mock).await;
         let replies = Arc::new(Mutex::new(Vec::new()));
         let state = ActionProxyState {
+            fail_followup,
             backend: backend_url,
             replies: replies.clone(),
             client: reqwest::Client::builder()
@@ -185,19 +203,6 @@ pub(in crate::services::discord) async fn slash_skill_for_test(
     transport.replies.lock().unwrap().clone()
 }
 
-async fn invoke_real_stop_action(
-    ctx: &serenity::Context,
-    data: &Data,
-    channel: serenity::ChannelId,
-    author: serenity::UserId,
-) {
-    let command = super::control::cmd_stop();
-    assert!(
-        invoke_real_slash_action(ctx, data, channel, author, command, "stop").await,
-        "the actual stop action must acknowledge the invocation"
-    );
-}
-
 pub(super) async fn invoke_real_slash_action(
     ctx: &serenity::Context,
     data: &Data,
@@ -219,6 +224,20 @@ pub(super) async fn invoke_real_slash_action_with_options(
     name: &str,
     raw_options: Value,
 ) -> bool {
+    slash_result(ctx, data, channel, author, command, name, raw_options)
+        .await
+        .unwrap()
+}
+
+async fn slash_result(
+    ctx: &serenity::Context,
+    data: &Data,
+    channel: serenity::ChannelId,
+    author: serenity::UserId,
+    command: poise::Command<Data, Error>,
+    name: &str,
+    raw_options: Value,
+) -> Result<bool, Error> {
     ctx.http.set_application_id(serenity::ApplicationId::new(
         ctx.cache.current_user().id.get(),
     ));
@@ -280,14 +299,30 @@ pub(super) async fn invoke_real_slash_action_with_options(
         __non_exhaustive: (),
     };
     let result = command.slash_action.expect("production slash action")(app).await;
-    if let Err(poise::FrameworkError::Command { error, .. }) = &result {
-        eprintln!("slash action failed: {error}");
+    match result {
+        Ok(()) => Ok(has_sent_initial_response.load(Ordering::SeqCst)),
+        Err(poise::FrameworkError::Command { error, .. }) => Err(error),
+        Err(_) => panic!("could not dispatch {name}"),
     }
-    assert!(
-        result.is_ok(),
-        "the actual {name} body must finish successfully"
-    );
-    has_sent_initial_response.load(Ordering::SeqCst)
+}
+
+pub(super) async fn invoke_real_stop_action(
+    ctx: &serenity::Context,
+    data: &Data,
+    channel: serenity::ChannelId,
+    author: serenity::UserId,
+    alias: bool,
+) -> Result<bool, Error> {
+    let (command, name, options) = if alias {
+        (
+            super::skill::cmd_skill(),
+            "skill",
+            json!([{"name":"skill","type":3,"value":"stop"}]),
+        )
+    } else {
+        (super::control::cmd_stop(), "stop", json!([]))
+    };
+    slash_result(ctx, data, channel, author, command, name, options).await
 }
 
 #[tokio::test]
@@ -359,91 +394,156 @@ fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
     }
 }
 
-#[test]
-fn actual_stop_action_keeps_hold_and_queued_input_pg() {
-    let root = tempfile::tempdir().expect("command runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("command action runtime");
-    runtime.block_on(async {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "cancel_command_action",
-            "actual stop action",
-        )
-        .await;
-        let pool = db.connect_and_migrate_with_max_connections(4).await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let author = serenity::UserId::new(42);
-        let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
-        let active_id = serenity::MessageId::new(60163001);
-        let queued_id = serenity::MessageId::new(60163002);
+#[tokio::test]
+async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
+    use crate::services::discord::{self, queue_io::cancel_backstop_test_support as wake};
+    use discord::turn_finalizer::test_support::{register_ended_process, register_running_process};
+    use discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
+    use std::time::Duration;
+
+    let _root = discord::health::test_support::isolated_runtime_root();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "cancel_command_action",
+        "actual stop action",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let author = serenity::UserId::new(42);
+    for (provider, id, fail, alias, replace) in [
+        (ProviderKind::Claude, 60163001, true, false, false),
+        (ProviderKind::Codex, 60163011, true, false, false),
+        (ProviderKind::Antigravity, 60163021, true, true, false),
+        (ProviderKind::Claude, 60163031, false, false, false),
+        (ProviderKind::Codex, 60163041, true, true, true),
+    ] {
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(author.get());
+        let channel = serenity::ChannelId::new(id);
+        let parent = serenity::ChannelId::new(id + 4);
+        if provider == ProviderKind::Codex {
+            discord::session_runtime::remember_thread_parent_for_tests(channel, parent);
+            assert!(
+                shared
+                    .mailbox(parent)
+                    .try_start_turn(
+                        Arc::new(CancelToken::new()),
+                        author,
+                        serenity::MessageId::new(id + 5)
+                    )
+                    .await
+            );
+        }
+        let active_id = serenity::MessageId::new(id + 1);
+        let queued_id = serenity::MessageId::new(id + 2);
+        let mailbox = shared.mailbox(channel);
         let token = Arc::new(CancelToken::new());
+        let child = if replace {
+            register_ended_process(&token);
+            None
+        } else {
+            let mut child = register_running_process(&token);
+            child.track_cancel_token(Some(&token));
+            Some(child)
+        };
         assert!(
-            shared
-                .mailbox(channel)
+            mailbox
                 .try_start_turn(token.clone(), author, active_id)
                 .await
         );
-        let persistence = crate::services::discord::queue_persistence_context(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-        );
         crate::services::turn_orchestrator::test_support::admit_v2_fixture(
-            &shared.mailbox(channel),
+            &mailbox,
             channel,
             pending(author, queued_id),
-            &persistence,
+            &discord::queue_persistence_context(&shared, &provider, channel),
         )
         .await
         .unwrap();
-        let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+        let transport =
+            ActionTransport::with_followup_failure(discord_mock::DiscordMockState::new(), fail)
+                .await;
         let data = Data {
-            shared: shared.clone(),
+            shared,
             token: "test-token".into(),
-            provider: ProviderKind::Claude,
+            provider,
         };
-        invoke_real_stop_action(&transport.ctx, &data, channel, author).await;
-        {
-            let replies = transport.replies.lock().expect("command responses");
-            assert_eq!(replies.len(), 2);
-            assert_eq!(
-                replies[0]["type"], 5,
-                "defer precedes asynchronous stop confirmation"
+        let kickoff = wake::KickoffCompletion::install(channel);
+        let before = wake::owner_wakes(channel);
+        let action = invoke_real_stop_action(&transport.ctx, &data, channel, author, alias);
+        let successor = Arc::new(CancelToken::new());
+        let result = if replace {
+            let pause = install_release_pause(channel);
+            let replace_turn = async {
+                pause.wait(Duration::from_secs(5)).await;
+                discord::mailbox_finish_turn_if_matches(
+                    &data.shared,
+                    &data.provider,
+                    channel,
+                    active_id,
+                )
+                .await;
+                assert!(
+                    mailbox
+                        .try_start_turn(successor.clone(), author, serenity::MessageId::new(id + 3))
+                        .await
+                );
+                pause.release();
+            };
+            tokio::join!(action, replace_turn).0
+        } else {
+            action.await
+        };
+        if fail {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error.downcast_ref::<serenity::Error>(), Some(serenity::Error::Http(e)) if e.status_code() == Some(StatusCode::FORBIDDEN)),
+                "{error}"
             );
+        } else {
+            assert!(result.unwrap());
+        }
+        {
+            let replies = transport.replies.lock().unwrap();
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[0]["type"], 5);
             assert_eq!(replies[1]["type"], "followup");
             assert_eq!(replies[1]["data"]["content"], super::STOPPING_RESPONSE);
         }
-        assert!(
-            token.cancelled.load(Ordering::SeqCst),
-            "the command action must publish stop for this token"
-        );
-        let mailbox = shared.mailbox(channel).snapshot().await;
-        assert!(
-            mailbox
-                .cancel_token
-                .as_ref()
-                .is_some_and(|active| Arc::ptr_eq(active, &token))
-        );
-        assert_eq!(mailbox.active_user_message_id, Some(active_id));
-        let queue = shared
-            .mailbox(channel)
+        assert!(token.cancelled.load(Ordering::SeqCst));
+        let held = mailbox.snapshot().await;
+        assert_eq!(kickoff.started_requests(), 0);
+        if let Some(child) = child {
+            assert!(
+                held.cancel_token
+                    .is_some_and(|active| Arc::ptr_eq(&active, &token))
+            );
+            assert_eq!(held.active_user_message_id, Some(active_id));
+            let previous = wake::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+            drop(child);
+            kickoff.requests_processed(1, Duration::from_secs(5)).await;
+            wake::set_owner_wake_for_tests(channel, previous);
+            assert_eq!(wake::owner_wakes(channel), before + 1);
+            assert!(mailbox.snapshot().await.cancel_token.is_none());
+        } else {
+            assert!(
+                held.cancel_token
+                    .is_some_and(|active| Arc::ptr_eq(&active, &successor))
+            );
+            assert!(!successor.cancelled.load(Ordering::SeqCst));
+        }
+        if data.provider == ProviderKind::Codex {
+            assert!(data.shared.mailbox(parent).has_active_turn().await.unwrap());
+        }
+        let queue = mailbox
             .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
             .await
             .unwrap();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].message_id, queued_id.get());
         assert_eq!(queue[0].text, "queued after real slash stop");
-        drop(data);
-        drop(shared);
-        drop(transport);
-        pool.close().await;
-        db.drop().await;
-    });
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 mod tool_call_tests {

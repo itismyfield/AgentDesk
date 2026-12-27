@@ -53,6 +53,7 @@ pub struct ExplicitTerminate {
 enum ExplicitProof {
     Recorded,
     Clear,
+    ConfirmClear,
     Idle(HostedIdleGuard),
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
@@ -93,6 +94,11 @@ impl OperatorTerminate {
     }
 }
 impl ExplicitTerminate {
+    pub fn confirm_clear(mut self) -> Self {
+        self.proof = ExplicitProof::ConfirmClear;
+        self
+    }
+
     pub fn for_clear(mut self) -> Self {
         self.proof = ExplicitProof::Clear;
         self
@@ -538,18 +544,7 @@ async fn terminate_with_scope(
     if never_started.is_some_and(|asked| !asked.admits(record)) {
         return Err(Refused("execution is not a never-started pending".into()));
     }
-    let Some(provider) = ProviderKind::from_str(&record.owner.provider) else {
-        return Err(Refused("unknown provider".into()));
-    };
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|c| *c != 0);
-    let Some(channel) = channel.map(ChannelId::new) else {
-        return Err(Refused("unknown channel".into()));
-    };
+    let (provider, channel) = row_runtime(&row)?;
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
@@ -609,10 +604,11 @@ async fn terminate_with_scope(
         return Err(Refused("captured turn runs another dispatch".into()));
     }
     let mut row = row;
-    let mut retry_clear = proof == ExplicitProof::Clear;
+    let clear = matches!(proof, ExplicitProof::Clear | ExplicitProof::ConfirmClear);
+    let mut retry_clear = clear;
     let (target, fence, unsent) = loop {
         let fenced = CloseTarget::fenced(pool, &row, (&shared, channel), never_started).await?;
-        if proof != ExplicitProof::Clear {
+        if !clear {
             break fenced;
         }
         let current = load(pool, &request.session_key).await?;
@@ -637,7 +633,7 @@ async fn terminate_with_scope(
     #[cfg(unix)]
     let mut settled = false;
     #[cfg(unix)]
-    let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
+    let native_claim = if native_provider && !clear && !clearing {
         use super::native_owners::control::{self, Authority};
         let owners = shared.restart.native_channel_owners.get();
         match turn.as_ref() {
@@ -676,8 +672,7 @@ async fn terminate_with_scope(
         None
     };
     let closed = async {
-        if (proof != ExplicitProof::Clear
-            && load(pool, &request.session_key).await.as_ref() != Ok(&row))
+        if (!clear && load(pool, &request.session_key).await.as_ref() != Ok(&row))
             || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
         {
             if !retired {
@@ -692,6 +687,7 @@ async fn terminate_with_scope(
                     target,
                     (pool, &row, record),
                     unsent,
+                    proof == ExplicitProof::ConfirmClear,
                     idle,
                     idle_only.then_some((shared.as_ref(), channel)),
                     || {
@@ -949,6 +945,7 @@ async fn end_recorded<C, F>(
     target: Box<CoreExecution>,
     (pool, row, record): (&PgPool, &HostedObservation, &HostedExecution),
     unsent: UnsentClose,
+    observe_only: bool,
     idle: Option<(&str, &HostedIdleGuard)>,
     resume: Option<(&SharedData, ChannelId)>,
     unoccupied: C,
@@ -970,7 +967,7 @@ where
             .map_err(Refused)?;
     }
     let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {
-        Some(_) if ended => CoreExecution::end_left,
+        _ if observe_only || ended => CoreExecution::end_left,
         Some(_) => |core: &CoreExecution| core.end_scoped(true),
         None => CoreExecution::end,
     };
@@ -991,7 +988,7 @@ async fn idle_native_group(
     let settlement = state.settlement();
     let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
         let fence = settlement.control_fence(id)?;
-        let episode = fence.episode();
+        let episode = fence.episode()?;
         if episode.user_message_id != turn.key.user_msg_id
             || Some(episode.turn_nonce.as_str()) != turn.nonce()
             || fence.execution_nonce() != record.execution_nonce
@@ -1255,6 +1252,7 @@ async fn terminate_unowned_idle(
         target,
         (pool, &row, record),
         unsent,
+        false,
         Some((&request.session_key, guard)),
         None,
         || scope.unoccupied(),
@@ -1497,7 +1495,7 @@ pub mod test_turn {
 pub mod route_tests;
 
 #[cfg(test)]
-#[path = "session_termination_tests.rs"]
+#[path = "herdr_terminate_tests.rs"]
 mod tests;
 
 #[cfg(test)]
