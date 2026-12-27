@@ -36,9 +36,10 @@ export function TurnToolCallList({ calls, tr }: { calls: TurnToolCall[]; tr: Tra
   const counts = new Map<string, number>();
   for (const call of calls) counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1);
   const byTool = Array.from(counts).sort((left, right) => right[1] - left[1]);
-  const failed = calls.filter((call) => call.status === "failed").length;
+  const failures = calls.filter((call) => call.status === "failed");
+  const failed = failures.length;
   const canFilter = failed > 0 && failed < calls.length;
-  const matching = canFilter && failedOnly ? calls.filter((call) => call.status === "failed") : calls;
+  const matching = canFilter && failedOnly ? failures : calls;
   const visible = matching.slice(0, limit);
   const hidden = matching.length - visible.length;
 
