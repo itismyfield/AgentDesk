@@ -563,10 +563,10 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "clear audit recovery")
             .await
             .unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
@@ -641,7 +641,7 @@ async fn slash_clear_spools_a_stalled_audit_insert_and_discards_queue_pg() {
             .execute(&rig.pool)
             .await
             .unwrap();
-        crate::db::discord_audit::publish_pending(&rig.pool, None).await.unwrap();
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &rig.pool, None).await.unwrap();
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT detail->>'channel_id', detail->>'outcome' FROM audit_logs WHERE action = 'reset'",
         )
@@ -1016,7 +1016,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .await
             .unwrap();
     let blocked = crate::test_support::wait::await_within(
-        crate::db::discord_audit::publish_pending(&restarted, None),
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None),
         std::time::Duration::from_secs(5),
     )
     .await;
@@ -1033,7 +1033,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     );
     lock_tx.rollback().await.unwrap();
 
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
     let mut rows: Vec<(String, String, String, String)> = sqlx::query_as(
@@ -1090,6 +1090,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     let partial = serde_json::json!({"command": "/clear", "outcome": "partial"});
     let cleared = serde_json::json!({"command": "/clear", "outcome": "cleared"});
     crate::db::discord_audit::stage(
+        crate::config::runtime_root,
         &restarted,
         crate::db::discord_audit::Event {
             key: "reset:partial-published",
@@ -1102,10 +1103,15 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     )
     .await
     .unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, Some("reset:partial-published"))
-        .await
-        .unwrap();
+    crate::db::discord_audit::publish_pending(
+        crate::config::runtime_root,
+        &restarted,
+        Some("reset:partial-published"),
+    )
+    .await
+    .unwrap();
     crate::db::discord_audit::stage(
+        crate::config::runtime_root,
         &restarted,
         crate::db::discord_audit::Event {
             key: "reset:partial-pending",
@@ -1143,7 +1149,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         }
         f.sync_all().unwrap();
     }
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
     let kept: Vec<(String, String, String, String)> = sqlx::query_as(
@@ -1173,6 +1179,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         ],
     );
     crate::db::discord_audit::stage(
+        crate::config::runtime_root,
         &restarted,
         crate::db::discord_audit::Event {
             key: "reset:partial-published",
@@ -1185,9 +1192,13 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     )
     .await
     .unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, Some("reset:partial-published"))
-        .await
-        .unwrap();
+    crate::db::discord_audit::publish_pending(
+        crate::config::runtime_root,
+        &restarted,
+        Some("reset:partial-published"),
+    )
+    .await
+    .unwrap();
     let promoted: (String, String, String) = sqlx::query_as(
         "SELECT entity_type, entity_id, detail->>'outcome'
          FROM audit_logs WHERE discord_event_key = 'reset:partial-published'",
@@ -1212,6 +1223,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     let spill_limit = std::time::Duration::from_millis(1_900);
     let spooled_started = std::time::Instant::now();
     let stage = crate::db::discord_audit::stage(
+        crate::config::runtime_root,
         &restarted,
         crate::db::discord_audit::Event {
             key: "reset:live-spool-on-lock",
@@ -1235,9 +1247,13 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         spooled_started.elapsed()
     );
     lock_for_spool.rollback().await.unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, Some("reset:live-spool-on-lock"))
-        .await
-        .unwrap();
+    crate::db::discord_audit::publish_pending(
+        crate::config::runtime_root,
+        &restarted,
+        Some("reset:live-spool-on-lock"),
+    )
+    .await
+    .unwrap();
 
     let mut held_lock = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
@@ -1246,6 +1262,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .unwrap();
     let inject_buffered = crate::test_support::wait::await_within(
         crate::db::discord_audit::stage(
+            crate::config::runtime_root,
             &restarted,
             crate::db::discord_audit::Event {
                 key: "inject:fail-open-on-lock",
@@ -1282,7 +1299,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     )
     .await;
     held_lock.rollback().await.unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
     let recovered_after_unwritable_spool: Vec<(String, String, String, String, String)> =
@@ -1355,7 +1372,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .execute(&restarted)
     .await
     .unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
     sqlx::raw_sql(
@@ -1365,7 +1382,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .execute(&restarted)
     .await
     .unwrap();
-    crate::db::discord_audit::publish_pending(&restarted, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
         .await
         .unwrap();
     let compact_recovered: Vec<(String, String, String)> = sqlx::query_as(
@@ -1414,7 +1431,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     .await
     .unwrap();
     assert_eq!(
-        crate::db::discord_audit::stage(
+        crate::db::discord_audit::stage(crate::config::runtime_root,
             &pool,
             crate::db::discord_audit::Event {
                 key: "reset:utf8-before",
@@ -1449,7 +1466,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
         f.sync_all().unwrap();
     }
     assert_eq!(
-        crate::db::discord_audit::stage(
+        crate::db::discord_audit::stage(crate::config::runtime_root,
             &pool,
             crate::db::discord_audit::Event {
                 key: "reset:utf8-after",
@@ -1483,7 +1500,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
         .connect_with(alt_opts)
         .await
         .unwrap();
-    crate::db::discord_audit::publish_pending(&alt_pool, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &alt_pool, None)
         .await
         .unwrap();
     let recovered: Vec<String> = sqlx::query_scalar(
@@ -1504,7 +1521,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
         .unwrap();
     let held = saturated.acquire().await.unwrap();
     let started = Instant::now();
-    let outcome = crate::db::discord_audit::stage(
+    let outcome = crate::db::discord_audit::stage(crate::config::runtime_root,
         &saturated,
         crate::db::discord_audit::Event {
             key: "reset:pool-saturated",
@@ -1524,7 +1541,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
         started.elapsed()
     );
     drop(held);
-    crate::db::discord_audit::publish_pending(&saturated, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &saturated, None)
         .await
         .unwrap();
     let sat_count: i64 = sqlx::query_scalar(
@@ -1588,7 +1605,7 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
                 (&implicit, &explicit, "inject:implicit-db"),
                 (&explicit, &implicit, "inject:explicit-db"),
             ] {
-                let intent = discord_audit::record_intent(writer, Event {
+                let intent = discord_audit::record_intent(crate::config::runtime_root, writer, Event {
                 key,
                 entity_type: "channel",
                 entity_id: "1001",
@@ -1597,7 +1614,7 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
                 detail: serde_json::json!({"channel_id": "1001", "outcome": "post_attempted"}),
             }).await.unwrap();
                 drop(intent);
-                discord_audit::publish_pending(reader, None).await.unwrap();
+                discord_audit::publish_pending(crate::config::runtime_root, reader, None).await.unwrap();
                 let count: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM audit_logs WHERE discord_event_key = $1",
                 )

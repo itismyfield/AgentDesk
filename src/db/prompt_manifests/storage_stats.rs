@@ -3,8 +3,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::config::PromptManifestRetentionConfig;
-
 use super::retention::{
     PROMPT_MANIFEST_RETENTION_CONFIG_APPLIED_AT, PROMPT_MANIFEST_RETENTION_CONFIG_SOURCE,
     horizon_for,
@@ -32,7 +30,10 @@ pub struct PromptManifestStorageStats {
 
 pub async fn manifest_storage_stats(
     pool: &PgPool,
-    config: &PromptManifestRetentionConfig,
+    enabled: bool,
+    full_content_days: u32,
+    per_layer_max_bytes_adk_provided: u64,
+    per_layer_max_bytes_user_derived: u64,
 ) -> Result<PromptManifestStorageStats> {
     let (
         total_stored_bytes,
@@ -59,8 +60,8 @@ pub async fn manifest_storage_stats(
     .fetch_one(pool)
     .await?;
 
-    let retention_horizon_at = if config.enabled && config.full_content_days > 0 {
-        Some(horizon_for(config))
+    let retention_horizon_at = if enabled && full_content_days > 0 {
+        Some(horizon_for(full_content_days))
     } else {
         None
     };
@@ -73,10 +74,10 @@ pub async fn manifest_storage_stats(
         layer_count,
         oldest_full_content_at,
         retention_horizon_at,
-        retention_days: config.full_content_days,
-        per_layer_max_bytes_adk_provided: config.per_layer_max_bytes_adk_provided,
-        per_layer_max_bytes_user_derived: config.per_layer_max_bytes_user_derived,
-        enabled: config.enabled,
+        retention_days: full_content_days,
+        per_layer_max_bytes_adk_provided,
+        per_layer_max_bytes_user_derived,
+        enabled,
         restart_required_for_config_changes: true,
         config_applied_at: PROMPT_MANIFEST_RETENTION_CONFIG_APPLIED_AT.to_string(),
         config_source: PROMPT_MANIFEST_RETENTION_CONFIG_SOURCE.to_string(),

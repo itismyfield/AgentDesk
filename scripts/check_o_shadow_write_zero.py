@@ -23,6 +23,9 @@ CRATE_ALLOW = {
     # 순수 문자열 계산, split_for_shadow와 같은 호출 트리
     "crate::domain::message_split::discord_message_units",
     "crate::domain::message_split::split_for_shadow_with_prefix_budget",
+    "crate::domain::unit_identity::ShadowProvider",
+    "crate::domain::unit_identity::UnitKey",
+    "crate::domain::unit_identity::UnitKind",
     "crate::services::platform::windows_file_stat::Metadata",
     "crate::services::platform::windows_file_stat::file",
     "crate::services::platform::windows_file_stat::link",

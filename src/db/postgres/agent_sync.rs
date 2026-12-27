@@ -2,15 +2,13 @@ use std::collections::BTreeSet;
 
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
-use crate::config::{AgentChannelConfig, AgentDef};
-use crate::db::agents::{self, AgentChannelColumns, AgentDefinition};
-use crate::domain::provider::ProviderKind;
+use crate::db::agents::{self, AgentDefinition};
 
 pub async fn sync_agents_from_config_pg(
     pool: &PgPool,
-    agents: &[AgentDef],
+    agents: &[AgentDefinition<'_>],
 ) -> Result<usize, String> {
-    let config_ids: BTreeSet<&str> = agents.iter().map(|agent| agent.id.as_str()).collect();
+    let config_ids: BTreeSet<&str> = agents.iter().map(|agent| agent.id).collect();
     let mut tx = pool
         .begin()
         .await
@@ -83,62 +81,22 @@ async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<
     agents::delete_agent_row_pg(conn, agent_id).await.map(drop)
 }
 
-impl From<&AgentDef> for AgentChannelColumns {
-    fn from(agent: &AgentDef) -> Self {
-        let target = |key: &str| agent.channels.get(key).and_then(AgentChannelConfig::target);
-        let cc = target("claude");
-        let cdx = target("codex");
-        let provider_primary = match ProviderKind::from_str(&agent.provider) {
-            Some(ProviderKind::Claude | ProviderKind::Codex) | None => None,
-            Some(_) => target(&agent.provider),
-        };
-        Self {
-            id: provider_primary.or_else(|| cc.clone()),
-            alt: cdx.clone(),
-            cc,
-            cdx,
-        }
-    }
-}
-
 pub async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
-    agent: &AgentDef,
+    agent: &AgentDefinition<'_>,
 ) -> Result<(), String> {
-    let provider_channels: serde_json::Map<String, serde_json::Value> = agent
-        .channels
-        .iter()
-        .filter_map(|(key, channel)| {
-            let provider = ProviderKind::from_str(key).filter(ProviderKind::is_supported)?;
-            Some((provider.as_str().to_string(), channel.target()?.into()))
-        })
-        .collect();
-
-    let definition = AgentDefinition {
-        id: &agent.id,
-        name: &agent.name,
-        name_ko: agent.name_ko.as_deref(),
-        provider: &agent.provider,
-        avatar_emoji: agent.avatar_emoji.as_deref(),
-        channels: AgentChannelColumns::from(agent),
-        provider_channels: serde_json::Value::Object(provider_channels),
-        preferred_intake_node_labels: agent
-            .preferred_intake_node_labels
-            .as_ref()
-            .map(|labels| serde_json::json!(labels)),
-    };
-    agents::store_agent_definition_pg(conn, &definition)
+    agents::store_agent_definition_pg(conn, agent)
         .await
         .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sync_agents_from_config_pg;
     use crate::db::postgres::{
         close_test_pool, connect_test_pool_and_migrate_config,
         tests::{TestDatabase, postgres_test_config},
     };
+    use crate::services::settings::startup::sync_agents_from_config_pg;
 
     #[tokio::test]
     async fn sync_agents_ignores_retired_department() {

@@ -239,9 +239,15 @@ async fn prompt_manifest_original_bytes_migration_is_idempotent_pg() {
         ])
     );
     let cfg = crate::config::PromptManifestRetentionConfig::default();
-    let stats = super::manifest_storage_stats(&pool, &cfg)
-        .await
-        .expect("aggregate canonical byte sizes");
+    let stats = super::manifest_storage_stats(
+        &pool,
+        cfg.enabled,
+        cfg.full_content_days,
+        cfg.per_layer_max_bytes_adk_provided,
+        cfg.per_layer_max_bytes_user_derived,
+    )
+    .await
+    .expect("aggregate canonical byte sizes");
     assert_eq!(
         (stats.total_original_bytes, stats.total_stored_bytes),
         (947, 0)
@@ -269,12 +275,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     let test_db = PromptManifestPgDatabase::create().await;
     let pool = test_db.migrate().await;
 
-    super::install_retention_config(crate::config::PromptManifestRetentionConfig {
-        enabled: true,
-        full_content_days: 30,
-        per_layer_max_bytes_adk_provided: 64,
-        per_layer_max_bytes_user_derived: 0,
-    });
+    super::install_retention_config(Some(64), None);
 
     let big_body = "B".repeat(8_192);
     let manifest = PromptManifestBuilder::new("turn-write-cap", "1498750000025000000")
@@ -352,7 +353,7 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
         per_layer_max_bytes_adk_provided: 0,
         per_layer_max_bytes_user_derived: 0,
     };
-    let report = super::apply_retention_policy(&pool, &cfg, false)
+    let report = super::apply_retention_policy(&pool, cfg.enabled, cfg.full_content_days, false)
         .await
         .expect("apply retention policy");
     assert_eq!(report.trimmed_full_content, 1);
@@ -371,9 +372,15 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
     assert!(is_truncated, "is_truncated must be TRUE");
     assert_eq!(content_sha256, super::sha256_hex("old-system-content"));
 
-    let stats = super::manifest_storage_stats(&pool, &cfg)
-        .await
-        .expect("stats");
+    let stats = super::manifest_storage_stats(
+        &pool,
+        cfg.enabled,
+        cfg.full_content_days,
+        cfg.per_layer_max_bytes_adk_provided,
+        cfg.per_layer_max_bytes_user_derived,
+    )
+    .await
+    .expect("stats");
     assert!(stats.layer_count >= 1);
     assert_eq!(
         stats.oldest_full_content_at, None,
@@ -419,9 +426,10 @@ async fn prompt_manifest_retention_deletes_only_old_bodyless_manifests_pg() {
         ..Default::default()
     };
     for dry_run in [true, false] {
-        let report = super::apply_retention_policy(&pool, &cfg, dry_run)
-            .await
-            .expect("apply retention");
+        let report =
+            super::apply_retention_policy(&pool, cfg.enabled, cfg.full_content_days, dry_run)
+                .await
+                .expect("apply retention");
         assert_eq!(report.trimmed_full_content, 1);
         assert_eq!(report.deleted_manifests, 1);
     }

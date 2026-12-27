@@ -1,8 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::config::session_hosts::ChannelEndpoint;
 use crate::domain::host_observation::hosts_sessions;
+use std::path::Path;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 pub const RETIRED_HOST: &str = "herdr";
@@ -38,15 +38,15 @@ pub struct HostedLocation {
 }
 
 impl HostedLocation {
-    pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
-        self.on_endpoint(endpoint) && self.named_session == endpoint.session_name
+    pub fn is_at(&self, endpoint: (&str, &str, &str, &Path), session_name: &str) -> bool {
+        self.on_endpoint(endpoint) && self.named_session == session_name
     }
 
-    pub fn on_endpoint(&self, endpoint: &ChannelEndpoint) -> bool {
-        self.host == endpoint.host.as_str()
-            && self.execution_node == endpoint.execution_node
-            && self.endpoint_config_key == endpoint.key
-            && self.socket_addr == endpoint.socket_path.to_string_lossy()
+    pub fn on_endpoint(&self, (host, node, key, socket): (&str, &str, &str, &Path)) -> bool {
+        self.host == host
+            && self.execution_node == node
+            && self.endpoint_config_key == key
+            && self.socket_addr == socket.to_string_lossy()
     }
 }
 

@@ -91,7 +91,7 @@ pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {
             "routines.enabled=false",
         );
     }
-    if !crate::db::postgres::database_enabled(cfg) {
+    if !crate::services::settings::startup::database_enabled(cfg) {
         return tmpl
             .ok("postgres disabled — registration check skipped")
             .with_expected_actual("routine registration check applies", "postgres disabled");
@@ -120,7 +120,7 @@ pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {
         }
     };
     let registered = runtime.block_on(async {
-        match crate::db::postgres::connect(cfg).await {
+        match crate::services::settings::startup::connect(cfg).await {
             Ok(Some(pool)) => {
                 let registered = registered_routine_script_refs(&pool).await;
                 drop(pool);
