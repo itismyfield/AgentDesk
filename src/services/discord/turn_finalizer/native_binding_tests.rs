@@ -1116,12 +1116,18 @@ async fn native_8691_racing_parent_bind_admits_its_own_channel_and_only_delays_a
         Refusal::BeforeKey(Cause::SourceAuthorityBusy)
     );
     let owner = f.owner.lock().await;
-    for id in [&f.id, &next] {
-        assert!(matches!(
-            owner.settlement().attempt(id).unwrap().phase,
-            AttemptPhase::Bound { .. }
-        ));
-    }
+    let parent = &owner.settlement().attempt(&f.id).unwrap().phase;
+    assert!(
+        matches!(parent, AttemptPhase::Keyed { source: Some(bound), .. }
+            if bound.source == physical && bound.range[0] == 0),
+        "{parent:?}"
+    );
+    let follower = &owner.settlement().attempt(&next).unwrap().phase;
+    assert!(
+        matches!(follower, AttemptPhase::Bound { source: bound, .. }
+            if bound.source == physical && bound.range[0] == source.offset),
+        "{follower:?}"
+    );
     assert_eq!(
         owner.source_route(&physical).unwrap().binding.channel,
         channel
