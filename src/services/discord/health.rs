@@ -94,6 +94,9 @@ pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
 pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 mod routine_delivery;
+pub(crate) use routine_delivery::read_thread_parent;
+#[cfg(test)]
+pub(crate) use routine_delivery::routine_http_target;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
 use runtime_resolve::resolve_direct_channel_shared;
