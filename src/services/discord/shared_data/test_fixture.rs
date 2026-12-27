@@ -17,8 +17,11 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
     #[cfg(unix)]
     attach_restarted_hosted_source: |_, _, _, _| unexpected_port("attach_restarted_hosted_source"),
+    reset_pending: |_, _, _, _, _, _| unexpected_port("reset_pending"),
     #[cfg(unix)]
-    rehydrate_codex_rollout: |_, _, _| unexpected_port("rehydrate_codex_rollout"),
+    resume_owed: |_, _| unexpected_port("resume_owed"),
+    #[cfg(unix)]
+    hosted_seed_permit: |_, _, _| unexpected_port("hosted_seed_permit"),
     #[cfg(unix)]
     owner_start_session_key: |_, _, _| unexpected_port("owner_start_session_key"),
 };
