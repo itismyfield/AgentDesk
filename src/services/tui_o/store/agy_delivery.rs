@@ -5,9 +5,12 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use super::{ChannelStore, StoreError, damage, durable};
+#[cfg(unix)]
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::domain::token_usage::TurnTokenUsage;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+#[cfg(windows)]
+use crate::services::platform::private_file::windows;
 use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
@@ -231,7 +234,6 @@ impl State {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn autonomous(&self) -> bool {
         self.live
             .as_ref()
@@ -287,14 +289,12 @@ impl State {
         self.recorded.is_some()
     }
 
-    #[cfg(unix)]
     pub(crate) fn empty_reservation(&self) -> Option<&Live> {
         self.live
             .as_ref()
             .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
     }
 
-    #[cfg(unix)]
     pub(crate) fn unsent_failure(&self) -> bool {
         self.sealed()
             && self.last_seq == 0
@@ -414,17 +414,12 @@ impl State {
 
 enum Backing<'a> {
     Pane(&'a mut ChannelStore),
-    #[cfg(unix)]
-    Recorded {
-        failed: bool,
-    },
+    Recorded { failed: bool },
 }
 
-#[cfg(unix)]
 static JOURNAL_RELEASE: std::sync::OnceLock<tokio::sync::watch::Sender<()>> =
     std::sync::OnceLock::new();
 
-#[cfg(unix)]
 pub(crate) fn journal_release() -> tokio::sync::watch::Receiver<()> {
     JOURNAL_RELEASE
         .get_or_init(|| tokio::sync::watch::channel(()).0)
@@ -436,7 +431,6 @@ struct JournalLock(Option<durable::LockedFile>);
 impl Drop for JournalLock {
     fn drop(&mut self) {
         drop(self.0.take());
-        #[cfg(unix)]
         if let Some(release) = JOURNAL_RELEASE
             .get()
             .filter(|release| release.receiver_count() > 0)
@@ -469,7 +463,6 @@ impl<'a> Journal<'a> {
         Self::open_at(Backing::Pane(store), &dir, plan, lease)
     }
 
-    #[cfg(unix)]
     pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
         if plan.recorded.footer.is_none() {
             return Err(damage("recorded agy replay requires a recorded plan"));
@@ -491,7 +484,6 @@ impl<'a> Journal<'a> {
         let (path, lock, saved) = Self::locked(dir, plan.key)?;
         let state = match saved {
             Some(state) => {
-                #[cfg(unix)]
                 if matches!(backing, Backing::Recorded { .. }) && state.live.is_none() {
                     return Err(damage("recorded agy journal has no execution custody"));
                 }
@@ -499,6 +491,7 @@ impl<'a> Journal<'a> {
                 if lease.is_some_and(|lease| state.lease() != lease) {
                     return Err(damage("agy delivery lease conflict"));
                 }
+                #[cfg(unix)]
                 fsync_parent_dir(&path)?;
                 state
             }
@@ -527,7 +520,6 @@ impl<'a> Journal<'a> {
         })
     }
 
-    #[cfg(unix)]
     pub(crate) fn live_recorded(
         root: &Path,
         lease: TurnLease,
@@ -555,7 +547,6 @@ impl<'a> Journal<'a> {
         )?
     }
 
-    #[cfg(unix)]
     fn live_at(
         backing: Backing<'a>,
         dir: &Path,
@@ -620,13 +611,14 @@ impl<'a> Journal<'a> {
         };
         if fresh {
             journal.commit(|_| {})?;
-        } else {
+        }
+        #[cfg(unix)]
+        if !fresh {
             fsync_parent_dir(&journal.path)?;
         }
         Ok(journal)
     }
 
-    #[cfg(unix)]
     pub(crate) fn close_cleared(
         root: &Path,
         lease: TurnLease,
@@ -673,17 +665,25 @@ impl<'a> Journal<'a> {
         Ok(true)
     }
 
-    #[cfg(unix)]
     pub(crate) fn discard_unsealed(self) -> Result<(), StoreError> {
         if !matches!(self.backing, Backing::Recorded { failed: false })
             || self.state.empty_reservation().is_none()
         {
             return Err(damage("agy reservation is not empty"));
         }
-        Ok(durable::unlink_synced(&self.path, false)?)
+        #[cfg(unix)]
+        return Ok(durable::unlink_synced(&self.path, false)?);
+        #[cfg(windows)]
+        {
+            windows::open(&self.path)?;
+            fs::remove_file(&self.path)?;
+            if self.path.try_exists()? {
+                return Err(damage("agy reservation removal unconfirmed"));
+            }
+            Ok(())
+        }
     }
 
-    #[cfg(unix)]
     pub(crate) fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
@@ -717,13 +717,32 @@ impl<'a> Journal<'a> {
     }
 
     fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
+        let path = dir.join(format!("{}.lock", key.id));
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-        Ok(durable::LockedFile::try_lock(
-            options.open(dir.join(format!("{}.lock", key.id)))?,
-        )?)
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)?
+        };
+        #[cfg(windows)]
+        let file = {
+            if let Err(error) = windows::create_private(&path, false)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error.into());
+            }
+            let file = windows::open_owned(&path, true, true)?;
+            if !file.metadata()?.is_file() {
+                return Err(damage("invalid agy journal lock"));
+            }
+            file
+        };
+        Ok(durable::LockedFile::try_lock(file)?)
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -752,7 +771,6 @@ impl<'a> Journal<'a> {
             Backing::Pane(store) => {
                 store.mutate(|_| Ok(durable::replace(&self.path, &payload)?))?
             }
-            #[cfg(unix)]
             Backing::Recorded { failed } => {
                 if *failed {
                     return Err(StoreError::Rejected(
@@ -771,41 +789,66 @@ impl<'a> Journal<'a> {
 }
 
 fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() => {
-            return Err(damage("agy delivery journal is not a file"));
+    #[cfg(unix)]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(damage("agy delivery journal is not a file"));
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
         }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
+        durable::read_json(path)
     }
-    durable::read_json(path)
+    #[cfg(windows)]
+    match windows::open(path) {
+        Ok(file) if file.metadata()?.is_file() => serde_json::from_reader(io::BufReader::new(file))
+            .map(Some)
+            .map_err(|error| damage(error.to_string())),
+        Ok(_) => Err(damage("agy delivery journal is not a file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
-#[cfg(unix)]
 fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBuf>, StoreError> {
-    if channel == 0 || !super::PARENT_DIR_FSYNC_FLUSHES || !fs::symlink_metadata(root)?.is_dir() {
+    let exists = directory_exists(root, false)?;
+    if !exists && !create {
+        return Ok(None);
+    }
+    if channel == 0 || !exists {
         return Err(damage("invalid recorded agy runtime root or destination"));
     }
     let base = root.join(super::STORE_DIR_NAME);
     let destination = base.join(channel.to_string());
     let dir = destination.join(DIR);
-    for part in [&base, &destination] {
+    for part in [&base, &destination, &dir] {
         if create {
+            #[cfg(unix)]
             durable::ensure_dir(part)?;
-        } else if !directory_exists(part)? {
+            #[cfg(windows)]
+            if let Err(error) = windows::create_directory(part)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error.into());
+            }
+        }
+        if !directory_exists(part, part == &dir)? {
+            if create {
+                return Err(damage("recorded agy directory disappeared"));
+            }
             return Ok(None);
         }
-    }
-    if create {
-        durable::ensure_dir(&dir)?;
-    } else if !directory_exists(&dir)? {
-        return Ok(None);
     }
     Ok(Some(dir))
 }
 
-fn directory_exists(path: &Path) -> Result<bool, StoreError> {
-    match fs::symlink_metadata(path) {
+fn directory_exists(path: &Path, _private: bool) -> Result<bool, StoreError> {
+    #[cfg(unix)]
+    let metadata = fs::symlink_metadata(path);
+    #[cfg(windows)]
+    let metadata = windows::open_owned(path, _private, false).and_then(|file| file.metadata());
+    match metadata {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(damage("invalid agy delivery directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -813,7 +856,6 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
     let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
         return Ok(false);
@@ -825,7 +867,6 @@ pub(crate) fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError>
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn holds_recorded(
     root: &Path,
     key: TurnKey,
@@ -850,7 +891,7 @@ pub(crate) fn holds_recorded(
 pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
     let base = root.join(super::STORE_DIR_NAME);
     let mut channels = Vec::new();
-    if directory_exists(&base)? {
+    if directory_exists(root, false)? && directory_exists(&base, false)? {
         for entry in fs::read_dir(base)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -858,8 +899,8 @@ pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
                 .to_str()
                 .and_then(|name| name.parse::<NonZeroU64>().ok())
                 && name == channel.to_string().as_str()
-                && directory_exists(&entry.path())?
-                && directory_exists(&entry.path().join(DIR))?
+                && directory_exists(&entry.path(), false)?
+                && directory_exists(&entry.path().join(DIR), true)?
             {
                 channels.push(channel.get());
             }
@@ -869,17 +910,9 @@ pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
 }
 
 pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
-    let base = root.join(super::STORE_DIR_NAME);
-    let channel_dir = base.join(channel.to_string());
-    let dir = channel_dir.join(DIR);
-    for path in [&base, &channel_dir, &dir] {
-        match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(damage("invalid agy delivery directory")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        }
-    }
+    let Some(dir) = recorded_dir(root, channel, false)? else {
+        return Ok(Vec::new());
+    };
     let mut states = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
@@ -890,8 +923,7 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
         if !entry.file_type()?.is_file() {
             return Err(damage("invalid agy delivery journal kind"));
         }
-        let state: State =
-            durable::read_json(&path)?.ok_or_else(|| damage("agy journal disappeared"))?;
+        let state: State = read_state(&path)?.ok_or_else(|| damage("agy journal disappeared"))?;
         if path.file_stem().and_then(std::ffi::OsStr::to_str)
             != Some(state.key.id.to_string().as_str())
             || state.key.destination.get() != channel
@@ -906,7 +938,6 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
     Ok(states)
 }
 
-#[cfg(unix)]
 pub fn running_input(
     root: &Path,
     channel: u64,
@@ -918,7 +949,6 @@ pub fn running_input(
         .map(|(message, _)| message))
 }
 
-#[cfg(unix)]
 pub fn running_origins(root: &Path, channel: u64) -> Result<Vec<(NonZeroU64, String)>, StoreError> {
     let mut found = Vec::new();
     for state in survey(root, channel)?.iter().filter(|s| !s.is_terminal()) {

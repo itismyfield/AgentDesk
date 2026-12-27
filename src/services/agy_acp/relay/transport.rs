@@ -16,16 +16,16 @@ use tokio::net::windows::named_pipe::NamedPipeClient as Client;
 pub(super) use tokio::net::windows::named_pipe::NamedPipeServer as Server;
 
 use super::cancel::{PromptStop, PromptStopProgress};
-use super::journal::invalid;
 #[cfg(windows)]
-use super::journal::{self, windows};
+use super::journal;
+use super::journal::invalid;
 #[cfg(unix)]
 use super::journal::{check_socket, socket_address};
 use super::steering::SteerRequest;
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
 
 #[cfg(windows)]
-use crate::services::platform::private_file::windows::owner_only;
+use crate::services::platform::private_file::windows::{self, owner_only};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const MAX_FRAME: usize = 64 << 20;

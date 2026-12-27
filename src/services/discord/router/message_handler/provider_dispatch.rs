@@ -4,45 +4,22 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_host::{HostedRefusal, HostedTurnPlan, TurnHost};
 
-#[cfg(unix)]
 mod owner_input;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
 use crate::services::turn_host::recheck_cold_dispatch;
+#[cfg(unix)]
+pub(in crate::services::discord) use owner_input::admit_start as owner_admit_start;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use owner_input::hand_busy;
-#[cfg(unix)]
 pub(in crate::services::discord) use owner_input::{
-    OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
+    OwnerTurn, recover as owner_recover, wake as owner_wake,
 };
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
-
-#[cfg(not(unix))]
-pub(in crate::services::discord) enum OwnerTurn {}
-#[cfg(not(unix))]
-impl OwnerTurn {
-    pub(in crate::services::discord) fn front(
-        &self,
-    ) -> &crate::services::turn_orchestrator::OwnerFront {
-        match *self {}
-    }
-    pub(in crate::services::discord) async fn complete_locally(self) {
-        match self {}
-    }
-    pub(in crate::services::discord) fn restart_operation(&self) -> Option<&str> {
-        match *self {}
-    }
-}
-#[cfg(not(unix))]
-impl super::intake_turn::replay_start::OwnedInput for OwnerTurn {
-    async fn settle(self, _: super::intake_turn::replay_start::OwnedEnd) {
-        match self {}
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct StreamingTurn<'a> {
@@ -168,7 +145,8 @@ fn execute_inner(
     }
     #[cfg(not(unix))]
     if let Some(owner) = owner {
-        match owner {}
+        owner.defer_before_submit("recorded input cannot run through terminal dispatch");
+        return Err("recorded input requires an ACP handoff".into());
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
     match owner_input::take(&turn) {

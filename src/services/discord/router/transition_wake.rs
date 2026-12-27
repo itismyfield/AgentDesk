@@ -14,9 +14,6 @@ impl<'a> SessionTransitionCompletion<'a> {
 
 impl Drop for SessionTransitionCompletion<'_> {
     fn drop(&mut self) {
-        #[cfg(not(unix))]
-        let _ = (self.shared, self.channel);
-        #[cfg(unix)]
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let (shared, channel) = (self.shared.clone(), self.channel);
             runtime.spawn(async move { wake_installed_owner(&shared, channel).await });
@@ -24,7 +21,6 @@ impl Drop for SessionTransitionCompletion<'_> {
     }
 }
 
-#[cfg(unix)]
 pub(in crate::services::discord) async fn wake_installed_owner(
     shared: &Arc<SharedData>,
     channel: ChannelId,
