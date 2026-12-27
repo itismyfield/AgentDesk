@@ -17,8 +17,8 @@ pub fn fixture() -> (tempfile::TempDir, PathBuf) {
         "config",
         "runtime",
         "runtime/tmux",
-        "runtime/herdr",
-        "herdr-home",
+        "runtime/hc",
+        "hc-home",
         "home/.adk/profiles/claude/test-claude",
         "home/.adk/profiles/codex/test-codex",
         "tmp",
@@ -39,7 +39,7 @@ pub fn fixture() -> (tempfile::TempDir, PathBuf) {
         "preferred_node_seed_required":true,"hosts":{
             "tmux":{"socket":root.join("runtime/tmux/socket"),"tmpdir":root.join("runtime/tmux"),
                 "prefix":format!("AdkTest-{id}")},
-            "herdr":{"socket":root.join("runtime/herdr/socket"),"home":root.join("herdr-home"),
+            "hc":{"socket":root.join("runtime/hc/socket"),"home":root.join("hc-home"),
                 "session":format!("adk-test-{id}"),"endpoint_key":format!("test-{id}")}}
     });
     let mut receipt = manifest.as_object().unwrap().clone();

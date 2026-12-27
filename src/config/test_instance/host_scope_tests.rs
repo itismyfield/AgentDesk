@@ -103,7 +103,7 @@ fn host_scope_rejects_linked_manifest_and_socket_ancestor() {
     std::fs::rename(&real, &manifest).unwrap();
     let socket_dir = root.join("runtime/tmux");
     std::fs::remove_dir(&socket_dir).unwrap();
-    symlink(root.join("runtime/herdr"), &socket_dir).unwrap();
+    symlink(root.join("runtime/hc"), &socket_dir).unwrap();
     assert!(load_instance_declaration(&manifest, &root, &config).is_err());
 }
 
