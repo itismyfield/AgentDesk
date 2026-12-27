@@ -919,7 +919,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
   # A job of its own, so the workers start at the plan upload rather than after a base plan rebuild.
       - name: Summarize runner memory
         if: always()
