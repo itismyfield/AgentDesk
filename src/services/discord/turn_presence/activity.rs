@@ -256,12 +256,6 @@ impl Reading {
         stamp.closed.as_ref().map_err(|no| *no)
     }
 
-    #[cfg(unix)]
-    pub(in crate::services::discord) async fn turn_ended(&self) -> bool {
-        let ended = || self.observed.activity == Activity::Idle && self.closed_boundary().is_ok();
-        self.publish_if_current(ended).await == Some(true)
-    }
-
     pub fn source(&self) -> Option<&str> {
         self.stamp
             .as_ref()
@@ -483,7 +477,7 @@ pub async fn reading_now(
 pub type Supervised<'a> = Option<(&'a unbound::live::Quiet, tokio::time::Instant)>;
 #[cfg(not(unix))]
 pub type Supervised<'a> = Option<&'a ()>;
-pub(in crate::services::discord) async fn reading_now_supervised(
+pub(super) async fn reading_now_supervised(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -594,6 +588,15 @@ async fn read_now(
         Ok((observed, stamp)) => Reading::bound(observed, stamp, Some(watch), Some(&label)),
         Err(_) => unstamped(observed(Activity::Unknown, "probe_failed")),
     }
+}
+
+#[cfg(unix)]
+pub fn host_work_from(channel: u64, nonce: &str) -> Option<u64> {
+    let watch = lock(&WATCHES).get(&channel)?.clone();
+    let guard = lock(&watch);
+    let host = guard.osc.as_ref().filter(|host| host.nonce == nonce)?;
+    let (generation, from) = host.working_from?;
+    (generation == guard.generation).then_some(from)
 }
 
 #[cfg(unix)]
