@@ -150,6 +150,10 @@ pub async fn environment(
     found.programs.push(dependencies::postgres_program(
         dependencies::postgres_ready(pool).await,
     ));
+    #[cfg(windows)]
+    found
+        .programs
+        .extend(dependencies::windows_programs().await);
     Ok(found)
 }
 
@@ -158,12 +162,18 @@ pub(super) async fn check(
     pool: Option<&sqlx::PgPool>,
 ) -> Result<Vec<ResolvedChannelMapping>, Reply> {
     let found = environment(pool).await.map_err(|e| failed("engine", &e))?;
-    if found
+    if let Some(program) = found
         .programs
         .iter()
-        .any(|p| p.required && p.state != dependencies::ProgramState::Ready)
+        .find(|p| p.required && p.state != dependencies::ProgramState::Ready)
     {
-        return Err(failed("database", &dependencies::postgres_guidance()));
+        if program.id == "postgres" {
+            return Err(failed("database", &dependencies::postgres_guidance()));
+        }
+        return Err(failed(
+            "engine",
+            &format!("{}: {}", program.name, program.manual),
+        ));
     }
     let body = &mut plan.body;
     if body.channels.is_empty() {
@@ -495,7 +505,10 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             }
             reply.1["reason"] = json!("Required input missing or invalid");
             reply.1["required"] = json!(required);
-            reply.1["programs"] = json!(dependencies::optional_statuses().await);
+            let programs = dependencies::optional_statuses().await;
+            #[cfg(windows)]
+            let programs = [dependencies::windows_programs().await, programs].concat();
+            reply.1["programs"] = json!(programs);
             return Err(reply);
         }
         draft.body()
