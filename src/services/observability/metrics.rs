@@ -35,7 +35,6 @@ pub struct AtomicCounters {
     pub resume_critical_section_overrun: AtomicU64,
     pub session_identity_conflicts: AtomicU64,
     pub session_identity_conflict_ambiguous_canonical: AtomicU64,
-    pub session_identity_conflict_ambiguous_legacy: AtomicU64,
     pub session_identity_conflict_evidence_divergence: AtomicU64,
     pub session_identity_conflict_locator_namespace: AtomicU64,
     pub session_identity_conflict_ownership_mismatch: AtomicU64,
@@ -68,9 +67,6 @@ impl AtomicCounters {
             session_identity_conflict_ambiguous_canonical: self
                 .session_identity_conflict_ambiguous_canonical
                 .load(Ordering::Relaxed),
-            session_identity_conflict_ambiguous_legacy: self
-                .session_identity_conflict_ambiguous_legacy
-                .load(Ordering::Relaxed),
             session_identity_conflict_evidence_divergence: self
                 .session_identity_conflict_evidence_divergence
                 .load(Ordering::Relaxed),
@@ -100,7 +96,6 @@ pub struct AtomicCountersSnapshot {
     pub resume_critical_section_overrun: u64,
     pub session_identity_conflicts: u64,
     pub session_identity_conflict_ambiguous_canonical: u64,
-    pub session_identity_conflict_ambiguous_legacy: u64,
     pub session_identity_conflict_evidence_divergence: u64,
     pub session_identity_conflict_locator_namespace: u64,
     pub session_identity_conflict_ownership_mismatch: u64,
@@ -126,7 +121,6 @@ pub struct CounterSnapshotRow {
     pub resume_critical_section_overrun: u64,
     pub session_identity_conflicts: u64,
     pub session_identity_conflict_ambiguous_canonical: u64,
-    pub session_identity_conflict_ambiguous_legacy: u64,
     pub session_identity_conflict_evidence_divergence: u64,
     pub session_identity_conflict_locator_namespace: u64,
     pub session_identity_conflict_ownership_mismatch: u64,
@@ -193,9 +187,6 @@ impl ObservabilityCounters {
             crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind::AmbiguousCanonical => {
                 &slot.session_identity_conflict_ambiguous_canonical
             }
-            crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind::AmbiguousLegacy => {
-                &slot.session_identity_conflict_ambiguous_legacy
-            }
             crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind::EvidenceDivergence => {
                 &slot.session_identity_conflict_evidence_divergence
             }
@@ -258,8 +249,6 @@ impl ObservabilityCounters {
                     session_identity_conflicts: snap.session_identity_conflicts,
                     session_identity_conflict_ambiguous_canonical: snap
                         .session_identity_conflict_ambiguous_canonical,
-                    session_identity_conflict_ambiguous_legacy: snap
-                        .session_identity_conflict_ambiguous_legacy,
                     session_identity_conflict_evidence_divergence: snap
                         .session_identity_conflict_evidence_divergence,
                     session_identity_conflict_locator_namespace: snap
@@ -342,7 +331,6 @@ mod tests {
         assert_eq!(row.session_identity_conflict_locator_namespace, 1);
         assert_eq!(row.session_identity_conflict_ownership_mismatch, 1);
         assert_eq!(row.session_identity_conflict_ambiguous_canonical, 0);
-        assert_eq!(row.session_identity_conflict_ambiguous_legacy, 0);
         assert_eq!(row.session_identity_conflict_evidence_divergence, 0);
     }
 }

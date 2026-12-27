@@ -757,21 +757,6 @@ impl Selection {
         selection.channel_name = session_channel_name(shared, channel)
             .await
             .or_else(|| adk_session::registered_channel_fallback_name(channel, provider));
-        if provider.supports_tui_hosting()
-            && let Some(name) = selection.channel_name.as_deref()
-        {
-            let preferred = adk_session::build_namespaced_session_key(
-                &shared.token_hash,
-                provider,
-                &provider.build_tmux_session_name(name),
-            );
-            selection.tmux =
-                session_locator::channel_key(shared, provider, channel.get(), preferred)
-                    .await
-                    .as_deref()
-                    .and_then(session_identity::tmux_name_from_session_key);
-        }
-        selection.key = adk_session::turn_session_key(shared, channel, provider).await;
         selection
     }
 
@@ -811,6 +796,25 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
+        if let Some(name) = self.channel_name.as_deref() {
+            let preferred = adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                provider,
+                &provider.build_tmux_session_name(name),
+            );
+            let key = session_locator::register_channel_key(
+                shared.pg_pool.as_ref(),
+                &shared.token_hash,
+                provider,
+                channel.get(),
+                preferred,
+            )
+            .await?;
+            if provider.supports_tui_hosting() {
+                self.tmux = session_identity::tmux_name_from_session_key(&key);
+            }
+            self.key = Some(key);
+        }
         let mut restore = super::input_payload::SessionRestore {
             selector_generation: self.generation,
             session_id: &mut self.session_id,
