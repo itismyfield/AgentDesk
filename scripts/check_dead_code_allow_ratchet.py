@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.ci.clippy_diff import renamed_counts
 from scripts.check_clippy_allow_ratchet import neutralize_source, rust_attributes, suppression_bodies
 BASELINE = ROOT / "scripts/dead_code_allow_occurrences.json"
 INNER_BASELINE = ROOT / "scripts/dead_code_inner_allow_occurrences.json"
@@ -124,6 +125,7 @@ def admission_problems(root, base_ref, baseline, inner_baseline):
     for label, current, previous in (("total", baseline, admitted), ("inner", inner_baseline, admitted_inner)):
         validate_baseline(current)
         validate_baseline(previous)
+        previous = renamed_counts(root, base, previous)
         # Moving suppressions between files is admitted when the decreases elsewhere cover every increase.
         if label == "total" and sum(current.values()) <= sum(previous.values()):
             continue
