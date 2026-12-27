@@ -7,7 +7,6 @@ src/logging.rs
 src/server/dashboard_provision.rs
 src/server/routes/imessage_input_notice_tests.rs
 src/server/routes/receipt.rs
-src/services/claude/hosted_turn/start_offset_tests.rs
 src/services/claude_tui/hook_output_guard_tests.rs
 src/services/claude_tui/hook_relay.rs
 src/services/claude_tui/hook_relay/ordered_queue.rs
@@ -23,14 +22,12 @@ src/services/discord/inject_disposition_test_support.rs
 src/services/discord/inject_disposition_tests.rs
 src/services/discord/model_catalog/bounded_cache_file.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
-src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs
 src/services/discord/runtime_bootstrap/gateway_handback_mock.rs
 src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/refresh_tests.rs
 src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_store.rs
 src/services/discord/runtime_store_checkpoint_lock_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs
-src/services/discord/turn_presence/activity/unbound/hosted_chain_tests.rs
 src/services/discord/turn_presence/activity/unbound/superseded_measurement_tests.rs
 src/services/discord/turn_presence/activity_tests.rs
 src/services/hang_forensics/tests/mod.rs
@@ -48,7 +45,6 @@ src/services/session_forwarding/trusted_target/loopback_seam_tests.rs
 src/services/tui_input/writer_lease_tests.rs
 src/services/tui_o/cutover/channel_gate/tests.rs
 src/services/tui_o/store/codex_end_tests.rs
-src/services/tui_o/writer/actor/notice_work_tests.rs
 src/services/tui_o/writer/host_first_init_tests.rs
 src/services/tui_prompt_dedupe/binding_context.rs
 src/services/tui_prompt_dedupe/runtime_binding/adopt_skip.rs

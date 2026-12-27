@@ -14,7 +14,7 @@ from . import CheckSpec
 from .low_level_accessors import RULES
 
 THRESHOLD = 3
-ACCESSORS = {r["accessor"] for r in RULES.values()} - {"with_boot", "channels"}
+ACCESSORS = {r["accessor"] for r in RULES.values()} - {"with_boot", "channel_endpoints"}
 
 
 def _views(repo):

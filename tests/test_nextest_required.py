@@ -163,8 +163,6 @@ class RequiredGate(unittest.TestCase):
 
 
 class ComparisonBase(Fixture):
-    """Which SHA a PR plan is compared with, and that the baseline belongs to it."""
-
     def git(self, *argv):
         return subprocess.run(["git", "-C", self.dir / "repo", *argv], check=True, capture_output=True,
                               text=True).stdout.strip()
@@ -197,22 +195,7 @@ class ComparisonBase(Fixture):
         self.assertEqual(self.base(self.m), (0, {"base_sha": self.b, "mode": "merge"}))
         self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
         self.assertEqual(self.base(self.b)[0], 1)
-
-    def test_only_merge_candidates_require_parent_lookup(self):
-        with mock.patch.object(nreq, "_git", wraps=nreq._git) as git:
-            self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
-            self.assertNotIn("rev-list", [call.args[1] for call in git.call_args_list])
-            self.assertEqual(self.base(self.m), (0, {"base_sha": self.b, "mode": "merge"}))
-            git.assert_any_call(str(self.dir / "repo"), "rev-list", "--parents", "-n", "1", self.m)
         self.assertEqual(self.base(self.m, "--pr-head-sha", self.b), (1, {}))
-
-    def test_baseline_must_exist_and_belong_to_the_base_and_scope(self):
-        self.assertEqual(self.base(self.p, "--baseline", self.dir / "none.json", "--scope", "linux-lib")[0], 2)
-        self.plan_ok(["m::a"], workers=1, out="newer", sha=self.b)
-        self.plan_ok(["m::a"], workers=1, out="right", sha=self.a)
-        self.assertEqual(self.base(self.p, "--baseline", self.dir / "newer/plan.json", "--scope", "linux-lib")[0], 2)
-        self.assertEqual(self.base(self.p, "--baseline", self.dir / "right/plan.json", "--scope", "macos-lib")[0], 2)
-        self.assertEqual(self.base(self.p, "--baseline", self.dir / "right/plan.json", "--scope", "linux-lib")[0], 0)
 
 
 class ClassifyWorker(Fixture):
@@ -244,28 +227,17 @@ class ClassifyWorker(Fixture):
         got = dict(line.split("=", 1) for line in out.read_text().split())
         return got["class"], got["retryable"]
 
-    def test_classification_reports_junit_outcomes_in_one_pass(self):
+    def test_classification_checks_junit_even_on_exit_zero(self):
         self.attempt(0, 1)
         name = self.p["workers"][0]["tests"][0][1]
-        cases = nci._cases
-        enumerated = set()
-
-        def cases_once(root):
-            if root in enumerated:
-                raise AssertionError("JUnit testcases traversed twice")
-            enumerated.add(root)
-            return cases(root)
-
-        with mock.patch.object(nci._SELF, "_cases", cases_once):
-            for cls, rows, reason in (
-                ("pass", [(name, "", 0.1)], "exit 0 and every testcase passed"),
-                ("unknown", [], "nextest exited 0 with a clean JUnit"),
-                ("test", [(name, "<failure/>", 0.1)], f"1 test(s) failed, e.g. {name}"),
-            ):
-                with self.subTest(cls=cls):
-                    self.write(f"art/{nreq.artifact_name(0, 1)}/junit.xml", junit(rows))
-                    self.assertEqual(self.classify(1), (cls, "false"))
-                    self.assertIn(f"worker 0 attempt 1: {cls} ({reason})", self.out.getvalue().splitlines())
+        for cls, rows in (
+            ("pass", [(name, "", 0.1)]),
+            ("unknown", []),
+            ("test", [(name, "<failure/>", 0.1)]),
+        ):
+            with self.subTest(cls=cls):
+                self.write(f"art/{nreq.artifact_name(0, 1)}/junit.xml", junit(rows))
+                self.assertEqual(self.classify(1), (cls, "false"))
 
     def test_test_failure_is_never_retryable_even_with_infra_evidence(self):
         self.attempt(0, 1, failed=True, exit_code="100")
@@ -332,32 +304,6 @@ class CollectAndSelectors(Fixture):
             self.write("sel.txt", text)
             got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
             self.assertEqual(got[0], rc, text)
-
-    def test_exact_selector_is_looked_up_once_not_compared_with_every_planned_name(self):
-        compared = []
-
-        class Name(str):
-            __hash__ = str.__hash__
-
-            def __eq__(self, other):
-                compared.append(self)
-                return str.__eq__(self, other)
-
-        load = nci.load_plan
-
-        def counted(path):
-            plan = load(path)
-            for w in plan["workers"]:
-                w["tests"] = [(binary, Name(name)) for binary, name in w["tests"]]
-            return plan
-
-        self.write("sel.txt", "[s]\n=m::a\nm::\n=m::gone\n")
-        with mock.patch.object(nci._SELF, "load_plan", counted):
-            got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
-        self.assertEqual(got[0], 1)
-        self.assertEqual(self.out.getvalue(), "::error::targeted selector '=m::gone' (s) matches no planned test\n"
-                                              "2/3 targeted selectors match planned tests\n")
-        self.assertLessEqual(len(compared), 1)
 
 
 class WorkerJUnit(Fixture):

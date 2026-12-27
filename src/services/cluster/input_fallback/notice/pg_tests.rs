@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::message_outbox::{
-    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage,
+    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, dedupe_key_for_message,
     enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,
 };
 
@@ -13,18 +13,18 @@ async fn routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_p
     let mut ids = Vec::new();
     for (generation, from, to) in [(1, "A", "B"), (2, "B", "A"), (3, "A", "B"), (1, "A", "B")] {
         let notice = prepare(
-            &Transition {
+            Transition {
                 identity: &identity,
                 generation,
                 from,
                 to,
                 home: "A",
             },
-            Labels { home: "A", to },
+            "A",
+            to,
             false,
             false,
         )
-        .unwrap()
         .unwrap();
         let mut tx = pool.begin().await.unwrap();
         let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
@@ -46,7 +46,15 @@ async fn routing_notice_real_outbox_dedupe_reuses_event_and_separates_switches_p
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(key, notice.dedupe_key);
+        assert_eq!(
+            Some(key),
+            dedupe_key_for_message(
+                &notice.target,
+                &notice.content,
+                Some(notice.reason_code),
+                Some(&notice.session_key)
+            )
+        );
         ids.push(id);
     }
     assert_eq!(ids[0], ids[3]);

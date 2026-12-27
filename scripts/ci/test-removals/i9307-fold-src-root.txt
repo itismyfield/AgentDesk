@@ -1,0 +1,4 @@
+adk-runtime logging::intake_stage::tests::since_created_counts_from_snowflake_and_floors_future_at_zero | removed | #9307 로그 경과 시간의 내부 산술만 입력값을 바꿔 반복한다.
+adk-runtime logging::intake_timing::tests::unseen_stages_print_null_and_partial_coverage_and_no_layer_prints_nothing | removed | #9307 미관측 단계의 로그 문구와 출력 유무만 대조한다. 스레드 간 추적과 비밀값 차단 검증은 유지한다.
+adk-runtime logging::tests::trace_context_builder_fields_are_recorded_and_inherited_by_a_nested_child_event | removed | #9307 인위적인 중첩 span 로그에 붙는 채널과 세션 필드의 디버그 문자열을 고정한다.
+adk-runtime runtime_layout::warn_once_tests::once_should_fire_only_for_first_caller | removed | #9307 같은 경고를 한 번만 내는지 반복 호출한다. 동시 호출 시험이 같은 조건을 검증한다.

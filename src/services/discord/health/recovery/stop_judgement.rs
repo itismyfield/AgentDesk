@@ -6,6 +6,7 @@ use serenity::ChannelId;
 use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::MailboxLookup::{Create, Peek};
+use crate::services::discord::health::health_port::TurnStopJudgement;
 use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
@@ -24,21 +25,21 @@ struct JudgedChannel {
     stop: ChannelJudgement,
 }
 
-impl ProviderChannelStop {
-    pub(crate) fn host_refused(&self) -> bool {
+impl TurnStopJudgement for ProviderChannelStop {
+    fn host_refused(&self) -> bool {
         match &self.0 {
             Some(judged) => keeps_turn(&judged.stop),
             None => fenced_execution().is_some(),
         }
     }
 
-    pub(crate) fn idle(&self) -> bool {
+    fn idle(&self) -> bool {
         self.0
             .as_ref()
             .is_some_and(|judged| matches!(judged.stop, Ok(None)))
     }
 
-    pub(crate) fn unobserved_reason(&self) -> Option<&'static str> {
+    fn unobserved_reason(&self) -> Option<&'static str> {
         self.0
             .as_ref()?
             .stop
@@ -47,12 +48,9 @@ impl ProviderChannelStop {
             .map(|error| error.reason())
     }
 
-    pub(crate) fn session(&self) -> Option<String> {
-        self.judged_stop()?.session().map(str::to_string)
-    }
-
-    fn judged_stop(&self) -> Option<&ChannelStop> {
-        self.0.as_ref()?.stop.as_ref().ok()?.as_ref()
+    fn session(&self) -> Option<String> {
+        let stop = self.0.as_ref()?.stop.as_ref().ok()?.as_ref()?;
+        stop.session().map(str::to_string)
     }
 }
 

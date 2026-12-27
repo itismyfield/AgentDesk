@@ -120,46 +120,24 @@ pub async fn validate_token(
     body: ValidateTokenBody,
 ) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
     let client = reqwest::Client::new();
-    let resp = super::discord_get(&client, &body.token, "/users/@me").await;
-
-    match resp {
+    let response = match super::discord_get(&client, &body.token, "/users/@me").await {
         Ok(r) if r.status().is_success() => {
             let user: serde_json::Value = r.json().await.unwrap_or(json!({}));
-            (
-                StatusCode::OK,
-                Json(OnboardingValidateTokenResponse {
-                    valid: true,
-                    bot_id: Some(user.get("id").and_then(|v| v.as_str()).map(str::to_owned)),
-                    bot_name: Some(
-                        user.get("username")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned),
-                    ),
-                    avatar: Some(
-                        user.get("avatar")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned),
-                    ),
-                    error: None,
-                }),
-            )
+            let field = |key: &str| Some(user[key].as_str().map(str::to_owned));
+            OnboardingValidateTokenResponse {
+                valid: true,
+                bot_id: field("id"),
+                bot_name: field("username"),
+                avatar: field("avatar"),
+                error: None,
+            }
         }
         Ok(r) => {
-            let status = r.status();
-            (
-                StatusCode::OK,
-                Json(OnboardingValidateTokenResponse::invalid(format!(
-                    "Discord API error: {status}"
-                ))),
-            )
+            OnboardingValidateTokenResponse::invalid(format!("Discord API error: {}", r.status()))
         }
-        Err(e) => (
-            StatusCode::OK,
-            Json(OnboardingValidateTokenResponse::invalid(format!(
-                "Request failed: {e}"
-            ))),
-        ),
-    }
+        Err(e) => OnboardingValidateTokenResponse::invalid(format!("Request failed: {e}")),
+    };
+    (StatusCode::OK, Json(response))
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,15 +170,13 @@ struct OnboardingChannel {
     category_id: Option<String>,
 }
 
-async fn load_channels(
-    token: Option<String>,
+pub async fn channels_post(
+    body: ChannelsBody,
 ) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
-    let token = token.or_else(saved_onboarding_bot_token);
-
-    let Some(token) = token else {
-        return Err(AppError::bad_request("No token provided"));
-    };
-
+    let token = body
+        .token
+        .or_else(saved_onboarding_bot_token)
+        .ok_or_else(|| AppError::bad_request("No token provided"))?;
     let client = reqwest::Client::new();
 
     let guilds: Vec<serde_json::Value> =
@@ -219,33 +195,22 @@ async fn load_channels(
 
     let mut result_guilds = Vec::new();
     for guild in &guilds {
-        let guild_id = guild.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let guild_name = guild.get("name").and_then(|v| v.as_str()).unwrap_or("");
-
+        let guild_id = guild["id"].as_str().unwrap_or_default();
         let channels = discord_list_guild_channels(&client, &token, DISCORD_API_BASE, guild_id)
             .await
             .unwrap_or_default();
-
-        let text_channels: Vec<OnboardingChannel> = channels
-            .into_iter()
-            .filter(|c| c.get("type").and_then(|v| v.as_i64()) == Some(0))
-            .map(|c| {
-                let parent = c
-                    .get("parent_id")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                OnboardingChannel {
-                    id: c.get("id").and_then(|v| v.as_str()).map(str::to_owned),
-                    name: c.get("name").and_then(|v| v.as_str()).map(str::to_owned),
-                    category_id: parent,
-                }
-            })
-            .collect();
-
         result_guilds.push(OnboardingGuild {
             id: guild_id.to_owned(),
-            name: guild_name.to_owned(),
-            channels: text_channels,
+            name: guild["name"].as_str().unwrap_or_default().to_owned(),
+            channels: channels
+                .into_iter()
+                .filter(|c| c["type"].as_i64() == Some(0))
+                .map(|c| OnboardingChannel {
+                    id: c["id"].as_str().map(str::to_owned),
+                    name: c["name"].as_str().map(str::to_owned),
+                    category_id: c["parent_id"].as_str().map(str::to_owned),
+                })
+                .collect(),
         });
     }
 
@@ -267,12 +232,6 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
         .and_then(|config| config.discord.bots.get("provider"))
         .and_then(|bot| bot.token.as_deref());
     crate::credential::resolve_bot_token("provider", token)
-}
-
-pub async fn channels_post(
-    body: ChannelsBody,
-) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
-    load_channels(body.token).await
 }
 
 pub(super) async fn targets(

@@ -124,7 +124,7 @@ class E4ProviderBodyWait(unittest.TestCase):
     NOTICE_BOT = "1481946848290000000"
     SCENARIO = {
         "id": "E-4", "agent_mode": "real_live", "coverage_class": "live",
-        "steps": [{"send_prompt": "please reply with the literal string DIRECT_E4_OK"},
+        "steps": [{"send_discord_prompt": "please reply with the literal string DIRECT_E4_OK"},
                   {"wait_for_discord_text": "DIRECT_E4_OK", "relay_author": "provider", "timeout_s": 240}],
         "assertions": [{"provider_text_present": "DIRECT_E4_OK"}, {"no_duplicate_content": True}],
     }

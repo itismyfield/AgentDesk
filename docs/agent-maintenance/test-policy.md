@@ -38,7 +38,7 @@ one that would break (change detector, tautology) is not written.
    polling with a deadline.
 10. When you delete code, delete the tests that target only that code in the
     same PR, and add a reason line to
-    `scripts/ci/test-removal-justifications.txt`.
+    `scripts/ci/test-removals/<slice-name>.txt`.
 11. Do not add `std::env::set_var` calls, new env-var test seams, new
     process-wide `static Mutex<()>` locks or test-hook statics. Where existing
     code still reads an env var, use the shared `TestEnvVarGuard` until it takes

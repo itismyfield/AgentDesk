@@ -70,16 +70,3 @@ export function AgentTiming({ actors, spans = [], handoffs = [], now, duration, 
     </section>
   );
 }
-export function AgentTimingDemo({ state = 'default' }: { state?: 'default' | 'empty' | 'long' }) {
-  const actors: TimingActor[] = [{ id: 'minseo', name: 'Minseo', kind: 'human' }, { id: 'cc', name: 'adk-cc', kind: 'agent', color: 'rgba(20,179,240,.85)' }, { id: 'codex', name: 'Codex', kind: 'agent', color: 'rgba(166,81,240,.85)' }];
-  const spans: TimingSpan[] = state === 'empty' ? [] : [
-    { actor: 'cc', kind: 'thinking', start: 0, end: 45, label: 'Read the failing test' },
-    { actor: 'cc', kind: 'tool', start: 45, end: 110, label: 'Open issue 6082' },
-    { actor: 'cc', kind: 'waiting', start: 110, end: 150, label: 'Handoff' },
-    { actor: 'minseo', kind: 'waiting', start: 80, end: 150, label: 'Review the plan' },
-    { actor: 'codex', kind: 'thinking', start: 150, end: 210, label: 'Plan the clock fix' },
-    { actor: 'codex', kind: 'tool', start: 210, end: 320, label: 'Edit the test helper' },
-    { actor: 'codex', kind: 'thinking', start: 320, end: 360, label: 'Check the remaining assertions' },
-  ];
-  return <div style={{ width: '100%', maxWidth: state === 'long' ? 360 : 872 }}><AgentTiming title={state === 'long' ? '아주 긴 야간 수리 nightly-repair-session-identifier' : 'Nightly repair'} actors={actors} spans={spans} handoffs={[{ from: 'cc', to: 'codex', at: 150, label: 'Fix the deadline flake' }]} now={state === 'empty' ? undefined : 360} duration={420} /></div>;
-}

@@ -10,25 +10,6 @@ mod key_promotion_pg_tests;
 
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
-macro_rules! retired_inactive_row {
-    () => {
-        "((hosted_execution->>'state') IS NOT DISTINCT FROM 'retired'
-          AND status IS DISTINCT FROM 'turn_active')"
-    };
-}
-pub(crate) use retired_inactive_row;
-
-macro_rules! retired_revival_fence {
-    () => {
-        concat!(
-            "NOT (lower($2) = 'turn_active' AND ",
-            $crate::db::dispatched_session_canonical_identity::retired_inactive_row!(),
-            " AND ($16::TEXT IS NULL OR $16 IS NOT DISTINCT FROM active_turn_nonce))"
-        )
-    };
-}
-pub(super) use retired_revival_fence;
-
 macro_rules! ordinary_legacy_row {
     () => {
         "identity_kind IS NULL
@@ -137,7 +118,7 @@ pub struct HookSessionUpsertOutcome {
     pub session_key: String,
 }
 
-#[derive(Clone, Debug, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct SessionEvidence {
     id: i64,
     session_key: String,
@@ -152,9 +133,6 @@ pub async fn upsert_hook_session_with_identity_pg(
     params: HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    if identity.is_none() {
-        return upsert_legacy_hook_session_pg(pool, params).await;
-    }
     upsert_hook_session_pg(pool, params, identity, None).await
 }
 
@@ -184,18 +162,6 @@ async fn upsert_hook_session_pg(
     identity: Option<CanonicalSessionIdentity<'_>>,
     expected_terminal_nonce: Option<&str>,
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    let (tx, (outcome, _)) =
-        begin_hook_session_pg(pool, params, identity, expected_terminal_nonce).await?;
-    tx.commit().await.map_err(database_error)?;
-    Ok(outcome)
-}
-
-pub(crate) async fn begin_hook_session_pg<'a>(
-    pool: &'a PgPool,
-    params: HookSessionUpsert<'_>,
-    identity: Option<CanonicalSessionIdentity<'_>>,
-    expected_terminal_nonce: Option<&str>,
-) -> Result<(Transaction<'a, Postgres>, (HookSessionUpsertOutcome, i64)), HookSessionUpsertError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
 
     acquire_locator_lock(&mut tx, params.session_key).await?;
@@ -203,24 +169,23 @@ pub(crate) async fn begin_hook_session_pg<'a>(
         acquire_identity_lock(&mut tx, params.provider, identity).await?;
     }
 
-    let exact = load_exact_key_for_update(&mut tx, params.session_key).await?;
-    let alias = load_alias_for_update(&mut tx, params.session_key).await?;
-    let canonical = match identity {
+    let (exact, alias) = load_locator_for_update(&mut tx, params.session_key).await?;
+    let owner = match identity {
         Some(identity) if identity.kind == SessionIdentityKind::DiscordChannel => {
-            load_canonical_for_update(&mut tx, params.provider, identity).await?
-        }
-        _ => None,
-    };
-    let promotion = match (identity, canonical.as_ref()) {
-        (Some(identity), None) if identity.kind == SessionIdentityKind::DiscordChannel => {
-            load_unique_legacy_candidate(&mut tx, params.provider, identity, false, true).await?
+            match load_canonical_for_update(&mut tx, params.provider, identity).await? {
+                Some(owner) => Some(owner),
+                None => {
+                    load_unique_legacy_candidate(&mut tx, params.provider, identity, false, true)
+                        .await?
+                }
+            }
         }
         _ => None,
     };
 
     let is_alias = alias.is_some();
-    let target = resolve_evidence(exact, alias, canonical, promotion)?;
-    let outcome = match target {
+    let target = resolve_evidence([exact, alias, owner].into_iter().flatten())?;
+    let (id, session_key, inserted) = match target {
         Some(target) => {
             validate_target_identity(&target, params.provider, params.channel_id, identity)?;
             let alias_nonce = key_promotion::alias_nonce_fence(
@@ -231,7 +196,8 @@ pub(crate) async fn begin_hook_session_pg<'a>(
                 expected_terminal_nonce,
             )
             .await?;
-            hook_update::update_existing(&mut tx, target, &params, identity, alias_nonce).await?
+            hook_update::update_target(&mut tx, target.id, &params, identity, alias_nonce).await?;
+            (target.id, target.session_key, false)
         }
         None if expected_terminal_nonce.is_some() => {
             return Err(conflict(
@@ -239,10 +205,17 @@ pub(crate) async fn begin_hook_session_pg<'a>(
                 "terminal hook actor row no longer exists",
             ));
         }
-        None => insert_target(&mut tx, &params, identity).await?,
+        None => {
+            let id = insert_target(&mut tx, &params, identity).await?;
+            (id, params.session_key.to_owned(), true)
+        }
     };
-
-    Ok((tx, outcome))
+    preserve_alias(&mut tx, params.session_key, id).await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(HookSessionUpsertOutcome {
+        inserted,
+        session_key,
+    })
 }
 
 pub async fn resolve_session_key_pg(
@@ -257,9 +230,9 @@ pub(crate) async fn resolve_session_id_for_mutation_pg(
     session_key: &str,
 ) -> Result<Option<i64>, HookSessionUpsertError> {
     acquire_locator_lock(tx, session_key).await?;
-    let exact = load_exact_key_for_update(tx, session_key).await?;
-    let alias = load_alias_for_update(tx, session_key).await?;
-    resolve_evidence(exact, alias, None, None).map(|target| target.map(|evidence| evidence.id))
+    let (exact, alias) = load_locator_for_update(tx, session_key).await?;
+    resolve_evidence([exact, alias].into_iter().flatten())
+        .map(|target| target.map(|evidence| evidence.id))
 }
 
 pub async fn upsert_legacy_hook_session_pg(
@@ -287,17 +260,19 @@ pub async fn resolve_session_row_pg(
     identity: Option<CanonicalSessionIdentity<'_>>,
 ) -> Result<Option<(i64, String)>, HookSessionUpsertError> {
     Box::pin(async move {
-        if provider.is_none()
-            || identity.is_none_or(|identity| identity.kind != SessionIdentityKind::DiscordChannel)
-        {
-            return read_resolved_row(pool, session_key, provider, identity).await;
-        }
+        let (provider, identity) = match (provider, identity) {
+            (Some(provider), Some(identity))
+                if identity.kind == SessionIdentityKind::DiscordChannel =>
+            {
+                (provider, identity)
+            }
+            _ => return read_resolved_row(pool, session_key, provider, identity).await,
+        };
         let mut tx = pool.begin().await.map_err(database_error)?;
-        if let (Some(provider), Some(identity)) = (provider, identity)
-            && load_unique_legacy_candidate(&mut tx, provider, identity, true, false)
-                .await
-                .map_err(canonical_candidate_error)?
-                .is_none()
+        if load_unique_legacy_candidate(&mut tx, provider, identity, true, false)
+            .await
+            .map_err(canonical_candidate_error)?
+            .is_none()
         {
             let target =
                 read_resolved_row(&mut *tx, session_key, Some(provider), Some(identity)).await?;
@@ -307,25 +282,13 @@ pub async fn resolve_session_row_pg(
         if let Some(key) = session_key {
             acquire_locator_lock(&mut tx, key).await?;
         }
-        if let (Some(provider), Some(identity)) = (provider, identity) {
-            acquire_identity_lock(&mut tx, provider, identity).await?;
-        }
+        acquire_identity_lock(&mut tx, provider, identity).await?;
         let (exact, alias) = match session_key {
-            Some(key) => (
-                load_exact_key_for_update(&mut tx, key).await?,
-                load_alias_for_update(&mut tx, key).await?,
-            ),
+            Some(key) => load_locator_for_update(&mut tx, key).await?,
             None => (None, None),
         };
-        let canonical = match (provider, identity) {
-            (Some(provider), Some(identity))
-                if identity.kind == SessionIdentityKind::DiscordChannel =>
-            {
-                load_canonical_for_update(&mut tx, provider, identity).await?
-            }
-            _ => None,
-        };
-        let target = resolve_evidence(exact, alias, canonical, None)?;
+        let canonical = load_canonical_for_update(&mut tx, provider, identity).await?;
+        let target = resolve_evidence([exact, alias, canonical].into_iter().flatten())?;
         tx.commit().await.map_err(database_error)?;
         Ok(target.map(|target| (target.id, target.session_key)))
     })
@@ -360,11 +323,7 @@ pub(super) async fn read_resolved_row<'e>(
     .fetch_all(executor)
     .await
     .map_err(database_error)?;
-    let mut target = None;
-    for row in rows {
-        target = resolve_evidence(target, Some(row), None, None)?;
-    }
-    Ok(target.map(|target| (target.id, target.session_key)))
+    Ok(resolve_evidence(rows)?.map(|target| (target.id, target.session_key)))
 }
 
 async fn acquire_locator_lock(
@@ -399,46 +358,31 @@ async fn acquire_identity_lock(
     Ok(())
 }
 
-async fn load_exact_key_for_update(
+async fn load_locator_for_update(
     tx: &mut Transaction<'_, Postgres>,
     session_key: &str,
-) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    load_one_for_update(
-        tx,
+) -> Result<(Option<SessionEvidence>, Option<SessionEvidence>), HookSessionUpsertError> {
+    let exact = sqlx::query_as(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions WHERE session_key = $1 FOR UPDATE",
-        session_key,
     )
+    .bind(session_key)
+    .fetch_optional(&mut **tx)
     .await
-}
-
-async fn load_alias_for_update(
-    tx: &mut Transaction<'_, Postgres>,
-    session_key: &str,
-) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    load_one_for_update(
-        tx,
+    .map_err(database_error)?;
+    let alias = sqlx::query_as(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind,
                 s.discord_token_hash, s.channel_id
          FROM session_key_aliases a
          JOIN sessions s ON s.id = a.session_id
          WHERE a.session_key = $1
          FOR UPDATE OF a, s",
-        session_key,
     )
+    .bind(session_key)
+    .fetch_optional(&mut **tx)
     .await
-}
-
-async fn load_one_for_update(
-    tx: &mut Transaction<'_, Postgres>,
-    query: &'static str,
-    session_key: &str,
-) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    sqlx::query_as(query)
-        .bind(session_key)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(database_error)
+    .map_err(database_error)?;
+    Ok((exact, alias))
 }
 
 async fn load_canonical_for_update(
@@ -604,13 +548,10 @@ async fn load_unique_legacy_candidate(
 }
 
 fn resolve_evidence(
-    exact: Option<SessionEvidence>,
-    alias: Option<SessionEvidence>,
-    canonical: Option<SessionEvidence>,
-    promotion: Option<SessionEvidence>,
+    rows: impl IntoIterator<Item = SessionEvidence>,
 ) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
     let mut target: Option<SessionEvidence> = None;
-    for evidence in [exact, alias, canonical, promotion].into_iter().flatten() {
+    for evidence in rows {
         if let Some(current) = target.as_ref()
             && current.id != evidence.id
         {
@@ -648,60 +589,32 @@ fn validate_target_identity(
         return Ok(());
     };
 
-    if identity.kind == SessionIdentityKind::ScheduledSnapshot {
-        if target.identity_kind.as_deref() == Some(DISCORD_CHANNEL_KIND) {
-            return Err(conflict(
-                SessionIdentityConflictKind::OwnershipMismatch,
-                "scheduled snapshot locator belongs to a Discord channel",
-            ));
-        }
-        if target.identity_kind.as_deref() == Some(SCHEDULED_SNAPSHOT_KIND) {
-            let matches = target.provider.as_deref() == Some(provider)
-                && target.discord_token_hash.as_deref() == Some(identity.discord_token_hash)
-                && target.channel_id.as_deref() == Some(identity.channel_id);
-            return if matches {
-                Ok(())
-            } else {
-                Err(conflict(
-                    SessionIdentityConflictKind::OwnershipMismatch,
-                    "scheduled snapshot row has conflicting ownership",
-                ))
-            };
-        }
-        let legacy_matches = target.identity_kind.is_none()
-            && target.discord_token_hash.is_none()
-            && target.provider.as_deref() == Some(provider)
-            && target.channel_id.as_deref() == Some(identity.channel_id);
-        return if legacy_matches {
-            Ok(())
-        } else {
-            Err(conflict(
-                SessionIdentityConflictKind::OwnershipMismatch,
-                "scheduled snapshot row has conflicting ownership",
-            ))
-        };
-    }
-
-    let legacy_owner_matches = target.identity_kind.is_none()
-        && target.discord_token_hash.is_none()
+    let legacy = target.identity_kind.is_none() && target.discord_token_hash.is_none();
+    let same_identity = target.identity_kind.as_deref() == Some(identity.kind.as_str())
+        && target.discord_token_hash.as_deref() == Some(identity.discord_token_hash);
+    if (legacy || same_identity)
         && target.provider.as_deref() == Some(provider)
-        && target.channel_id.as_deref() == Some(identity.channel_id);
-    if legacy_owner_matches {
+        && target.channel_id.as_deref() == Some(identity.channel_id)
+    {
         return Ok(());
     }
-
-    let matches = target.provider.as_deref() == Some(provider)
-        && target.identity_kind.as_deref() == Some(identity.kind.as_str())
-        && target.discord_token_hash.as_deref() == Some(identity.discord_token_hash)
-        && target.channel_id.as_deref() == Some(identity.channel_id);
-    if matches {
-        Ok(())
-    } else {
-        Err(conflict(
-            SessionIdentityConflictKind::OwnershipMismatch,
-            "legacy session row has conflicting Discord ownership",
-        ))
-    }
+    let message = match identity.kind {
+        SessionIdentityKind::ScheduledSnapshot
+            if target.identity_kind.as_deref() == Some(DISCORD_CHANNEL_KIND) =>
+        {
+            "scheduled snapshot locator belongs to a Discord channel"
+        }
+        SessionIdentityKind::ScheduledSnapshot => {
+            "scheduled snapshot row has conflicting ownership"
+        }
+        SessionIdentityKind::DiscordChannel => {
+            "legacy session row has conflicting Discord ownership"
+        }
+    };
+    Err(conflict(
+        SessionIdentityConflictKind::OwnershipMismatch,
+        message,
+    ))
 }
 
 async fn preserve_alias(
@@ -749,8 +662,8 @@ async fn insert_target(
     tx: &mut Transaction<'_, Postgres>,
     params: &HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
-) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
-    let inserted = sqlx::query_scalar::<_, i64>(
+) -> Result<i64, HookSessionUpsertError> {
+    sqlx::query_scalar(
         "INSERT INTO sessions (
             session_key, instance_id, agent_id, provider, status, session_info,
             model, tokens, tokens_updated_at, cwd,
@@ -786,16 +699,7 @@ async fn insert_target(
     .bind(params.dispatched_origin)
     .fetch_one(&mut **tx)
     .await
-    .map_err(classify_write_error)?;
-
-    preserve_alias(tx, params.session_key, inserted).await?;
-    Ok((
-        HookSessionUpsertOutcome {
-            inserted: true,
-            session_key: params.session_key.to_string(),
-        },
-        inserted,
-    ))
+    .map_err(classify_write_error)
 }
 
 fn conflict(

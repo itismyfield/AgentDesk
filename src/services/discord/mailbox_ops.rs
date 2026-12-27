@@ -99,24 +99,7 @@ pub async fn mailbox_try_start_turn(
     .await
 }
 
-pub async fn mailbox_try_start_turn_kinded(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-    turn_kind: ActiveTurnKind,
-) -> bool {
-    queue_io::mailbox_try_start_turn_kinded_with_feedback(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        turn_kind,
-    )
-    .await
-}
+pub use queue_io::mailbox_try_start_turn_kinded_with_feedback as mailbox_try_start_turn_kinded;
 
 pub async fn mailbox_enqueue_intervention(
     shared: &Arc<SharedData>,

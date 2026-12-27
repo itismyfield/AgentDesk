@@ -45,15 +45,6 @@ impl HostedTurn<'_> {
         row: Option<&HostedObservation>,
         session_key: Option<&str>,
     ) -> Result<Option<crate::services::hosted_launch::ChildLaunchPlan>, String> {
-        self.checked_child_plan(row, session_key, false)
-    }
-
-    fn checked_child_plan(
-        &self,
-        row: Option<&HostedObservation>,
-        session_key: Option<&str>,
-        require_unsent: bool,
-    ) -> Result<Option<crate::services::hosted_launch::ChildLaunchPlan>, String> {
         use crate::services::hosted_launch::{self, ChildLaunchPlan};
         let claude = &crate::services::provider::ProviderKind::Claude;
         self.endpoint.child_for_execution(
@@ -66,15 +57,13 @@ impl HostedTurn<'_> {
                         if matches!(&row.record, HostedRecord::Known(record)
                         if record.state == HostedState::Retired
                             && took_no_input(record))
-                            && (require_unsent
-                                || !hosted_launch::o_writer_ready(
-                                    self.channel_id,
-                                    RuntimeHandoffKind::ClaudeTui,
-                                )) =>
+                            && !hosted_launch::o_writer_ready(
+                                self.channel_id,
+                                RuntimeHandoffKind::ClaudeTui,
+                            ) =>
                     {
                         Some(unsent_predecessor(self, parent, row)?)
                     }
-                    _ if require_unsent => return Err("child retirement changed".into()),
                     _ => None,
                 };
                 ChildLaunchPlan::issue(

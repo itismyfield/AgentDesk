@@ -1944,24 +1944,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            let sessions = t.root.path().join("runtime/sessions");
-            let markers: Vec<_> = fs::read_dir(&sessions)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "host_kind"))
-                .collect();
-            let [marker] = markers.as_slice() else {
-                panic!("{markers:?}")
-            };
-            let hidden = sessions.join("hidden-marker");
-            fs::rename(marker, &hidden).unwrap();
+            let socket = t.root.path().join("run/hc.sock");
+            let permissions = socket.metadata().unwrap().permissions();
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0)).unwrap();
             let failure = t.slash("clear", "fixture-refused-clear").await;
+            fs::set_permissions(&socket, permissions).unwrap();
             assert!(failure.contains("현재 턴이 계속 실행 중"), "{failure}");
             t.release();
             t.visible("finished10184").await;
             t.upgrade_completed(&event).await;
             t.expect_idle_queue_hold(false).await;
-            fs::rename(hidden, marker).unwrap();
             let cleared = t.slash("clear", "fixture-retry-clear").await;
             assert!(cleared.starts_with("세션을 초기화했어요."), "{cleared}");
             let next = t.send("next10184");
@@ -2659,7 +2651,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             );
             for log in ["dcserver.stdout.log", "dcserver.stderr.log"] {
                 let log = fs::read_to_string(test.evidence.join(log)).unwrap();
-                assert!(!log.contains("expired_herdr_not_closed"));
+                assert!(!log.contains("expired_hosted_not_closed"));
             }
             db.close().await.unwrap();
             test.assert_handled();

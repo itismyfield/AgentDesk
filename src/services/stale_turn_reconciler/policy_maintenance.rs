@@ -1,130 +1,68 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-use serde_json::{Value, json};
+use sqlx::{PgPool, Row, postgres::PgRow};
+
+use crate::db::postgres::shared_config;
 
 const WORKING_GRACE_MINUTES: i32 = 10;
 const DEADLOCK_SCAN_MINUTES: i32 = 30;
 const DEADLOCK_SCAN_LIMIT: i32 = 50;
 const HISTORY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-#[async_trait::async_trait]
-pub(crate) trait PolicyMaintenanceIo: Send {
-    async fn clear_fresh(&mut self, minutes: i32) -> Result<(), String>;
-    async fn working(&mut self, minutes: i32) -> Result<Vec<Value>, String>;
-    async fn deadlocks(&mut self, minutes: i32, limit: i32) -> Result<Vec<Value>, String>;
-    async fn observe(&mut self, key: &str) -> Result<Value, String>;
-    async fn repair(&mut self, key: &str, request: Value) -> Result<Value, String>;
-    async fn delete_counter(&mut self, key: &str) -> Result<(), String>;
-    async fn cleanup_inactive(&mut self) -> Result<(), String>;
-    async fn cleanup_history(&mut self, cutoff_ms: i64) -> Result<(), String>;
-    fn log(&mut self, level: &str, message: String) -> Result<(), String>;
-}
+pub async fn maintain_policy_sessions_pg(pool: &PgPool) -> Result<(), String> {
+    shared_config::delete_fresh_deadlock_checks(pool, DEADLOCK_SCAN_MINUTES)
+        .await
+        .map_err(|error| format!("clear fresh-session deadlock counters: {error}"))?;
 
-async fn host(
-    io: &mut impl PolicyMaintenanceIo,
-    hosts: &mut HashMap<Option<String>, Value>,
-    key: Option<&str>,
-) -> Result<Value, String> {
-    let cache_key = key.map(str::to_owned);
-    if let Some(host) = hosts.get(&cache_key) {
-        return Ok(host.clone());
-    }
-    let host = match key.filter(|key| !key.trim().is_empty()) {
-        None => json!({"state": "unknown", "reason": "session_missing"}),
-        Some(key) => match io.observe(key).await {
-            Ok(host) if matches!(host["state"].as_str(), Some("live" | "dead")) => host,
-            Ok(host) => {
-                json!({"state": "unknown", "reason": host["reason"].as_str().filter(|reason| !reason.is_empty()).unwrap_or("unknown")})
-            }
-            Err(error) => json!({"state": "unknown", "reason": format!("error: {error}")}),
-        },
+    let mut warned = HashSet::new();
+    let mut warn_deferred = |row: PgRow| {
+        let key = row.try_get::<String, _>("session_key").ok();
+        if !warned.insert(key.clone()) {
+            return;
+        }
+        let reason = if key.as_deref().is_none_or(|key| key.trim().is_empty()) {
+            "session_missing"
+        } else {
+            "no_terminal_host_witness"
+        };
+        let key = key.as_deref().unwrap_or("null");
+        tracing::warn!(target: "policy", "[deadlock] Session host unknown ({reason}); deferring {key}");
     };
-    if host["state"] == "unknown" {
-        io.log(
-            "warn",
-            format!(
-                "[deadlock] Session host unknown ({}); deferring {}",
-                host["reason"].as_str().unwrap_or("unknown"),
-                key.unwrap_or("null")
-            ),
-        )?;
-    }
-    hosts.insert(cache_key, host.clone());
-    Ok(host)
-}
 
-async fn repair(
-    io: &mut impl PolicyMaintenanceIo,
-    key: &str,
-    host: &Value,
-    row: &Value,
-) -> Result<Value, String> {
-    let result = io
-        .repair(
-            key,
-            json!({
-                "session_id": host["session_id"],
-                "active_turn_nonce": row["active_turn_nonce"],
-                "observed": host["state"],
-            }),
-        )
-        .await?;
-    if result["repaired"] != true {
-        io.log(
-            "warn",
-            format!(
-                "[deadlock] Repair deferred ({}) for {key}",
-                result["deferred"].as_str().unwrap_or("undefined")
-            ),
-        )?;
-    }
-    Ok(result)
-}
+    let working = sqlx::query(
+        "SELECT session_key
+         FROM sessions
+         WHERE status IN ('turn_active', 'working')
+           AND last_heartbeat < NOW() - ($1::int * INTERVAL '1 minute')
+         ORDER BY last_heartbeat ASC",
+    )
+    .bind(WORKING_GRACE_MINUTES)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("list stale working sessions: {error}"))?;
+    working.into_iter().for_each(&mut warn_deferred);
 
-pub(crate) async fn maintain_policy_sessions(
-    io: &mut impl PolicyMaintenanceIo,
-) -> Result<(), String> {
-    let mut hosts = HashMap::new();
-    io.clear_fresh(DEADLOCK_SCAN_MINUTES).await?;
-    for row in io.working(WORKING_GRACE_MINUTES).await? {
-        let key = row["session_key"].as_str();
-        let observed = host(io, &mut hosts, key).await?;
-        if observed["state"] != "dead" {
-            continue;
-        }
-        let key = key.unwrap_or_default();
-        let result = repair(io, key, &observed, &row).await?;
-        if result["repaired"] != true {
-            continue;
-        }
-        io.log(
-            "info",
-            format!("[deadlock] Fixed stale working session → idle: {key}"),
-        )?;
-    }
-    for row in io
-        .deadlocks(DEADLOCK_SCAN_MINUTES, DEADLOCK_SCAN_LIMIT)
-        .await?
-    {
-        let key = row["session_key"].as_str();
-        let observed = host(io, &mut hosts, key).await?;
-        if observed["state"] == "unknown" {
-            continue;
-        }
-        let key = key.unwrap_or_default();
-        io.delete_counter(&format!("deadlock_check:{key}")).await?;
-        if observed["state"] == "live" {
-            continue;
-        }
-        if repair(io, key, &observed, &row).await?["repaired"] == true {
-            io.log(
-                "info",
-                format!("[deadlock] Stale working session → idle (no active turn): {key}"),
-            )?;
-        }
-    }
-    io.cleanup_inactive().await?;
-    io.cleanup_history(chrono::Utc::now().timestamp_millis() - HISTORY_RETENTION_MS)
-        .await?;
-    Ok(())
+    let deadlocks = sqlx::query(
+        "SELECT session_key
+         FROM sessions
+         WHERE status IN ('turn_active', 'working')
+           AND session_key NOT LIKE '%deadlock-manager%'
+           AND last_heartbeat < NOW() - ($1::int * INTERVAL '1 minute')
+         ORDER BY last_heartbeat ASC
+         LIMIT $2",
+    )
+    .bind(DEADLOCK_SCAN_MINUTES)
+    .bind(DEADLOCK_SCAN_LIMIT)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("list deadlock candidates: {error}"))?;
+    deadlocks.into_iter().for_each(warn_deferred);
+
+    shared_config::delete_inactive_deadlock_checks(pool)
+        .await
+        .map_err(|error| format!("cleanup inactive deadlock counters: {error}"))?;
+    let cutoff_ms = chrono::Utc::now().timestamp_millis() - HISTORY_RETENTION_MS;
+    shared_config::delete_deadlock_history_before(pool, cutoff_ms)
+        .await
+        .map_err(|error| format!("cleanup deadlock history before {cutoff_ms}: {error}"))
 }

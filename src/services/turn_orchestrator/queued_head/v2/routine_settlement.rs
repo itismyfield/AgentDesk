@@ -8,7 +8,7 @@ impl Owner {
             let BindAt::Attempt { identity, attempt } = &bind.at else {
                 return None;
             };
-            let context = bind.context.as_ref()?.execution.as_ref()?;
+            let context = bind.execution()?;
             (*identity == key.identity && *attempt == key.attempt && context["origin"] == "routine")
                 .then_some(context)
         })
@@ -47,23 +47,6 @@ impl Owner {
         self.snapshot.head_injection.as_ref().is_some_and(|head| {
             key.matches(head) && head.routine_delivery == Some(RoutineDelivery::Closed)
         })
-    }
-
-    fn finish_routine_withdrawal(
-        &mut self,
-        mut next: SnapshotV2,
-        receipt: String,
-        (context_digest, unconfirmed, rejection): (String, bool, Option<String>),
-        revoke: bool,
-    ) -> Result<(), String> {
-        next.admission_binds.retain(|bind| bind.receipt != receipt);
-        next.remember_routine_withdrawal(receipt, (context_digest, unconfirmed, rejection));
-        self.commit(next)?;
-        if revoke {
-            self.revoke_front();
-            self.held = None;
-        }
-        Ok(())
     }
 }
 
@@ -111,7 +94,12 @@ impl ChannelMailboxHandle {
             next.owe_queued([0], TerminalOutcome::Failed, origin::now_ms());
             next.items.remove(0);
             let rejection = (admission::digest(&context), false, Some(reason));
-            owner.finish_routine_withdrawal(next, receipt, rejection, true)
+            next.admission_binds.retain(|bind| bind.receipt != receipt);
+            next.remember_routine_withdrawal(receipt, rejection);
+            owner.commit(next)?;
+            owner.revoke_front();
+            owner.held = None;
+            Ok(())
         })
         .await
     }

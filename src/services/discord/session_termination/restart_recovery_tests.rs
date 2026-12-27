@@ -83,6 +83,17 @@ fn ended(state: HostedState, name: &str) {
     runtime.block_on(async {
         let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, state).await;
+        rig.core
+            .host()
+            .create(&crate::services::session_host::model::CreateSpec {
+                host_name: "other-channel",
+                cwd: std::path::Path::new("/"),
+                argv: &["/bin/program".into()],
+                env: &[],
+                idempotency_key: "other-execution",
+                labels: &[],
+            })
+            .unwrap();
         rig.end();
         let exclusion = recover(&pool, &shared, &key)
             .await
@@ -102,6 +113,8 @@ fn ended(state: HostedState, name: &str) {
             rig.writes().is_empty(),
             "recovery issues no physical mutation"
         );
+        assert!(rig.core.world().sessions[1].live);
+        assert!(!hosted::held());
         drop(exclusion);
         pool.close().await;
         db.drop().await;
@@ -195,6 +208,43 @@ fn restart_recovery_rechecks_dispatch_under_fence_pg() {
         })));
         assert!(recover(&pool, &shared, &key).await.is_err());
         assert_eq!(hosted::row(&pool, &key).await, Some((HostedState::Bound, hosted::EXECUTION.into())));
+        assert!(rig.writes().is_empty());
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn mm_final_current_change_keeps_successor_pg() {
+    let Some((rig, runtime)) = rig("mm_final_current_change_keeps_successor_pg", false) else {
+        return;
+    };
+    runtime.block_on(async {
+        let _root = TestRuntimeRootGuard::new();
+        let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
+        let mut next = rig.record(&shared.token_hash, &key);
+        next.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+        next.source_ref.execution_nonce = next.execution_nonce.clone();
+        next.expected.as_mut().unwrap().binding_nonce = next.execution_nonce.clone();
+        let (db2, key2, successor) = (pool.clone(), key.clone(), next.clone());
+        probe_after_fence(Box::new(move || {
+            Box::pin(async move {
+                let changed =
+                    sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key=$2")
+                        .bind(serde_json::to_value(successor).unwrap())
+                        .bind(key2)
+                        .execute(&db2)
+                        .await
+                        .unwrap();
+                assert_eq!(changed.rows_affected(), 1);
+            })
+        }));
+        assert!(recover(&pool, &shared, &key).await.is_err());
+        assert_eq!(
+            load(&pool, &key).await.unwrap().record,
+            HostedRecord::Known(Box::new(next))
+        );
+        assert!(hosted::held());
         assert!(rig.writes().is_empty());
         pool.close().await;
         db.drop().await;

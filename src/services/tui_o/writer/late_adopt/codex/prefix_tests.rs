@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{Verdict, judge};
 use crate::services::tui_o::shadow::SourceId;
@@ -21,11 +21,11 @@ struct Rollout {
     source: SourceId,
 }
 
-fn rollout(lines: &[String], tail: &str) -> Rollout {
+fn rollout(lines: &[String]) -> Rollout {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout-takeover.jsonl");
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    std::fs::write(&path, text + tail).unwrap();
+    std::fs::write(&path, text).unwrap();
     let source = source_id_for("parent", &path).unwrap();
     Rollout { _dir: dir, source }
 }
@@ -36,14 +36,8 @@ fn after_meta(lines: &[&String]) -> Vec<String> {
         .collect()
 }
 
-fn edited(line: &str, edit: impl FnOnce(&mut Value)) -> String {
-    let mut value: Value = serde_json::from_str(line).unwrap();
-    edit(&mut value);
-    value.to_string()
-}
-
 fn eligible_prompt_end(lines: &[String]) -> Option<u64> {
-    match judge(&rollout(lines, "").source) {
+    match judge(&rollout(lines).source) {
         Verdict::Eligible(prefix) => prefix.prompt_end,
         other => panic!("expected eligible, got {other:?}"),
     }
@@ -83,6 +77,6 @@ fn a_reasoning_summary_leaves_the_rollout_eligible() {
 fn an_answered_rollout_whose_turn_is_still_open_is_refused() {
     let c = captured();
     let answered = after_meta(&[&c[1], &c[2], &c[3], &c[4], &c[8]]);
-    let verdict = judge(&rollout(&answered, "").source);
+    let verdict = judge(&rollout(&answered).source);
     assert!(matches!(verdict, Verdict::Refuse(_)), "{verdict:?}");
 }

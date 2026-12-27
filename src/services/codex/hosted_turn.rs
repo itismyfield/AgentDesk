@@ -34,7 +34,7 @@ use crate::services::claude::hosted_turn::{
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::codex_tui::busy_inject::Veto;
-use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun};
+use crate::services::codex_tui::host_input::{InputRefusal, InputRun, LEGACY_INPUT, PlanRun};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, TuiInputAction, plan_prompt_submit, with_composer_mutation_lock,
 };
@@ -120,7 +120,7 @@ pub(crate) trait CodexSeat: Seat + CodexPane {
         plan: &[TuiInputAction],
         first: bool,
         cancel: Option<&CancelToken>,
-    ) -> PlanRun;
+    ) -> Result<PlanRun, SubmissionError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,9 +146,9 @@ pub(crate) fn execute_on<T: CodexSeat>(
     child: Option<ChildLaunchPlan>,
     ports: &dyn CodexHostedPorts,
     sender: Sender<StreamMessage>,
-    launcher: Launcher<'_>,
-    pending: LookPending<'_>,
-    still_screen: bool,
+    (launcher, pending): (Launcher<'_>, LookPending<'_>),
+    settle: impl FnOnce(),
+    host_args: &'static [&'static str],
 ) -> Result<(), String> {
     check_child(
         child.as_ref(),
@@ -158,23 +158,18 @@ pub(crate) fn execute_on<T: CodexSeat>(
         "child predecessor changed",
     )?;
     let runtime = runtime()?;
-    let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    #[cfg(unix)]
-    let attempt = crate::services::codex_tui::execution_end::attempt::begin(
-        Some(turn.channel_id),
-        Some(&turn.owner.logical_key),
-    );
-    crate::services::provider::hosted_before_start::prepare_interrupt(
+    crate::services::provider::hosted_before_start::observed_execution(
         ProviderKind::Codex,
         &turn.owner,
         turn.cancel.as_deref(),
         PROMPT_READY_CANCELLED_ERROR,
-    )?;
-    crate::services::provider::hosted_before_start::observed_execution(
-        turn.cancel.as_deref(),
         || {
+            let attempt = crate::services::codex_tui::execution_end::attempt::begin(
+                Some(turn.channel_id),
+                Some(&turn.owner.logical_key),
+            );
             let mut settings = TurnSettings::new(&turn);
-            settings.options.still_screen = still_screen;
+            settings.options.host_args = host_args;
             let (nonce, lineage) = match turn.row {
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
                     let target: T = Seat::of(record)?;
@@ -213,10 +208,10 @@ pub(crate) fn execute_on<T: CodexSeat>(
                     (nonce, Lineage::Created)
                 }
             };
-            #[cfg(unix)]
             attempt.finish_spawn();
             first_prompt::<T>(&turn, &runtime, ports, &nonce, lineage, sender)
         },
+        settle,
     )
 }
 pub fn launch_options(turn: &CodexHostedTurn<'_>) -> CodexLaunchOptions {
@@ -803,42 +798,32 @@ fn write_guarded(
     start: Option<HostedTurnStart>,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
-    let mut denied = false;
+    let mut denied = None;
     let first = start.is_none();
     let run = observed_input(
         cancel,
         nonce,
         || start,
         || {
-            let permit = match checked
+            checked
                 .as_ref()
                 .map(|checked| checked.begin_effect())
                 .transpose()
-            {
-                Ok(permit) => permit,
-                Err(_) => {
-                    denied = true;
-                    return PlanRun {
-                        run: InputRun::Refused(
-                            crate::services::codex_tui::host_input::InputRefusal::Conflict,
-                        ),
-                        composer_mutated: false,
-                        enter_attempted: false,
-                    };
-                }
-            };
-            let result = target.type_in(at, plan, first, cancel);
-            drop(permit);
-            result
+                .map_err(|_| owned_hold("clear_epoch_changed"))
+                .and_then(|_permit| target.type_in(at, plan, first, cancel))
+                .unwrap_or_else(|error| {
+                    denied = Some(error);
+                    PlanRun::untouched(InputRun::Refused(InputRefusal::Conflict))
+                })
         },
     );
     if let Some(scope) = epoch_scope {
         scope.finish_start();
     }
     let run = run?;
-    if denied {
+    if let Some(error) = denied {
         release_closed_hold(logical, nonce);
-        return Err(owned_hold("clear_epoch_changed"));
+        return Err(error);
     }
     let run = match run {
         crate::services::provider::hosted_before_start::InputRun::Ran(run) => run,
@@ -854,7 +839,7 @@ fn write_guarded(
         warn_release(logical, release_hold(nonce));
     }
     if crate::services::claude_tui::owner_input::active() && run.composer_untouched() {
-        crate::services::claude_tui::owner_input::first_key_held("herdr_input_untouched");
+        crate::services::claude_tui::owner_input::first_key_held("hosted_input_untouched");
         return Err(owned_hold("gate_refused"));
     }
     LEGACY_INPUT.result(run.run)?;
@@ -908,45 +893,7 @@ fn read_reply(
 }
 
 #[cfg(all(test, unix))]
-mod observed_input_tests {
-    use super::*;
-    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
-
-    #[test]
-    fn a_followup_builds_its_turn_start_only_under_settlement() {
-        let owner = HostedOwner {
-            provider: "codex".into(),
-            discord_token_hash: "hash".into(),
-            channel_id: "1".into(),
-            logical_key: "AgentDesk-codex-observed".into(),
-            owner_node: "node".into(),
-            runtime_root: "/tmp".into(),
-        };
-        let mut seen = Vec::new();
-        for settled in [false, true] {
-            HOSTED_SETTLEMENT_OVERRIDE.set(settled);
-            let token = CancelToken::new();
-            token.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
-            let calls = std::cell::RefCell::new(Vec::new());
-            let start = || {
-                calls.borrow_mut().push("start");
-                None
-            };
-            let write = || {
-                calls.borrow_mut().push("write");
-                PlanRun {
-                    run: InputRun::Applied,
-                    composer_mutated: true,
-                    enter_attempted: true,
-                }
-            };
-            assert!(observed_input(Some(&token), "nonce", start, write).is_ok());
-            seen.push(calls.into_inner());
-        }
-        HOSTED_SETTLEMENT_OVERRIDE.set(true);
-        assert_eq!(seen, [vec!["write"], vec!["start", "write"]]);
-    }
-}
+mod observed_input_tests;
 
 #[cfg(test)]
 #[cfg(unix)]
@@ -994,7 +941,7 @@ mod coldstop_input_tests {
             )
             .unwrap();
             assert_eq!(
-                state.submission.lock().unwrap().phase,
+                state.submission.lock().unwrap().phase(),
                 if untouched {
                     InputPhase::FinishedUntouched
                 } else {

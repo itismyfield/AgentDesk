@@ -47,45 +47,46 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
                 .with_fix_safety(FixSafety::NotFixable)
                 .with_security_exposure(SecurityExposure::OperationalMetadata);
             match (migration_status, checksum_mismatches) {
-                (Ok(status), Ok(checksum_mismatches))
-                    if postgres_migration_status_is_healthy(&status, &checksum_mismatches) =>
-                {
-                    let pending = status.pending_versions.len();
-                    pg.ok(format!(
-                        "{summary} — ok; applied={} resolved={} pending={pending}",
-                        status.applied.len(),
-                        status.resolved_versions.len(),
-                    ))
-                    .with_evidence(json!({
+                (Ok(status), Ok(checksum_mismatches)) => {
+                    let unsuccessful: Vec<_> = status.applied.iter()
+                        .filter(|migration| !migration.success)
+                        .map(|migration| migration.version)
+                        .collect();
+                    let mut evidence = json!({
                         "applied_count": status.applied.len(),
                         "resolved_count": status.resolved_versions.len(),
-                        "pending_versions": status.pending_versions,
-                        "checksum_mismatches": checksum_mismatch_evidence(&checksum_mismatches),
-                    }))
-                    .with_expected_actual("postgres connection and migration metadata readable", "ok")
+                    });
+                    let check = if status.missing_from_resolved.is_empty()
+                        && unsuccessful.is_empty()
+                        && checksum_mismatches.is_empty()
+                    {
+                        pg.ok(format!(
+                            "{summary} — ok; applied={} resolved={} pending={}",
+                            status.applied.len(),
+                            status.resolved_versions.len(),
+                            status.pending_versions.len(),
+                        ))
+                        .with_expected_actual("postgres connection and migration metadata readable", "ok")
+                    } else {
+                        evidence["missing_from_resolved"] = json!(status.missing_from_resolved);
+                        evidence["unsuccessful_versions"] = json!(unsuccessful);
+                        pg_fail.fail(
+                            format!(
+                                "{summary} — migration drift: missing_from_resolved={:?} unsuccessful={unsuccessful:?} checksum_mismatches={}",
+                                status.missing_from_resolved,
+                                format_checksum_mismatches(&checksum_mismatches)
+                            ),
+                            "Postgres _sqlx_migrations contains drift or unsuccessful migration records.",
+                        )
+                        .with_expected_actual(
+                            "applied migrations all exist in resolved migrations, succeeded, and checksum-matched",
+                            "migration drift, checksum mismatch, or unsuccessful migration",
+                        )
+                    };
+                    evidence["pending_versions"] = json!(status.pending_versions);
+                    evidence["checksum_mismatches"] = Value::Array(checksum_mismatch_evidence(&checksum_mismatches));
+                    check.with_evidence(evidence)
                 }
-                (Ok(status), Ok(checksum_mismatches)) => pg_fail
-                    .fail(
-                        format!(
-                            "{summary} — migration drift: missing_from_resolved={:?} unsuccessful={:?} checksum_mismatches={}",
-                            status.missing_from_resolved,
-                            unsuccessful_migration_versions(&status),
-                            format_checksum_mismatches(&checksum_mismatches)
-                        ),
-                        "Postgres _sqlx_migrations contains drift or unsuccessful migration records.",
-                    )
-                    .with_evidence(json!({
-                        "applied_count": status.applied.len(),
-                        "resolved_count": status.resolved_versions.len(),
-                        "missing_from_resolved": status.missing_from_resolved,
-                        "unsuccessful_versions": unsuccessful_migration_versions(&status),
-                        "pending_versions": status.pending_versions,
-                        "checksum_mismatches": checksum_mismatch_evidence(&checksum_mismatches),
-                    }))
-                    .with_expected_actual(
-                        "applied migrations all exist in resolved migrations, succeeded, and checksum-matched",
-                        "migration drift, checksum mismatch, or unsuccessful migration",
-                    ),
                 (Err(error), _) => pg_fail
                     .fail(
                         format!("{summary} — migration metadata failed"),
@@ -114,15 +115,6 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     }
 }
 
-fn unsuccessful_migration_versions(status: &crate::db::postgres::MigrationStatus) -> Vec<i64> {
-    status
-        .applied
-        .iter()
-        .filter(|migration| !migration.success)
-        .map(|migration| migration.version)
-        .collect()
-}
-
 pub(super) fn checksum_mismatch_evidence(
     mismatches: &[crate::db::postgres::MigrationChecksumMismatch],
 ) -> Vec<Value> {
@@ -141,9 +133,6 @@ pub(super) fn checksum_mismatch_evidence(
 pub(super) fn format_checksum_mismatches(
     mismatches: &[crate::db::postgres::MigrationChecksumMismatch],
 ) -> String {
-    if mismatches.is_empty() {
-        return "[]".to_string();
-    }
     let parts = mismatches
         .iter()
         .map(|mismatch| {
@@ -154,13 +143,4 @@ pub(super) fn format_checksum_mismatches(
         })
         .collect::<Vec<_>>();
     format!("[{}]", parts.join(", "))
-}
-
-fn postgres_migration_status_is_healthy(
-    status: &crate::db::postgres::MigrationStatus,
-    checksum_mismatches: &[crate::db::postgres::MigrationChecksumMismatch],
-) -> bool {
-    status.missing_from_resolved.is_empty()
-        && unsuccessful_migration_versions(status).is_empty()
-        && checksum_mismatches.is_empty()
 }

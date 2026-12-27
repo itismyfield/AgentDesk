@@ -153,16 +153,14 @@ struct Turns {
 }
 
 pub(super) fn quiet(record: &Value) -> bool {
-    let field = |value: &Value, key| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    let attachment = record.get("attachment").unwrap_or(&Value::Null);
-    match field(record, "type").as_deref() {
+    match record["type"].as_str() {
         Some("last-prompt" | "ai-title" | "mode" | "permission-mode") => true,
         Some("atis-latch" | "cost-state" | "file-history-snapshot") => true,
         Some("system") => matches!(
-            field(record, "subtype").as_deref(),
+            record["subtype"].as_str(),
             Some("stop_hook_summary" | "turn_duration" | "informational")
         ),
-        Some("attachment") => field(attachment, "type").as_deref() == Some("hook_success"),
+        Some("attachment") => record["attachment"]["type"] == "hook_success",
         _ => false,
     }
 }
@@ -185,11 +183,6 @@ impl Turns {
             self.open = true;
         }
     }
-}
-
-enum Unread {
-    Short(String),
-    Other(String),
 }
 
 pub(super) fn codex_end(source: &SourceId) -> Result<Pinned, String> {
@@ -221,18 +214,18 @@ pub(super) fn codex_end(source: &SourceId) -> Result<Pinned, String> {
     Ok(pinned)
 }
 
-fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned, Unread> {
+fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned, Refused> {
     let path = source.path.display();
-    let io = |error: std::io::Error| Unread::Other(format!("source {path}: {error}"));
+    let io = |error: std::io::Error| Refused::retry(format!("source {path}: {error}"));
     let file = File::open(&source.path).map_err(io)?;
     let meta = stat::file(&file).map_err(io)?;
     let live = file_identity(&meta);
     if file_match(source, live) == FileMatch::Other {
-        return Err(Unread::Other(format!("source {path} was replaced")));
+        return Err(Refused::retry(format!("source {path} was replaced")));
     }
     if meta.len() != len {
         let held = meta.len();
-        return Err(Unread::Short(format!(
+        return Err(Refused::retry(format!(
             "source {path} holds {held} bytes, not {len}"
         )));
     }
@@ -247,7 +240,7 @@ fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned
         hasher.update(&line);
         at += read as u64;
         if line.last() != Some(&b'\n') {
-            return Err(Unread::Short(format!(
+            return Err(Refused::retry(format!(
                 "source {path} ends inside a line at {at}"
             )));
         }
@@ -256,7 +249,7 @@ fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned
         }
     }
     if at != len {
-        return Err(Unread::Other(format!(
+        return Err(Refused::retry(format!(
             "source {path} ended at {at} while read to {len}"
         )));
     }
@@ -450,9 +443,7 @@ fn pin_frontier(
     let binding = pin_binding(events, current, channel)?.clone();
     let end = len_of(&current.path).map_err(Refused::retry)?;
     let mut turns = Turns::default();
-    let head = read(current, end, Some(&mut turns)).map_err(|error| match error {
-        Unread::Short(detail) | Unread::Other(detail) => Refused::retry(detail),
-    })?;
+    let head = read(current, end, Some(&mut turns))?;
     if turns.open {
         return Err(Refused::new(
             Hold::OpenTurn,
@@ -506,18 +497,14 @@ fn pin_past(bound: &[&SourceId], require_close: bool) -> Result<Vec<Pinned>, Ref
             break;
         }
         let mut turns = Turns::default();
-        match read(source, len, require_close.then_some(&mut turns)) {
-            Ok(_) if turns.open => {
-                return Err(Refused::new(
-                    Hold::OpenTurn,
-                    "an earlier transcript still has an open turn",
-                ));
-            }
-            Ok(read) => pinned.push(read),
-            Err(Unread::Short(detail) | Unread::Other(detail)) => {
-                return Err(Refused::retry(detail));
-            }
+        let past = read(source, len, require_close.then_some(&mut turns))?;
+        if turns.open {
+            return Err(Refused::new(
+                Hold::OpenTurn,
+                "an earlier transcript still has an open turn",
+            ));
         }
+        pinned.push(past);
     }
     Ok(pinned)
 }
@@ -578,9 +565,9 @@ impl Snapshot {
     }
 
     pub(super) fn verify(&self, events: &[BindingEvent]) -> Result<(), Refused> {
-        let (current, past) = self
+        let current = self
             .pinned
-            .split_first()
+            .first()
             .ok_or_else(|| Refused::retry("nothing is pinned"))?;
         if events.last().map_or(0, |event| event.seq) != self.seq
             || events
@@ -594,8 +581,7 @@ impl Snapshot {
                 "the binding changed before init",
             ));
         }
-        current.unchanged().map_err(Refused::retry)?;
-        for pinned in past {
+        for pinned in &self.pinned {
             pinned.unchanged().map_err(Refused::retry)?;
         }
         verify_named(&self.named)

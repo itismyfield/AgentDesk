@@ -25,7 +25,11 @@ pub async fn execute_simple_with_timeout_and_context(
     let cancel_for_timeout = Arc::new(CancelToken::new());
     let cancel_for_exec = Arc::clone(&cancel_for_timeout);
     let mut handle = tokio::task::spawn_blocking(move || {
-        execute_simple_blocking(provider, prompt, Some(cancel_for_exec), context)
+        let run = || execute_simple_blocking(provider, prompt, Some(cancel_for_exec));
+        match context {
+            Some(context) => with_provider_execution_context(context, run),
+            None => run(),
+        }
     });
 
     tokio::select! {
@@ -33,26 +37,12 @@ pub async fn execute_simple_with_timeout_and_context(
         _ = tokio::time::sleep(timeout) => {
             cancel_for_timeout.cancel_with_tmux_cleanup();
             let _ = tokio::time::timeout(Duration::from_secs(3), &mut handle).await;
-            Err(simple_timeout_error(&stage_label, timeout))
+            Err(format!("{stage_label} timed out after {}s", timeout.as_secs()))
         }
     }
 }
 
 fn execute_simple_blocking(
-    provider: ProviderKind,
-    prompt: String,
-    cancel_token: Option<Arc<CancelToken>>,
-    context: Option<ProviderExecutionContext>,
-) -> Result<String, String> {
-    let run = || execute_simple_blocking_inner(provider, prompt, cancel_token);
-    if let Some(context) = context {
-        with_provider_execution_context(context, run)
-    } else {
-        run()
-    }
-}
-
-fn execute_simple_blocking_inner(
     provider: ProviderKind,
     prompt: String,
     cancel_token: Option<Arc<CancelToken>>,
@@ -71,8 +61,4 @@ fn execute_simple_blocking_inner(
             Err("Antigravity requires a registered ACP channel".into())
         }
     }
-}
-
-pub(crate) fn simple_timeout_error(stage_label: &str, timeout: Duration) -> String {
-    format!("{stage_label} timed out after {}s", timeout.as_secs())
 }
