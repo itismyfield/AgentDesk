@@ -837,6 +837,139 @@ async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_source_owner_change_rechecks_the_original_after_parent_finishes() {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket;
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptPhase, boot::ActivationRoot,
+    };
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, TokenFinish, v2_queue};
+    use poise::serenity_prelude::{ChannelId, UserId};
+
+    let root = TestRuntimeRootGuard::with_isolated_config();
+    let base = root.path().canonicalize().unwrap();
+    let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let channel = crate::test_support::synthetic_channel_id();
+    let id = ChannelId::new(channel);
+    let persistence =
+        QueuePersistenceContext::new(&ProviderKind::Claude, "native-owner-recheck", None);
+    let queue = v2_queue(&persistence, id).unwrap();
+    let active = ActivationRoot::activate(&singleton, &base, &queue.1, || Ok(())).unwrap();
+    let owners = ChannelOwners::new(active).unwrap();
+    let native = owners.channel(channel).await.unwrap();
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(id);
+    mailbox.v2_ensure(queue.0, queue.1).await.unwrap();
+    assert!(!owner_input::pre_key_hold_enabled(channel));
+    let parent = Arc::new(CancelToken::new());
+    let input = original(channel, 0);
+    assert!(
+        mailbox
+            .try_start_turn(
+                parent.clone(),
+                UserId::new(7),
+                MessageId::new(input.message_id - 1)
+            )
+            .await
+    );
+    assert!(matches!(
+        admit(&mailbox, &input, AdmissionTicket::new()).await,
+        super::super::super::admission::Admission::Accepted(_)
+    ));
+
+    let (checks, observed) = (Arc::new(Mutex::new(Vec::new())), mailbox.clone());
+    let attempts = checks.clone();
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let submit = handoff_through(
+        Some(native.clone()),
+        mailbox.clone(),
+        channel,
+        |_| Box::pin(async {}),
+        move |frame| {
+            let (_, ticket) = scoped_channel_ticket().unwrap();
+            assert_eq!(ticket.channel_id, channel);
+            assert_eq!(ticket.key.primary(), Some(input.message_id));
+            assert_eq!(owner_input::key_attempted(), Some(false));
+            let mut attempts = attempts.lock().unwrap();
+            attempts.push(ticket.key.nonce().unwrap().to_owned());
+            if attempts.len() == 1 {
+                let finished = tokio::runtime::Handle::current().block_on(
+                    observed.finish_turn_if_token(Some(parent.clone()), persistence.clone()),
+                );
+                assert!(matches!(finished, TokenFinish::Finished(_)));
+                return Completion::NotSent(NoKey::new(
+                    Cause::SourceAuthorityBusy,
+                    "native source ownership changed",
+                ));
+            }
+            assert_eq!(attempts.len(), 2);
+            assert_ne!(attempts[0], attempts[1]);
+            assert!(
+                !tokio::runtime::Handle::current()
+                    .block_on(observed.has_active_turn())
+                    .unwrap()
+            );
+            sent.send(frame.to_owned()).unwrap();
+            Completion::Submitted
+        },
+    );
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let queue_mailbox = mailbox.clone();
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: submit,
+        settled: Some(Arc::new(move || {
+            let (mailbox, pass) = (queue_mailbox.clone(), pass.clone());
+            Box::pin(async move {
+                let _ = pass.send(snapshot(&mailbox).await);
+            })
+        })),
+    });
+    wake(drive);
+    let held = await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(held["items"][0]["text"], "input 0", "{held}");
+    assert!(held["head_injection"].is_null(), "{held}");
+    assert_eq!(held["retained_inputs"], json!([]), "{held}");
+    assert_eq!(
+        await_within(sends.recv(), Duration::from_secs(10))
+            .await
+            .as_deref(),
+        Some("input 0")
+    );
+    let after = await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(after["items"], json!([]), "{after}");
+    assert_eq!(
+        after["retained_inputs"][0]["disposition"], "native_held",
+        "{after}"
+    );
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
+    assert!(sends.try_recv().is_err());
+    assert_eq!(checks.lock().unwrap().len(), 2);
+    let state = native.lock().await;
+    let phases: Vec<_> = state
+        .settlement()
+        .attempts()
+        .map(|(_, a)| &a.phase)
+        .collect();
+    assert_eq!(phases.len(), 2);
+    assert_eq!(
+        phases
+            .iter()
+            .filter(|phase| matches!(phase, AttemptPhase::NotSent { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        phases.iter().filter(|phase| phase.may_have_sent()).count(),
+        1
+    );
+}
+
 async fn native_io_done(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
