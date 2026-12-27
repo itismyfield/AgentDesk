@@ -29,7 +29,7 @@ fn session_start(channel: u64, name: &str, id: &str, path: &Path) -> events::Com
     .unwrap()
 }
 
-async fn reply_scenario(restart: bool, dormant: bool) {
+async fn reply_after_restart() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
@@ -39,7 +39,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         &root.path().canonicalize().unwrap(),
     );
     let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
-    let channel = 78_450_101 + u64::from(restart) + 100 * u64::from(dormant);
+    let channel = 78_450_102;
     let name = format!("park-reply-{channel}");
     let pane = ProviderKind::Claude.build_tmux_session_name(&name);
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(channel, "mac-a")]);
@@ -47,7 +47,8 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"park-agent","name":"fixture","provider":"claude",
             "channels":{"claude":{"id":channel.to_string(),"name":name,"runtime":"tui"}}}],
-        "tui_o":{"writer":{"channels":[channel], "dormant_channels": if dormant { vec![channel] } else { vec![] }}}})).unwrap();
+        "tui_o":{"writer":{"channels":[channel]}}}))
+    .unwrap();
     crate::config_live_reload::install(config.clone());
     let _selected = cutover::test_override::force_boot(
         BootChannels::validate(&config)
@@ -225,54 +226,50 @@ async fn reply_scenario(restart: bool, dormant: bool) {
             .any(|(source, _, end)| source == &path && *end >= through)
     );
     assert_eq!(retained_bytes(root.path(), channel, &old), original);
-    if restart {
-        handles.pop().unwrap().stop_and_join().await.unwrap();
-        let _producer_non_absent =
-            super::super::super::super::fence_tests::force_producer_non_absent_for_tests(channel);
-        let new_readiness = Arc::new(host::Readiness::default());
-        let new_health = Arc::new(crate::services::tui_o::alarm::AlarmHealth::default());
-        let mut parts = parts_with_rest(
-            &shared,
-            &ProviderKind::Claude,
-            None,
-            Some(discord.http.clone()),
-        );
-        parts.readiness = new_readiness.clone();
-        Arc::get_mut(&mut parts.io).unwrap().alarms =
-            Arc::new(AlarmRouter::new(None, None, new_health.clone()));
-        let mut restarted = host::start_managed(
-            ShadowProvider::Claude,
-            true,
-            cutover::boot_ownership(),
-            || parts,
-        );
-        assert_eq!(restarted.len(), 1);
-        tokio::time::timeout(Duration::from_secs(12), async {
-            while !new_readiness.accepts(channel) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+    handles.pop().unwrap().stop_and_join().await.unwrap();
+    let _producer_non_absent =
+        super::super::super::super::fence_tests::force_producer_non_absent_for_tests(channel);
+    let new_readiness = Arc::new(host::Readiness::default());
+    let new_health = Arc::new(crate::services::tui_o::alarm::AlarmHealth::default());
+    let mut parts = parts_with_rest(
+        &shared,
+        &ProviderKind::Claude,
+        None,
+        Some(discord.http.clone()),
+    );
+    parts.readiness = new_readiness.clone();
+    Arc::get_mut(&mut parts.io).unwrap().alarms =
+        Arc::new(AlarmRouter::new(None, None, new_health.clone()));
+    let mut restarted = host::start_managed(
+        ShadowProvider::Claude,
+        true,
+        cutover::boot_ownership(),
+        || parts,
+    );
+    assert_eq!(restarted.len(), 1);
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !new_readiness.accepts(channel) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a fresh process must park the superseded missing source");
+    let debt = new_readiness
+        .undelivered_after(channel, Duration::from_secs(5))
         .await
-        .expect("a fresh process must park the superseded missing source");
-        let debt = new_readiness
-            .undelivered_after(channel, Duration::from_secs(5))
-            .await
-            .unwrap();
-        assert_eq!(
-            (debt.owed, debt.uncaptured, debt.binding_pending),
-            (0, 0, 0)
-        );
-        assert_eq!(discord.posts.lock().unwrap().len(), 1);
-        assert_eq!(retained_bytes(root.path(), channel, &old), original);
-        assert!(
-            !new_health
-                .current_at(std::time::Instant::now())
-                .contains(&format!("tui_o:halted:{channel}"))
-        );
-        restarted.pop().unwrap().stop_and_join().await.unwrap();
-    } else {
-        handles.pop().unwrap().stop_and_join().await.unwrap();
-    }
+        .unwrap();
+    assert_eq!(
+        (debt.owed, debt.uncaptured, debt.binding_pending),
+        (0, 0, 0)
+    );
+    assert_eq!(discord.posts.lock().unwrap().len(), 1);
+    assert_eq!(retained_bytes(root.path(), channel, &old), original);
+    assert!(
+        !new_health
+            .current_at(std::time::Instant::now())
+            .contains(&format!("tui_o:halted:{channel}"))
+    );
+    restarted.pop().unwrap().stop_and_join().await.unwrap();
     assert!(
         !crate::services::tui_o::alarm::health_reasons()
             .contains(&format!("tui_o:halted:{channel}"))
@@ -284,17 +281,6 @@ async fn reply_scenario(restart: bool, dormant: bool) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn parked_channel_admits_claude_input_and_posts_first_reply_once_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::parked_channel_admits_claude_input_and_posts_first_reply_once_pg"
-    )) {
-        return;
-    }
-    reply_scenario(false, false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn restart_after_new_source_keeps_old_parked_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
@@ -302,7 +288,7 @@ async fn restart_after_new_source_keeps_old_parked_pg() {
     )) {
         return;
     }
-    reply_scenario(true, false).await;
+    reply_after_restart().await;
 }
 
 async fn moved_channel(channel: u64, late_card: bool) {

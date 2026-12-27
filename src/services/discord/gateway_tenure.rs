@@ -203,10 +203,3 @@ pub async fn sweep_allowed_at(
 ) -> bool {
     history_allowed(shared, provider, sample).await.is_ok()
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn age_for_test(shared: &SharedData, by: Duration) {
-    if let Some(tenure) = cell(shared).as_mut() {
-        tenure.started = Instant::now().checked_sub(by).unwrap_or(tenure.started);
-    }
-}
