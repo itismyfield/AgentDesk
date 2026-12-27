@@ -1,7 +1,6 @@
 #[cfg(unix)]
 use crate::domain::human_input::native_source::Episode;
 use crate::domain::provider::ProviderKind;
-use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
 #[derive(Clone, Debug)]
 pub struct ExecutionContext {
@@ -24,15 +23,10 @@ pub struct ExecutionContext {
     pub tmux_session_name: Option<String>,
     pub worktree_path: Option<String>,
     pub started_at: String,
-    pub born_generation: u64,
     pub delivery_bot: Option<String>,
     pub silent_turn: bool,
     pub turn_nonce: Option<String>,
     pub followup_reply_context: Option<String>,
-    pub followup_has_reply_boundary: bool,
-    pub followup_merge_consecutive: bool,
-    pub followup_pending_uploads: PendingUploads,
-    pub followup_preserve_on_cancel: bool,
 }
 
 impl ExecutionContext {
@@ -63,15 +57,10 @@ impl ExecutionContext {
             tmux_session_name: None,
             worktree_path: None,
             started_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            born_generation: crate::services::discord::runtime_store::process_generation(),
             delivery_bot: None,
             silent_turn: false,
             turn_nonce: Some(uuid::Uuid::new_v4().to_string()),
             followup_reply_context: None,
-            followup_has_reply_boundary: false,
-            followup_merge_consecutive: false,
-            followup_pending_uploads: Vec::new(),
-            followup_preserve_on_cancel: false,
         }
     }
 
@@ -119,7 +108,6 @@ impl ExecutionContext {
     fn named(provider: &ProviderKind, channel: u64, episode: &Episode) -> Self {
         let message = episode.user_message_id;
         let mut turn = Self::new(provider.clone(), channel, 0, message, String::new());
-        turn.born_generation = episode.generation;
         turn.turn_nonce = Some(episode.turn_nonce.clone());
         turn
     }

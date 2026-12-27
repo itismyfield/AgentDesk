@@ -4,7 +4,6 @@ use serde_json::Value;
 
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in super::super) struct RecallFeedbackTurnAnalysis {
     pub recall_count: usize,
     pub manual_feedback_count: usize,
@@ -32,14 +31,7 @@ struct CompletedMementoToolCall {
 }
 
 #[derive(Debug, Clone)]
-struct RecallObservation {
-    completed_at: usize,
-    search_event_id: Option<String>,
-    fragment_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-struct ToolFeedbackObservation {
+struct Observation {
     completed_at: usize,
     search_event_id: Option<String>,
     fragment_ids: Vec<String>,
@@ -56,10 +48,6 @@ pub(in super::super) fn analyze_recall_feedback_turn(
             MementoToolKind::ToolFeedback => None,
         })
         .collect::<Vec<_>>();
-    if recalls.is_empty() {
-        return RecallFeedbackTurnAnalysis::default();
-    }
-
     let feedbacks = completed_calls
         .iter()
         .filter_map(|call| match call.kind {
@@ -145,9 +133,9 @@ fn completed_memento_tool_calls(
     completed
 }
 
-fn parse_recall_observation(call: &CompletedMementoToolCall) -> RecallObservation {
+fn parse_recall_observation(call: &CompletedMementoToolCall) -> Observation {
     let payload = serde_json::from_str::<Value>(&call.output).unwrap_or(Value::Null);
-    RecallObservation {
+    Observation {
         completed_at: call.completed_at,
         search_event_id: string_field(
             &payload,
@@ -157,16 +145,14 @@ fn parse_recall_observation(call: &CompletedMementoToolCall) -> RecallObservatio
     }
 }
 
-fn parse_tool_feedback_observation(
-    call: &CompletedMementoToolCall,
-) -> Option<ToolFeedbackObservation> {
+fn parse_tool_feedback_observation(call: &CompletedMementoToolCall) -> Option<Observation> {
     let payload = serde_json::from_str::<Value>(&call.input).ok()?;
     let tool_name = string_field(&payload, &["tool_name", "toolName"])?;
     if canonical_memento_tool_kind(&tool_name) != Some(MementoToolKind::Recall) {
         return None;
     }
 
-    Some(ToolFeedbackObservation {
+    Some(Observation {
         completed_at: call.completed_at,
         search_event_id: string_field(&payload, &["search_event_id", "searchEventId"]),
         fragment_ids: string_array_field(&payload, &["fragment_ids", "fragmentIds"]),
@@ -174,81 +160,27 @@ fn parse_tool_feedback_observation(
 }
 
 fn find_matching_recall(
-    recalls: &[RecallObservation],
+    recalls: &[Observation],
     matched_recalls: &[bool],
-    feedback: &ToolFeedbackObservation,
+    feedback: &Observation,
 ) -> Option<usize> {
-    find_recall_by_search_event_id(recalls, matched_recalls, feedback)
-        .or_else(|| find_recall_by_fragment_ids(recalls, matched_recalls, feedback))
-        .or_else(|| find_latest_prior_unmatched_recall(recalls, matched_recalls, feedback))
-}
-
-fn find_recall_by_search_event_id(
-    recalls: &[RecallObservation],
-    matched_recalls: &[bool],
-    feedback: &ToolFeedbackObservation,
-) -> Option<usize> {
-    let search_event_id = feedback.search_event_id.as_deref()?;
-    recalls
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(index, recall)| {
-            !matched_recalls[*index]
-                && recall.completed_at < feedback.completed_at
-                && recall.search_event_id.as_deref() == Some(search_event_id)
+    let latest = |same: &dyn Fn(&Observation) -> bool| {
+        recalls.iter().enumerate().rposition(|(index, recall)| {
+            !matched_recalls[index] && recall.completed_at < feedback.completed_at && same(recall)
         })
-        .map(|(index, _)| index)
-}
-
-fn find_recall_by_fragment_ids(
-    recalls: &[RecallObservation],
-    matched_recalls: &[bool],
-    feedback: &ToolFeedbackObservation,
-) -> Option<usize> {
-    if feedback.fragment_ids.is_empty() {
-        return None;
-    }
-
-    recalls
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(index, recall)| {
-            !matched_recalls[*index]
-                && recall.completed_at < feedback.completed_at
-                && recall
-                    .fragment_ids
-                    .iter()
-                    .any(|fragment_id| feedback.fragment_ids.iter().any(|id| id == fragment_id))
-        })
-        .map(|(index, _)| index)
-}
-
-fn find_latest_prior_unmatched_recall(
-    recalls: &[RecallObservation],
-    matched_recalls: &[bool],
-    feedback: &ToolFeedbackObservation,
-) -> Option<usize> {
-    recalls
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(index, recall)| {
-            !matched_recalls[*index] && recall.completed_at < feedback.completed_at
-        })
-        .map(|(index, _)| index)
+    };
+    let (event, fragments) = (&feedback.search_event_id, &feedback.fragment_ids);
+    latest(&|recall| event.is_some() && recall.search_event_id == *event)
+        .or_else(|| latest(&|recall| recall.fragment_ids.iter().any(|id| fragments.contains(id))))
+        .or_else(|| latest(&|_| true))
 }
 
 fn canonical_memento_tool_kind(name: &str) -> Option<MementoToolKind> {
-    let normalized = name.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "context" | "recall" => return Some(MementoToolKind::Recall),
-        "tool_feedback" => return Some(MementoToolKind::ToolFeedback),
-        _ => {}
+    match name.trim().to_ascii_lowercase().as_str() {
+        "context" | "recall" => Some(MementoToolKind::Recall),
+        "tool_feedback" => Some(MementoToolKind::ToolFeedback),
+        _ => explicit_memento_tool_kind(name),
     }
-
-    explicit_memento_tool_kind(&normalized)
 }
 
 fn explicit_memento_tool_kind(name: &str) -> Option<MementoToolKind> {
