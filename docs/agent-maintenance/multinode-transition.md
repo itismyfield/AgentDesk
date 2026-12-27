@@ -1785,3 +1785,5 @@ new binary runs there. The canonical redeploy regenerates the plist from
   The intake sweep calls `SettlementPhase::settle` for stale dispatched rows.
   The source gate pins the remaining `mark_done` call to
   `src/services/cluster/intake_worker.rs`.
+
+<!-- doc-path-refs: removed framework_setup.rs -->
