@@ -226,7 +226,7 @@ fn adopt(
     #[cfg(any(test, feature = "test-support"))]
     test_hook::run(channel, test_hook::Step::BeforeWrite)?;
     let at = Instant::now();
-    let created = candidate.init_scope(channel).and_then(|scope| {
+    let created = candidate.init_scope().and_then(|scope| {
         let child = candidate.child_surface();
         create(store, (channel, child), plan, origin, &scope)
     });

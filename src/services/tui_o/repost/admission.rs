@@ -15,19 +15,22 @@ use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OriginalAttempt {
-    #[cfg(any(test, feature = "test-support"))]
-    pub serial: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) serial: u64,
     pub key: PieceKey,
-    #[cfg(any(test, feature = "test-support"))]
-    pub payload: String,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) payload: String,
-    #[cfg(any(test, feature = "test-support"))]
-    pub anchor: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) anchor: u64,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl OriginalAttempt {
+    pub fn for_test(serial: u64, key: PieceKey, payload: String, anchor: u64) -> Self {
+        Self {
+            serial,
+            key,
+            payload,
+            anchor,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,9 +100,6 @@ pub fn classify(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BacklogEntry {
-    #[cfg(any(test, feature = "test-support"))]
-    pub serial: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) serial: u64,
     pub(crate) unit_key: UnitKey,
     pub(crate) piece_index: u32,
