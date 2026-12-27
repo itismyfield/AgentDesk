@@ -195,10 +195,11 @@ impl InteractiveSessionHost for HerdrCoreHost {
         match self.record(session) {
             Err(error) => HostStatusObservation::Unavailable(error),
             Ok(Some(record)) if record["state"] == "live" => {
-                Osc7501Record::root(&record["status"], record["turn"].as_u64()).map_or(
-                    HostStatusObservation::Silent,
-                    HostStatusObservation::Reported,
-                )
+                let seen = Osc7501Record::root(&record["status"], record["turn"].as_u64());
+                seen.map_or(HostStatusObservation::Silent, |mut seen| {
+                    seen.reported_at = record["status_ms"].as_i64();
+                    HostStatusObservation::Reported(seen)
+                })
             }
             Ok(_) => HostStatusObservation::Exited,
         }

@@ -1,4 +1,4 @@
-import type { DashboardStats, TokenAnalyticsResponse } from "../types";
+import type { TokenAnalyticsResponse } from "../types";
 import {
   request,
   readCachedGet,
@@ -6,10 +6,6 @@ import {
   type CachedGetEntry,
   type RequestOptions,
 } from "./httpClient";
-
-export async function getStats(): Promise<DashboardStats> {
-  return request("/api/stats", undefined, "DashboardStats");
-}
 
 export async function getTokenAnalytics(
   period: "7d" | "30d" | "90d" = "30d",

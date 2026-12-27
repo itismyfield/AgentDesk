@@ -5,7 +5,7 @@ import { request } from "../../api/httpClient";
 import { Cap, type DotTone } from "../common/KitPrimitives";
 import { SettingsNotice } from "../settings/SettingsPrimitives";
 import { postOptions } from "./OnboardingWizardActions";
-import { STATUS_LIST, StatusRow, WizardSection } from "./OnboardingWizardSections";
+import { btnSecondary, STATUS_LIST, StatusRow, WizardSection } from "./OnboardingWizardSections";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -55,13 +55,13 @@ export function useEngineSetup(enabled: boolean, engine: string | null, setEngin
   return enabled ? { found, engine, setEngine, ready, busy, error, load } : null;
 }
 
-function InstallAction({ install, id, setup, button, tr }: { install: EngineInstall; id: string; setup: EngineSetup; button: string; tr: Tr }) {
+function InstallAction({ install, id, setup, tr }: { install: EngineInstall; id: string; setup: EngineSetup; tr: Tr }) {
   return install.kind === "open" ? (
-    <a href={install.value} target="_blank" rel="noreferrer" className={`${button} mt-2`}>{tr("공식 받는 곳 열기", "Open the official download page")}</a>
+    <a href={install.value} target="_blank" rel="noreferrer" className={`${btnSecondary} mt-2`}>{tr("공식 받는 곳 열기", "Open the official download page")}</a>
   ) : (
     <>
       <code className="mt-2 block text-xs [overflow-wrap:anywhere]">{install.value}</code>
-      <button type="button" disabled={setup.busy} onClick={() => void setup.load(id)} className={`${button} mt-2`}>{tr("이 명령으로 설치", "Run this command")}</button>
+      <button type="button" disabled={setup.busy} onClick={() => void setup.load(id)} className={`${btnSecondary} mt-2`}>{tr("이 명령으로 설치", "Run this command")}</button>
     </>
   );
 }
@@ -73,7 +73,7 @@ const PROGRAM_STATE: Record<OnboardingProgram["state"], [DotTone, string, string
   unavailable: ["warn", "쓸 수 없음", "Unavailable"],
 };
 
-function ProgramSection({ setup, required, button, tr }: { setup: EngineSetup; required: boolean; button: string; tr: Tr }) {
+function ProgramSection({ setup, required, tr }: { setup: EngineSetup; required: boolean; tr: Tr }) {
   const items = setup.found?.programs.filter((item) => item.required === required && (required || item.state !== "ready")) ?? [];
   if (!items.length) return null;
   return (
@@ -83,7 +83,7 @@ function ProgramSection({ setup, required, button, tr }: { setup: EngineSetup; r
         {items.map(({ id, name, note, state, install, manual }) => {
           const [tone, ko, en] = PROGRAM_STATE[state];
           return <StatusRow key={id} tone={tone} name={name} state={state} label={tr(ko, en)} lines={manual ? [note, manual] : [note]}>
-            {(state === "missing" || (required && state !== "ready" && install.kind === "open")) && <InstallAction install={install} id={id} setup={setup} button={button} tr={tr} />}
+            {(state === "missing" || (required && state !== "ready" && install.kind === "open")) && <InstallAction install={install} id={id} setup={setup} tr={tr} />}
           </StatusRow>;
         })}
       </ul>
@@ -91,7 +91,7 @@ function ProgramSection({ setup, required, button, tr }: { setup: EngineSetup; r
   );
 }
 
-export function EngineSection({ setup, button, tr }: { setup: EngineSetup; button: string; tr: Tr }) {
+export function EngineSection({ setup, tr }: { setup: EngineSetup; tr: Tr }) {
   const { found, engine, setEngine, busy, error } = setup;
   const guide = found && {
     not_required: null,
@@ -102,7 +102,7 @@ export function EngineSection({ setup, button, tr }: { setup: EngineSetup; butto
   }[found.step];
   return (
     <>
-    <ProgramSection setup={setup} required button={button} tr={tr} />
+    <ProgramSection setup={setup} required tr={tr} />
     {found?.step !== "not_required" && <WizardSection title={tr("터미널 엔진", "Terminal engine")}>
       <Cap role="status">{busy ? tr("확인 중…", "Checking...") : guide}</Cap>
       <ul className={STATUS_LIST}>
@@ -114,14 +114,14 @@ export function EngineSection({ setup, button, tr }: { setup: EngineSetup; butto
           return (
             <StatusRow key={id} tone={tone} name={name} state={usability.state} label={tr(ko, en)}
               lines={usability.state === "unanswered" ? [note, usability.error] : [note]}>
-              {found.step === "install" && <InstallAction install={install} id={id} setup={setup} button={button} tr={tr} />}
+              {found.step === "install" && <InstallAction install={install} id={id} setup={setup} tr={tr} />}
             </StatusRow>
           );
         })}
       </ul>
       {error ? <SettingsNotice tone="warn">{tr("하지 못했어요. 다시 누르거나 위 명령을 터미널에서 실행해 주세요.", "That failed. Retry, or run the command above in a terminal.")}<br />{error}</SettingsNotice> : null}
     </WizardSection>}
-    <ProgramSection setup={setup} required={false} button={button} tr={tr} />
+    <ProgramSection setup={setup} required={false} tr={tr} />
     </>
   );
 }

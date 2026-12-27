@@ -6,6 +6,13 @@ import { Cap, cn } from "../common/KitPrimitives";
 import type { ChannelAssignment } from "../onboardingDraft";
 import { SELECT_TOKEN_CLASS } from "../settings/SettingsPrimitives";
 import {
+  actionRow,
+  borderInput,
+  btnPrimary,
+  btnSecondary,
+  inputStyle,
+  labelStyle,
+  stepBox,
   ChecklistPanel,
   secretaryDescription,
   StepIntro,
@@ -15,47 +22,33 @@ import {
 type Tr = (ko: string, en: string) => string;
 
 interface Step4ChannelSetupProps {
-  actionRow: string;
   agents: AgentDef[];
-  borderInput: string;
-  btnPrimary: string;
-  btnSecondary: string;
   channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
   goToStep: (step: number) => void;
   guild: Guild | undefined;
   guilds: Guild[];
   hasSelectedGuild: boolean;
-  inputStyle: string;
-  labelStyle: string;
   selectedGuild: string;
   setChannelAssignments: Dispatch<SetStateAction<ChannelAssignment[]>>;
   setSelectedGuild: Dispatch<SetStateAction<string>>;
   step4Checklist: ChecklistItem[];
-  stepBox: string;
   stepHeadingRef: RefObject<HTMLHeadingElement | null>;
   tr: Tr;
 }
 
 export function Step4ChannelSetup({
-  actionRow,
   agents,
-  borderInput,
-  btnPrimary,
-  btnSecondary,
   channelAssignments,
   channelAssignmentsReady,
   goToStep,
   guild,
   guilds,
   hasSelectedGuild,
-  inputStyle,
-  labelStyle,
   selectedGuild,
   setChannelAssignments,
   setSelectedGuild,
   step4Checklist,
-  stepBox,
   stepHeadingRef,
   tr,
 }: Step4ChannelSetupProps) {
