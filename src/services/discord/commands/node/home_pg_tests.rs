@@ -692,10 +692,13 @@ mod movement_tests {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
-        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        config.agents.push(serde_json::from_value(json!({"id":"other", "name":"Other", "channels":{"claude":{"id":other.to_string(),"runtime":"tui"}}})).unwrap());
+        config.tui_o =
+            serde_json::from_value(json!({"writer":{"channels":[parent,other]}})).unwrap();
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         acquire(&pool, parent, NODE).await;
+        acquire(&pool, other, NODE).await;
         for (id, token, key) in [
             (child, TOKEN.to_string(), "bound"),
             (foreign, format!("{TOKEN}_other"), "foreign-bound"),
@@ -737,6 +740,26 @@ mod movement_tests {
             Some(child)
         );
         assert!(movement::verify_family(idle, &[other], NODE).await.is_ok());
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let mut cleared = false;
+        let error = movement::apply(idle, &pick, Some(B), &mut cleared)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<Blocked>()
+                .map(|blocked| blocked.channel),
+            Some(child)
+        );
+        assert!(!cleared);
         let read = serde_json::from_value(payload).unwrap();
         assert!(record_discord_channel_read(child, Ok(&read)).unwrap());
         assert_eq!(relation(child), Relation::Child { parent });
