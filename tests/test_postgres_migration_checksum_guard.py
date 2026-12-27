@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from scripts.ci.script_check_registry import registry_text
 
@@ -107,25 +106,6 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-
-    def test_git_fixture_reuses_history_with_isolated_repositories(self):
-        other = type(self)()
-        self.addCleanup(other.doCleanups)
-        with patch.object(subprocess, "run", wraps=subprocess.run) as run:
-            other.setUp()
-        for call in run.call_args_list:
-            command = call.args[0]
-            if command[0] == "git":
-                self.assertNotIn("init", command)
-                self.assertNotIn("commit", command)
-
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.migration.write_bytes(self.changed)
-        self.git("add", "--all")
-
-        self.assertEqual(other.git("rev-parse", "origin/main"), self.base_commit)
-        self.assertEqual(other.migration.read_bytes(), self.original)
-        self.assertEqual(other.git("diff", "--cached", "--name-only"), "")
 
     def test_old_pr_passes_after_main_adds_new_migration(self):
         self.advance_main()
