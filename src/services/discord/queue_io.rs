@@ -26,8 +26,6 @@ mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod v2_cold_fixture_test_support;
 pub mod waiting_inputs;
-#[cfg(any(test, feature = "test-support"))]
-pub use turn_admission::mailbox_recovery_kickoff;
 pub use turn_admission::{
     mailbox_enqueue_live_intervention, mailbox_enqueue_observed_intervention,
     mailbox_try_start_turn_behind_queue, mailbox_try_start_turn_kinded_with_feedback,
