@@ -99,7 +99,7 @@ test('voice_external_failure', async t => {
 
 test('voice_approval_once', async t => {
   const w = world(t), seen: unknown[] = []
-  const decide = (intent: string, confidence = 0.99) => voiceTransport(async (path, body) => {
+  const decide = (intent: string, confidence: number | null = 0.99) => voiceTransport(async (path, body) => {
     assert.equal(path, '/api/decision')
     seen.push(body)
     return Response.json({ answer: intent, confidence, probabilities: {} })
@@ -118,15 +118,14 @@ test('voice_approval_once', async t => {
     assert.deepEqual(result, { intent, route: 'direct' })
     assert.deepEqual(turnRequest(w.scope, owner, result as Classified), intent === 'stop' ? undefined
       : { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' })
-    assert.equal(await classify(w.scope, owner, decide(intent, 0.4)), 'clarify')
   }
   const draft = await classify(w.scope, owner, decide('work', 0.8))
   assert.deepEqual(draft, { intent: 'work', route: 'approval-draft' })
   assert.deepEqual(turnRequest(w.scope, owner, draft as Classified), { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
-  assert.equal(await classify(w.scope, owner, decide('work', 0.79)), 'clarify')
-  for (const intent of ['status', 'research', 'stop', 'chat', 'approval']) {
-    assert.equal(await classify(w.scope, owner, decide(intent, 0.89)), 'clarify')
+  for (const [intent, minimum] of [['status', 0], ['chat', 0], ['research', 0.7], ['work', 0.8], ['approval', 0.9], ['stop', 0.9]] as const) {
+    assert.notEqual(await classify(w.scope, owner, decide(intent, minimum)), 'clarify')
+    for (const unsure of [minimum - 0.01, 1.01, null]) assert.equal(await classify(w.scope, owner, decide(intent, unsure)), 'clarify')
   }
   w.scope.leave()
   assert.equal(await classify(w.scope, owner, decide('status')), undefined)
