@@ -88,6 +88,7 @@ adk-runtime services::session_backend::stream_tail_guard_tests::ordinary_read_fa
 adk-runtime services::session_backend::stream_tail_guard_tests::read_output_file_until_result_buffers_split_jsonl_line | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::tool_use_only_turn_forwards_messages_without_text_bytes | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct | removed | #7583 Herdr user_default 생성 허가와 전용 응답 분류를 담당한 create_herdr를 삭제했다.
+adk-runtime services::session_host::event_stream::contract_tests::the_event_stream_fails_only_after_its_last_retry | removed | #9307 모의 연결의 네 번째 오류 문구로 내부 재시도 횟수만 고정한다. 재연결 뒤 상태 전달과 중복 방지는 contract_event_stream_initial_snapshot_and_reconnect에서 확인한다.
 adk-runtime services::tui_o::alarm::tests::* | removed | #11789 경보 재시도 슬롯의 내부 상태와 시도별 호출 시각·횟수를 고정한다. 동시 등록과 재시작 중복은 남긴다.
 adk-runtime services::tui_o::ownership::tests::* | removed | #11789 시험용 게이트 해제 도우미 안에서 닫기와 콜백 순서만 확인한다.
 adk-runtime services::tui_o::store::tool_card_switch::tests::* | removed | #11789 표시 기본값과 설정 토글을 반복하고 옛 판독기를 시험 안에 다시 만든다.
