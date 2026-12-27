@@ -1942,7 +1942,7 @@ mod native_redesign_red {
             .bind_source(b, &not_sent, overlap.clone(), 1)
             .await
             .unwrap_err();
-        assert_eq!(blocked, "native source predecessor is still open");
+        assert_eq!(blocked.as_str(), "native source predecessor is still open");
         let mut target = overlap.target.clone();
         target["_attempt"] = serde_json::to_value(&old_key).unwrap();
         let (_, proof) = owner_input::capture_scope(
@@ -1952,7 +1952,7 @@ mod native_redesign_red {
             Arc::new(|_| Ok(())),
             Arc::new(|_, _| Ok(())),
             Arc::new(|_| Ok(())),
-            || owner_input::vetoed(&blocked),
+            || owner_input::vetoed(blocked.as_str()),
         );
         let proof = proof.unwrap();
         let old = r3_channel(&shared, b).await;

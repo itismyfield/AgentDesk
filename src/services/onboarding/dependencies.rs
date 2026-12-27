@@ -58,6 +58,10 @@ const fn entry(
     })
 }
 
+const WINDOWS_GUIDE: EngineInstall = Open(
+    "https://github.com/itismyfield/AgentDesk/blob/main/docs/onboarding.md#windows-acp-and-runner-join",
+);
+
 const PROGRAMS: &[CatalogRow] = &[
     entry(
         "postgres",
@@ -93,6 +97,38 @@ const PROGRAMS: &[CatalogRow] = &[
             Open("https://antigravity.google/docs/install/")
         },
         "agy login",
+        true,
+    ),
+    entry(
+        "node",
+        "Node.js",
+        "ACP 통신 프로그램 실행",
+        Open("https://nodejs.org/en/download"),
+        "22 이상을 설치한 뒤 다시 확인하세요.",
+        true,
+    ),
+    entry(
+        "claude-acp",
+        "Claude ACP",
+        "고정 버전 통신 프로그램",
+        WINDOWS_GUIDE,
+        "현재 릴리스의 잠금 파일로 설치하세요.",
+        true,
+    ),
+    entry(
+        "codex-acp",
+        "Codex ACP",
+        "고정 버전 통신 프로그램",
+        WINDOWS_GUIDE,
+        "현재 릴리스의 잠금 파일로 설치하세요.",
+        true,
+    ),
+    entry(
+        "acp-initialize",
+        "ACP 초기화",
+        "두 통신 프로그램의 초기화 응답",
+        WINDOWS_GUIDE,
+        "설치 및 초기화 검사를 완료한 뒤 다시 확인하세요.",
         true,
     ),
     entry(
@@ -265,6 +301,99 @@ pub async fn optional_statuses() -> Vec<OnboardingProgram> {
         row
     }))
     .await
+}
+
+#[cfg(windows)]
+async fn windows_probe(
+    mut command: std::process::Command,
+    seconds: u64,
+) -> Option<std::process::Output> {
+    command
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .stdin(std::process::Stdio::null());
+    crate::config::test_instance::environment::configure_child_command(&mut command).ok()?;
+    let mut child = tokio::process::Command::from(command);
+    tokio::time::timeout(
+        Duration::from_secs(seconds),
+        child.kill_on_drop(true).output(),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
+#[cfg(windows)]
+pub async fn windows_programs() -> Vec<OnboardingProgram> {
+    use crate::services::agy_acp::{self, dialect::Dialect};
+    let row = |id: &str, state| OnboardingProgram {
+        state,
+        ..program(id).expect("required program")
+    };
+    let node = agy_acp::windows_node();
+    let ready = if let Some(path) = &node {
+        let mut command = std::process::Command::new(path);
+        command.arg("--version");
+        if windows_probe(command, 4).await.is_some_and(|output| {
+            output.status.success()
+                && agy_acp::support::parse_version(std::str::from_utf8(&output.stdout).ok())
+                    .is_some_and(|version| version[0] >= 22)
+        }) {
+            Ready
+        } else {
+            Unavailable
+        }
+    } else {
+        Missing
+    };
+    let mut rows = vec![row("node", ready)];
+    let root = crate::config::runtime_root();
+    for (id, dialect) in [
+        ("claude-acp", Dialect::Claude),
+        ("codex-acp", Dialect::Codex),
+    ] {
+        let state = match root
+            .as_ref()
+            .map(|root| agy_acp::windows_adapter_entry(root, dialect))
+        {
+            Some(Ok(_)) => Ready,
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => Unavailable,
+            Some(Err(_)) => Missing,
+            None => Unavailable,
+        };
+        rows.push(row(id, state));
+    }
+    let state = if let Some((node, root)) = node
+        .zip(root)
+        .filter(|_| rows.iter().all(|p| p.state == Ready))
+    {
+        let dir = root.join("acp-agents");
+        let verify = dir.join("verify.mjs");
+        if !verify.is_file() {
+            Missing
+        } else if !std::fs::read_to_string(&verify).ok().is_some_and(|script| {
+            script
+                .lines()
+                .eq(include_str!("../../../sidecars/acp-agents/verify.mjs").lines())
+        }) {
+            Unavailable
+        } else {
+            let mut command = std::process::Command::new(node);
+            command.arg(verify).arg(dir);
+            if windows_probe(command, 40)
+                .await
+                .is_some_and(|output| output.status.success())
+            {
+                Ready
+            } else {
+                Unavailable
+            }
+        }
+    } else {
+        Unavailable
+    };
+    rows.push(row("acp-initialize", state));
+    rows
 }
 
 pub fn install_hint(install: EngineInstall) -> &'static str {
