@@ -617,9 +617,12 @@ mod host_guard_tests {
             assert_eq!(observed_parent, Some((parent, Some("compact-parent".into()))));
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
 
-            if !pending {
+            let admit_thread = || async {
                 crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
                 assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
+            };
+            if !pending {
+                admit_thread().await;
             }
 
             assert!(rig.sends().is_empty());
@@ -668,6 +671,7 @@ mod host_guard_tests {
                 ).await.unwrap();
                 assert_eq!(bound, HostedCasOutcome::Written);
                 assert_eq!(send.await, Outcome::Sent);
+                admit_thread().await;
             } else {
                 let notice = compact::notice(&shared, &provider, thread, &logical).await;
                 assert_eq!(notice, "압축을 시작했어요.");
