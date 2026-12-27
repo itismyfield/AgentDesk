@@ -12,7 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
 use crate::services::discord::SharedData;
-use crate::services::discord::herdr_terminate::{
+use crate::services::discord::session_termination::{
     NeverStartedTerminate, TerminationResult, terminate_never_started,
 };
 use crate::services::provider::ProviderKind;

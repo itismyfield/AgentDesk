@@ -4,11 +4,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
-use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
-use crate::services::codex::herdr_turn::restart_intent;
-use crate::services::discord::herdr_terminate::{ended_as, retire_confirmed};
+use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
+use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::{resume_intent, retained_notice};
+use crate::services::discord::session_termination::{ended_as, retire_confirmed};
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
@@ -34,7 +34,7 @@ impl Exited<'_> {
         let live = self
             .current
             .filter(|(_, record)| record.state != HostedState::Retired);
-        let (herdr_event, _transition) = match (live, self.current) {
+        let (hosted_event, _transition) = match (live, self.current) {
             (Some((_, record)), _) => {
                 let Ok(transition) = SessionTransitionLease::try_acquire(shared, channel) else {
                     return Ok(Vec::new());
@@ -52,7 +52,7 @@ impl Exited<'_> {
         {
             let owed = match restart_intent::capture(channel.get(), Ok(record), nonce.to_owned()) {
                 Ok((thread, _)) => {
-                    resume_intent::record_herdr(shared, channel, record, thread, None).await
+                    resume_intent::record_hosted(shared, channel, record, thread, None).await
                 }
                 Err(error) => Err(error),
             };
@@ -114,7 +114,7 @@ impl Exited<'_> {
             provider_pid = process.map(|process| process.pid),
             provider_start = process.map(|process| process.start.as_str()),
             exit_code,
-            herdr_event,
+            herdr_event = hosted_event,
             responding,
             "provider execution ended"
         );

@@ -113,9 +113,9 @@ pub fn observe_candidates(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     HistoricalInventory,
-    HerdrHistorical,
-    HerdrFirstCreate,
-    HerdrRetired,
+    HostedHistorical,
+    HostedFirstCreate,
+    HostedRetired,
     Hold(&'static str),
 }
 pub struct HostScope {
@@ -247,22 +247,22 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             return hold("herdr_owner_mismatch");
         }
         return match reads.exact {
-            HostedLookup::Missing if clean => Scope::HerdrFirstCreate,
+            HostedLookup::Missing if clean => Scope::HostedFirstCreate,
             HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
-                Scope::HerdrFirstCreate
+                Scope::HostedFirstCreate
             }
             HostedLookup::Found(_)
                 if reads.ended_legacy && evidence.host_marker == HostWitness::Absent =>
             {
-                Scope::HerdrHistorical
+                Scope::HostedHistorical
             }
             HostedLookup::Found(found)
                 if quiet
                     && retired_marker
                     && owner.owner_node == endpoint.execution_node
-                    && herdr_record_at(found, HostedState::Retired, owner, endpoint) =>
+                    && hosted_record_at(found, HostedState::Retired, owner, endpoint) =>
             {
-                Scope::HerdrRetired
+                Scope::HostedRetired
             }
             _ => hold("hosted_active_or_unknown"),
         };
@@ -286,7 +286,7 @@ fn local_owner(
         && !owner.runtime_root.trim().is_empty()
 }
 
-fn herdr_record_at(
+fn hosted_record_at(
     found: &HostedObservation,
     state: HostedState,
     owner: &HostedOwner,
@@ -327,14 +327,14 @@ fn local_record_at<'a>(
         crate::config::session_hosts::local_node().as_deref(),
     ) && owner.owner_node == endpoint.execution_node
         && runtime_root.is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
-        && herdr_record_at(found, state, owner, endpoint))
+        && hosted_record_at(found, state, owner, endpoint))
     .then_some(record)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Absence {
-    HerdrFirstCreate,
-    HerdrRetired,
+    HostedFirstCreate,
+    HostedRetired,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -365,7 +365,7 @@ pub fn decide_unbound(
             .is_some_and(|name| name != &scope.name)
         || (matches!(
             scope.result,
-            Scope::HistoricalInventory | Scope::HerdrHistorical
+            Scope::HistoricalInventory | Scope::HostedHistorical
         ) && !candidates
             .names
             .iter()
@@ -376,7 +376,7 @@ pub fn decide_unbound(
     if candidates.current.is_none()
         && !matches!(
             scope.result,
-            Scope::HistoricalInventory | Scope::HerdrFirstCreate | Scope::Hold(_)
+            Scope::HistoricalInventory | Scope::HostedFirstCreate | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
@@ -390,10 +390,10 @@ pub fn decide_unbound(
     }
     match scope.result {
         Scope::Hold(reason) => Verdict::Hold(reason),
-        Scope::HerdrFirstCreate | Scope::HerdrHistorical | Scope::HistoricalInventory => {
-            Verdict::Absent(Absence::HerdrFirstCreate)
+        Scope::HostedFirstCreate | Scope::HostedHistorical | Scope::HistoricalInventory => {
+            Verdict::Absent(Absence::HostedFirstCreate)
         }
-        Scope::HerdrRetired => Verdict::Absent(Absence::HerdrRetired),
+        Scope::HostedRetired => Verdict::Absent(Absence::HostedRetired),
     }
 }
 
@@ -473,7 +473,7 @@ pub mod dormancy_hook_test_support;
 mod tests;
 
 mod binding_metadata;
-pub mod herdr_bound;
 pub(super) mod hold_leaf;
+pub mod hosted_bound;
 pub mod live;
 pub mod routine_owner;

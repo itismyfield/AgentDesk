@@ -343,7 +343,7 @@ pub(super) async fn restore_hosted_cwd(
     }
     let observed_cwd = ids.cwd.as_deref();
     let expected = serde_json::to_value(record).map_err(|_| ())?;
-    let execution = crate::services::session_host::registry::recorded(record);
+    let execution = crate::services::session_host::registry::recorded(record).ok_or(())?;
     let probe = tokio::task::spawn_blocking(move || {
         execution.working_dir()?.into_os_string().into_string().ok()
     });

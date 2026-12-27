@@ -8,10 +8,9 @@ pub mod secretary;
 pub mod steps;
 
 use init::{
-    Artifact, InitChannel, OnboardingAgentKind, connect_agy_channel, default_agent_prompt,
-    default_shared_prompt, load_onboarding_config, merge_org_channels, onboarding_agent,
-    onboarding_agent_index, onboarding_channel, onboarding_config_path, postgres_compose_yaml,
-    write_with_backup,
+    Artifact, InitChannel, OnboardingAgentKind, default_agent_prompt, default_shared_prompt,
+    load_onboarding_config, merge_org_channels, onboarding_agent, onboarding_agent_index,
+    onboarding_channel, onboarding_config_path, postgres_compose_yaml, write_with_backup,
 };
 
 pub use channel::{
@@ -1741,7 +1740,7 @@ fn write_agentdesk_config(
     let mut prompts = Vec::new();
     for c in representatives(channels) {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
-            connect_agy_channel(&mut config, &c.channel_id);
+            config.agy_acp.enabled = true;
         }
         let agent = onboarding_agent(&mut config, &c.role_id, provider, c.kind)?;
         let channel = onboarding_channel(root, agent, provider, &c.channel_id, &c.channel_name)?;
@@ -2247,7 +2246,6 @@ mod role_map_retirement_tests {
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(policy(&reopened, cli_id), policies[0]);
 
-        saved.runtime.herdr_turn_enabled = Some(false);
         let core = &mut saved.session_hosts.herdr_core;
         let key = core.default_endpoint.take().unwrap();
         core.channels.insert(cli_id.to_string(), key);
@@ -2257,7 +2255,6 @@ mod role_map_retirement_tests {
         let reopened = read(&cli(&cli_dir, true, Some("rex")));
         let core = &reopened.session_hosts.herdr_core;
         assert_eq!(core, &saved.session_hosts.herdr_core);
-        assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(policy(&reopened, cli_id), policies[0]);
         let rex_section = &reopened.session_hosts.rex;
@@ -2582,14 +2579,10 @@ mod role_map_retirement_tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn agy_completion_enables_acp_on_the_default_herdr_endpoint() {
+    async fn agy_completion_uses_the_selected_core_for_acp() {
         use crate::services::session_host::registry::use_core_binary_for_test;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut config = crate::config::Config::default();
-        config.session_hosts = serde_json::from_value(json!({"herdr": {
-            "default_endpoint": "local",
-            "endpoints": {"local": {"mode":"user_default","execution_node":"node-a","socket_path":"/example/herdr.sock","herdr_session":"agentdesk"}}
-        }})).unwrap();
         let path = onboarding_config_path(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2603,7 +2596,7 @@ mod role_map_retirement_tests {
         let channels = [channel
             .resolved(id, &channel.channel_name, ChannelResolutionKind::ProvidedId)
             .unwrap()];
-        for name in ["unassigned", "herdr", "hc", "rex"] {
+        for name in ["unassigned", "hc", "rex"] {
             config.cluster.instance_id = (name != "unassigned").then(|| "node-a".into());
             body.engine = matches!(name, "hc" | "rex").then(|| name.into());
             if body.engine.is_some() {
@@ -2613,9 +2606,9 @@ mod role_map_retirement_tests {
             write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();
             let saved = saved_config().unwrap();
             assert!(saved.agy_acp.enabled);
-            let expected = (name == "herdr").then_some("local");
-            let bindings = &saved.session_hosts.herdr.channels;
-            assert_eq!(bindings.get(id).map(String::as_str), expected);
+            let _boot = crate::config::session_hosts::force_config_for_test(&saved);
+            let endpoint = crate::config::session_hosts::core_endpoint(id.parse().unwrap());
+            assert_eq!(endpoint.map(|at| at.host.label()), body.engine.as_deref());
         }
         let skip = serde_json::from_value(json!({"choice":"skip"})).unwrap();
         let reply = steps::first_reply(id, Some(skip), None).await.unwrap();
