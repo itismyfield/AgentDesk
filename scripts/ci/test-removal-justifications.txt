@@ -4,10 +4,10 @@
 # Use path::file::* or path::* for a file or folder's Rust module, path::test_* for a name prefix.
 # Only removed tests matching the prefix count, even when other tests remain.
 # Removed rows may prefix the reason with [platform=linux], [platform=macos] or [platform=windows].
-# Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
-# Rows that match no loss or continuing platform exclusion warn on every platform.
 # New rows must not overlap for the same platform. Unchanged * rows from main expire on landing.
 # Scoped rows cover only that platform. Only exact IDs can justify continuing exclusions.
+# Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
+# Rows that match no loss or continuing platform exclusion warn on every platform.
 # Vitest dashboard/mock-internals::* | removed | #11789 모의 부품 속성, 참조 동일성, 타이머와 조회 호출 횟수를 고정했다.
 # Vitest dashboard/model-helpers::* | removed | #11789 검색·정렬·통계 도우미에서 값만 바꿔 같은 계산과 표시 형식을 반복했다.
 # Vitest dashboard/src/api/client.test.ts::* | removed | #11789 임시 소스로 응답 검사기 자체를 시험했다. 실제 요청의 응답 계약 검사는 유지한다.
