@@ -1,21 +1,15 @@
+import type { AgentSetupRequest, DuplicateAgentRequest } from "../../api/agentsSetup";
 import type { CliProvider } from "../../types";
 
-export type WizardStepId =
-  | "role"
-  | "discord"
-  | "prompt"
-  | "workspace"
-  | "cron"
-  | "preview";
-
-export const WIZARD_STEPS: readonly WizardStepId[] = [
+export const WIZARD_INPUT_STEPS = [
   "role",
   "discord",
   "prompt",
   "workspace",
   "cron",
-  "preview",
 ] as const;
+
+type WizardStepId = (typeof WIZARD_INPUT_STEPS)[number];
 
 export interface WizardDraft {
   agentId: string;
@@ -62,13 +56,9 @@ export function detectProviderSuffix(
     return null;
   };
 
-  const fromChannel = check(channelName, "channelName");
-  if (fromChannel) return fromChannel;
-
-  const fromAgent = check(agentId, "agentId");
-  if (fromAgent) return fromAgent;
-
-  return { provider: null, suffix: null, source: null };
+  return check(channelName, "channelName")
+    ?? check(agentId, "agentId")
+    ?? { provider: null, suffix: null, source: null };
 }
 
 export function parseSkills(skillsText: string): string[] {
@@ -113,9 +103,6 @@ export function validateWizardStep(
       }
       break;
     }
-    case "workspace": {
-      break;
-    }
     case "cron": {
       if (draft.cronEnabled) {
         const fields = draft.cronSpec.trim().split(/\s+/);
@@ -125,46 +112,12 @@ export function validateWizardStep(
       }
       break;
     }
-    case "preview": {
-      const aggregate: WizardStepId[] = ["role", "discord", "prompt", "cron"];
-      for (const prevStep of aggregate) {
-        const result = validateWizardStep(prevStep, draft, mode);
-        errors.push(...result.errors);
-      }
-      break;
-    }
   }
 
   return { valid: errors.length === 0, errors };
 }
 
-export function validateAllSteps(
-  draft: WizardDraft,
-  mode: "create" | "duplicate",
-): ValidationResult[] {
-  return WIZARD_STEPS.map((step) => validateWizardStep(step, draft, mode));
-}
-
-export interface SetupRequestBody {
-  agent_id: string;
-  channel_id: string;
-  provider: CliProvider;
-  prompt_template_path: string;
-  skills: string[];
-  dry_run: boolean;
-}
-
-export interface DuplicateRequestBody {
-  new_agent_id: string;
-  channel_id: string;
-  provider: CliProvider;
-  name: string;
-  name_ko: string;
-  skills: string[];
-  dry_run: boolean;
-}
-
-export function buildSetupBody(draft: WizardDraft, dryRun: boolean): SetupRequestBody {
+export function buildSetupBody(draft: WizardDraft, dryRun: boolean): Required<AgentSetupRequest> {
   return {
     agent_id: draft.agentId.trim(),
     channel_id: draft.channelId.trim(),
@@ -178,7 +131,7 @@ export function buildSetupBody(draft: WizardDraft, dryRun: boolean): SetupReques
 export function buildDuplicateBody(
   draft: WizardDraft,
   dryRun: boolean,
-): DuplicateRequestBody {
+): Required<DuplicateAgentRequest> {
   return {
     new_agent_id: draft.agentId.trim(),
     channel_id: draft.channelId.trim(),

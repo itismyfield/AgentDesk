@@ -29,6 +29,13 @@ adk-discord services::discord::queue_io::presleep_tests::* | removed | [platform
 adk-discord services::discord::queue_io::presleep_tests::deferred_kickoff_* | removed | #11789 예약 목록과 내부 깨우기 횟수를 고정한다. 해제 후 한 번 전달되는 시험은 남긴다.
 adk-discord services::discord::queue_io::transport::tests::a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once | removed | [platform=windows] #9307: TEST_WHY a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once keep: 전체 정지 뒤 기다리던 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-discord services::discord::queue_io::turn_admission::tests::* | removed | #11789 시험 전용 복구 경로로 내부 완료 신호를 설정하고 대기 시간으로 다시 확인한다.
+adk-discord services::discord::turn_finalizer::transcript_lines::tests::process_watcher_lines_* | removed | #11789 응답 앞 문구와 줄바꿈, 옛 래퍼의 사용량 수치와 대체값을 반복 대조한다.
+adk-discord services::discord::turn_presence::activity::tests::local_control::* | removed | #11789 수동 압축 기록 일부를 잘라 이미 확인한 완료 전후 판정을 반복한다.
+adk-discord services::discord::turn_presence::activity::unbound::hold_leaf::log_tests::* | removed | #11789 보류 사유 로그의 필드와 출력 순서를 고정한다. 로그 폭증 회귀는 남긴다.
+adk-discord services::discord::turn_presence::supervisor::tests::injected_tests::* | removed | #11789 모의 반응 실패 순서를 바꿔 재시도 호출 횟수를 고정한다.
+adk-discord services::discord::turn_presence::supervisor::tests::notice_tests::* | removed | #11789 진행 중단 안내의 시각 형식과 문장 전체를 고정한다.
+adk-discord services::discord::turn_presence::typing_indicator::tests::* | removed | #11789 가상 시계에 맞춘 입력 표시 호출 횟수와 종료 시점을 고정한다.
+adk-discord services::discord::turn_view_reconciler::tests::* | removed | #11789 반응 순서와 내부 크기·잠금 수, 같은 재배정 경로와 이전 전용 판독기 복제를 걷어 낸다.
 adk-engine services::krx_db_b_tests::status_check_migration::* | removed | #11789 폐기한 자동 대기열의 이전 단계만 다시 검사한다.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::routines::action::tests::* | removed | #11789 내부 action 검증기에 필드와 별칭만 바꿔 넣는다. 금지된 실행은 실제 실행 경계에서 확인한다.
@@ -89,7 +96,9 @@ adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
+adk-runtime utils::wip_detect::tests::* | removed | #9307 Git 상태별 시험 3개에서 반복한 파일 분류를 기존 혼합 상태 시험에서 각 목록의 파일명까지 확인한다.
 agentdesk ke_routines_tests::reliability_pg::* | removed | #11789 이미 다루는 실행 기록 조회를 최신값만 바꿔 반복한다.
+agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_heads_never_promote_plan_less_custody_pg | removed | #9307 계획 없는 보관 행을 직접 만들던 시험을 계획 저장 실패 시 롤백과 같은 글의 단일 재배정을 검증하는 시험으로 교체했다.
 agentdesk krx_tui_o_unix_tests::store_thread_children::* | removed | #11789 스레드 저장 전환 때 쓰던 빌드 표지와 초기화 성공 여부만 대조한다.
 agentdesk server::routes::agent_input_tests::* | removed | #11789 폐기된 부서 필드의 쓰기만 반복한다.
 agentdesk server::routes::agents_input_result::tests::owner_records_alone_answer_for_every_bound_channel_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
@@ -121,5 +130,6 @@ agentdesk services::discord::commands::node::tests::* | removed | #11789 선택�
 agentdesk services::discord::commands::tool_call::tests::* | removed | #11789 상태 안내 문구와 표시 단계별 저장을 반복한다. 권한 거절과 공개·비공개 응답은 남긴다.
 agentdesk services::discord::decisions::tests::forum::dashboard_tests::* | removed | #11789 뒤늦게 누른 버튼의 답글 문구를 대조한다. 동시 선택의 단일 저장은 남긴다.
 agentdesk services::discord::dl_turn_finalizer_tests::idle_queue_backlog_tests::* | removed | [platform=windows] #9307: 턴 완료 뒤 기다리던 입력을 깨우는 주인 경로는 unix에만 있고, Windows에서 이 시험이 돌리던 V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
+agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::* | removed | #11789 관측 사유 표와 모의 바인딩 순서, 읽기 횟수와 내부 탐침 실행 여부를 고정한다.
 agentdesk services::discord::router::intake_dispatch::queued::decision_tests::held_input_wakes_when_its_blocked_route_changes_pg | removed | [platform=windows] #9307: TEST_WHY held_input_wakes_when_its_blocked_route_changes_pg keep: 막힌 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
