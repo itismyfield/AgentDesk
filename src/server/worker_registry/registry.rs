@@ -387,6 +387,7 @@ impl SupervisedWorkerRegistry {
                     let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
                         let engine = Engine {
+                            agent_ports: crate::server::worker_registry::project_agent_ports(),
                             close_decision: crate::services::discord::decisions::project::conclude,
                             pool: pool.clone(),
                             node: node.clone(),

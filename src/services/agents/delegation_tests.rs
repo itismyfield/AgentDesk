@@ -617,8 +617,8 @@ agents:
             Some(&config),
             config.discord.owner_id,
             user,
-            ChannelId::new(channel),
-            parent.map(ChannelId::new),
+            channel,
+            parent,
         );
         let (control, origin) = (&control, origin.clone());
         async move { click_reply(control, click, &origin, &actor).await }
