@@ -50,6 +50,7 @@ pub enum ReplChange {
     Error(ReplError),
     Dispatch(Option<u64>),
     Settled(bool),
+    Awaited(String),
     Inner(u64, String),
 }
 
@@ -70,6 +71,9 @@ impl Row {
             }
             ReplChange::Settled(failed) if self.status == '?' => {
                 self.status = if *failed { '✗' } else { '✓' };
+            }
+            ReplChange::Awaited(name) if self.meta.claude_poll && self.meta.summary.is_none() => {
+                self.meta.repl_summary = Some(name.clone());
             }
             ReplChange::Inner(index, label) if self.meta.minimal && self.meta.label == "REPL" => {
                 if self.meta.repl_calls.iter().any(|(seen, _)| seen == index) {

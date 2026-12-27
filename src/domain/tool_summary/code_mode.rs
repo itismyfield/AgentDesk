@@ -153,7 +153,7 @@ fn shell_words(line: &str) -> impl Iterator<Item = &str> {
         .map(|m| m.as_str())
 }
 
-fn shell_executable<'a>(
+fn leading_word<'a>(
     words: &mut impl Iterator<Item = &'a str>,
     base: &mut std::path::PathBuf,
 ) -> Option<&'a str> {
@@ -164,10 +164,24 @@ fn shell_executable<'a>(
                 base.push(words.next()?.trim_matches(['\'', '"']));
                 words.next().filter(|w| matches!(*w, "&&" | ";"))?;
             }
-            w if CARD_EXECUTABLES.contains(&w) => return Some(w),
-            _ => return None,
+            w => return Some(w),
         }
     }
+}
+
+fn shell_executable<'a>(
+    words: &mut impl Iterator<Item = &'a str>,
+    base: &mut std::path::PathBuf,
+) -> Option<&'a str> {
+    leading_word(words, base).filter(|word| CARD_EXECUTABLES.contains(word))
+}
+
+pub fn program_name(raw: &str) -> Option<String> {
+    let line = raw.lines().next().filter(|line| !sensitive_shell(line))?;
+    let line = line.replace('\\', "/");
+    let word = leading_word(&mut shell_words(&line), &mut std::path::PathBuf::new())?;
+    let name = word.trim_matches(['\'', '"']).rsplit('/').next()?;
+    CARD_EXECUTABLES.contains(&name).then(|| name.to_owned())
 }
 
 pub(super) fn first_executable(raw: &str) -> Option<String> {

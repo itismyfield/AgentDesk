@@ -291,7 +291,7 @@ async fn a_finished_command_is_named_by_the_call_recorded_when_its_notice_is_sen
         [
             "-# ✅ 끝남 · 저장소 점검",
             "-# ✅ 끝남 · 작업 트리 확인",
-            "-# ✅ 끝남 · 배경 명령",
+            "-# ✅ 끝남 · git",
         ]
     );
     pool.close().await;
