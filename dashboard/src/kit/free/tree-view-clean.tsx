@@ -52,7 +52,7 @@ export function TreeView({
   const { roots, byId } = useMemo(() => normalize(items), [items]);
 
   const [innerOpen, setInnerOpen] = useState<string[]>(() => (Array.isArray(defaultExpanded) ? defaultExpanded : []));
-  const openList = expandedProp !== undefined ? (Array.isArray(expandedProp) ? expandedProp : []) : innerOpen;
+  const openList = useMemo(() => (expandedProp !== undefined ? (Array.isArray(expandedProp) ? expandedProp : []) : innerOpen), [expandedProp, innerOpen]);
   const open = useMemo(() => new Set(openList.map(String)), [openList]);
 
   const [innerSel, setInnerSel] = useState<string | null>(defaultSelected);

@@ -1,7 +1,7 @@
 "use client";
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 
 export type TextFieldProps = Omit<ComponentPropsWithRef<"input">, "size" | "prefix"> & {
   label?: ReactNode;
@@ -64,10 +64,6 @@ export function TextField({
   const message = shows(error) ? error : shows(hint) ? hint : null;
   const showCount = counter && typeof maxLength === "number";
   const [labelled, setLabelled] = useState(false);
-  useLayoutEffect(() => {
-    const has = Boolean(input.current?.labels?.length);
-    if (has !== labelled) setLabelled(has);
-  });
   const fallbackName =
     label == null && !labelled && !rest["aria-label"] && !rest["aria-labelledby"] && typeof rest.placeholder === "string" ? rest.placeholder : undefined;
 
@@ -138,6 +134,7 @@ export function TextField({
           {...rest}
           ref={(el) => {
             input.current = el;
+            if (el) setLabelled(Boolean(el.labels?.length));
             if (typeof ref === "function") ref(el);
             else if (ref) ref.current = el;
           }}
