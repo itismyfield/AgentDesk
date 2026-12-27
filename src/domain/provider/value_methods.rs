@@ -82,17 +82,6 @@ impl ProviderKind {
             .and_then(ProviderDescriptor::kind)
     }
 
-    pub fn cli_init_labels() -> Vec<&'static str> {
-        provider_catalog()
-            .iter()
-            .map(|entry| entry.cli_init_label)
-            .collect()
-    }
-
-    pub fn provider_for_cli_init_index(index: usize) -> Option<Self> {
-        provider_catalog().get(index)?.kind()
-    }
-
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {
         Self::from_str(raw)
             .or_else(|| super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string())))
