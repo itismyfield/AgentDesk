@@ -658,13 +658,12 @@ check_runtime_guide_deploy() (
     # shellcheck disable=SC2034  # Read by the production completion block loaded through eval.
     local completion DEPLOY_RUN_STARTED="$SECONDS" pinned_guide_sha
     completion="$(awk '
-        /^_finish_cluster_stage_with_smoke / { printing = 1 }
+        /^_finish_cluster_stage / { printing = 1 }
         printing { print }
         printing && /^echo "═══ Deploy Complete ═══"$/ { exit }
     ' "$DEPLOY_SH")"
     [ -n "$completion" ] || fail_test "regular deploy completion boundary missing"
     . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
-    . "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
     [ "${RUNTIME_GUIDE_PATHS[*]}" = "$guide $tool ${templates[*]}" ] || fail_test "unexpected runtime template paths"
 
     activate_release_fixture() (

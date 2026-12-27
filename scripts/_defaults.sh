@@ -1370,30 +1370,6 @@ _restart_stage_and_link_marker() {
   _restart_link_canonical_marker "$1" "$2"
 }
 
-_restart_wait_for_self_fence_restart() {
-  local root="$1" port="$2" max_wait="$3"
-  local started="$SECONDS" marker gone=0 announced=0
-  while :; do
-    if marker="$(cat "$root/restart_pending" 2>/dev/null)"; then
-      gone=0
-      grep -qx 'reason=gateway_lease_self_fence' <<< "$marker" || break
-    elif [ "$gone" -eq 0 ]; then
-      gone=1
-    elif [ "$(_release_runtime_boot_state "$port")" = "up" ]; then
-      printf '%s' "$((SECONDS - started))"
-      return 0
-    fi
-    [ $((SECONDS - started)) -lt "$max_wait" ] || break
-    if [ "$announced" -eq 0 ]; then
-      echo "▸ [gate] the runtime is restarting itself; waiting up to ${max_wait}s before requesting a restart" >&2
-      announced=1
-    fi
-    sleep 1
-  done
-  [ "$announced" -eq 0 ] || printf '%s' "$((SECONDS - started))"
-  return 1
-}
-
 _restart_dispose_marker_by_own_nonce() {
   local root="$1"
   local expected_nonce="$2"
@@ -1723,7 +1699,7 @@ request_restart_handoff_or_fail() {
   local health_observed=0
   local consumption_observed=0
   local job_state
-  local nonce entropy marker_rc terminal_path self_fence_waited=""
+  local nonce entropy marker_rc terminal_path
 
   AGENTDESK_RESTART_REQUEST_NONCE=""
   AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=0
@@ -1793,16 +1769,10 @@ request_restart_handoff_or_fail() {
     else
       marker_rc=$?
     fi
-    if [ "$marker_rc" -eq 1 ] && self_fence_waited="$(_restart_wait_for_self_fence_restart \
-      "$root" "$port" "${AGENTDESK_RESTART_SELF_FENCE_WAIT:-90}")"; then
-      marker_rc=0
-      _restart_stage_and_link_marker \
-        "$root" "$nonce" "$source" "$scope" "$label" "$report_origin" || marker_rc=$?
-    fi
   fi
   case "$marker_rc" in
     0) : ;;
-    1) echo "✗ [gate] refused:restart-lease-held root=$root${self_fence_waited:+ waited=${self_fence_waited}s}" >&2 ;;
+    1) echo "✗ [gate] refused:restart-lease-held root=$root" >&2 ;;
     2) echo "✗ [gate] refused:marker-create-failed root=$root" >&2 ;;
     3) echo "✗ [gate] refused:marker-nonce-unsafe root=$root" >&2 ;;
     4) echo "✗ [gate] refused:marker-nonce-reused root=$root" >&2 ;;
