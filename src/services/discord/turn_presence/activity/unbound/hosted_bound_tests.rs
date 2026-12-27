@@ -1015,6 +1015,88 @@ fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
 }
 
 #[test]
+fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg() {
+    use crate::services::discord::turn_presence::{
+        activity::{
+            Reading,
+            tests::{end, write},
+        },
+        supervisor::{Action, Presence, apply, typed},
+    };
+    use serde_json::json;
+    use tokio::time::{Duration, Instant};
+
+    let id = 71_341_830;
+    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
+    presence_runtime(id).block_on(async {
+        let rig = Rig::new(id, true, false).await;
+        let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
+        let mut presence = Presence::default();
+        let start = Instant::now();
+        let mut tick = async |ms, expected, head| {
+            let at = start + Duration::from_millis(ms);
+            let read = Reading::supervised_for_tests(&rig.shared, rig.channel).await;
+            assert_eq!(
+                read.observed.activity, expected,
+                "{ms}ms: {:?}",
+                read.observed
+            );
+            let actions = read
+                .publish_if_current(|| {
+                    apply(&mut presence, id, at, &read, (false, head, true), None)
+                })
+                .await
+                .unwrap();
+            for action in &actions {
+                if let Action::Typing(generation) = action {
+                    typed(&mut presence, id, *generation, at, Ok(()));
+                }
+            }
+            assert_eq!(
+                presence.next_typing_at.is_some(),
+                expected == Activity::Busy
+            );
+            actions
+        };
+        let report = |state| core.world().sessions[1].report(state);
+        report("working");
+        tick(0, Activity::Busy, None).await;
+        report("done");
+        tick(1_300, Activity::Idle, None).await;
+        assert_eq!(core.world().sessions[1].turn, 1);
+
+        report("working");
+        tick(2_000, Activity::Busy, None).await;
+        write(&path, &[end()]);
+        tick(2_100, Activity::Busy, None).await;
+        let shell = json!({"type":"user","uuid":"b","message":{"content":"sleep 45"}});
+        write(&path, &[shell, end()]);
+        report("working");
+        assert_eq!(core.world().sessions[1].turn, 1);
+        assert_eq!(
+            tick(5_000, Activity::Idle, Some(7)).await,
+            [Action::WakeOwner]
+        );
+        tick(44_000, Activity::Idle, None).await;
+        let notice = json!({
+            "type":"user", "uuid":"c", "turnOrigin":"task_notification",
+            "origin":{"kind":"task-notification"}, "promptSource":"system",
+            "message":{"content":"<task-notification>done</task-notification>"}
+        });
+        write(&path, &[notice]);
+        assert!(matches!(
+            tick(47_000, Activity::Busy, None).await.as_slice(),
+            [Action::Typing(_)]
+        ));
+        write(&path, &[end()]);
+        report("done");
+        tick(48_000, Activity::Idle, None).await;
+        assert_eq!(core.world().sessions[1].turn, 2);
+        rig.close().await;
+    });
+}
+
+#[test]
 fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
     use crate::services::discord::health::{HealthRegistry, runtime_registry};
     use crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_BUSY_FOR_TESTS;
