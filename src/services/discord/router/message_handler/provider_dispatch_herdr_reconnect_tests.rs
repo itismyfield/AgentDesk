@@ -153,9 +153,7 @@ async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
 
 #[test]
 fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() {
-    use crate::services::discord::recovery_engine::session_reader::{
-        first_input_waits, reconnect_restarted_sessions_with_shared,
-    };
+    use crate::services::discord::recovery_engine::session_reader::first_input_waits;
     use crate::services::session_host::hosted_turn_launch::tests::NODE;
 
     async fn check(rig: Rig, kind: HostKind) {
