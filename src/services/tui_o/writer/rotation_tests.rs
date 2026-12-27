@@ -626,3 +626,164 @@ async fn official_range_excludes_only_its_own_records() {
         install_ranges(CHANNEL, Vec::new());
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unread {
+    Nothing,
+    Missing,
+    PostedOfficially,
+}
+
+fn finished_turn(provider: ShadowProvider) -> Vec<u8> {
+    let reply = message(provider, "assistant", "previous", "already posted");
+    let event = |value: serde_json::Value| {
+        let mut value = value;
+        value["timestamp"] = Utc::now().to_rfc3339().into();
+        codex_line(value)
+    };
+    match provider {
+        ShadowProvider::Claude => [
+            message(provider, "user", "typed", "typed in the terminal"),
+            reply,
+            event(serde_json::json!({"type": "system", "subtype": "turn_duration",
+                "uuid": "ended", "durationMs": 5})),
+            message(provider, "user", "refused", "typed and refused"),
+            event(
+                serde_json::json!({"type": "assistant", "uuid": "refusal", "isApiErrorMessage": true,
+                "message": {"stop_reason": "refusal", "content": [{"type": "text", "text": "blocked"}]}}),
+            ),
+        ]
+        .concat(),
+        ShadowProvider::Codex => [
+            event(serde_json::json!({"type": "event_msg", "payload": {
+                "type": "task_started", "turn_id": "turn"}})),
+            reply,
+            event(serde_json::json!({"type": "event_msg", "payload": {
+                "type": "task_complete", "turn_id": "turn"}})),
+        ]
+        .concat(),
+    }
+}
+
+async fn check_boundary_after_clear(first_channel: u64, unread: Unread) {
+    use crate::services::session_host::terminal_choice::{Range, install_ranges};
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use crate::services::tui_o::writer::actor::run_channel;
+
+    let providers = [ShadowProvider::Claude, ShadowProvider::Codex];
+    for (channel, provider) in (first_channel..).zip(providers) {
+        let _turns = TestConfirmation::new(channel);
+        let (harness, path, first) = switched_over_on(channel, b"");
+        harness.gate.acquired();
+        let bindings = Arc::new(FakeBindings::new());
+        let bind = |seq, old: Option<&SourceId>, new: &SourceId, cause| {
+            let mut event = bound(seq, old, BindingTarget::Source(new.clone()), cause, None);
+            (event.channel_id, event.provider) = (channel, provider);
+            bindings.commit(event);
+        };
+        let start = || {
+            let health = Arc::new(AlarmHealth::default());
+            let writer = ChannelWriter::new(
+                harness.channel(),
+                harness.gate.clone(),
+                harness.port.clone(),
+                harness.lease.clone(),
+                AlarmRouter::new(None, None, health.clone()),
+            );
+            let (stop, stopped) = watch::channel(false);
+            let task = tokio::spawn(run_channel(
+                writer,
+                provider,
+                bindings.clone(),
+                stopped,
+                watch::channel(false).0,
+            ));
+            let pending = move || {
+                health
+                    .current_at(std::time::Instant::now())
+                    .contains(&format!("tui_o:boundary_pending:{channel}"))
+            };
+            (stop, task, pending)
+        };
+        let replies = || {
+            let mut posts = harness.port.posts();
+            posts.retain(|post| {
+                ["already posted", "unread", "new reply", "next reply"].contains(&post.as_str())
+            });
+            posts
+        };
+        bind(1, None, &first, BindingCause::Startup);
+        let (stop, task, pending) = start();
+        polls(3).await;
+        let previous = finished_turn(provider);
+        append(&path, &previous);
+        polls(6).await;
+        assert_eq!(replies(), ["already posted"], "{provider:?}");
+        let (old_path, old) = transcript(&path, "resume.jsonl", "resume", &previous);
+        bind(2, Some(&first), &old, BindingCause::Resume);
+        polls(3).await;
+        assert!(pending());
+        if unread != Unread::Nothing {
+            append(
+                &old.path,
+                &message(provider, "assistant", "unread", "unread"),
+            );
+        }
+        let official = |to| {
+            let range = Range {
+                conversation: old.session_id.clone(),
+                file: Some(old_path.canonicalize().unwrap()),
+                from: previous.len() as u64,
+                to,
+            };
+            install_ranges(channel, vec![range]);
+        };
+        if unread == Unread::PostedOfficially {
+            official(None);
+        }
+        let fresh = message(provider, "assistant", "fresh", "new reply");
+        let (new_path, new) = transcript(&path, "fresh.jsonl", "fresh", &fresh);
+        bind(3, Some(&old), &new, BindingCause::Clear);
+        polls(14).await;
+        let held = unread != Unread::Nothing;
+        assert_eq!(pending(), held, "{provider:?} after clear");
+
+        if unread == Unread::PostedOfficially {
+            official(Some(old_path.metadata().unwrap().len()));
+        }
+        append(
+            &new_path,
+            &message(provider, "assistant", "next", "next reply"),
+        );
+        polls(3).await;
+        let missing = unread == Unread::Missing;
+        assert_eq!(pending(), missing, "{provider:?} during the next turn");
+        halt(stop, task).await;
+        assert!(retired(&harness, &old));
+        let posted = ["already posted", "new reply", "next reply"];
+        assert_eq!(replies(), posted, "{provider:?}");
+
+        let (stop, task, pending) = start();
+        polls(3).await;
+        halt(stop, task).await;
+        assert_eq!(pending(), missing, "{provider:?} after restart");
+        assert_eq!(replies(), posted, "{provider:?}");
+        install_ranges(channel, Vec::new());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn i8834_boundary_alarm_clears_after_a_proven_switch_with_all_replies_posted() {
+    check_boundary_after_clear(88340021, Unread::Nothing).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn i8834_boundary_alarm_survives_a_proven_switch_with_a_missing_reply() {
+    check_boundary_after_clear(88340023, Unread::Missing).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn i8834_boundary_alarm_clears_once_the_unread_reply_is_in_a_closed_official_range() {
+    check_boundary_after_clear(88340025, Unread::PostedOfficially).await;
+}
