@@ -513,13 +513,13 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             "Check channel IDs, agent names, duplicates and solo template",
         )
     })?;
-    if postgres::database_summary(&config) == "env:DATABASE_URL" {
+    if crate::services::settings::startup::database_summary(&config) == "env:DATABASE_URL" {
         return Err(invalid(
             "database",
             "Unset DATABASE_URL before testing and applying the supplied database",
         ));
     }
-    let pool = postgres::connect_for_bootstrap(&config)
+    let pool = crate::services::settings::startup::connect_for_bootstrap(&config)
         .await
         .map_err(database_error)?
         .ok_or_else(|| waiting("database", &dependencies::postgres_guidance()))?;
@@ -660,7 +660,7 @@ mod tests {
                 .await
                 .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
             let config = saved_config().unwrap();
-            postgres::sync_agents_from_config_pg(&pool, &config.agents)
+            crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
                 .await
                 .unwrap();
             let state = load_onboarding_completion_state(root.path())
@@ -727,9 +727,12 @@ mod tests {
                     .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
                 let agents = status_pg(&pool).await.unwrap().agents;
                 assert_eq!(agents[0].channel_id.as_deref(), Some(channel), "{provider}");
-                postgres::sync_agents_from_config_pg(&pool, &saved_config().unwrap().agents)
-                    .await
-                    .unwrap();
+                crate::services::settings::startup::sync_agents_from_config_pg(
+                    &pool,
+                    &saved_config().unwrap().agents,
+                )
+                .await
+                .unwrap();
             }
             pool.close().await;
             fixture.drop().await;

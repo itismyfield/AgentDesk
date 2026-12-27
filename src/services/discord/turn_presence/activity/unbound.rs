@@ -250,7 +250,7 @@ fn hosted_record_at(
         && record.state == state
         && record.owner == *owner
         && match (&record.location, &record.expected) {
-            (Some(at), _) => at.is_at(endpoint),
+            (Some(at), _) => at.is_at(endpoint.location_fields(), &endpoint.session_name),
             (None, None) => state == HostedState::Retired,
             (None, Some(_)) => false,
         }

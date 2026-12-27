@@ -403,7 +403,7 @@ async fn announce_audit_records_verified_actor_once_pg() {
                 .unwrap();
         }
         for _ in 0..2 {
-            crate::db::discord_audit::publish_pending(&f.pool, None)
+            crate::db::discord_audit::publish_pending(crate::config::runtime_root, &f.pool, None)
                 .await
                 .unwrap();
         }
@@ -522,7 +522,7 @@ async fn announce_audit_names_an_unauthenticated_sender_as_unverified_pg() {
     let (_root, f) = Fixture::announce(7_811_349, "").await;
     let response = f.post_announce("", "unauthenticated announce").await;
     assert_eq!(response.status(), StatusCode::OK);
-    crate::db::discord_audit::publish_pending(&f.pool, None)
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &f.pool, None)
         .await
         .unwrap();
     let actors: Vec<String> =
@@ -594,7 +594,7 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
     };
     let recover = || {
         await_within(
-            crate::db::discord_audit::publish_pending(&f.pool, None),
+            crate::db::discord_audit::publish_pending(crate::config::runtime_root, &f.pool, None),
             WAIT_CAP,
         )
     };
