@@ -17,6 +17,10 @@ pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
     ENGINES.iter().map(|&(kind, _, _)| kind)
 }
 
+pub fn supported_session_host_names() -> Vec<&'static str> {
+    hosted_kinds().map(HostKind::as_str).collect()
+}
+
 pub fn endpoint_vars() -> impl Iterator<Item = &'static str> {
     ENGINES.iter().flat_map(|&(_, _, vars)| vars).copied()
 }
