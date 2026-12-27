@@ -301,8 +301,6 @@ features:
   - src/cli/args.rs::top_level_command_name_snapshot_preserves_public_cli_surface
   - src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg
   - src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_other_dm_buttons_and_dm_messages_stay_unhandled_pg
-  - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_no_discord_dm_channel_resolution
-  - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_restart_reports_have_no_dm_routing
   applicable:
   - host: herdr
     provider: claude

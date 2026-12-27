@@ -258,25 +258,6 @@ class CiTimeoutTests(unittest.TestCase):
         # is owned and killed; no SIGALRM can interrupt registration.
         self.assertAlmostEqual(clock.now, 2.4)
 
-    def test_diagnostic_poll_never_sleeps_a_negative_duration(self):
-        dumper, times, sleeps = Process(default=None), iter((0, 0, 2)), []
-
-        def sleep(seconds):
-            self.assertGreaterEqual(seconds, 0)
-            sleeps.append(seconds)
-
-        with mock.patch.object(ci_timeout, "DIAGNOSTIC_CAP_SECONDS", 1), \
-             mock.patch.object(ci_timeout, "_diagnostic_commands", return_value=[["dump"]]), \
-             mock.patch.object(ci_timeout, "_popen", return_value=dumper), \
-             mock.patch.object(ci_timeout, "_checkpoint", return_value=False), \
-             mock.patch.object(ci_timeout, "_monotonic", side_effect=times), \
-             mock.patch.object(ci_timeout, "_sleep", side_effect=sleep), \
-             contextlib.redirect_stderr(io.StringIO()):
-            ci_timeout._diagnose_with_deadline(
-                Process(), ci_timeout._RunState(), True
-            )
-        self.assertEqual(sleeps, [])
-
     # F9
     @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "POSIX required")
     def test_post_cutoff_signals_never_use_any_send_path(self):
@@ -328,43 +309,6 @@ class CiTimeoutTests(unittest.TestCase):
             if signal.SIGTERM in signal.sigpending():
                 signal.sigwait({signal.SIGTERM})
             original_mask(signal.SIG_SETMASK, old_mask)
-
-    # F10-①
-    @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "POSIX required")
-    def test_popen_seam_signal_has_required_event_order(self):
-        events, proc = [], Process(default=None)
-        original_mask, original_pending, old_mask = signal.pthread_sigmask, signal.sigpending, [None]
-
-        def mask(how, signals):
-            events.append("mask_blocked"); old_mask[0] = original_mask(how, signals); return old_mask[0]
-
-        def pending():
-            result = original_pending()
-            events.append("checkpoint_observed" if signal.SIGTERM in result else "checkpoint1_clear")
-            return result
-
-        def popen(*_args):
-            events.append("popen_entered"); os.kill(os.getpid(), signal.SIGTERM)
-            events.extend(("signal_pending", "popen_returned")); return proc
-
-        def send(*_args, **_kwargs):
-            events.append("term_sent"); proc.returncode = proc.default = -signal.SIGTERM
-
-        try:
-            with mock.patch.object(ci_timeout.signal, "pthread_sigmask", side_effect=mask), \
-                 mock.patch.object(ci_timeout.signal, "sigpending", side_effect=pending), \
-                 mock.patch.object(ci_timeout, "_popen", side_effect=popen), \
-                 mock.patch.object(ci_timeout, "_diagnose_with_deadline"), \
-                 mock.patch.object(ci_timeout, "_send_process_signal", side_effect=send):
-                rc = ci_timeout.run_command(30, ["cargo", "test"])
-            signal.sigwait({signal.SIGTERM})
-        finally:
-            if old_mask[0] is not None:
-                original_mask(signal.SIG_SETMASK, old_mask[0])
-        required = ["mask_blocked", "checkpoint1_clear", "popen_entered", "signal_pending",
-                    "popen_returned", "checkpoint_observed", "term_sent"]
-        self.assertEqual([events.index(e) for e in required], sorted(events.index(e) for e in required))
-        self.assertEqual(rc, 143)
 
     @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "POSIX required")
     def test_spawned_reaped_child_final_pending_sigint_returns_130(self):

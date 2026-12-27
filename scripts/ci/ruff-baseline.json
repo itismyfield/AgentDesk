@@ -1,15 +1,12 @@
 [
   "scripts/audit_maintainability/checks/module_layers.py:F401:6eab0bab272afc4b8ac4f6459ff7d783e1b9398752a9bb8115e47073e3b1399e",
   "scripts/audit_maintainability/checks/module_layers.py:F401:f607fe6a39c21b7ce66e449b9465e7397f7a060a083b5e3550a9238f2701ba0f",
-  "scripts/check_const_bool_switch_ratchet.py:F401:016ebb22d4132f5a0b35fa8d1a37ef0869869026424a2780445e30307ab0e97d",
   "scripts/check_durable_frontier_writer_call_sites.py:F401:574f32ecdb4460dd9bb030ca1ec19468c961c9d72f329386dd3e545f656ab967",
   "scripts/check_durable_frontier_writer_call_sites.py:F401:68e89923eede03f1c4dc1e3bab5532c611931428880c0ae02bff5aeb05ad2755",
   "scripts/check_durable_frontier_writer_call_sites.py:F401:99c1b3bacdd1f81ff2cccc706efea8dc43a8177e0277a85dceaab718c5de1e70",
   "scripts/ci/generated_artifact_report.py:F401:26ec7e55a53d4625bc21867c8b2720af0538d0ced23e149c7b5674f167a3727f",
   "scripts/ci/rust_test_sources.py:F401:a280c5643a6b569cb7bb5d14ee58b58a8e75f8404b0fb41b0ff5f78e31e90c76",
   "scripts/crate_split/equiv_check.py:F401:889fe8f9a11f993c9e52e4d8d11567ab2f1d9e227cce08dba32fa7403d73c512",
-  "scripts/crate_split/tests/test_test_support.py:F401:dcf89ee001d9a3ac1006ad8fd6f90aec42c3499ea6c06ead333cd8a795675d23",
-  "scripts/crate_split/tests/test_vistool.py:F401:4d117ffb8d9ef98177ecfc207292841dd358e990f1c9fa82515e4678da62e55e",
   "scripts/crate_split/vis_replay.py:F401:a280c5643a6b569cb7bb5d14ee58b58a8e75f8404b0fb41b0ff5f78e31e90c76",
   "scripts/e2e/tui_relay/assertions.py:F401:90a794d2636ce95a37b9a20ae586041f7ada18da70f34eb65bbfc9ea2493ac4b",
   "scripts/e2e/tui_relay/assertions.py:F401:d9c4c62950e39960679da9d6059d5d7859911b25742de2d3b3502fecd889cd7b",
@@ -26,6 +23,5 @@
   "tests/test_build_token_serialization_5663.py:F401:a96809cd1e1961b7ec99e0638033a9a97bbca85077c38f9e09515963e1d8bcbc",
   "tests/test_build_token_win32_5663.py:F401:217c65b19949e6df14c89f9f36d099e51a011982968d7a6c4feed43cfb01841b",
   "tests/test_build_token_win32_5663.py:F401:e9e66b947d81b9f84c7d866f6fabdf25f18b967171020adc54a2e498051b3bb2",
-  "tests/test_dev_instance_completion.py:F401:26ec7e55a53d4625bc21867c8b2720af0538d0ced23e149c7b5674f167a3727f",
-  "tests/test_report_giant_deadlines.py:F401:a5aa0641f58e73c04cb8f15348e8050fd798768a15d3001868250fac9466e45c"
+  "tests/test_dev_instance_completion.py:F401:26ec7e55a53d4625bc21867c8b2720af0538d0ced23e149c7b5674f167a3727f"
 ]

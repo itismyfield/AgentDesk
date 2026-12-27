@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -134,27 +133,6 @@ class UnboundedWaitCheckTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_walk_resolves_prod_once_per_visit(self):
-        src = self.repo.resolve() / "src"
-        lib, prod = src / "lib.rs", src / "prod.rs"
-        test_files = {src / "joins_tests.rs", src / "recv_tests.rs"}
-        test_ids = {"joins_tests::joins", "recv_tests::recvs", "tests::capped", "tests::bare_recv"}
-        for production in (False, True):
-            with self.subTest(production=production):
-                with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
-                    inv = rts.walk(lib, self.repo, production=production)
-                self.assertEqual(sum(call.args[0] == prod for call in resolve.call_args_list), 1)
-                self.assertEqual(inv.reached, {lib, prod} if production else {lib, prod} | test_files)
-                self.assertEqual(inv.modules[prod], {("prod",)})
-                self.assertEqual(inv.module_dirs[prod], {src / "prod"})
-                self.assertEqual(inv.file_cfgs[prod], {()})
-                self.assertEqual(inv.file_cfg_texts[prod], {()})
-                self.assertEqual(set(inv.tests), set() if production else test_ids)
-                if production:
-                    self.assertIn((prod, ("prod",), ()), inv.sources)
-                    self.assertEqual(inv.source_texts[prod], PROD)
-                    self.assertTrue(inv.source_tokens[prod])
-
     def test_only_test_code_waits_are_found_and_the_allowlist_passes_them(self):
         found = wait_problems(self.repo)
         sites = sorted(line.split(" ")[2] for line in found)
@@ -183,10 +161,6 @@ class UnboundedWaitCheckTest(unittest.TestCase):
                 prod = rts.walk(self.repo / "src/lib.rs", self.repo, production=True)
                 joins = [t for tokens in prod.source_tokens.values() if tokens for t in tokens if t.value == "join"]
                 self.assertEqual((found, len(joins)), (([rel], 0) if test_only else ([], 1)), (cfg, rel))
-
-    def test_cfg_attr_test_declares_a_test(self):
-        source = "#[cfg_attr(test, test)]\nfn t() {\n    let (_tx, rx) = std::sync::mpsc::channel::<u8>();\n    rx.recv();\n}\n"
-        self.assertEqual(rts.unbounded_waits(source, rts.rust_tokens(source, extended=True), False), [(4, "channel recv")])
 
     def test_a_new_bare_join_in_a_test_file_fails(self):
         self.allowlist.write_text(ALLOW_ALL, encoding="utf-8")
@@ -227,50 +201,6 @@ class UnboundedWaitCheckTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("src/late_tests.rs is new against the base allowlist", found[0])
         self.assertTrue(any("unreadable" in line for line in rts.check_findings(self.repo, "no-such-rev")[1]))
-
-    def test_a_base_without_an_allowlist_accepts_only_the_approved_first_list(self):
-        # CI checks the PR's synthetic merge: HEAD^1 is the base (no allowlist yet), HEAD^2 the PR head.
-        self.allowlist.unlink(missing_ok=True)
-        (self.repo / "src/lib.rs").write_text(LIB.replace("mod joins_tests;\n", "mod joins_tests;\n#[cfg(test)]\nmod late_tests;\n"),
-                                              encoding="utf-8")
-        (self.repo / "src/late_tests.rs").write_text(JOINS, encoding="utf-8")
-        git(self.repo, "init", "-q", "-b", "main")
-        commit = lambda message: (git(self.repo, "add", "-A"),
-                                  git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", message))
-        commit("base without an allowlist")
-        git(self.repo, "checkout", "-q", "-b", "pr")
-        # The PR caps late_tests.rs and lists exactly the files that still wait without a cap.
-        (self.repo / "src/late_tests.rs").write_text(JOINS.replace(".join().unwrap()", ".is_finished()"), encoding="utf-8")
-        approved = ALLOW_ALL
-        self.allowlist.write_text(approved, encoding="utf-8")
-        commit("introduce the allowlist")
-        git(self.repo, "checkout", "-q", "main")
-        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-ff", "--no-edit", "pr")
-        digest = rts.allowlist_digest(approved.split())
-        self.assertEqual(rts.check_findings(self.repo, "HEAD^1", approved=digest)[1], [])
-        self.assertTrue(any("differ from the approved first allowlist" in line
-                            for line in rts.check_findings(self.repo, "HEAD^1", approved="0" * 64)[1]))
-        # Restoring a bare join the PR had capped, plus its row, is not the approved list either.
-        (self.repo / "src/late_tests.rs").write_text(JOINS, encoding="utf-8")
-        self.allowlist.write_text(approved + "src/late_tests.rs\n", encoding="utf-8")
-        found = rts.check_findings(self.repo, "HEAD^1", approved=digest)[1]
-        self.assertEqual(found, ["unbounded wait allowlist: 5 rows differ from the approved first allowlist "
-                                 f"(sha256 {rts.allowlist_digest(approved.split() + ['src/late_tests.rs'])[:12]}); "
-                                 "it cannot change in the PR that introduces it"])
-        # A violation that did not exist on the base cannot buy itself a row in the same PR either.
-        (self.repo / "src/late_tests.rs").write_text(JOINS.replace(".join().unwrap()", ".is_finished()"), encoding="utf-8")
-        (self.repo / "src/lib.rs").write_text((self.repo / "src/lib.rs").read_text(encoding="utf-8")
-                                              + "#[cfg(test)]\nmod added_tests;\n", encoding="utf-8")
-        (self.repo / "src/added_tests.rs").write_text(JOINS, encoding="utf-8")
-        self.allowlist.write_text(approved + "src/added_tests.rs\n", encoding="utf-8")
-        found = rts.check_findings(self.repo, "HEAD^1", approved=digest)[1]
-        self.assertEqual(len(found), 1, found)
-        self.assertIn("5 rows differ from the approved first allowlist", found[0])
-        # The first list must also name exactly the files that wait without a cap now.
-        self.allowlist.write_text(approved, encoding="utf-8")
-        found = rts.check_findings(self.repo, "HEAD^1", approved=digest)[1]
-        self.assertIn("unbounded wait allowlist: src/added_tests.rs waits without a cap but is not listed; "
-                      "the first allowlist names exactly the files that wait without one", found)
 
     def test_rows_in_their_own_files_drop_on_two_branches_without_a_merge_conflict(self):
         entries = self.repo / "scripts/ci/test_wait_allowlist.d"

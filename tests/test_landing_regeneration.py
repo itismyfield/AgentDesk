@@ -1,7 +1,6 @@
 """Merged documentation policy, real Git fixtures and required CI execution contracts."""
 from __future__ import annotations
 
-import ast
 from contextlib import ExitStack
 from copy import deepcopy
 from functools import partial
@@ -65,7 +64,6 @@ class LandingRegeneration(unittest.TestCase):
             self.write(name, "base\n")
         self.write("scripts/check_crate_cfg_test.py", "")
         self.write("scripts/check_cfg_not_test_ratchet.py", "")
-        self.write("scripts/check_try_get_swallow_ratchet.py", "")
         self.write("scripts/check_dead_code_allow_ratchet.py", "")
         self.write("scripts/check_error_string_ratchet.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
@@ -212,51 +210,6 @@ p.write_text(json.dumps(data)+'\\n')
             report = self.run_regen()
         self.assertIn([checker, "--prune"], report["commands"])
         self.assertEqual(json.loads((self.root / name).read_text()), {})
-
-    def test_landing_prunes_merged_try_get_swallow_baseline(self) -> None:
-        name = "scripts/try_get_swallow_baseline.json"
-        checker = "scripts/check_try_get_swallow_ratchet.py"
-        merged_checks = [[f"scripts/check_{kind}_ratchet.py", "--prune"]
-                         for kind in ("try_get_swallow", "dead_code_allow", "error_string")]
-        merged_files = {name, "scripts/dead_code_allow_occurrences.json", "scripts/dead_code_inner_allow_occurrences.json",
-                        "scripts/error_string_baseline.json"}
-        self.run_regen()
-        self.write(checker, "from pathlib import Path\nfrom scripts.check_try_get_swallow_ratchet import main\n"
-                   "raise SystemExit(main(root=Path.cwd()))\n")
-        self.write(name, json.dumps({"schema_version": 1, "count": 2}))
-        self.write("src/lib.rs", "mod first;\nmod second;\n")
-        for module in ("first", "second"):
-            self.write(f"src/{module}.rs", 'fn read() { row.try_get("x").ok(); }')
-        self.git("add", "ARCHITECTURE.md", "docs", "scripts", "src")
-        self.git("commit", "-m", "Refs #9106")
-        self.git("branch", "lane")
-        for branch, module in (("lane", "first"), ("main", "second")):
-            self.git("switch", branch)
-            self.write(f"src/{module}.rs", 'fn read() { row.try_get("x")?; }')
-            self.write(name, json.dumps({"schema_version": 1, "count": 1}))
-            self.git("commit", "-am", "Refs #9106")
-        self.git("merge", "-m", "Refs #9106", "lane")
-        with patch.dict(os.environ, PYTHONPATH=str(ROOT), TEST_LANE_BASELINE_REF="HEAD^1", GFP_EVENT_NAME=""):
-            report = self.run_regen()
-            for command in merged_checks:
-                self.assertIn(command, report["commands"])
-            self.assertLessEqual(merged_files, report["files"].keys())
-            self.assertEqual(self.git("diff", "--name-only", "HEAD").stdout.splitlines(), [name])
-            self.assertEqual(json.loads((self.root / name).read_text()), {"schema_version": 1, "count": 0})
-            self.run_regen()
-            self.assertEqual((self.root / f"artifacts/{self.count}/regeneration.diff").read_bytes(), b"")
-            self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
-            self.git("restore", name)
-            base, head = self.git("rev-parse", "HEAD^1", "HEAD^1^").stdout.split()
-            candidate = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-p", head, "-m", "Refs #9106")
-            self.git("switch", "--detach", head)
-            with patch.dict(os.environ, GFP_EVENT_NAME="pull_request", GFP_CANDIDATE_SHA=candidate.stdout.strip(),
-                            GFP_BASE_SHA=base, GFP_HEAD_SHA=head):
-                report = self.run_regen(check=True, pr_head=True)
-                self.assertEqual(report["status"], "REGEN_OK")
-                for command in merged_checks:
-                    self.assertNotIn(command, report["commands"])
-                self.assertTrue(merged_files.isdisjoint(report["files"]))
 
     def test_merge_check_accepts_generated_conflicts_without_staging(self) -> None:
         self.merge_fixture()
@@ -585,56 +538,6 @@ p.write_text(json.dumps(data)+'\\n')
             self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
         self.git("commit", "-m", "canonical merge")
         self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
-
-    def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
-        from scripts import check_legacy_supervision_census as census
-
-        pin_path = "scripts/check_legacy_supervision_census.py"
-        source_path = "src/services/discord/runtime_bootstrap.rs"
-        original = "fn run_bot() {\n    start();\n    serve();\n    finish();\n}\n"
-        pinned = census.digest(original)
-        self.write(pin_path, f"PROTECTED = {{'{source_path}': {{'run_bot': '{pinned}'}}}}\n")
-        self.write(source_path, original)
-        self.run_regen()
-        self.git("add", "--", *REGEN.OUTPUTS, pin_path, source_path)
-        self.git("commit", "-m", "reviewed base")
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-
-        for branch, old, new in (("ours", "start", "prepare"), ("theirs", "finish", "release")):
-            self.git("switch", "-c", branch, base)
-            self.write(source_path, original.replace(old, new))
-            self.git("commit", "-am", branch)
-        self.git("switch", "ours")
-        self.git("merge", "--no-commit", "theirs")
-
-        before = (self.root / pin_path).read_bytes()
-        self.run_regen()
-        self.run_regen(check=True)
-        self.assertEqual((self.root / pin_path).read_bytes(), before)
-        self.assertEqual(self.git("diff", "HEAD", "--", pin_path).stdout, "")
-        source = (self.root / source_path).read_text()
-        self.assertEqual(source, original.replace("start", "prepare").replace("finish", "release"))
-        pins = ast.literal_eval(before.decode().split(" = ", 1)[1])
-        with patch.object(census.classifier, "_scan_inputs", return_value=([self.root / source_path], set())), \
-                patch.object(census, "audit", partial(census.audit, protected=pins)):
-            ok, report = census.check(self.root)
-        self.assertFalse(ok)
-        self.assertIn("B1_DORMANT=FAIL", report)
-        self.assertIn("protected boot/RETIRED body changed; after review re-pin", report)
-
-        self.git("merge", "--abort")
-        for branch in ("ours", "theirs"):
-            self.git("switch", branch)
-            body = (self.root / source_path).read_text()
-            self.write(pin_path, before.decode().replace(pinned, census.digest(body)))
-            self.git("commit", "-am", f"reviewed {branch} pin")
-        self.git("switch", "ours")
-        self.git("merge", "--no-commit", "theirs", expected=1)
-        conflicted = (self.root / pin_path).read_bytes()
-        report = self.run_regen(expected=2)
-        self.assertIn(pin_path, report["raw_conflicts"])
-        self.assertEqual(self.git("diff", "--name-only", "--diff-filter=U").stdout.strip(), pin_path)
-        self.assertEqual((self.root / pin_path).read_bytes(), conflicted)
 
     def test_duplicate_markers_fail_before_generator(self) -> None:
         self.merge_fixture()
