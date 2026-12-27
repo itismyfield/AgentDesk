@@ -1367,14 +1367,21 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
     let store = store(&pool);
     let temp = tempfile::tempdir().unwrap();
     let check = temp.path().join("check");
-    std::fs::write(&check, "#!/bin/sh\nprintf 'x' >> checks\necho ready\n").unwrap();
+    std::fs::write(
+        &check,
+        "#!/bin/sh\nprintf 'x' >> checks\nprintf 'first\\nsecond\\n'\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = temp.path().join("window.js");
     std::fs::write(&path, r#"agentdesk.routines.register({
         name: "window",
         metadata: { check: { entrypoint: "check", oncePerWindow: true,
             window: {days: ["Fri"], start: "10:00", end: "14:00"} } },
-        tick() { return {action:"agent",prompt:"brief",checkpoint:{checkpointAfterDelivery:{cursor:"advanced"}}}; }
+        tick(ctx) {
+            const seen = ctx.trigger.stdout.trim();
+            return {action:"agent",prompt:`brief\n\n[감지 내용]\n${seen}`,checkpoint:{checkpointAfterDelivery:{seen}}};
+        }
     });"#).unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let script_ref = loader.load_script(temp.path(), &path).unwrap();
@@ -1409,7 +1416,8 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].status, expected, "{outcomes:?}");
         if expected != "skipped" {
-            bot.assert_start(PARENT, "brief", &routine.id, &outcomes[0].run_id, 1);
+            let prompt = "brief\n\n[감지 내용]\nfirst\nsecond";
+            bot.assert_start(PARENT, prompt, &routine.id, &outcomes[0].run_id, 1);
         }
         if expected == "failed" {
             let unchanged = store.get_routine(&routine.id).await.unwrap().unwrap();
@@ -1430,7 +1438,7 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
         .unwrap()
         .checkpoint
         .unwrap();
-    assert_eq!(checkpoint["cursor"], "advanced");
+    assert_eq!(checkpoint["seen"], "first\nsecond");
     assert_eq!(
         checkpoint["$adk"]["quiet_until"]
             .as_str()
@@ -1439,7 +1447,15 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
             .unwrap(),
         now + Duration::hours(3)
     );
-    assert_eq!(posted_bodies(&mock, PARENT).len(), 2);
+    let posts = posted_messages(&mock, PARENT);
+    assert_eq!(posts.len(), 2);
+    for post in posts {
+        assert!(post.get("content").is_none(), "{post}");
+        assert_eq!(
+            post["components"][0]["components"],
+            json!([{"type":10,"content":"**window**\nfirst\nsecond"}])
+        );
+    }
     assert_no_outbox(&pool).await;
     pool.close().await;
     db.drop().await;
