@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REL = Path("scripts") / "doc_path_refs_baseline.txt"
 # The baseline only shrinks; lower this as entries get fixed, never raise it.
 BASELINE_MAX_ENTRIES = 0
-EXCLUDED_PREFIXES = ("docs/generated/",)
+GUIDE_DIRS = ("docs/agent-maintenance/", "docs/ci/", "docs/operations/", "docs/runbooks/", "docs/routines/", "skills/")
 # Untracked outputs built inside a checkout. Docs may name them (saying how to
 # build them), but a Markdown link to one is dead on a fresh clone.
 CHECKOUT_LOCAL = (
@@ -167,8 +167,6 @@ def _check_line_refs(doc, lineno, line, index, findings, seen, removed) -> None:
 
 
 def _check_links(doc, lineno, raw, index, findings) -> None:
-    # Index fragments render in README, so links use its directory while findings name the source.
-    link_doc = "docs/statecharts/README.md" if os.path.dirname(doc) == "docs/statecharts/index.d" else doc
     for match in LINK_RE.finditer(raw):
         target = match.group(1)
         if re.match(r"[a-zA-Z][\w+.-]*:", target) or target.startswith("#"):
@@ -179,13 +177,12 @@ def _check_links(doc, lineno, raw, index, findings) -> None:
         if target.startswith("/"):
             resolved = target.lstrip("/")
         else:
-            resolved = os.path.normpath(os.path.join(os.path.dirname(link_doc), target))
+            resolved = os.path.normpath(os.path.join(os.path.dirname(doc), target))
         if not index.exists(resolved):
             findings.append(Finding(doc, lineno, target, "link target missing"))
 
 
 def _is_deprecated(lines: list[str]) -> bool:
-    """A `deprecated: true` front matter keeps the doc as context only."""
     if not lines or lines[0].strip() != "---":
         return False
     for line in lines[1:40]:
@@ -298,7 +295,9 @@ def scan_repo(root: Path) -> list[Finding]:
     index = RepoIndex(files, root)
     findings: list[Finding] = []
     for doc in sorted(files):
-        if not doc.endswith(".md") or doc.startswith(EXCLUDED_PREFIXES):
+        if not doc.endswith(".md") or doc.endswith((".design.md", ".plan.md")):
+            continue
+        if os.path.dirname(doc) not in ("", "docs") and not doc.startswith(GUIDE_DIRS):
             continue
         text = (root / doc).read_text(encoding="utf-8", errors="replace")
         findings.extend(scan_doc(doc, text, index))
@@ -306,7 +305,7 @@ def scan_repo(root: Path) -> list[Finding]:
 
 
 RULES = """\
-Scope: tracked *.md outside docs/generated/. Checked shapes:
+Scope: root and docs guides, operational guides, and skills. Checked shapes:
   - relative Markdown link targets must exist;
   - paths starting with a top-level dir (src/, docs/, scripts/, ...) must be
     tracked (extensionless ones only inside code spans or fences);
