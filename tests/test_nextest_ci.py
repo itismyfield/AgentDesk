@@ -1287,6 +1287,14 @@ class BaseDiff(Fixture):
             diff = json.loads((self.dir / "diff.json").read_text())
             self.assertEqual(diff["unjustified"], [f"{BIN} m::tests::kept | runnable->ignored"])
 
+    def test_landed_prefix_requires_a_new_reason_for_the_next_removal(self):
+        self.plan_ok(["m::tests::next", "m::tests::keep"], workers=1, out="base")
+        self.plan_ok(["m::tests::keep"], workers=1)
+        old = f"{BIN} m::tests::* | removed | first batch\n"
+        rc, err = self.diff(SHA, rows=old)
+        self.assertEqual(rc, 1, err)
+        self.assertIn(f"lost without a justification row: {BIN} m::tests::next | removed", err)
+
     def test_unmatched_rows_warn_on_every_platform(self):
         self.same_plans()
         rows = f"{BIN} m::a | removed | still runnable\n" + "".join(
