@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Instant;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::inject_disposition;
+use crate::services::discord::runtime_store::dispatched;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
 
@@ -110,10 +109,7 @@ pub(super) fn thread_may_take(
     parent: ChannelId,
     message: MessageId,
 ) -> bool {
-    if !queued_head_covers(parent, None) {
-        return true;
-    }
-    inject_disposition::promote_thread(provider, message, Instant::now())
+    !already_taken(provider, parent, None, message)
 }
 
 pub(super) fn already_taken(
@@ -122,11 +118,7 @@ pub(super) fn already_taken(
     parent: Option<ChannelId>,
     message: MessageId,
 ) -> bool {
-    if !queued_head_covers(channel, parent) {
-        return false;
-    }
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    inject_disposition::taken(provider, message, now_ms, Instant::now())
+    queued_head_covers(channel, parent) && dispatched::joined(provider, message)
 }
 
 pub(super) struct LiveText<'a> {
@@ -194,7 +186,6 @@ async fn settle(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>, offer
     match offer {
         BusyOffer::Held => say(ctx, shared, channel, UNCONFIRMED_NOTICE).await,
         BusyOffer::Joined => {
-            inject_disposition::record_observed(&data.provider, channel, message).await;
             let advance = crate::services::discord::advance_last_message_checkpoint;
             advance(shared, &data.provider, channel, message);
             let target = TurnViewTarget::intake_user_message(channel, message);

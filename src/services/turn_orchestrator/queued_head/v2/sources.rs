@@ -58,13 +58,10 @@ impl Owner {
             });
         if let Some(provider) = provider
             && wanted.sources.iter().any(|source| {
-                crate::services::tui_input::input_key::is_discord_key(source.message_id)
-                    && crate::services::tui_prompt_dedupe::terminal_sources::terminal(
-                        Some(&provider),
-                        poise::serenity_prelude::MessageId::new(source.message_id),
-                        std::time::Instant::now(),
-                    )
-                    .is_some()
+                crate::services::discord::runtime_store::dispatched::joined(
+                    &provider,
+                    poise::serenity_prelude::MessageId::new(source.message_id),
+                )
             })
         {
             return true;

@@ -1,5 +1,5 @@
 use super::{BusyOffer, Data, LiveText, body, offerable, readiness};
-use crate::services::agy_acp::{recorded_steering, steering::owns_message};
+use crate::services::agy_acp::recorded_steering;
 use crate::services::session_host::surface_policy::uses_relay;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
@@ -50,9 +50,14 @@ pub(in crate::services::discord) async fn offer_seat(
     message: u64,
     input: String,
 ) -> recorded_steering::SteeringOffer {
-    seat.offer(pool, &shared.token_hash, message, input, |action| {
-        shared.restart.input_grants.unless_stopped(action).is_some()
-    })
+    seat.offer(
+        pool,
+        &shared.token_hash,
+        message,
+        input,
+        |action| shared.restart.input_grants.unless_stopped(action).is_some(),
+        super::dispatched::record_joined,
+    )
     .await
 }
 
@@ -63,7 +68,7 @@ pub(in crate::services::discord::router) async fn offer_body(
     text: &str,
     content: impl Future<Output = Option<String>>,
 ) -> Option<recorded_steering::SteeringOffer> {
-    use recorded_steering::SteeringOffer::{Held, Joined, Queue};
+    use recorded_steering::SteeringOffer::{Held, Queue};
     if !steerable(shared, channel) {
         return None;
     }
@@ -76,9 +81,7 @@ pub(in crate::services::discord::router) async fn offer_body(
     if let Some(seat) = recorded_steering::active(channel) {
         return Some(offer_seat(shared, &seat, pool, message, content.await?).await);
     }
-    Some(match owns_message(pool, channel, message).await {
-        Ok(true) => Joined,
-        Ok(false) => Queue,
-        Err(_) => Held,
-    })
+    let record = super::dispatched::record_joined;
+    let provider = shared.provider.clone();
+    Some(recorded_steering::prior_offer(pool, channel, message, provider, record).await)
 }
