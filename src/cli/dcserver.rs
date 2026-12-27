@@ -1,3 +1,4 @@
+use crate::services::discord::runtime_bootstrap::{ReconcileBarrier, RunBotContext, run_bot};
 use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
@@ -248,10 +249,14 @@ fn dcserver_process_matches_instance(pid: u32) -> bool {
         return false;
     }
 
-    match trimmed_env(AGENTDESK_ROOT_DIR_ENV) {
-        Some(root) => command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}={root}")),
-        None => !command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}=")),
-    }
+    let Some((_, value)) = command.split_once(&format!(" {AGENTDESK_ROOT_DIR_ENV}=")) else {
+        return trimmed_env(AGENTDESK_ROOT_DIR_ENV).is_none();
+    };
+    config::runtime_root()
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(|root| value.strip_prefix(root))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 pub fn dcserver_instance_pids() -> Vec<u32> {
@@ -768,7 +773,7 @@ pub fn handle_dcserver(
                 eprintln!("  ✖ HTTP 서버 오류: {error}");
             }
         });
-        let reconcile = services::discord::ReconcileBarrier::new(
+        let reconcile = ReconcileBarrier::new(
             startup_provider_count, health_registry.clone(), api_port,
         );
 
@@ -783,10 +788,10 @@ pub fn handle_dcserver(
                 let provider = services::discord::resolve_discord_bot_provider(&token);
                 let shutdown_remaining =
                     std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1));
-                services::discord::run_bot(
+                run_bot(
                     &token,
                     provider,
-                    services::discord::RunBotContext {
+                    RunBotContext {
                         #[cfg(unix)]
                         native_clear_ports,
                         global_active,
@@ -832,10 +837,10 @@ pub fn handle_dcserver(
                     let pg_pool_clone = Some(discord_pg_pool.clone());
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
-                        services::discord::run_bot(
+                        run_bot(
                             &config.token,
                             config.provider,
-                            services::discord::RunBotContext {
+                            RunBotContext {
                                 #[cfg(unix)]
                                 native_clear_ports,
                                 global_active: ga,

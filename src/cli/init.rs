@@ -351,6 +351,36 @@ mod tests {
 
     use crate::services::onboarding::{fixture as init, init::OnboardingAgentKind};
     use std::collections::BTreeMap;
+
+    #[cfg(unix)]
+    #[test]
+    fn repeat_start_without_root_recognizes_only_the_default_service() {
+        use crate::config::{TestEnvVarGuard, runtime_root};
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = tempfile::tempdir().unwrap();
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _unset = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_ROOT_DIR");
+        let _service = TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "SERVICE_ROOT",
+            &runtime_root().unwrap(),
+        );
+        for (name, body) in [
+            ("pgrep", "echo 41; echo 42"),
+            (
+                "ps",
+                r#"suffix=; [ "$5" = 42 ] && suffix=-other
+echo "agentdesk dcserver AGENTDESK_ROOT_DIR=$SERVICE_ROOT$suffix PATH=/bin""#,
+            ),
+        ] {
+            let path = bin.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _path = TestEnvVarGuard::prepend_path_after_shared_test_env_lock(bin.path());
+        assert_eq!(crate::cli::dcserver::dcserver_instance_pids(), [41]);
+    }
+
     fn write_test_config(root: &Path, token: &str, provider: &str, reconfigure: bool) -> PathBuf {
         init::PrimaryBot {
             guild_id: "12345678901234567",
