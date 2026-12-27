@@ -179,7 +179,7 @@ mod tests {
     async fn restored_fast_reset_is_consumed_once_per_provider_pg() {
         use crate::services::discord::{
             admin_host_guard::{ManagedReset, tests::Recorder},
-            commands::{ProviderSettingsExt, reset_provider_session_if_pending as reset},
+            commands::reset_provider_session_if_pending as reset,
             host_defer_gate::tests::{map_channel, postgres},
         };
         use ProviderKind::{Antigravity, Claude, Codex};
