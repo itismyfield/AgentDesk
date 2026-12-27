@@ -417,7 +417,16 @@ impl RoutineScriptLoader {
         script: &LoadedRoutineScript,
         tick_context: RoutineTickContext,
     ) -> Result<super::RoutineAction> {
-        super::RoutineAction::validate(evaluate_tick_action(script, &tick_context)?)
+        let mut action =
+            super::RoutineAction::validate(evaluate_tick_action(script, &tick_context)?)?;
+        let trigger = tick_context.trigger.unwrap_or_default();
+        let output = trigger["stdout"].as_str().unwrap_or_default().trim();
+        if trigger["source"] == "check"
+            && matches!(&action, super::RoutineAction::Agent { prompt, .. } if prompt.contains(output))
+        {
+            action = action.with_detection(output);
+        }
+        Ok(action)
     }
 
     pub(super) fn inventory_refs(
