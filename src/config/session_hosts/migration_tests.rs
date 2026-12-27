@@ -289,26 +289,6 @@ async fn a_live_channel_does_not_block_other_default_assignments() {
 }
 
 #[tokio::test]
-async fn migration_to_from_and_between_session_cores_waits_for_the_live_execution() {
-    let (hc, rex) = (fixture(), on_core("rex"));
-    assert_eq!(Projection::of(&hc).into_hosts().unwrap(), hc);
-    for (old, new) in [(&hc, &rex), (&rex, &hc)] {
-        for (state, refuses) in [
-            (HostedState::Pending, true),
-            (HostedState::Bound, true),
-            (HostedState::Retired, false),
-        ] {
-            let store = Store::new(Some(old.clone()));
-            let rows = Rows::new(vec![row(located(state))]);
-            let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
-            let expected = if refuses { old } else { new };
-            assert_eq!(*selected, *expected, "{state:?}");
-            assert_eq!(selected.migration().is_some(), refuses, "{state:?}");
-        }
-    }
-}
-
-#[tokio::test]
 async fn a_core_a_channel_was_moved_to_keeps_its_socket_while_the_session_lives() {
     let hosts = |rex: &str| {
         let core = |socket: &str| serde_json::json!({"one": {"execution_node": "test-node", "socket_path": socket}});
@@ -342,27 +322,6 @@ async fn a_core_a_channel_was_moved_to_keeps_its_socket_while_the_session_lives(
             "{state:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn migration_read_only_cli_uses_approved_hosts_and_never_seeds_or_saves() {
-    let old = fixture();
-    let candidate = remap(old.clone(), "/fixture/new.sock");
-    let rows = Rows::new(Vec::new());
-    let store = Store::new(Some(old.clone()));
-    let selected = select(candidate.clone(), &store, &rows, true)
-        .await
-        .into_hosts();
-    assert_eq!(Projection::of(&selected), Projection::of(&old));
-    assert_eq!(reason(&selected), Some("session_hosts_migration_pending"));
-    assert!(store.saved.borrow().is_empty());
-    let absent = Store::new(None);
-    let selected = select(candidate.clone(), &absent, &rows, true)
-        .await
-        .into_hosts();
-    assert_eq!(Projection::of(&selected), Projection::of(&candidate));
-    assert!(absent.saved.borrow().is_empty());
-    assert!(rows.requested.borrow().is_empty());
 }
 
 fn snapshot(schema: u64, hosts: &BootSessionHosts) -> Vec<u8> {

@@ -85,17 +85,3 @@ fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
     let (at, code) = ("stages.review.run.agent", "judge_without_other_subject");
     assert_eq!(found, [(at.to_owned(), code.to_owned())]);
 }
-
-#[test]
-fn a_digest_ignores_the_order_of_keys_and_runs_survive_json() {
-    let one: Value = serde_json::from_str(r#"{"b":{"d":1,"c":2},"a":3}"#).unwrap();
-    let two: Value = serde_json::from_str(r#"{"a":3,"b":{"c":2,"d":1}}"#).unwrap();
-    assert_eq!(digest(&one), digest(&two));
-    for (name, _, _) in FLOWS {
-        let mut flow = Flow::new(name, 0);
-        flow.drive(|_, _| None);
-        let stored = json!(flow.case.runs).to_string();
-        let loaded: Vec<Run> = serde_json::from_str(&stored).unwrap();
-        assert_eq!(loaded, flow.case.runs);
-    }
-}

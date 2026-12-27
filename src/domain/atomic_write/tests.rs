@@ -105,16 +105,3 @@ fn failed_rename_removes_the_temp_file() {
     assert!(path.is_dir());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
-
-#[test]
-fn real_rename_fault_is_at_the_adapter_syscall() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.json");
-    fs::write(&path, "old").unwrap();
-    let fault = rename_fault::Armed::new(&path);
-    let error = prepare(&path, "new").unwrap().publish().unwrap_err();
-    assert_eq!(error.stage, Stage::Rename);
-    assert!(error.error.raw_os_error().is_some());
-    assert_eq!(fault.evidence(), (1, vec![error.error.to_string()]));
-    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
-}

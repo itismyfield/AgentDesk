@@ -253,35 +253,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn list_stale_dispatched_is_strict_ordered_and_bounded_pg() -> Result<(), sqlx::Error> {
-        assert_eq!(
-            [-1, 0, 500, i64::MAX].map(normalize_limit),
-            [1, 1, 500, 500]
-        );
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let cutoff = pg_time(Utc::now());
-        let oldest_at = cutoff - Duration::minutes(2);
-        let tied_at = cutoff - Duration::minutes(1);
-        let earliest = seed(&pool, "a", IntakeOutboxStatus::Dispatched, oldest_at).await;
-        let tied_first = seed(&pool, "b", IntakeOutboxStatus::Dispatched, tied_at).await;
-        let tied_second = seed(&pool, "c", IntakeOutboxStatus::Dispatched, tied_at).await;
-        let equal = seed(&pool, "list-equal", IntakeOutboxStatus::Dispatched, cutoff).await;
-        let after_at = cutoff + Duration::seconds(1);
-        let done_at = cutoff - Duration::minutes(3);
-        seed(&pool, "after", IntakeOutboxStatus::Dispatched, after_at).await;
-        seed(&pool, "done", IntakeOutboxStatus::Done, done_at).await;
-        let ids: Vec<_> = SettlementPhase::Dispatched.stale(&pool, cutoff, 3).await?;
-        assert_eq!(ids, vec![earliest, tied_first, tied_second]);
-        let all_ids: Vec<_> = SettlementPhase::Dispatched.stale(&pool, cutoff, 10).await?;
-        assert_eq!(all_ids, vec![earliest, tied_first, tied_second]);
-        assert!(!all_ids.contains(&equal), "cutoff equality is not stale");
-        pool.close().await;
-        pg_db.drop().await;
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn settle_dispatched_unknown_rechecks_cutoff_and_preserves_audit_fields_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;

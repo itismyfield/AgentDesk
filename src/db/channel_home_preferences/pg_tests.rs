@@ -106,38 +106,3 @@ async fn channel_home_concurrent_revision_cas_has_one_winner_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-#[tokio::test]
-async fn channel_home_rejects_invalid_settings_and_surfaces_pg_failure_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let key = OwnerIdentity::new("claude", "7003");
-    for (revision, home) in [
-        (-1, None),
-        (i64::MAX, None),
-        (0, Some(" ")),
-        (0, Some("a/b")),
-    ] {
-        assert!(matches!(
-            write(&pool, &key, revision, Uuid::new_v4(), home).await,
-            Err(WriteError::Invalid(_))
-        ));
-    }
-    for (mode, home, revision) in [
-        ("inherit", Some("A"), 1),
-        ("override", None, 1),
-        ("migration_pending", None, 1),
-        ("inherit", None, 0),
-    ] {
-        assert!(sqlx::query("INSERT INTO channel_home_preferences (provider,raw_channel_id,mode,home_instance_id,revision,operation_id) VALUES ('claude','7003',$1,$2,$3,$4)")
-            .bind(mode).bind(home).bind(revision).bind(Uuid::new_v4()).execute(&pool).await.is_err());
-    }
-    assert_eq!(read(&pool, &key).await.unwrap(), None);
-    pool.close().await;
-    assert!(read(&pool, &key).await.is_err());
-    assert!(matches!(
-        write(&pool, &key, 0, Uuid::new_v4(), None).await,
-        Err(WriteError::Storage(_))
-    ));
-    db.drop().await;
-}

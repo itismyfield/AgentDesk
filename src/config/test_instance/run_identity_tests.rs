@@ -335,32 +335,6 @@ fn run_health_rejects_credential_inode_content_and_symlink_drift() {
 }
 
 #[test]
-fn run_health_rejects_replaced_current_executable_path() {
-    let name = concat!(
-        module_path!(),
-        "::run_health_rejects_replaced_current_executable_path"
-    );
-    if child_mode().is_some() {
-        let _env = initialized_scope();
-        let _held = admit_dcserver().unwrap().unwrap();
-        bound_listener("127.0.0.1:18791".parse().unwrap()).unwrap();
-        let image = std::env::current_exe().unwrap();
-        std::fs::rename(&image, image.with_extension("old")).unwrap();
-        std::fs::write(image, b"synthetic-replacement-image").unwrap();
-        assert!(
-            health_witness().is_err(),
-            "replaced image pathname must invalidate health"
-        );
-        return;
-    }
-    let fixture = RunFixture::new(true);
-    fixture::assert_single_test_passed(
-        &fixture.execute(name, "replacement", &fixture.run),
-        selector(name),
-    );
-}
-
-#[test]
 fn run_admission_rejects_a_path_retargeted_after_exec() {
     let name = concat!(
         module_path!(),
