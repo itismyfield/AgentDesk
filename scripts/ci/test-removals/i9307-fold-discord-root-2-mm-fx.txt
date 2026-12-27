@@ -1,0 +1,1 @@
+agentdesk services::discord::model_picker_interaction::truthful_tests::* | removed | #9307 #11789 모델 리셋 경고와 재시작 안내 문구만 검사한 두 시험을 지운다. 저장 실패와 기존 세션 유지 시험은 남긴다.
