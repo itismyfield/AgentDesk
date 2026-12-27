@@ -1070,13 +1070,8 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .await;
     let injected = serenity::MessageId::new(parent.get() + 6);
     let inject_gate = super::busy_inject::test_support::open_gate(parent.get());
-    crate::services::discord::inject_disposition::note_terminal(
-        &provider,
-        parent,
-        Some(injected),
-        crate::services::discord::inject_disposition::InjectionOutcome::Observed,
-        Instant::now(),
-    );
+    crate::services::discord::runtime_store::dispatched::record_joined(&provider, parent, injected)
+        .unwrap();
     for original in [active, merged, injected] {
         entries.insert(format!("mid:{original}"), (first, false, None));
         assert_eq!(

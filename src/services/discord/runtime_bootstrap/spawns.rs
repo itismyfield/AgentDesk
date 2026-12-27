@@ -7,8 +7,7 @@ use super::deferred_restart::{
     identity_safe_dispose_restart_marker, prepare_deferred_restart, restart_commit_is_proven,
     restart_request_is_superseded, restart_request_matches, rollback_deferred_restart,
 };
-#[cfg(test)]
-use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
+use crate::services::discord::restart_terminal_proof::file_nonce;
 pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -72,9 +71,7 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
             if let Some(root) = crate::config::runtime_root() {
                 let marker = root.join("restart_pending");
                 if marker.exists() {
-                    let Some(nonce) = crate::cli::restart_terminal_proof::file_nonce(&marker)
-                        .filter(|nonce| !nonce.is_empty())
-                    else {
+                    let Some(nonce) = file_nonce(&marker).filter(|nonce| !nonce.is_empty()) else {
                         tracing::error!("restart request lacks nonce; retaining runtime");
                         continue;
                     };

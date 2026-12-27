@@ -1,5 +1,5 @@
 use poise::serenity_prelude::{
-    ChannelId, Http,
+    ChannelId, Error, Http, UserId,
     http::{LightMethod, Request, Route},
 };
 use serde::Deserialize;
@@ -9,6 +9,7 @@ pub(super) async fn archive(
     http: &Http,
     thread: &str,
     expect_parent: &str,
+    owner: Option<UserId>,
 ) -> Result<Value, String> {
     let thread_id = thread
         .parse::<ChannelId>()
@@ -36,11 +37,27 @@ pub(super) async fn archive(
     }
 
     let already_archived = is_archived(&channel);
-    if !already_archived {
-        let request =
-            Request::new(route, LightMethod::Patch).body(Some(br#"{"archived":true}"#.to_vec()));
-        let updated: Value = http
-            .fire(request)
+    let patch_archived = |archived: bool| {
+        let body = json!({ "archived": archived }).to_string().into_bytes();
+        http.fire::<Value>(Request::new(route, LightMethod::Patch).body(Some(body)))
+    };
+    let mut needs_archive = !already_archived;
+    let mut owner_error = None;
+    if let Some(user) = owner {
+        let mut removal = http.remove_thread_channel_member(thread_id, user).await;
+        if already_archived && status(&removal) == Some(400) {
+            removal = patch_archived(false).await.map(drop);
+            needs_archive = !matches!(status(&removal), Some(400..=499));
+            if removal.is_ok() {
+                removal = http.remove_thread_channel_member(thread_id, user).await;
+            }
+        }
+        if status(&removal) != Some(404) {
+            owner_error = removal.err();
+        }
+    }
+    if needs_archive {
+        let updated = patch_archived(true)
             .await
             .map_err(|err| format!("archive thread {thread_id}: {err}"))?;
         if !is_archived(&updated) {
@@ -50,12 +67,24 @@ pub(super) async fn archive(
         }
     }
 
-    Ok(json!({
+    let mut result = json!({
         "id": thread_id.to_string(),
         "parent_channel_id": parent_id.to_string(),
         "archived": true,
         "already_archived": already_archived,
-    }))
+    });
+    if let Some(err) = owner_error {
+        eprintln!("command bot could not remove owner from thread {thread_id}: {err}");
+        result["owner_remove_error"] = json!(err.to_string());
+    }
+    Ok(result)
+}
+
+fn status(result: &Result<(), Error>) -> Option<u16> {
+    match result {
+        Err(Error::Http(err)) => err.status_code().map(|status| status.as_u16()),
+        _ => None,
+    }
 }
 
 fn is_archived(channel: &Value) -> bool {
