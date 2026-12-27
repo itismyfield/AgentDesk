@@ -52,7 +52,6 @@ fn payload(followers: Vec<PendingQueueItem>) -> PreparedPayload {
 
 #[test]
 fn queued_head_refusal_preserves_claim() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut current = owner(&dir, &[(6, 7), (7, 7)]);
     let (front, number) = claim(&mut current);
@@ -113,7 +112,6 @@ fn queued_head_refusal_preserves_claim() {
 
 #[test]
 fn a_stored_file_with_the_dropped_handoff_key_loads_and_starts_its_input() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let current = owner(&dir, &[(6, 7)]);
     let mut stored = current.json().unwrap();
@@ -135,7 +133,6 @@ fn a_stored_file_with_the_dropped_handoff_key_loads_and_starts_its_input() {
 
 #[test]
 fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut owner = owner(&dir, &[(6, 7)]);
     let front = owner.front().unwrap();
@@ -167,8 +164,6 @@ fn an_identity_hold_no_ready_read_ends_is_refused_unsent_at_its_due() {
 #[test]
 fn automatic_readiness_refusal_owes_failure_without_resend_notice() {
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let routine = json!({"origin":"routine","source":"routine","routine_id":"routine-1",
         "run_id":"run-1","metadata":{"routine_id":"routine-1","routine_run_id":"run-1"}});
     let wake_watch = json!({"origin":"headless","source":"wake-watch",
@@ -228,7 +223,6 @@ fn automatic_readiness_refusal_owes_failure_without_resend_notice() {
 
 #[test]
 fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut owner = owner(&dir, &[(8, 7), (9, 7)]);
     owner
@@ -264,7 +258,6 @@ fn a_legacy_readiness_hold_without_members_can_only_refuse_its_front() {
 #[test]
 fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let left = |o: &Owner| {
         let s = &o.snapshot;
         (
@@ -354,7 +347,6 @@ fn start_refused_after_restart(dir: &tempfile::TempDir, channel: u64, until: u64
 #[test]
 fn an_overdue_input_outlasts_the_writer_boot_after_a_restart_and_is_delivered() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_304;
     let _switch = force_pre_key_hold_for_test(channel);
     let dir = queue_dir();
@@ -367,7 +359,6 @@ fn an_overdue_input_outlasts_the_writer_boot_after_a_restart_and_is_delivered() 
 #[test]
 fn an_overdue_input_whose_start_stays_refused_after_a_restart_is_retained() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_305;
     let _switch = force_pre_key_hold_for_test(channel);
     let dir = queue_dir();
@@ -379,7 +370,6 @@ fn an_overdue_input_whose_start_stays_refused_after_a_restart_is_retained() {
 #[test]
 fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_256;
     let dir = queue_dir();
     let mut owner = owner(&dir, &[]);
@@ -409,7 +399,6 @@ fn enabling_the_policy_uses_the_cap_from_the_existing_hold_start() {
 fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_255;
     let _switch = force_pre_key_hold_for_test(channel);
     let routine = json!({"origin":"headless","source":"routine","metadata":{"routine_id":"r"}});
@@ -458,7 +447,6 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
 #[test]
 fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_301;
     let _switch = force_pre_key_hold_for_test(channel);
     let dir = queue_dir();
@@ -509,7 +497,6 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
 #[test]
 fn held_input_ended_locally_without_submission_never_announces_delivery() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _switch = force_pre_key_hold_for_test(7788001);
     let dir = queue_dir();
     let mut queue = owner(&dir, &[(61, 7)]);
@@ -549,7 +536,6 @@ fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
 #[test]
 fn a_later_episode_times_its_notice_from_its_own_start() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_303;
     let _switch = force_pre_key_hold_for_test(channel);
     type EditedNotice = (u64, u8, Option<u64>);
@@ -600,7 +586,6 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
 #[test]
 fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_302;
     let _switch = force_pre_key_hold_for_test(channel);
     type ClaimedNotice = (u64, u8);
@@ -660,7 +645,6 @@ fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
 
 #[test]
 fn native_custody_and_settlement_survive_expiry_until_acknowledged() {
-    let root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut live = owner(&dir, &[(6, 7)]);
     let key = live.reserve(attempt(), payload(Vec::new())).unwrap();
@@ -679,6 +663,4 @@ fn native_custody_and_settlement_survive_expiry_until_acknowledged() {
     restored.tick(2 * day).unwrap();
     assert!(!restored.holds(6));
     drop(restored);
-    drop(dir);
-    drop(root);
 }

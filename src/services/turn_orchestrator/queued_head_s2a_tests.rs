@@ -1,9 +1,8 @@
-use super::root_test_support::{bytes, ctx, human, hydrate, path, plant_head, queue, root, run};
+use super::root_test_support::{bytes, ctx, human, hydrate, path, plant_head, queue, run};
 use super::*;
 
 #[test]
 fn s2a_purge_refuses_an_unresolved_head_and_a_clear_discards_it() {
-    let _root = root();
     run(async {
         for (index, phase) in [HeadPhase::MayHaveSent, HeadPhase::Unknown]
             .into_iter()
@@ -92,7 +91,6 @@ fn s2a_purge_refuses_an_unresolved_head_and_a_clear_discards_it() {
 
 #[test]
 fn s2a_unknown_head_cannot_be_skipped_to_dispatch_its_tail() {
-    let _root = root();
     run(async {
         let channel = ChannelId::new(6_813_361);
         let handle = ChannelMailboxRegistry::default().handle(channel);

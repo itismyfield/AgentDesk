@@ -125,7 +125,6 @@ fn queued_head_admission_order_survives_duplicate_and_reopen() {
 #[test]
 fn directory_sync_failure_issues_no_permit_and_recovery_requires_sync() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _root = TestRuntimeRootGuard::new();
     let mut owner = owner(727280);
     owner.enqueue(&item(100)).unwrap();
     let key = owner.reserve(attempt(100, "sync-pane"), payload()).unwrap();
@@ -177,7 +176,6 @@ const PERSON_ORIGIN_TRACE: &str = r#"[
 #[cfg(unix)]
 #[test]
 fn person_origin_queue_replays_the_tlc_path() {
-    let _root = TestRuntimeRootGuard::new();
     let mut queue = owner(727282);
     let names = ["machine", "first", "second"];
     let trace: Vec<Value> = serde_json::from_str(PERSON_ORIGIN_TRACE).unwrap();
@@ -255,7 +253,6 @@ fn person_origin_queue_replays_the_tlc_path() {
 
 #[test]
 fn partial_source_overlap_keeps_captionless_upload_and_exact_original() {
-    let _root = TestRuntimeRootGuard::new();
     let mut queue = owner(727282);
     let text: PendingQueueItem = serde_json::from_value(json!({"author_id":7,"message_id":4101,"channel_id":727282,"source_message_ids":[4101],"queued_generation":5,"text":"already queued text"})).unwrap();
     let image: PendingQueueItem = serde_json::from_value(json!({"author_id":7,"message_id":4102,"channel_id":727282,"source_message_ids":[4101,4102],"queued_generation":6,"text":"already queued text\n","pending_uploads":["attachment://captionless-image.png"]})).unwrap();

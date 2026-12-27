@@ -192,7 +192,7 @@ fn render_markdown() -> String {
     let mut out = String::from(
         "# Config Reload Classes\n\n\
          <!-- Generated from src/config/reload_classes/table.rs; do not edit by hand. -->\n\
-         <!-- Regenerate: ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo test --lib config::reload_classes:: -->\n\n\
+         <!-- Regenerate: ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo nextest run --lib config::reload_classes:: -->\n\n\
          When an edit to `agentdesk.yaml` takes effect. Config hot reload stores every\n\
          valid edit in the live snapshot, but only `live` fields act on it. A change to a\n\
          `restart` or `seeded-at-boot` field logs one WARN line naming the field.\n\n\
@@ -230,6 +230,6 @@ fn generated_doc_matches_the_table() {
     assert!(
         committed == rendered,
         "docs/config-reload-classes.md is stale; regenerate with \
-         ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo test --lib config::reload_classes::"
+         ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo nextest run --lib config::reload_classes::"
     );
 }

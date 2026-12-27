@@ -1,7 +1,7 @@
 # Config Reload Classes
 
 <!-- Generated from src/config/reload_classes/table.rs; do not edit by hand. -->
-<!-- Regenerate: ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo test --lib config::reload_classes:: -->
+<!-- Regenerate: ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo nextest run --lib config::reload_classes:: -->
 
 When an edit to `agentdesk.yaml` takes effect. Config hot reload stores every
 valid edit in the live snapshot, but only `live` fields act on it. A change to a

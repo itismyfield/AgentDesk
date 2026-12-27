@@ -1243,7 +1243,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 0b13db4cf72bf7129dad606a772190c916efa1bd92b0fd1b08d61f18339997a8
-          pin scripts/check-ci-runner-hardening.sh 4d0eab70c4acd9d8b6d27a1d3f9d7c78af24bca67ebbc8f4da6a2ee084da4e4d
+          pin scripts/check-ci-runner-hardening.sh d0bbf6a44e4467260e259089b97c55ddfa52f2a6e863b22003cdebef1e87c20e
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation
@@ -1311,30 +1311,30 @@ jobs:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
 
-      - name: Reuse archived lib test binary
+      - name: Verify archive and plan
         timeout-minutes: 5
         shell: bash
         env:
           BASH_ENV: /dev/null
         run: >-
-          python3 scripts/ci/lib-test-artifact.py prepare-nextest
-          --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"
+          python3 scripts/ci/nextest_ci.py verify-archive
+          --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker 0
+          --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst"
+          --config "$RUNNER_TEMP/nextest/plan/worker-0.toml"
+          --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"
 
-      # Each ids file and its exact list must match; run_test_lane fails a missing, extra or unexecuted id.
-      # One lane per lib binary: run_test_lane cross-checks a single libtest summary.
       - name: PostgreSQL 15 exact owner proof
         timeout-minutes: 40
         shell: bash
         env:
-          ADK_LIB_TEST_ARTIFACT: ${{ runner.temp }}/lib-test-artifact
           BASH_ENV: /dev/null
-        run: >-
-          python3 scripts/run_test_lane.py --lane pg --max-summaries 4
-          --expected-ids scripts/ci/pg15_required_runtime_ids.txt --
-          env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
-          cargo test -p adk-runtime --lib -- --exact
-          db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior
-          db::postgres::tests::production_literal_sql_prepares_against_migrated_schema_pg
+        run: |
+          set -euo pipefail
+          mapfile -t ids < scripts/ci/pg15_required_runtime_ids.txt
+          ((${#ids[@]} > 0))
+          for id in "${ids[@]}"; do
+            cargo nextest run --archive-file "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" --no-tests fail -E "binary_id(=adk-runtime) & test(=$id)"
+          done
 
       - name: Stop PostgreSQL service
         if: always()
