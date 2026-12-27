@@ -2007,26 +2007,33 @@ pub async fn start_session(
 async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() {
     use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
-    let kind = HostKind::HerdrCore;
-    let rig = Rig::start(kind, ProviderKind::Codex, 7_583_810).await;
-    rig.answers();
-    rig.turn().unwrap();
-    let record = rig.record();
-    let context = context_path("codex", &record.execution_nonce).unwrap();
-    let before = std::fs::read(&context).unwrap();
-    let calls = rig.core(kind).world().calls.clone();
-    let cancel = Arc::new(CancelToken::new());
-    cancel.cancelled.store(true, Ordering::Release);
-    let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
-    let result = rig.turn_with(cancel, None);
-    HOSTED_SETTLEMENT_OVERRIDE.set(settle);
-    assert_eq!(
-        result.unwrap_err(),
-        crate::services::codex_tui::input::PROMPT_READY_CANCELLED_ERROR
-    );
-    assert_eq!(rig.core(kind).world().calls, calls);
-    assert_eq!(std::fs::read(context).unwrap(), before);
-    assert_eq!(rig.record(), record);
+    for (kind, provider, channel) in everywhere(7_583_820) {
+        let cancelled = match provider {
+            ProviderKind::Codex => crate::services::codex_tui::input::PROMPT_READY_CANCELLED_ERROR,
+            _ => crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR,
+        };
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        let record = rig.record();
+        let context = context_path(&record.owner.provider, &record.execution_nonce).unwrap();
+        let before = std::fs::read(&context).unwrap();
+        for ended in [false, true] {
+            if ended {
+                rig.core(kind).world().sessions[0].end(Some(0));
+            }
+            let calls = rig.core(kind).world().calls.clone();
+            let cancel = Arc::new(CancelToken::new());
+            cancel.cancelled.store(true, Ordering::Release);
+            let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
+            let result = rig.turn_with(cancel, None);
+            HOSTED_SETTLEMENT_OVERRIDE.set(settle);
+            assert_eq!(result.unwrap_err(), cancelled);
+            assert_eq!(rig.core(kind).world().calls, calls);
+            assert_eq!(std::fs::read(&context).unwrap(), before);
+            assert_eq!(rig.record(), record);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2057,13 +2064,19 @@ mod recorded_relay {
     };
     use crate::services::session_host::hosted::transport::socket_witness;
 
+    fn endpoint(rig: &Rig) -> HostedLaunchEndpoint {
+        let channel = rig.channel;
+        let target =
+            crate::services::session_host::thread_host::recorded_channel_endpoint(channel, channel)
+                .unwrap();
+        crate::services::turn_host::launch_endpoint(target)
+    }
+
     fn relay(rig: &Rig, change: impl FnOnce(&mut RecordedStdio)) -> Arc<RelayLaunch> {
         let core = rig.core(HostKind::HerdrCore);
         let mut plan = RecordedStdio {
             logical_channel: rig.channel,
-            endpoint: crate::services::turn_host::launch_endpoint(
-                crate::config::session_hosts::core_endpoint(rig.channel).unwrap(),
-            ),
+            endpoint: endpoint(rig),
             owner: rig.owner.clone(),
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: uuid::Uuid::new_v4(),
@@ -2087,9 +2100,7 @@ mod recorded_relay {
     async fn a_relay_plan_for_another_owner_kind_or_endpoint_is_refused_before_any_io() {
         let kind = HostKind::HerdrCore;
         let rig = Rig::start(kind, ProviderKind::Antigravity, 7_583_812).await;
-        let endpoint = crate::services::turn_host::launch_endpoint(
-            crate::config::session_hosts::core_endpoint(rig.channel).unwrap(),
-        );
+        let endpoint = endpoint(&rig);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://127.0.0.1:1/unused")
             .unwrap();
@@ -2125,12 +2136,13 @@ mod recorded_relay {
                 &Some(planned),
             )
             .await;
-            assert!(matches!(
-                reserved,
-                Err(HostedLaunchError::Unsupported(
+            assert_eq!(
+                reserved.err(),
+                Some(HostedLaunchError::Unsupported(
                     crate::services::hosted_launch::RELAY_PLAN_DIFFERS
-                ))
-            ));
+                )),
+                "case {case}"
+            );
             assert!(rig.core(kind).world().calls.is_empty());
         }
     }

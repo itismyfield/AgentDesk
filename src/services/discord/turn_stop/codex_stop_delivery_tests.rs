@@ -869,7 +869,7 @@ fn waiting_behind_codex_paste_never_stops_the_next_turn() {
             let _ = finished.send(());
             writer.join().unwrap();
             assert_eq!(stop, HostedDelivery::NotSent(HostedNotSent::Identity));
-            assert_eq!(case.escapes(), 0);
+            assert_eq!(case.rig.keys(), ["enter"]);
         });
     });
 }
