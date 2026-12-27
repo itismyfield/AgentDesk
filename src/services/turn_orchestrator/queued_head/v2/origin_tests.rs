@@ -209,7 +209,7 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     let held = key.clone();
     let retained = handle.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
-        owner.retain_native_custody(&held, std::slice::from_ref(&held.identity))
+        owner.retain_native_custody(&held, std::slice::from_ref(&held.identity), false)
     });
     retained.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), running);

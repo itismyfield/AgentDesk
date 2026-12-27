@@ -666,7 +666,7 @@ fn native_custody_and_settlement_survive_expiry_until_acknowledged() {
     let key = live.reserve(attempt(), payload(Vec::new())).unwrap();
     drop(live.arm(&key, 0).unwrap());
     let originals = std::slice::from_ref(&key.identity);
-    live.retain_native_custody(&key, originals).unwrap();
+    live.retain_native_custody(&key, originals, false).unwrap();
     let day = 86_400_000;
     live.tick(day).unwrap();
     live.settle_native(&key, originals, day).unwrap();

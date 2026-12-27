@@ -2,7 +2,7 @@ use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
-    native_terminal::{ended_rows, exact_tail, unanswered},
+    native_terminal::{ended_rows, exact_tail, input_seen, source_id},
     source_binding::{bind_channel_pending, channel_attempt as attempt},
     source_evidence,
 };
@@ -168,6 +168,81 @@ pub async fn canonical_host(
     .await
 }
 
+pub async fn recover_head(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    now: u64,
+) -> Result<(), String> {
+    use crate::services::discord::outbound::recovery_notice::enqueue;
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, latest_logged_read};
+    let mailbox = shared.mailbox(channel);
+    let active = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().and_then(|queue| queue.interrupted())))
+        .await?;
+    let Some((key, bootstrap)) = active else {
+        return Ok(());
+    };
+    let mut store = owner.lock().await;
+    let id = AttemptId {
+        namespace: store.namespace().into(),
+        key: key.attempt.nonce.clone(),
+    };
+    let Some(attr) = store.restart_keyed(&id).filter(|a| a.key == key) else {
+        return Ok(());
+    };
+    let pool = shared.pg_pool.as_ref().ok_or("missing outbox")?;
+    let ticket = store.native_ticket(&id).ok_or("missing input")?;
+    let hash = attr.frame_class_hash.clone();
+    let target = &key.attempt.target;
+    let current = latest_logged_read(channel.get(), &target.owner);
+    let seen = if let (Some(source), Ok(Some(event))) = (ticket.source, current)
+        && event.provider == source.provider
+        && event.execution_nonce.as_ref() == Some(&target.execution_nonce)
+        && let BindingTarget::Source(bound) | BindingTarget::Resolved { source: bound, .. } =
+            event.new
+        && bound == source_id(&source)
+        && let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await
+        && let HostedRecord::Known(host) = row.record
+        && host.state == HostedState::Bound
+        && host.holds_target(&ticket.key.target())
+    {
+        let read = store.effect_io(move || input_seen(Some(source), &hash, false));
+        read.await.ok().flatten()
+    } else {
+        None
+    };
+    if bootstrap && seen == Some(false) {
+        return store.return_ended(&mailbox, id).await.map_err(store_error);
+    }
+    let delivered = seen == Some(true);
+    if !delivered {
+        let body = "이 글이 전달되지 않았을 수 있으니 다시 보내 주세요.";
+        let provider = shared.provider.as_str();
+        for msg in attr.originals() {
+            enqueue(pool, provider, channel, msg.into(), msg, body).await?;
+        }
+    }
+    let (key, members) = attr.original_group();
+    mailbox
+        .v2_request(move |slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            if delivered {
+                queue.settle_native(&key, &members, now)
+            } else {
+                queue.retain_native_custody(&key, &members, true)
+            }
+        })
+        .await?;
+    drop(store);
+    if delivered {
+        NativeEffectPorts::new(shared)
+            .settle_if_answered(owner, &id)
+            .await;
+    }
+    Ok(())
+}
+
 pub async fn restart_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -238,6 +313,8 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             Ok(held.filter_map(|entry| entry.untold_native()).collect())
         })
         .await?;
+    let view = &shared.turn_view_reconciler;
+    let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
     let result = async {
         for key in inputs {
@@ -254,22 +331,17 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             let (hash, source) = (attr.frame_class_hash.clone(), ticket.source.clone());
             if pending
                 || matches!(
-                    store.effect_io(move || unanswered(source, &hash)).await,
-                    Ok(Some(true))
+                    store
+                        .effect_io(move || input_seen(source, &hash, true))
+                        .await,
+                    Ok(Some(false))
                 )
             {
                 store
                     .return_ended(&mailbox, id)
                     .await
                     .map_err(store_error)?;
-                markers.extend(originals.into_iter().map(|message| {
-                    shared.turn_view_reconciler.native_marker(
-                        shared,
-                        channel,
-                        message.into(),
-                        Queued,
-                    )
-                }));
+                markers.extend(originals.into_iter().map(queued));
             } else {
                 drop(store);
                 NativeEffectPorts::new(shared)
@@ -293,15 +365,6 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
         (shared.router_ports.owner_wake)(shared, channel);
     }
     result
-}
-
-pub async fn recover_ended(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    owner: &ChannelOwner,
-    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-) -> Result<Option<HashSet<AttemptId>>, String> {
-    recover_channel(shared, channel, owner, clear, None).await
 }
 
 pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce: &str) -> bool {
@@ -349,7 +412,7 @@ fn active_hosted(
         .collect()
 }
 
-async fn recover_channel(
+pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
@@ -1047,8 +1110,14 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        let deferred = match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None)
-            .await
+        let deferred = match recover_ended(
+            &self.shared,
+            ChannelId::new(self.channel),
+            &owner,
+            None,
+            None,
+        )
+        .await
         {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
@@ -1166,7 +1235,7 @@ impl Port {
                 if no_debt(channel.get(), &sources).await.is_err() {
                     return;
                 }
-                recover_channel(&shared, channel, &owner, None, seen.as_ref()).await
+                recover_ended(&shared, channel, &owner, None, seen.as_ref()).await
             };
             match checked {
                 Ok(None) => return,
