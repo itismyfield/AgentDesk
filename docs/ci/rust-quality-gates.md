@@ -31,8 +31,9 @@ in `scripts/ci/script_check_inputs.py`, with the measured duration.
 ## Targeted Feedback vs. PR Evidence
 
 - For lib feedback, find the package by `(binary-id, full test name)` in the same-revision inventory.
-  Group one owner's IDs in `cargo test --locked -p <owner> --lib -- --exact <id> ...`.
-  Check planned IDs with `scripts/run_test_lane.py`; zero, missing, or duplicate executions fail.
+  Group one owner's IDs in `cargo nextest run --locked -p <owner> --lib --no-tests fail -- --exact <id> ...`.
+  Compare the selected names to the same-revision inventory; CI's nextest plan and audit check every planned ID.
+  The separate libtest-backed exact evidence lanes still require `scripts/run_test_lane.py`; do not feed it nextest output or accept zero, missing, or duplicate executions.
 - For isolated fake Discord E2E feedback, build with
   `cargo test --locked -p agentdesk --test e2e --no-run`. Run the harness with `--exact <id>`
   and its server via `FAKE_E2E_AGENTDESK` in the isolated fixture. A test-feature server is not

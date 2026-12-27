@@ -19,7 +19,7 @@ Every PR must include:
 
 ## Verification Commands
 - **Writing tests:** follow [`docs/agent-maintenance/test-policy.md`](docs/agent-maintenance/test-policy.md).
-- **Rust Changes:** `cargo check --all-targets`, `cargo test <narrow-target>`. When executing commands that might terminate the shell session (like `cargo check --all-targets`), wrap them in `bash -c '<command>'` to prevent session loss and preserve environment state.
+- **Rust Changes:** `cargo check --all-targets`, `cargo nextest run -p <owner> --lib --no-tests fail -- <narrow-target>` (for lib targets; select non-lib targets explicitly with Cargo). When executing commands that might terminate the shell session (like `cargo check --all-targets`), wrap them in `bash -c '<command>'` to prevent session loss and preserve environment state.
 - **Dashboard Changes:** `./scripts/verify-dashboard.sh`
 - **Scripts:** `shellcheck`
 - **Generated Docs:** `python3 scripts/generate_inventory_docs.py` (only if the PR explicitly owns generated inventory)
