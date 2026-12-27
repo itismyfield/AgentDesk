@@ -461,25 +461,6 @@ impl TurnViewReconciler {
             .await
     }
 
-    pub(in crate::services::discord) async fn note_start_rolled_back_to_queued(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        start_attempt: TurnStartAttempt,
-        source: &'static str,
-    ) -> bool {
-        crate::logging::intake_stage::after(self.note_start_rolled_back_to_queued_delivery(
-            shared,
-            target,
-            owner,
-            start_attempt,
-            source,
-        ))
-        .await
-        .delivered()
-    }
-
     pub async fn note_queue_marker_removed(
         &self,
         shared: &SharedData,
@@ -564,96 +545,6 @@ impl TurnViewReconciler {
         };
         let observe = add && target.kind == TurnViewTargetKind::IntakeUserMessage;
         crate::logging::intake_stage::after_if(observe, effect).await
-    }
-
-    async fn note_start_rolled_back_to_queued_delivery(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        start_attempt: TurnStartAttempt,
-        source: &'static str,
-    ) -> TurnViewDelivery {
-        if !super::reaction_lifecycle::is_real_discord_message_id(target.message_id) {
-            tracing::debug!(
-                channel_id = target.channel_id.get(),
-                message = target.message_id.get(),
-                target_kind = ?target.kind,
-                source,
-                "turn view start rollback skipped for non-Discord/synthetic message id"
-            );
-            return TurnViewDelivery::Delivered;
-        }
-
-        let target_lock = self.target_lock(target);
-        let _target_guard = target_lock.lock().await;
-
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, source));
-
-        let Some(current) = current else {
-            tracing::info!(
-                channel_id = target.channel_id.get(),
-                message = target.message_id.get(),
-                target_kind = ?target.kind,
-                source,
-                "turn view start rollback ignored without current pending state"
-            );
-            return TurnViewDelivery::Delivered;
-        };
-
-        if current.owner != owner
-            || current.applied != TurnViewState::Pending
-            || current.start_attempt != Some(start_attempt)
-        {
-            tracing::info!(
-                channel_id = target.channel_id.get(),
-                message = target.message_id.get(),
-                target_kind = ?target.kind,
-                source,
-                current_state = ?current.applied,
-                current_generation = current.owner.generation,
-                current_turn_id = %current.owner.turn_id,
-                current_start_attempt = current.start_attempt.map(TurnStartAttempt::get),
-                rollback_generation = owner.generation,
-                rollback_turn_id = %owner.turn_id,
-                rollback_start_attempt = start_attempt.get(),
-                "turn view start rollback ignored because current state is not the matching pending start attempt"
-            );
-            if current.applied.terminal() {
-                self.finalize_target_locked(target, &current, source, &target_lock);
-            } else {
-                self.targets.insert(target, current);
-            }
-            return TurnViewDelivery::Delivered;
-        }
-
-        let resolved_identity = current.identity.clone();
-        let delivery = self
-            .apply_diff(
-                shared,
-                target,
-                TurnViewState::Pending,
-                TurnViewState::Queued,
-                &resolved_identity,
-                source,
-            )
-            .await;
-        if !delivery.delivered() {
-            if matches!(delivery, TurnViewDelivery::FailedPermanent) {
-                self.discard_target_locked(target, source, &target_lock);
-            }
-            return delivery;
-        }
-
-        let applied_target =
-            Self::applied_target(owner, TurnViewState::Queued, resolved_identity, None);
-        self.targets.insert(target, applied_target.clone());
-        self.persist_target(target, &applied_target, shared, source);
-        TurnViewDelivery::Delivered
     }
 
     pub(in crate::services::discord) async fn note_turn_cleared(

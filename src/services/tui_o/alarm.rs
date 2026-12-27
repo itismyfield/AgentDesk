@@ -30,10 +30,16 @@ pub trait AlarmNotifier: Send + Sync {
 pub struct AlarmHealth {
     raised: Mutex<BTreeMap<String, Option<String>>>,
     notifications: Mutex<HashMap<String, NotificationState>>,
-    active: Mutex<BTreeMap<String, Option<String>>>,
+    active: Mutex<BTreeMap<String, String>>,
     agy_posts: Mutex<HashMap<(u64, uuid::Uuid), BTreeSet<u64>>>,
     retained_readers: Mutex<HashMap<u64, HashMap<String, tokio::time::Instant>>>,
-    not_found: Mutex<HashMap<u64, VecDeque<Instant>>>,
+    not_found: Mutex<HashMap<u64, NotFoundWindow>>,
+}
+
+#[derive(Default)]
+struct NotFoundWindow {
+    hits: VecDeque<Instant>,
+    incident: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,39 +123,39 @@ impl AlarmHealth {
         last.as_ref().map(Option::as_deref) != Some(detail)
     }
 
-    fn activate(&self, reason: &str, incident: Option<String>) -> Option<String> {
+    fn activate(&self, reason: &str, alarm: Option<&WriterAlarm>) -> String {
         locked(&self.active)
             .entry(reason.to_string())
-            .or_insert(incident)
+            .or_insert_with(|| match alarm {
+                Some(WriterAlarm::WaitingTooLong { incident, .. }) => incident.clone(),
+                Some(WriterAlarm::Blocked { serial, .. }) => format!("blocked:{serial}"),
+                _ => uuid::Uuid::new_v4().to_string(),
+            })
             .clone()
     }
 
-    fn clear_waiting(&self, channel: u64) {
-        locked(&self.active).remove(&format!("tui_o:{WAITING_TOO_LONG}:{channel}"));
+    fn clear(&self, channel: u64, kind: &str) {
+        locked(&self.active).remove(&format!("tui_o:{kind}:{channel}"));
     }
 
-    fn record_not_found(&self, channel: u64, now: Instant) -> bool {
+    fn record_not_found(&self, channel: u64, now: Instant) -> Option<String> {
         let mut not_found = locked(&self.not_found);
-        let hits = not_found.entry(channel).or_default();
+        let NotFoundWindow { hits, incident } = not_found.entry(channel).or_default();
         while hits.front().is_some_and(|hit| !within_window(*hit, now)) {
             hits.pop_front();
         }
         hits.push_back(now);
-        hits.len() >= NOT_FOUND_THRESHOLD
+        if hits.len() == NOT_FOUND_THRESHOLD {
+            *incident = uuid::Uuid::new_v4().to_string();
+        }
+        (hits.len() >= NOT_FOUND_THRESHOLD).then(|| incident.clone())
     }
 
-    fn resume_gateway(&self, channel: u64) {
-        let reason = format!("tui_o:{}:{channel}", PAUSED_NO_GATEWAY);
-        locked(&self.active).remove(&reason);
-    }
-
-    fn set_resume_pending(&self, channel: u64, pending: bool) {
-        let reason = format!("tui_o:{RESUME_PENDING}:{channel}");
-        let mut active = locked(&self.active);
+    fn set_pending(&self, channel: u64, kind: &str, pending: bool) {
         if pending {
-            active.insert(reason, None);
+            self.activate(&format!("tui_o:{kind}:{channel}"), None);
         } else {
-            active.remove(&reason);
+            self.clear(channel, kind);
         }
     }
 
@@ -163,10 +169,6 @@ impl AlarmHealth {
         active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
-    fn clear_unresolved(&self, channel: u64) {
-        locked(&self.active).remove(&format!("tui_o:unresolved:{channel}"));
-    }
-
     pub fn current_at(&self, now: Instant) -> Vec<String> {
         let mut current: BTreeSet<_> = locked(&self.active).keys().cloned().collect();
         current.extend(
@@ -174,7 +176,7 @@ impl AlarmHealth {
                 .keys()
                 .map(|(channel, _)| format!("tui_o:{AGY_POST}:{channel}")),
         );
-        locked(&self.not_found).retain(|channel, hits| {
+        locked(&self.not_found).retain(|channel, NotFoundWindow { hits, .. }| {
             hits.retain(|hit| within_window(*hit, now));
             if hits.len() >= NOT_FOUND_THRESHOLD {
                 current.insert(format!("tui_o:{NOT_FOUND_FREQUENT}:{channel}"));
@@ -197,7 +199,7 @@ pub fn health_reasons() -> Vec<String> {
 }
 
 pub fn gateway_resumed(channel: u64) {
-    PROCESS_HEALTH.resume_gateway(channel);
+    PROCESS_HEALTH.clear(channel, PAUSED_NO_GATEWAY);
 }
 
 fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
@@ -226,7 +228,8 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
         WriterAlarm::SelectionMissing => "selection_missing",
         WriterAlarm::BindingMissing => "binding_missing",
         WriterAlarm::WaitingTooLong { .. } => WAITING_TOO_LONG,
-        WriterAlarm::NotFound { .. } | WriterAlarm::CleanupRetired { .. } => return None,
+        WriterAlarm::NotFound { .. } => NOT_FOUND_FREQUENT,
+        WriterAlarm::CleanupRetired { .. } => return None,
     })
 }
 
@@ -299,45 +302,30 @@ impl AlarmRouter {
     }
 
     pub(crate) fn raise_at(&self, channel: u64, alarm: &WriterAlarm, now: Instant) {
-        let mut incident = match alarm {
-            WriterAlarm::WaitingTooLong { incident, .. } => Some(incident.clone()),
-            WriterAlarm::Blocked { serial, .. } => Some(format!("blocked:{serial}")),
-            WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. } => {
-                Some(uuid::Uuid::new_v4().to_string())
-            }
-            _ => None,
-        };
-        let kind = match alarm_kind(alarm) {
-            Some(kind) => {
-                if !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
-                    let reason = format!("tui_o:{kind}:{channel}");
-                    incident = self.health.activate(&reason, incident);
-                }
-                kind
-            }
-            None if matches!(alarm, WriterAlarm::NotFound { .. })
-                && self.health.record_not_found(channel, now) =>
-            {
-                NOT_FOUND_FREQUENT
-            }
-            None => return,
+        let Some(kind) = alarm_kind(alarm) else {
+            return;
         };
         let reason = format!("tui_o:{kind}:{channel}");
+        let incident = match alarm {
+            WriterAlarm::ResumeChromeSkipped { .. } => None,
+            WriterAlarm::NotFound { .. } => {
+                let Some(id) = self.health.record_not_found(channel, now) else {
+                    return;
+                };
+                Some(id)
+            }
+            _ => Some(self.health.activate(&reason, Some(alarm))),
+        };
         let detail = match alarm {
             WriterAlarm::Halted { detail } => Some(detail.as_str()),
             _ => None,
         };
         if self.health.latch(&reason, detail) {
-            if matches!(alarm, WriterAlarm::BindingMissing) {
-                tracing::warn!(
-                    channel,
-                    kind,
-                    ?alarm,
-                    "[tui_o] no binding; writer not started"
-                );
-            } else {
-                tracing::warn!(channel, kind, ?alarm, "[tui_o] writer alarm");
-            }
+            let message = match alarm {
+                WriterAlarm::BindingMissing => "[tui_o] no binding; writer not started",
+                _ => "[tui_o] writer alarm",
+            };
+            tracing::warn!(channel, kind, ?alarm, "{message}");
         }
         let Some(notifier) = &self.notifier else {
             return;
@@ -355,16 +343,17 @@ impl AlarmRouter {
             None if channel != 0 && stalls_output(alarm) => channel,
             None => return,
         };
-        let incident = incident.or_else(|| match alarm {
+        let incident = match alarm {
             WriterAlarm::RetiredSourceGrew {
                 cleanup_history: Some(job),
                 ..
             } => Some(format!("transition_cleanup:{job}")),
-            _ => None,
-        });
-        let notification_key = incident
-            .as_ref()
-            .map_or(reason.clone(), |incident| format!("{reason}:{incident}"));
+            _ => incident,
+        };
+        let notification_key = match &incident {
+            Some(id) => format!("{reason}:{id}"),
+            None => reason,
+        };
         let Some(attempt) = NotificationAttempt::begin(self.health.clone(), notification_key)
         else {
             return;
@@ -490,7 +479,7 @@ async fn enqueue_with_retry<F, Fut, E>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::services::tui_o::shadow::SourceId;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -528,7 +517,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<(u64, String)>>);
+    pub(in crate::services::tui_o) struct Recorder(Mutex<Vec<(u64, String)>>);
 
     impl AlarmNotifier for Recorder {
         fn notify(
@@ -542,7 +531,9 @@ mod tests {
         }
     }
 
-    fn router(alert_channel: Option<u64>) -> (AlarmRouter, Arc<Recorder>, Arc<AlarmHealth>) {
+    pub(in crate::services::tui_o) fn router(
+        alert_channel: Option<u64>,
+    ) -> (AlarmRouter, Arc<Recorder>, Arc<AlarmHealth>) {
         let recorder = Arc::new(Recorder::default());
         let health = Arc::new(AlarmHealth::default());
         let notifier = recorder.clone() as Arc<dyn AlarmNotifier>;
@@ -550,7 +541,7 @@ mod tests {
         (router, recorder, health)
     }
 
-    fn sent(recorder: &Recorder) -> Vec<(u64, String)> {
+    pub(in crate::services::tui_o) fn sent(recorder: &Recorder) -> Vec<(u64, String)> {
         recorder.0.lock().unwrap().clone()
     }
 
@@ -764,6 +755,7 @@ mod tests {
         );
         router.reconcile_retained_readers(FAILING, 2, &old[1..]);
         assert!(health.current_at(Instant::now()).contains(&reason));
+        assert_eq!(sent(&recorder), notices);
         router.reconcile_retained_readers(FAILING, 2, &[]);
         router.reconcile_retained_readers(FAILING, 3, &old[1..]);
         tokio::time::advance(Duration::from_secs(7199)).await;
@@ -780,7 +772,7 @@ mod tests {
         many[3].1 = AgeUnverified;
         router.reconcile_retained_readers(FAILING, 5, &many);
         assert!(health.current_at(Instant::now()).contains(&reason));
-        assert_eq!(sent(&recorder), notices);
+        assert_eq!(sent(&recorder).len(), 2);
         router.reconcile_retained_readers(FAILING, 3, &[]);
         assert!(!health.current_at(Instant::now()).contains(&reason));
     }
@@ -876,30 +868,52 @@ mod tests {
         assert_eq!(health.history(), reason);
     }
 
-    #[test]
-    fn a_pause_ends_on_gateway_return_while_blocked_and_history_stay() {
-        let (router, recorder, health) = router(Some(ALERT));
-        let start = Instant::now();
-        router.raise_at(FAILING, &WriterAlarm::PausedNoGateway, start);
-        router.raise_at(FAILING, &blocked(1), start);
-        health.resume_gateway(FAILING);
-        let later = start + NOT_FOUND_WINDOW * 3;
-        assert_eq!(health.current_at(later), ["tui_o:blocked:42"]);
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_ends_on_gateway_return_while_blocked_and_history_stay() {
+        use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+        use crate::services::tui_o::writer::test_support::{CHANNEL, Harness, piece};
 
-        router.raise_at(FAILING, &WriterAlarm::PausedNoGateway, later);
-        assert_eq!(
-            health.current_at(later),
-            ["tui_o:blocked:42", "tui_o:paused_no_gateway:42"]
+        let harness = Harness::new();
+        let (router, recorder, health) = router(Some(ALERT));
+        let mut writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            harness.port.clone(),
+            harness.lease.clone(),
+            router.clone(),
         );
+        let pause = format!("tui_o:{PAUSED_NO_GATEWAY}:{CHANNEL}");
+        let block = format!("tui_o:blocked:{CHANNEL}");
+        let first = piece("m1", "first");
+        harness.gate.acquired();
+        harness.gate.lost();
+        assert_eq!(writer.deliver(&first).await, Step::NoGateway);
+        assert_eq!(health.current_at(Instant::now()), [pause.clone()]);
+        router.raise(CHANNEL, blocked(1));
+        harness.gate.acquired();
+        assert_eq!(writer.deliver(&first).await, Step::Done);
+        assert_eq!(health.current_at(Instant::now()), [block.clone()]);
+        assert_eq!(health.history(), [block.clone(), pause.clone()]);
+
+        harness.gate.lost();
+        let second = piece("m2", "second");
+        assert_eq!(writer.deliver(&second).await, Step::NoGateway);
+        assert_eq!(health.current_at(Instant::now()), [block, pause]);
+        assert_eq!(writer.deliver(&second).await, Step::NoGateway);
+        let notices = sent(&recorder);
         assert_eq!(
-            health.history(),
-            ["tui_o:blocked:42", "tui_o:paused_no_gateway:42"]
-        );
-        assert_eq!(
-            sent(&recorder).len(),
+            notices
+                .iter()
+                .filter(|(_, text)| text.contains(PAUSED_NO_GATEWAY))
+                .count(),
             2,
-            "the latch still sends each kind once"
+            "each gateway loss sends one notice"
         );
+        assert_eq!(notices.len(), 3);
+        harness.gate.acquired();
+        assert_eq!(writer.deliver(&second).await, Step::Done);
+        assert_eq!(harness.port.posts(), ["first", "second"]);
     }
 
     #[test]
@@ -922,7 +936,8 @@ mod tests {
             router.raise_at(FAILING, &not_found, again + Duration::from_secs(offset));
         }
         assert_eq!(health.current_at(again + Duration::from_secs(2)), frequent);
-        assert_eq!(sent(&recorder).len(), 1);
+        router.raise_at(FAILING, &not_found, again + Duration::from_secs(3));
+        assert_eq!(sent(&recorder).len(), 2);
     }
 
     #[test]
