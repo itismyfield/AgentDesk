@@ -959,7 +959,7 @@ async fn seed_queue_for_tests(
 
 #[cfg(all(test, unix))]
 struct RecoveryReadyForTests {
-    _host: crate::services::discord::health::HerdrReadyChannel,
+    _host: crate::services::discord::health::HostedReadyChannel,
     muted: Vec<ChannelId>,
 }
 
@@ -977,7 +977,7 @@ fn ready_many_for_recovery_tests(channels: &[u64]) -> Option<RecoveryReadyForTes
     if crate::services::tui_o::cutover::boot_snapshot().is_some() || channels.is_empty() {
         return None;
     }
-    let _host = crate::services::discord::health::HerdrReadyChannel::claude_many(channels);
+    let _host = crate::services::discord::health::HostedReadyChannel::claude_many(channels);
     let mut muted = Vec::new();
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     for &channel in channels {

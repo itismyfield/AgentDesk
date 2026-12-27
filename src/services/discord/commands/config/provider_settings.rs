@@ -313,13 +313,13 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     let transition;
     let mut _held = None;
     if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
-        use super::super::tui_passthrough::herdr_settings;
+        use super::super::tui_passthrough::hosted_settings;
         channel_id = settings_store_channel(runtime_channel_id, async { channel_id }).await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);
         let held = transition.lock().await;
-        if !herdr_settings::dormant(shared, runtime_channel_id).await {
+        if !hosted_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
-            let command = herdr_settings::Command::begin(shared, runtime_channel_id).await;
+            let command = hosted_settings::Command::begin(shared, runtime_channel_id).await;
             let applied = command.fast(token, channel_id, Some(enabled), None).await;
             return applied
                 .map(|(_, applied)| applied.changed)

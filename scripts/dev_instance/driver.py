@@ -143,7 +143,7 @@ def turn_refusal(manifest, target, offset):
             end = data.rfind(b'\n') + 1
             text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data[:end].decode(errors='replace'))
             match = re.search(r'(?m)^(?:[0-9]{4}-\S+[ \t]+)?[ \t]*WARN[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
-                              r'(?:\w+::)+\w+: herdr turn refused: (host_unconfigured|hosted_herdr_unconfigured|'
+                              r'(?:\w+::)+\w+: session turn refused: (host_unconfigured|hosted_session_unconfigured|'
                               r'provider_unsupported|endpoint_not_local|executor_not_wired)(?:\(.*?\))? channel_id='
                               + re.escape(target) + r'(?=\s|$)', text)
             return offset + end, match[1] if match else None

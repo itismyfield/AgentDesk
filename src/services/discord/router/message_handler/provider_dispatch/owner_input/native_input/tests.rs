@@ -117,7 +117,7 @@ pub(in crate::services::discord) fn cold_attempt(
         );
     });
     (
-        json!({"nonce":format!("native-{channel}"),"provider":"claude","target":{"host":"herdr","owner":logical,"root":"/fixture","execution_nonce":nonce},
+        json!({"nonce":format!("native-{channel}"),"provider":"claude","target":{"host":"herdr_core","owner":logical,"root":"/fixture","execution_nonce":nonce},
         "source":{"kind":"pre_source","expected_session_id":session,"expected_transcript":path,"binding_watermark":null}}),
         path,
         session,
@@ -157,7 +157,7 @@ async fn input_9054_without_its_channel_owner_sends_no_key() {
             frame: "our input".into(),
             sources: vec![id.to_string()],
             attempt: json!({"nonce":format!("unowned-{channel}"),"provider":provider,
-                "target":{"host":"herdr","owner":"unowned","root":"/fixture","execution_nonce":"unowned"},
+                "target":{"host":"herdr_core","owner":"unowned","root":"/fixture","execution_nonce":"unowned"},
                 "source":{"kind":"existing","session_id":"native","transcript":transcript,
                     "file":[file.0,file.1],"offset":0}}),
         };
@@ -728,7 +728,7 @@ mod activation_e2e;
 mod pre_key {
     use super::*;
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
+    use crate::services::provider::cancel_token_claude_interrupt::HostedSubmission;
 
     const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
@@ -762,7 +762,7 @@ mod pre_key {
                 owner_node: "test-node".into(),
                 runtime_root: "test-root".into(),
             };
-            let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+            let state = token.prepare_hosted_interrupt(ProviderKind::Claude, &owner);
             let mailbox = shared.mailbox(channel);
             let user = poise::serenity_prelude::UserId::new(7);
             mailbox
@@ -789,7 +789,7 @@ mod pre_key {
             let leaf: effect::Leaf = Box::new(move |_| {
                 let mut input = state.submission.lock().unwrap();
                 assert!(state.prepare_input(&mut input));
-                state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
+                state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
                 scope::vetoed("composer running");
                 Ok(Completion::Held(NoKey::new(
                     Cause::Other,

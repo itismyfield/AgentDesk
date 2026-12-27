@@ -555,7 +555,6 @@ def resolve(segs, base, aliases):
 
 
 def same_tail(module, path):
-    """`herdr::autostart::real_tests` reached as `session_host::autostart::real_tests`: a re-exported module."""
     return module == path or len(module) >= 2 and module[-2:] == path[-2:]
 
 
