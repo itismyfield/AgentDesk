@@ -203,4 +203,3 @@ agentdesk services::discord::tui_prompt_relay::herdr_source::tests::* | removed 
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_stop_activation_http_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_terminate_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_terminate_o_e2e::real::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-agentdesk services::onboarding::secondary_command_provider_tests::* | removed | #9307 #11789 퇴역한 Qwen 사례가 빠지고 보조 공급자 내부 함수의 반환 상수만 입력별로 대조하던 시험을 삭제했다.
