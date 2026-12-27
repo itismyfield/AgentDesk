@@ -1,6 +1,7 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 from statistics import median
+import subprocess
 
 from ci.rust_test_sources import Inventory
 from generate_inventory_docs import GIANT_FILE_THRESHOLD, split_prod_test_lines
@@ -101,6 +102,7 @@ def measure_state(graph, state, repo):
         },
         "tables": {table: sorted(areas) for table, areas in sorted(tables.items()) if len(areas) > 1},
         "largest_cycle_modules": max(map(len, cycles), default=0),
+        "module_files": {node: sorted(paths) for node, paths in modules.items()},
         "discord_two_hop": {"modules": median(counts or [0]), "lines": median(lines or [0])},
     }
 
@@ -148,9 +150,48 @@ def giant_files(files):
     return {path: size for path, size in sorted(files.items()) if size >= GIANT_FILE_THRESHOLD}
 
 
-def compare(base, head):
+def renamed_modules(repo, base_sha, head_sha, base, head):
+    fields = subprocess.check_output(["git", "-C", str(repo), "diff", "-M", "--diff-filter=R", "--name-status",
+                                     "-z", base_sha, head_sha, "--", "*.rs"]).decode().split("\0")[:-1]
+    moves = dict(zip(fields[1::3], fields[2::3], strict=True))
+    origins = {target: path for path, target in moves.items()}
+    old, new = base["module_files"], head["module_files"]
+    old_paths, new_paths = (set().union(*modules.values()) for modules in (old, new))
+    owners = lambda modules, path: {node for node, files in modules.items() if path in files}
+    within = lambda node, prefix: node == prefix or node.startswith(prefix + "::")
+    def match(left, right, a, b):
+        return len(left) == len(right) and {b + n[len(a):] for n in left if within(n, a)} == right
+    prefixes = set()
+    for path, target in moves.items():
+        left, right = owners(old, path), owners(new, target)
+        if not left or not right: continue
+        a, b = min(left, key=len), min(right, key=len)
+        if (match(left, right, a, b) and a not in new and b not in old
+                and all(old[n] == [path] for n in left) and all(new[n] == [target] for n in right)):
+            prefixes.add((a, b))
+    candidates = defaultdict(set)
+    for a, b in prefixes:
+        for node, files in old.items():
+            target = b + node[len(a):]
+            if not within(node, a) or node in new or target in old or len(files) != 1 or len(new.get(target, ())) != 1:
+                continue
+            path, destination, root = files[0], new[target][0], node.partition("::crate")[0]
+            if (moves.get(path, destination) != destination or origins.get(destination, path) != path
+                    or path != destination and (path in new_paths or destination in old_paths)
+                    or moves.get(root, root) != target.partition("::crate")[0]
+                    or not match(owners(old, path), owners(new, destination), a, b)):
+                continue
+            candidates[node].add(target)
+    inverse = Counter(target for choices in candidates.values() for target in choices)
+    return {node: next(iter(choices)) for node, choices in candidates.items()
+            if len(choices) == 1 and inverse[next(iter(choices))] == 1}
+
+
+def compare(base, head, moves=None):
     errors, warnings = [], []
-    new_cycles = sorted(set(map(tuple, head["cyclic_edges"])) - set(map(tuple, base["cyclic_edges"])))
+    moves = moves or {}
+    old_cycles = {(moves.get(source, source), moves.get(target, target)) for source, target in base["cyclic_edges"]}
+    new_cycles = sorted(set(map(tuple, head["cyclic_edges"])) - old_cycles)
     if new_cycles:
         sample = "; ".join(f"{source} -> {target}" for source, target in new_cycles[:8])
         errors.append({"code": "new-cyclic-dependency", "section": "structure",
