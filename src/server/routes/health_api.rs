@@ -142,12 +142,14 @@ struct StartupHealth {
     doctor: serde_json::Value,
 }
 
-fn latest_startup_health(reasons: Option<Vec<serde_json::Value>>, detailed: bool) -> StartupHealth {
-    let doctor = crate::cli::doctor::startup::latest_startup_doctor_health_json(detailed);
+fn latest_startup_health(backlog_recovered: Option<bool>, detailed: bool) -> StartupHealth {
+    let (doctor, counts) =
+        crate::cli::doctor::startup::latest_startup_doctor_health(detailed, backlog_recovered);
     let status = startup_status_from_doctor(&doctor);
-    let mut degraded_reasons =
-        reasons.unwrap_or_else(|| startup_doctor_reasons_from_summary(&doctor));
-    ensure_startup_doctor_state_reason(&doctor, &mut degraded_reasons);
+    let mut degraded_reasons = startup_doctor_count_reasons(counts.failed, counts.warned);
+    if matches!(status, "doctor_pending" | "doctor_error") {
+        degraded_reasons.push(serde_json::json!(format!("startup_{status}")));
+    }
     let degraded = startup_status_is_degraded(status) || !degraded_reasons.is_empty();
     StartupHealth {
         status,
@@ -195,35 +197,6 @@ fn startup_doctor_count_reasons(failed_count: u64, warned_count: u64) -> Vec<ser
         )));
     }
     reasons
-}
-
-fn startup_doctor_reasons_from_summary(doctor: &serde_json::Value) -> Vec<serde_json::Value> {
-    let mut reasons = startup_doctor_count_reasons(
-        doctor["failed_count"].as_u64().unwrap_or(0),
-        doctor["warned_count"].as_u64().unwrap_or(0),
-    );
-    ensure_startup_doctor_state_reason(doctor, &mut reasons);
-    reasons
-}
-
-fn ensure_startup_doctor_state_reason(
-    doctor: &serde_json::Value,
-    reasons: &mut Vec<serde_json::Value>,
-) {
-    let reason = match doctor
-        .get("doctor_status")
-        .and_then(serde_json::Value::as_str)
-    {
-        Some("pending") => "startup_doctor_pending",
-        Some("error") => "startup_doctor_error",
-        _ => return,
-    };
-    if !reasons
-        .iter()
-        .any(|existing| existing.as_str() == Some(reason))
-    {
-        reasons.push(serde_json::json!(reason));
-    }
 }
 
 fn missing_mailbox(reason: &'static str, provider: Option<&str>) -> Response {

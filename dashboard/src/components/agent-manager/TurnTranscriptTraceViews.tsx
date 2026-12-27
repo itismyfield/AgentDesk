@@ -347,7 +347,7 @@ export function TurnTraceViewsSection({
 
       <div role="tabpanel" id={panelId} aria-labelledby={`${baseId}-${view}`} className="min-w-0">
         {view === "timing" && timing ? (
-          <div data-testid="turn-transcript-timing" className="min-w-0 [&_.aui-agent-timing]:rounded-none! [&_.aui-agent-timing]:border-0! [&_.aui-agent-timing]:bg-transparent! [&_.aui-agent-timing]:p-0! [&_.aui-agent-timing]:shadow-none! [&_.aui-agent-timing-axis]:grid-cols-1! [&_.aui-agent-timing-axis>span]:hidden! [&_.aui-agent-timing-head]:hidden! [&_.aui-agent-timing-lane]:h-9! [&_.aui-agent-timing-name]:hidden! [&_.aui-agent-timing-row]:grid-cols-1! [&_.aui-agent-timing-span]:top-2! [&_.aui-agent-timing-span]:h-5! [&_.aui-agent-timing-span]:rounded-(--r-sm)! [&_.aui-agent-timing-span]:leading-[18px]! [&_.aui-agent-timing-span[data-kind=waiting]]:[--lane:var(--fg-muted)]!">
+          <div data-testid="turn-transcript-timing" className="min-w-0 [&_.aui-agent-timing]:rounded-none! [&_.aui-agent-timing]:border-0! [&_.aui-agent-timing]:bg-transparent! [&_.aui-agent-timing]:p-0! [&_.aui-agent-timing]:shadow-none! [&_.aui-agent-timing-axis]:grid-cols-1! [&_.aui-agent-timing-axis>span]:hidden! [&_.aui-agent-timing-head]:hidden! sm:[&_.aui-agent-timing-lane]:h-9! [&_.aui-agent-timing-name]:hidden! [&_.aui-agent-timing-row]:grid-cols-1! sm:[&_.aui-agent-timing-span]:top-2! [&_.aui-agent-timing-span]:h-5! [&_.aui-agent-timing-span]:rounded-(--r-sm)! [&_.aui-agent-timing-span]:leading-[18px]! [&_.aui-agent-timing-span[data-kind=waiting]]:[--lane:var(--fg-muted)]!">
             <AgentTiming
               title={tr("실행 순서", "Execution timing")}
               labels={{
