@@ -6,38 +6,29 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         item: &Derived,
     ) -> bool {
-        if let Derived::Piece(piece) = item
-            && self.notice_missing.contains(&piece.unit_key)
-        {
-            let evidence = piece.notice_origin.as_deref().is_some_and(|origin| {
-                self.store.ledger().input_notices().evidence.contains_key(&(
-                    origin.record.source.clone(),
-                    origin.record.start,
-                    origin.record.end,
-                ))
-            });
-            let settled = super::super::owed::acked(self.store.ledger(), item);
-            if !evidence && !settled {
+        let Derived::Piece(piece) = item else {
+            return true;
+        };
+        if piece.unit_key.kind != UnitKind::InputNotice {
+            return true;
+        }
+        let ledger = self.store.ledger();
+        if super::super::owed::acked(ledger, item) {
+            self.notice_missing.remove(&piece.unit_key);
+            return true;
+        }
+        let id = piece.notice_origin.as_ref().map(|origin| {
+            let record = &origin.record;
+            (record.source.clone(), record.start, record.end)
+        });
+        if self.notice_missing.contains(&piece.unit_key) {
+            if !id.is_some_and(|id| ledger.input_notices().evidence.contains_key(&id)) {
                 return false;
             }
             self.notice_missing.remove(&piece.unit_key);
             return true;
         }
-        if super::super::owed::acked(self.store.ledger(), item) {
-            return true;
-        }
-        match item {
-            Derived::Piece(piece) if piece.unit_key.kind == UnitKind::InputNotice => {
-                piece.notice_origin.as_deref().is_none_or(|origin| {
-                    self.notice_cache.delivery_ready(&(
-                        origin.record.source.clone(),
-                        origin.record.start,
-                        origin.record.end,
-                    ))
-                })
-            }
-            _ => true,
-        }
+        id.is_none_or(|id| self.notice_cache.delivery_ready(&id))
     }
 
     pub(super) fn defer_notice_delivery(&mut self, piece: &PieceWork) {

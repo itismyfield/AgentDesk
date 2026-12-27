@@ -163,10 +163,6 @@ impl Trace {
 
     pub(super) fn posted(&self, ledger: &LedgerState, serial: u64, msg_id: u64) {
         let epoch = ledger.piece(serial).map_or(0, |piece| piece.epoch);
-        self.first_posted(serial, msg_id, epoch);
-    }
-
-    pub(super) fn first_posted(&self, serial: u64, msg_id: u64, epoch: u64) {
         if !self.0.posted.swap(true, Ordering::Relaxed) {
             self.emit(
                 "first_posted",
