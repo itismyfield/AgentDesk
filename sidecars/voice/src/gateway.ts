@@ -1,0 +1,341 @@
+import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  joinVoiceChannel, NetworkingStatusCode, VoiceConnectionStatus as Status,
+  type DiscordGatewayAdapterLibraryMethods,
+} from '@discordjs/voice'
+import {
+  GatewayIntentBits, GatewayOpcodes as Op, type GatewayReceivePayload, type GatewaySendPayload, type GatewayVoiceStateUpdate,
+} from 'discord-api-types/v10'
+import { connectAudio, type AudioLink } from './audio.ts'
+import type { VoiceCall, VoiceEvent, VoiceFrame, VoiceStage } from './events.ts'
+
+export interface Transport {
+  stateDir: string
+  open(receive: (packet: GatewayReceivePayload) => void, failed: () => void): {
+    send(packet: GatewaySendPayload): boolean
+    close(): void
+  }
+  join(options: Parameters<typeof joinVoiceChannel>[0], status: (state: Status) => void, failed: () => void): AudioLink
+}
+
+const discord: Transport = {
+  stateDir: join(homedir(), '.local', 'state', 'agentdesk-voice'),
+  open(receive, failed) {
+    const ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json')
+    ws.onmessage = event => {
+      try {
+        receive(JSON.parse(event.data))
+      } catch {
+        failed()
+      }
+    }
+    ws.onerror = ws.onclose = failed
+    return {
+      send(packet) {
+        if (ws.readyState !== WebSocket.OPEN) return false
+        ws.send(JSON.stringify(packet))
+        return true
+      },
+      close() { ws.close() },
+    }
+  },
+  join(options, status, failed) {
+    const voice = joinVoiceChannel(options)
+    voice.on('error', failed)
+    voice.on('stateChange', (prev, next) => {
+      if (next.status === prev.status) return
+      if (next.status === Status.Ready) {
+        const network = next.networking.state
+        if (network.code !== NetworkingStatusCode.Ready || !network.dave?.protocolVersion) return failed()
+      }
+      status(next.status)
+    })
+    if (voice.state.status === Status.Disconnected) queueMicrotask(failed)
+    return {
+      receiver: voice.receiver,
+      send(packet) {
+        if (voice.state.status !== Status.Ready) return false
+        const network = voice.state.networking.state
+        if (network.code !== NetworkingStatusCode.Ready) return false
+        const dave = network.dave
+        if (!dave?.protocolVersion || !dave.session?.ready || !dave.session.canEncrypt) return false
+        return voice.playOpusPacket(packet) === true
+      },
+      stop() { voice.setSpeaking(false) },
+      destroy() { if (voice.state.status !== Status.Destroyed) voice.destroy() },
+    }
+  },
+}
+
+function reserveIdentify(dir: string) {
+  const lock = join(dir, 'lock')
+  const ledger = join(dir, 'identifies.json')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  mkdirSync(lock, { mode: 0o700 })
+  try {
+    let times: number[] = []
+    try {
+      times = JSON.parse(readFileSync(ledger, 'utf8'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    if (!Array.isArray(times) || !times.every(Number.isSafeInteger)) return false
+    const now = Date.now()
+    const recent = times.filter(time => time > now - 86_400_000)
+    if (recent.length >= 20) return false
+    const pending = join(lock, 'pending')
+    writeFileSync(pending, JSON.stringify([...recent, now]), { mode: 0o600, flush: true })
+    renameSync(pending, ledger)
+    return true
+  } finally {
+    rmdirSync(lock)
+  }
+}
+
+export function startVoice(
+  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord,
+): VoiceCall | undefined {
+  if (env.VOICE_ENABLED !== '1') return
+  const { DISCORD_BOT_TOKEN: token, VOICE_GUILD_ID: guildId, VOICE_CHANNEL_ID: channelId } = env
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  const supported = major > 24 || (major === 24 && minor >= 17)
+  if (!supported || !token || !guildId || !channelId || !/^\d+$/.test(guildId) || !/^\d+$/.test(channelId)) {
+    emit({ type: 'error', stage: 'negotiation', fatal: true, generation: 0 })
+    return
+  }
+  const bots = new Set<string>()
+  let self: string
+  let link: AudioLink | undefined
+  let audio: ReturnType<typeof connectAudio> | undefined
+  let adapter: DiscordGatewayAdapterLibraryMethods | undefined
+  let generation = 0
+  let attempts = 0
+  let closed = false
+  let leaving = false
+  let sequence: number | null = null
+  let acknowledged = true
+  let heartbeat: NodeJS.Timeout | undefined
+  let deadline: NodeJS.Timeout | undefined
+  const stage = (): VoiceStage => generation || attempts ? 'reconnect' : 'negotiation'
+  const socket = io.open(receive, () => fail(stage()))
+
+  function armDeadline() {
+    clearTimeout(deadline)
+    deadline = setTimeout(() => fail(stage()), 20_000)
+  }
+
+  function detach() {
+    if (!audio) return
+    const current = audio
+    audio = undefined
+    current.close()
+    emit({ type: 'left', generation })
+  }
+
+  function disconnect() {
+    const current = link
+    link = undefined
+    detach()
+    current?.destroy()
+  }
+
+  function leave() {
+    if (closed) return
+    closed = true
+    clearTimeout(heartbeat)
+    clearTimeout(deadline)
+    disconnect()
+    socket.close()
+  }
+
+  function fail(stage: VoiceStage) {
+    if (closed) return
+    emit({ type: 'error', stage, fatal: true, generation })
+    leave()
+  }
+
+  function recovering() {
+    detach()
+    if (closed) return
+    if (attempts >= 3) return fail('reconnect')
+    armDeadline()
+    emit({ type: 'reconnecting', generation, attempt: ++attempts })
+  }
+
+  function stalled() {
+    emit({ type: 'error', stage: 'receive', fatal: false, generation })
+    leaving = true
+    recovering()
+    disconnect()
+  }
+
+  function enter() {
+    leaving = false
+    const connection = io.join({
+      guildId: guildId!, channelId: channelId!, selfDeaf: false, selfMute: false, daveEncryption: true,
+      adapterCreator(methods) {
+        adapter = methods
+        return {
+          sendPayload(packet: GatewayVoiceStateUpdate) {
+            if (link && packet.d.channel_id !== null) {
+              if (attempts >= 3) return false
+              recovering()
+              if (closed) return true
+            }
+            return socket.send(packet)
+          },
+          destroy() { adapter = undefined },
+        }
+      },
+    }, status => {
+      if (closed || connection !== link) return
+      if (status === Status.Ready && !audio) {
+        clearTimeout(deadline)
+        audio = connectAudio(connection, ++generation, bots, emit, stalled)
+        emit({ type: 'joined', generation })
+      } else if (status === Status.Disconnected || status === Status.Destroyed) {
+        fail(stage())
+      } else if (status === Status.Connecting && audio) {
+        recovering()
+      }
+    }, () => {
+      if (connection === link) fail(stage())
+    })
+    link = connection
+  }
+
+  function beat() {
+    if (!socket.send({ op: Op.Heartbeat, d: sequence })) return fail(stage())
+    acknowledged = false
+  }
+
+  function receive(packet: GatewayReceivePayload) {
+    if (closed) return
+    if (packet.op === Op.Hello) {
+      try {
+        if (heartbeat || !reserveIdentify(io.stateDir)) return fail('negotiation')
+      } catch {
+        return fail('negotiation')
+      }
+      const interval = packet.d.heartbeat_interval
+      function tick() {
+        if (!acknowledged) return fail(stage())
+        beat()
+        if (!closed) heartbeat = setTimeout(tick, interval)
+      }
+      heartbeat = setTimeout(tick, Math.random() * interval)
+      if (!socket.send({
+        op: Op.Identify,
+        d: {
+          token: token!, intents: GatewayIntentBits.Guilds | GatewayIntentBits.GuildVoiceStates,
+          properties: { os: process.platform, browser: 'agentdesk', device: 'agentdesk' },
+        },
+      })) fail('negotiation')
+    } else if (packet.op === Op.Heartbeat) beat()
+    else if (packet.op === Op.HeartbeatAck) acknowledged = true
+    else if (packet.op === Op.Dispatch) {
+      sequence = packet.s
+      if (packet.t === 'READY') {
+        self = packet.d.user.id
+        bots.add(self)
+        enter()
+      } else if (packet.t === 'GUILD_CREATE' && packet.d.id === guildId) {
+        for (const member of packet.d.members ?? []) if (member.user?.bot) bots.add(member.user.id)
+      } else if (packet.t === 'VOICE_SERVER_UPDATE' && packet.d.guild_id === guildId) {
+        adapter?.onVoiceServerUpdate(packet.d)
+      } else if (packet.t === 'VOICE_STATE_UPDATE' && packet.d.guild_id === guildId) {
+        const state = packet.d
+        if (state.member?.user?.bot) bots.add(state.user_id)
+        if (state.user_id !== self) return
+        if (leaving && state.channel_id === null) enter()
+        else if (!leaving && state.channel_id !== channelId) fail(stage())
+        else adapter?.onVoiceStateUpdate(state)
+      }
+    } else fail(stage())
+  }
+
+  armDeadline()
+  return {
+    play: frame => audio?.play(frame) ?? false,
+    stopPlayback: () => audio?.stop(),
+    leave,
+  }
+}
+
+interface RoundtripReport {
+  sent: boolean
+  latencyMs: number | null
+  errors: Record<VoiceStage, number>
+}
+
+export function roundtrip(env: NodeJS.ProcessEnv, report: (result: RoundtripReport) => void, io: Transport = discord) {
+  const errors = { negotiation: 0, receive: 0, send: 0, reconnect: 0 }
+  const summary: RoundtripReport = { sent: false, latencyMs: null, errors }
+  let call: VoiceCall | undefined
+  let clip: VoiceFrame | undefined
+  let length = 0
+  let started = 0
+  let timeout: NodeJS.Timeout | undefined
+  let finished = false
+  let playing = false
+
+  function finish() {
+    if (finished) return
+    finished = true
+    clearTimeout(timeout)
+    call?.leave()
+    report(summary)
+  }
+
+  function observe(event: VoiceEvent) {
+    if (finished) return
+    if (event.type === 'error') {
+      errors[event.stage]++
+      if (event.fatal) finish()
+    } else if (event.type === 'joined') {
+      timeout = setTimeout(() => { errors.receive++; finish() }, 30_000)
+    } else if (event.type === 'left') {
+      clearTimeout(timeout)
+      clip = undefined
+    } else if (event.type === 'frame' && !playing) {
+      if (!clip) {
+        started = performance.now()
+        length = 0
+        clip = { generation: event.generation, userId: event.userId, pcm16: Buffer.alloc(160_000) }
+      }
+      if (clip.userId === event.userId) length += event.pcm16.copy(clip.pcm16, length)
+    } else if (event.type === 'speechEnd' && clip?.userId === event.userId) {
+      clearTimeout(timeout)
+      playing = call!.play({ ...clip, pcm16: clip.pcm16.subarray(0, length) })
+      clip = undefined
+      if (!playing) { errors.send++; finish() }
+    } else if (event.type === 'sent') {
+      summary.latencyMs = Math.round(performance.now() - started)
+    } else if (event.type === 'playbackStopped') {
+      if (event.reason === 'interrupted') errors.reconnect++
+      summary.sent = event.reason === 'finished'
+      finish()
+    }
+  }
+
+  try {
+    call = startVoice(env, observe, io)
+    if (call) return finish
+  } catch {
+    errors.negotiation++
+    finish()
+  }
+}
+
+if (import.meta.main) {
+  const finish = roundtrip(process.env, summary => {
+    console.log(JSON.stringify(summary))
+    if (!summary.sent) process.exitCode = 1
+  })
+  if (finish) {
+    process.once('SIGINT', finish)
+    process.once('SIGTERM', finish)
+  }
+}
