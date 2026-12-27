@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-pub(crate) const HOST_CHANGE: &str = "기존 세션의 호스트와 현재 설정이 맞지 않아 입력을 전달하지 못했습니다. 관리자에게 기존 세션을 종료한 뒤 호스트 설정을 변경하고 서버를 재시작해 달라고 요청해 주세요.";
+pub const HOST_CHANGE: &str = "기존 세션의 호스트와 현재 설정이 맞지 않아 입력을 전달하지 못했습니다. 관리자에게 기존 세션을 종료한 뒤 호스트 설정을 변경하고 서버를 재시작해 달라고 요청해 주세요.";
 
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
