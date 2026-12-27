@@ -45,6 +45,7 @@ use native_input::submit;
 mod acp_input;
 #[cfg(unix)]
 mod busy_source;
+#[cfg(unix)]
 pub(super) mod held_effects;
 #[cfg(unix)]
 #[path = "../intake_turn/owned_busy.rs"]
@@ -346,6 +347,7 @@ pub(in crate::services::discord) fn owner_drive(
     let settled: Option<Owed> = drains.map(|pool| {
         let settled: Owed = std::sync::Arc::new(move || {
             let (pool, (mailbox, provider)) = (pool.clone(), owed.clone());
+            #[cfg(unix)]
             if let Some(shared) = &notice_runtime {
                 let restart = crate::services::discord::commands::effort_restart::kick;
                 restart(shared, ChannelId::new(channel));
