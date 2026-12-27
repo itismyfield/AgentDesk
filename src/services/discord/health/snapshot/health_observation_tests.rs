@@ -133,7 +133,6 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
 
 #[test]
 fn health_mailbox_omits_retired_stall_shadow_verdict() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     main_runtime().block_on(async {
         let registry = HealthRegistry::new();
         let shared = provider(&registry, "claude").await;
@@ -153,7 +152,6 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
     use poise::serenity_prelude::MessageId;
     use serde_json::json;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let registry = HealthRegistry::new();
     main_runtime().block_on(async {
         let shared = provider(&registry, "claude").await;
@@ -209,7 +207,6 @@ fn health_detail_reports_persisted_queue_holds_input() {
     use crate::services::turn_orchestrator::pending_queue_file_path;
     use serde_json::json;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let fixtures: Value = serde_json::from_str(include_str!(
         "../../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
     ))
@@ -287,13 +284,13 @@ fn health_detail_reports_persisted_queue_holds_input() {
 
 #[test]
 fn health_snapshot_parallel_actors_keep_other_channels() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let main = main_runtime();
     let parked = parked_runtime();
     let registry = HealthRegistry::new();
     let mut codex = discord::make_shared_data_for_tests();
     Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
-    let stored = discord::router::test_fixture::StoredRuntime::at(root.path());
+    let stored = discord::router::test_fixture::StoredRuntime::at(&root);
     stored.attach(&codex);
     let claude = main.block_on(async {
         let running = channel(6_871_310_000, 6);
@@ -378,7 +375,6 @@ async fn assert_answers_after_release(
 
 #[test]
 fn health_snapshot_by_late_start_keeps_the_request_deadline() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let main = main_runtime();
     let registry = HealthRegistry::new();
     let claude = main.block_on(provider(&registry, "claude"));
@@ -418,8 +414,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
 
 #[test]
 fn health_snapshot_timeout_preserves_park_and_episode() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+    let root = crate::config::runtime_root().unwrap();
     let main = main_runtime();
     let registry = HealthRegistry::new();
     let claude = main.block_on(provider(&registry, "claude"));
@@ -484,13 +479,12 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
 #[cfg(unix)]
 #[test]
 fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let main = main_runtime();
     let registry = HealthRegistry::new();
     let agy = main.block_on(provider(&registry, "antigravity"));
     let (recorded, control) = (channel(8_339_000_000, 3), channel(8_339_000_000, 4));
     let dir = root
-        .path()
         .join("o_store")
         .join(recorded.to_string())
         .join("agy-delivery");

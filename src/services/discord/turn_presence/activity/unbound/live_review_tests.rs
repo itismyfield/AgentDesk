@@ -151,7 +151,6 @@ impl Drop for LegacyFile {
 }
 #[test]
 fn s1e_runtime_marker_restore_preserves_legacy_and_canonical_priority() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let name = format!("s1-runtime-{}", uuid::Uuid::new_v4());
     let legacy = LegacyFile(PathBuf::from(session_host::legacy_tmp_session_path(
         &name,

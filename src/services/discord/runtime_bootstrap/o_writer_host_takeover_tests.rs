@@ -234,7 +234,6 @@ fn init_sources(store: &OStore, channel: u64) -> Vec<(SourceId, u64)> {
 
 #[test]
 fn codex_takeover_holds_the_gateway_fence_through_its_write_and_its_adoption_lock_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -432,7 +431,6 @@ async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
 #[cfg(unix)]
 #[test]
 fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

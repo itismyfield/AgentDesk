@@ -87,13 +87,7 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
             );
             core.world().sessions[0].live = true;
             if case.provider == ProviderKind::Codex {
-                core.world().sessions[0].report("blocked");
-                assert_eq!(
-                    runtime.block_on(interrupt_hosted(pool, &case.token, &case.provider)),
-                    HostedDelivery::NotSent(HostedNotSent::Unobserved),
-                    "{kind:?}"
-                );
-                core.world().sessions[0].report("working");
+                core.world().sessions[0].ask("permission", "Run it?");
             }
             for expected in [
                 HostedDelivery::Sent,
@@ -548,13 +542,16 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
             );
             assert!(
                 match mode {
-                    0 => !matches!(stop, CommandStop::HostRefused | CommandStop::NoActiveTurn),
-                    2 | 4 | 5 => matches!(stop, CommandStop::HostRefused),
+                    0 | 4 => matches!(
+                        stop,
+                        CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
+                    ),
+                    2 | 5 => matches!(stop, CommandStop::HostRefused),
                     _ => matches!(stop, CommandStop::NoActiveTurn),
                 },
                 "mode {mode}"
             );
-            assert_eq!(case.escapes(), usize::from(mode == 0));
+            assert_eq!(case.escapes(), usize::from(matches!(mode, 0 | 4)));
         });
     }
 }
@@ -776,38 +773,43 @@ fn stop_restarted_turns(surfaces: &[&str]) {
 }
 
 #[test]
-fn codex_stop_retains_modal_guard() {
+fn codex_stop_cancels_an_open_prompt_once_and_refuses_unread_or_replaced_turns() {
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
+    for (mode, refusal) in [
+        ("permission", None),
+        ("question", None),
+        ("permission after pin", None),
+        ("unread", Some(HostedNotSent::Unobserved)),
+        ("replaced after pin", Some(HostedNotSent::Identity)),
+    ] {
         with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
             let world = case.rig.core.shared_world();
-            let mut refusal = HostedNotSent::Unobserved;
-            match mode {
-                "asks" => case.show_approval_text(),
-                "replaced after pin" => {
-                    *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
-                    refusal = HostedNotSent::Identity;
+            let change: Box<dyn FnOnce() + Send> = match mode {
+                "permission" | "question" => {
+                    world.lock().unwrap().sessions[0].ask(mode, "Continue?");
+                    Box::new(|| {})
                 }
-                _ => {
-                    *AFTER_CODEX_PIN.lock().unwrap() = Some(Box::new(move || {
-                        let mut core = world.lock().unwrap();
-                        if mode == "unread" {
-                            core.down = true;
-                        } else {
-                            core.sessions[0].ask("approval", "Approve?");
-                        }
-                    }))
-                }
+                "permission after pin" => Box::new(move || {
+                    world.lock().unwrap().sessions[0].ask("permission", "Continue?");
+                }),
+                "unread" => Box::new(move || world.lock().unwrap().down = true),
+                _ => case.next_codex_turn(),
+            };
+            *AFTER_CODEX_PIN.lock().unwrap() = Some(change);
+            let expected = refusal.map_or(HostedDelivery::Sent, HostedDelivery::NotSent);
+            let stop = user_stop(case, runtime, "!stop");
+            assert_eq!(stop, HostedStop::Requested(expected), "{mode}");
+            assert_eq!(case.escapes(), usize::from(refusal.is_none()), "{mode}");
+            if refusal.is_none() {
+                assert_eq!(
+                    user_stop(case, runtime, "!stop"),
+                    HostedStop::AlreadyRequested
+                );
+                assert_eq!(case.escapes(), 1, "{mode}");
             }
-            assert_eq!(
-                user_stop(case, runtime, "!stop"),
-                HostedStop::Requested(HostedDelivery::NotSent(refusal)),
-                "{mode}"
-            );
-            assert_eq!(case.escapes(), 0, "{mode}");
         });
     }
 }

@@ -60,7 +60,6 @@ async fn observe(
 
 #[tokio::test]
 async fn snapshot_only_classifies_current_short_circuit_free_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (fixture, pool) = database().await;
     let key = -914802601;
     let mut peer = hold(&pool, key).await;
@@ -148,7 +147,6 @@ async fn snapshot_only_classifies_current_short_circuit_free_pg() {
 
 #[tokio::test]
 async fn snapshot_transition_pending_identity_and_new_streak_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (fixture, pool) = database().await;
     let key = -914802602;
     let (_capture, mut reader) = capture();
@@ -243,7 +241,6 @@ async fn snapshot_transition_pending_identity_and_new_streak_pg() {
 
 #[tokio::test]
 async fn snapshot_filters_database_bigint_namespace_and_exact_key_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (fixture, pool) = database().await;
     let base = crate::db::postgres::postgres_test_database_url_base().unwrap();
     let other_pool = sqlx::PgPool::connect(&format!("{base}/postgres"))
@@ -291,7 +288,6 @@ async fn snapshot_filters_database_bigint_namespace_and_exact_key_pg() {
 
 #[tokio::test]
 async fn snapshot_concurrency_and_cancellation_keep_reserved_budget_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (fixture, pool) = database().await;
     let key = 914802604;
     let diagnostics = Diagnostics::default();
