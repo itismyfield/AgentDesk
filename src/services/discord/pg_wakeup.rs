@@ -10,16 +10,7 @@ use tokio::time::Instant;
 
 pub const FALLBACK: Duration = Duration::from_secs(60);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
-const OUTBOX: &str = "adk_outbox";
 const INTAKE: &str = "adk_cluster_intake";
-const ROUTINE_DUE: &str = "adk_routine_due";
-const DELEGATION_RESULT: &str = "adk_delegation_result";
-const PRESENCE_UNBOUND: &str = "adk_presence_unbound";
-const OWNER_CONTROL: &str = "adk_owner_control";
-const USER_PAIRING: &str = "adk_user_pairing";
-const PROJECT_ENGINE: &str = "adk_project_engine";
-const GLOBAL_STOP: &str = "adk_global_stop";
-const SESSION_CHOICE: &str = "adk_session_choice";
 const DASHBOARD: &str = "adk_dashboard";
 const DASHBOARD_BACKLOG: usize = 256;
 
@@ -58,6 +49,18 @@ pub enum Topic {
     SessionChoice,
 }
 
+const TOPICS: &[(Topic, &str)] = &[
+    (Topic::Outbox, "adk_outbox"),
+    (Topic::RoutineDue, "adk_routine_due"),
+    (Topic::DelegationResult, "adk_delegation_result"),
+    (Topic::OwnerControl, "adk_owner_control"),
+    (Topic::PresenceUnbound, "adk_presence_unbound"),
+    (Topic::UserPairing, "adk_user_pairing"),
+    (Topic::ProjectEngine, "adk_project_engine"),
+    (Topic::GlobalStop, "adk_global_stop"),
+    (Topic::SessionChoice, "adk_session_choice"),
+];
+
 #[derive(Clone)]
 pub enum DashboardNotice {
     Changed(String),
@@ -82,15 +85,7 @@ type IntakeKey = (String, String);
 pub(crate) struct Hub {
     options: Arc<PgConnectOptions>,
     dropped: Arc<Notify>,
-    outbox: Signal,
-    routine: Signal,
-    delegation_result: Signal,
-    owner_control: Signal,
-    presence_unbound: Signal,
-    user_pairing: Signal,
-    project_engine: Signal,
-    global_stop: Signal,
-    session_choice: Signal,
+    topics: [Signal; TOPICS.len()],
     dashboard: broadcast::Sender<DashboardNotice>,
     listening: watch::Sender<bool>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
@@ -128,15 +123,9 @@ impl Hub {
     }
 
     fn wake_all(&self) {
-        self.outbox.pulse();
-        self.routine.pulse();
-        self.delegation_result.pulse();
-        self.owner_control.pulse();
-        self.presence_unbound.pulse();
-        self.user_pairing.pulse();
-        self.project_engine.pulse();
-        self.global_stop.pulse();
-        self.session_choice.pulse();
+        for signal in &self.topics {
+            signal.pulse();
+        }
         let _ = self.dashboard.send(DashboardNotice::Missed);
         self.wake_intake(None);
         self.listening.send_replace(true);
@@ -158,15 +147,7 @@ enum SubscriptionSource {
 impl SubscriptionSource {
     fn signal<'a>(&'a self, hub: &'a Hub) -> &'a Signal {
         match self {
-            Self::Topic(Topic::Outbox) => &hub.outbox,
-            Self::Topic(Topic::RoutineDue) => &hub.routine,
-            Self::Topic(Topic::DelegationResult) => &hub.delegation_result,
-            Self::Topic(Topic::OwnerControl) => &hub.owner_control,
-            Self::Topic(Topic::PresenceUnbound) => &hub.presence_unbound,
-            Self::Topic(Topic::UserPairing) => &hub.user_pairing,
-            Self::Topic(Topic::ProjectEngine) => &hub.project_engine,
-            Self::Topic(Topic::GlobalStop) => &hub.global_stop,
-            Self::Topic(Topic::SessionChoice) => &hub.session_choice,
+            Self::Topic(topic) => &hub.topics[*topic as usize],
             Self::Intake(signal) => signal,
         }
     }
@@ -319,15 +300,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
     let hub = Arc::new(Hub {
         options,
         dropped: Arc::new(Notify::new()),
-        outbox: Signal::default(),
-        routine: Signal::default(),
-        delegation_result: Signal::default(),
-        owner_control: Signal::default(),
-        presence_unbound: Signal::default(),
-        user_pairing: Signal::default(),
-        project_engine: Signal::default(),
-        global_stop: Signal::default(),
-        session_choice: Signal::default(),
+        topics: Default::default(),
         dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
         listening: watch::Sender::new(false),
         intake: Mutex::new(HashMap::new()),
@@ -382,20 +355,9 @@ fn stopped_listening(hub: &Weak<Hub>) {
 async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(pool).await?;
     listener.eager_reconnect(false);
+    let channels = TOPICS.iter().map(|&(_, name)| name);
     listener
-        .listen_all([
-            OUTBOX,
-            INTAKE,
-            ROUTINE_DUE,
-            DELEGATION_RESULT,
-            OWNER_CONTROL,
-            PRESENCE_UNBOUND,
-            USER_PAIRING,
-            PROJECT_ENGINE,
-            GLOBAL_STOP,
-            SESSION_CHOICE,
-            DASHBOARD,
-        ])
+        .listen_all(channels.chain([INTAKE, DASHBOARD]))
         .await?;
     let Some(connected) = hub.upgrade() else {
         return Ok(());
@@ -414,15 +376,6 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
         };
         if let Some(notice) = notice {
             match notice.channel() {
-                OUTBOX => connected.outbox.pulse(),
-                ROUTINE_DUE => connected.routine.pulse(),
-                DELEGATION_RESULT => connected.delegation_result.pulse(),
-                OWNER_CONTROL => connected.owner_control.pulse(),
-                PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
-                USER_PAIRING => connected.user_pairing.pulse(),
-                PROJECT_ENGINE => connected.project_engine.pulse(),
-                GLOBAL_STOP => connected.global_stop.pulse(),
-                SESSION_CHOICE => connected.session_choice.pulse(),
                 DASHBOARD => {
                     let changed = DashboardNotice::Changed(notice.payload().to_owned());
                     let _ = connected.dashboard.send(changed);
@@ -433,7 +386,11 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                         connected.wake_intake(Some(&key));
                     }
                 }
-                _ => {}
+                channel => {
+                    if let Some(&(topic, _)) = TOPICS.iter().find(|(_, name)| *name == channel) {
+                        connected.topics[topic as usize].pulse();
+                    }
+                }
             }
         } else {
             connected.wake_all();
