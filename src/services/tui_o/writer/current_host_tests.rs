@@ -212,6 +212,70 @@ async fn unresolved_pending_suffix_keeps_missing_source_halted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn rebound_current_source_lost_without_absence_stays_halted() {
+    if !child_case(concat!(
+        module_path!(),
+        "::rebound_current_source_lost_without_absence_stays_halted"
+    )) {
+        return;
+    }
+    let view = View::new();
+    view.bind(1, None, 0);
+    view.checkpoint(1);
+    view.bind(2, Some(0), 1);
+    view.bind(3, Some(1), 0);
+    let (mut sources, resumed) = view.resume(false);
+    resumed.unwrap();
+    sources.follow(&mut view.h.writer()).unwrap();
+    drop(sources);
+    assert_eq!(view.h.channel().binding_checkpoint().unwrap(), Some(3));
+    std::fs::remove_file(&view.ids[0].path).unwrap();
+    let (sources, result) = view.resume(false);
+    assert!(result.is_err(), "the lost current source must stay visible");
+    assert!(!sources.is_parked(&view.ids[0]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn parked_source_bound_again_halts_until_a_restart_reopens_it() {
+    if !child_case(concat!(
+        module_path!(),
+        "::parked_source_bound_again_halts_until_a_restart_reopens_it"
+    )) {
+        return;
+    }
+    let view = View::new();
+    view.bind(1, None, 0);
+    view.checkpoint(1);
+    view.bind(2, Some(0), 1);
+    let held = view.ids[0].path.with_extension("held");
+    std::fs::rename(&view.ids[0].path, &held).unwrap();
+    let (stop, ready, task, alarms) = actor(&view, false);
+    until("the historical source must park", || {
+        *ready.borrow() || task.is_finished()
+    })
+    .await;
+    assert!(*ready.borrow(), "{:?}", alarms.halted());
+    view.bind(3, Some(1), 0);
+    until("a parked source bound again must halt", || {
+        task.is_finished()
+    })
+    .await;
+    assert!(!alarms.halted().is_empty());
+    assert_eq!(view.h.channel().binding_checkpoint().unwrap(), Some(2));
+    assert!(task.await.unwrap().is_some());
+    drop(stop);
+    std::fs::rename(&held, &view.ids[0].path).unwrap();
+    let (stop, ready, task, alarms) = actor(&view, false);
+    until("a restart must reopen the returned source", || {
+        *ready.borrow() || task.is_finished()
+    })
+    .await;
+    assert!(*ready.borrow(), "{:?}", alarms.halted());
+    assert_eq!(view.h.channel().binding_checkpoint().unwrap(), Some(3));
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn missing_parked_source_skips_replay_and_warning_after_restart() {
     use crate::services::tui_o::store::ledger::input_notices::{
         MigrationHistory, MigrationSnapshot, NoticeEntry,

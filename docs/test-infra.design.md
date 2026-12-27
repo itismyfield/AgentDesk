@@ -448,7 +448,7 @@ E-14의 thread 선언이나 E-50/E-51의 herdr cell만으로 위 칸이 채워�
 
 상태 차트는 **해당**이다. r2에서는 기존 중앙 임대 모델을 아래 가정 표로 대체하며 TLC는 구현 조각0에서 실행한다.
 설계 CLEAN 판정은 끝났으므로 별도 설계 리뷰를 추가하지 않는다. 모델·반례·뮤턴트는 구현 조각의 수용 증거다.
-모델 경로는 `docs/statecharts/test-instance-lease/`로 제안한다.
+모델은 저장소에 넣지 않고 반례와 결론만 이슈에 적는다.
 
 | r2 가정/상태 | 구현·모델 행동 | 깨뜨릴 RED/뮤턴트 |
 | --- | --- | --- |
@@ -667,15 +667,4 @@ Herdr 사용자 기본 엔드포인트의 동의 시험은 실제 서버의 설�
 
 12-20 비교는 프로세스·DB·증거 디렉터리가 다른 두 실행에서 바인딩의 전이/원인/훅, 실제 프로바이더 영수증의 입력 순서, Discord POST/PATCH·원본 답글 대상·반응 PUT/DELETE 순서를 수집한다. 독립 실행마다 다른 메시지 ID는 등장 순서로, 푸터의 벽시계 값은 종류로 치환한다. 본문·순서·동일 메시지 수정·반응 추가/삭제는 비교에 남는다. #8691의 2초는 부모 마지막 transcript 행과 Discord 입력 B **발송** 사이이고, B의 프로바이더 **수신**까지는 기존 10초 상한을 쓴다. 40초 backstop을 기다려 통과시키지 않는다.
 
-`person_origin_queue_replays_the_tlc_path`는 `PersonOriginQueue.cfg`에서 TLC가 만든 여섯 상태의 실제 간선을 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. Statecharts TLC의 0번 샤드가 아래와 같이 경로를 다시 뽑아 저장된 JSON과 비교한다. JSON만 바뀌어도 PR의 Rust 빌드와 시험을 선택한다. 모델/설정을 바꾸면 이 경로와 Rust 대응을 함께 검토한다.
-
-```sh
-model=docs/statecharts/input-single-path
-work=$(mktemp -d)
-java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 -fp 0 -metadir "$work/states" \
-  -dump dot,actionlabels "$work/trace.dot" -config "$model/PersonOriginQueue.cfg" "$model/PersonOriginQueue.tla" &&
-  python3 scripts/e2e/person_origin_trace.py < "$work/trace.dot" > "$work/trace.json" &&
-  cmp "$work/trace.json" "$model/PersonOriginQueue.trace.json"
-```
-
-`PersonOriginQueueSplitBinds.cfg`는 첫 Promote에서 `AtomicBinds`가 깨지는 음성 대조다. 다른 모델을 한꺼번에 시작할 필요는 없다.
+`person_origin_queue_replays_the_tlc_path`는 상태 모델에서 뽑은 여섯 상태의 경로를 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. 기대 경로는 시험 안에 있다.
