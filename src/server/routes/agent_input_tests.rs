@@ -1850,7 +1850,7 @@ mod dashboard_response_types {
         } else {
             assert!(
                 std::fs::read_to_string(path).is_ok_and(|file| file == generated),
-                "Run WRITE_DASHBOARD_TYPES=1 cargo test -p agentdesk --lib dashboard_response_types_match_rust"
+                "Run WRITE_DASHBOARD_TYPES=1 cargo nextest run -p agentdesk --lib dashboard_response_types_match_rust"
             );
         }
     }

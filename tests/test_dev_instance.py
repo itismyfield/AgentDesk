@@ -418,8 +418,7 @@ allowed_bot_ids: [900003]
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
         self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
-        for key in ("herdr_turn_enabled", "herdr_codex_turn_enabled",
-                    "herdr_cancel_enabled", "herdr_terminate_enabled"):
+        for key in ("herdr_turn_enabled", "herdr_codex_turn_enabled"):
             with self.subTest(key=key):
                 self.assertNotIn(key, config.get("runtime", {}))
         self.assertTrue(config["cluster"]["intake_routing"]["enabled"])

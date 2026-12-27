@@ -241,7 +241,7 @@ Each bot identity has a distinct role so message intent stays unambiguous:
 Claude Code and Codex channels run as interactive terminal sessions (`providers.<provider>.runtime: tui`, the default). A channel turn without a managed terminal is refused before it starts; only one-shot calls run the provider CLI directly.
 
 - **New managed TUI channels** — [Onboarding](docs/onboarding.md) selects the only responding engine. When both hc and rex are available, it lists hc first and asks you to choose. Threads inherit their parent channel’s selection unless assigned separately.
-- **Session permissions** — Interrupts and operator termination are available by default, subject to authorization checks. Set `runtime.session_cancel_enabled` to `false` to disable interrupts or `runtime.session_terminate_enabled` to `false` to disable termination and automatic expiry. A previous `runtime.herdr_cancel_enabled: false` or `runtime.herdr_terminate_enabled: false` still disables that operation unless the corresponding new setting is present.
+- **Session permissions** — Interrupts and operator termination are available by default, subject to authorization checks. Set `runtime.session_cancel_enabled` to `false` to disable interrupts or `runtime.session_terminate_enabled` to `false` to disable termination and automatic expiry.
 - **Terminal input in Discord** — Supported TUI paths relay input typed in the terminal and its output to the bound channel. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) tracks the remaining differences between hosts.
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.
 - **After a `dcserver` restart** — AgentDesk can reattach to a surviving session only when the recorded endpoint, session binding and process identity match. Where the provider supports resume, a new CLI process can continue the conversation using its saved provider session ID.
@@ -356,7 +356,7 @@ AgentDesk keeps settings in multiple surfaces on purpose. The contract is per-su
 | Channel provider rules | `onboarding.provider_suffix_map` / `default_provider` | Registry defaults, then YAML entries: add a key, replace its provider, or set its value to `null` to remove that suffix. An empty section preserves registry behavior. | Applied from the server config snapshot (including successful hot reload). Explicit provider selections win. | Channel dispatch and onboarding |
 
 <!-- BEGIN GENERATED: runtime setting precedence -->
-<!-- Generated from the key table in src/services/settings/resolve; regenerate: ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo test --lib services::settings::resolve:: -->
+<!-- Generated from the key table in src/services/settings/resolve; regenerate: ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo nextest run --lib services::settings::resolve:: -->
 
 Rust readers resolve these keys with `settings::resolve`: the persisted value when it outranks YAML, else the node's YAML snapshot, else the default. An unreadable kv layer falls through to YAML and the default.
 
