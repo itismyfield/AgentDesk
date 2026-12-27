@@ -39,35 +39,32 @@ pub async fn ensure_queue_reaction_or_fallback_http(
     let (correlation_id, semantic_event_id) =
         reaction_control_reply_delivery_ids(channel_id, message_id, reason);
     #[cfg(any(test, feature = "test-support"))]
-    {
-        let _ = (http, shared);
-        TEST_REPLY_DELIVERIES.with(|deliveries| {
-            deliveries
-                .borrow_mut()
-                .push((reason, correlation_id, semantic_event_id));
-        });
+    if TEST_REPLY_DELIVERIES.with(|deliveries| {
+        deliveries
+            .borrow_mut()
+            .push((reason, correlation_id.clone(), semantic_event_id.clone()));
+        true
+    }) {
+        return false;
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    if let Err(error) = super::serenity_reference::send_referenced_lifecycle_notice(
+        http.clone(),
+        shared.clone(),
+        channel_id,
+        message_id,
+        "📬 큐에 추가됨 — 리액션 표시는 실패했지만 메시지는 큐잉되었습니다.",
+        correlation_id,
+        semantic_event_id,
+    )
+    .await
     {
-        if let Err(error) = super::serenity_reference::send_referenced_lifecycle_notice(
-            http.clone(),
-            shared.clone(),
-            channel_id,
-            message_id,
-            "📬 큐에 추가됨 — 리액션 표시는 실패했지만 메시지는 큐잉되었습니다.",
-            correlation_id,
-            semantic_event_id,
+        tracing::warn!(
+            channel_id = channel_id.get(),
+            message_id = message_id.get(),
+            reason = reason.key(),
+            error = %error,
+            "[discord] reaction-control lifecycle notice delivery failed"
         )
-        .await
-        {
-            tracing::warn!(
-                channel_id = channel_id.get(),
-                message_id = message_id.get(),
-                reason = reason.key(),
-                error = %error,
-                "[discord] reaction-control lifecycle notice delivery failed"
-            )
-        }
     }
     false
 }
