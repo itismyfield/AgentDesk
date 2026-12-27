@@ -6,7 +6,6 @@ use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
-use super::hosted::transport::socket_witness;
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
 use super::terminal_choice::{Mode, note_live, switch_mode};
@@ -463,8 +462,7 @@ impl<'a> Place<'a> {
             return Err(held("it is still being created"));
         }
         let host = self.host()?;
-        let server =
-            || socket_witness(Path::new(&self.endpoint.socket_addr)).map_err(|e| format!("{e:?}"));
+        let server = || host.server_witness().map_err(|e| format!("{e:?}"));
         let witness = server()?;
         let handle = host
             .find_by_idempotency_key(nonce)
