@@ -27,10 +27,9 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
         };
     }
 
-    let get = |path| crate::cli::client::get_json_at(&base, path, true);
-    match get("/api/health/detail").or_else(|detail_error| {
+    match crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(|detail_error| {
         if detail_error.status == Some(404) {
-            get("/api/health")
+            crate::cli::client::get_json_at(&base, "/api/health")
         } else {
             Err(detail_error)
         }
@@ -41,13 +40,31 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             error: None,
             failure: None,
         },
-        Err(e) => HealthSnapshot {
-            base,
-            body: None,
-            failure: e.status.map(HealthFailure::Status),
-            error: Some(e.message),
-        },
+        Err(e) => {
+            let reply = e.reply.unwrap_or_default();
+            let answered = e.status == Some(503) && reports_unhealthy(&reply);
+            let error = e.status.map_or(e.message, |code| {
+                let reason = reply["error"].as_str().unwrap_or_default();
+                crate::cli::client::status_error_message(code, reason)
+            });
+            HealthSnapshot {
+                base,
+                failure: e.status.filter(|_| !answered).map(HealthFailure::Status),
+                error: (!answered).then_some(error),
+                body: answered.then_some(reply),
+            }
+        }
     }
+}
+
+fn reports_unhealthy(reply: &Value) -> bool {
+    reply["status"] == "unhealthy"
+        && reply["version"].is_string()
+        && reply["db"].is_boolean()
+        && reply["server_up"].is_boolean()
+        && reply["degraded_reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().all(Value::is_string))
 }
 
 #[cfg(test)]

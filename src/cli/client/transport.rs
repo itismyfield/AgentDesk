@@ -1,11 +1,11 @@
 use super::*;
 
 pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json_at(&api_base(), method, path, body, Caller::Client(false)).map_err(|e| e.message)
+    request_json_at(&api_base(), method, path, body, Caller::Client).map_err(|error| error.message)
 }
 
-pub(crate) fn get_json_at(base: &str, path: &str, doctor: bool) -> Result<Value, RequestError> {
-    request_json_at(base, "GET", path, None, Caller::Client(doctor))
+pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, RequestError> {
+    request_json_at(base, "GET", path, None, Caller::Client)
 }
 
 pub fn cmd_api(
@@ -21,7 +21,7 @@ pub fn cmd_api(
 }
 
 enum Caller<'a> {
-    Client(bool),
+    Client,
     Api(Option<&'a str>),
 }
 
@@ -29,6 +29,7 @@ enum Caller<'a> {
 pub(crate) struct RequestError {
     pub status: Option<u16>,
     pub message: String,
+    pub reply: Option<Value>,
 }
 
 impl From<String> for RequestError {
@@ -36,6 +37,7 @@ impl From<String> for RequestError {
         Self {
             status: None,
             message,
+            reply: None,
         }
     }
 }
@@ -87,34 +89,19 @@ fn request_json_at(
     let resp = match resp {
         Ok(resp) => resp,
         Err(ureq::Error::Status(code, resp)) => {
-            let doctor = matches!(caller, Caller::Client(true));
-            let unavailable = doctor && code == 503 && resp.get_url() == url;
+            let redirected = resp.get_url() != url;
             let body = resp.into_string().unwrap_or_default();
-            if unavailable
-                && let Ok(value) = serde_json::from_str::<Value>(&body)
-                && value["status"] == "unhealthy"
-                && value["version"].is_string()
-                && value["ok"].is_boolean()
-                && value["db"].is_boolean()
-                && value["server_up"].is_boolean()
-                && let Some(reasons) = value["degraded_reasons"].as_array()
-                && reasons.iter().all(Value::is_string)
-            {
-                return Ok(value);
-            }
-            let message = status_error_message(code, if doctor { "" } else { &body });
+            let mut message = status_error_message(code, &body);
+            let reply = serde_json::from_str::<Value>(&body).ok();
             if matches!(caller, Caller::Api(_))
-                && let Ok(json) = serde_json::from_str::<Value>(&body)
-                && let Some(context) = json.get("context")
+                && let Some(context) = reply.as_ref().and_then(|json| json.get("context"))
             {
-                return Err(RequestError {
-                    status: Some(code),
-                    message: format!("{message}\n{context}"),
-                });
+                message = format!("{message}\n{context}");
             }
             return Err(RequestError {
                 status: Some(code),
                 message,
+                reply: reply.filter(|_| !redirected),
             });
         }
         Err(ureq::Error::Transport(err)) => {

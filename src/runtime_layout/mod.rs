@@ -107,7 +107,6 @@ fn ensure_layout_dirs(root: &Path) -> Result<(), String> {
     let backend = load_memory_backend(root);
     for dir in [
         config_dir(root),
-        credential_dir(root),
         managed_agents_root(root),
         shared_agent_knowledge_path(root)
             .parent()
@@ -127,7 +126,7 @@ pub fn ensure_credential_layout(root: &Path) -> Result<(), String> {
     let canonical = credential_dir(root);
     let legacy = legacy_credential_dir(root);
 
-    fs::create_dir_all(&canonical)
+    crate::utils::secret_file::ensure_secret_dir(&canonical)
         .map_err(|e| format!("Failed to create '{}': {e}", canonical.display()))?;
 
     if !crate::config::allows_host_defaults() || path_exists(&legacy) {

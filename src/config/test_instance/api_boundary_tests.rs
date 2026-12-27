@@ -173,7 +173,7 @@ fn instance_api_stays_on_receipt_endpoint() {
         requests
     });
     assert_eq!(
-        crate::cli::client::get_json_at(&endpoint, "/api/positive", false).unwrap(),
+        crate::cli::client::get_json_at(&endpoint, "/api/positive").unwrap(),
         json!({})
     );
     let fixture = "/api/instance-fixture";
@@ -188,7 +188,7 @@ fn instance_api_stays_on_receipt_endpoint() {
     register("instance-proof", "private registration").unwrap();
     crate::cli::client::cmd_api("DELETE", &format!("{fixture}/instance-proof"), None, None)
         .unwrap();
-    assert!(crate::cli::client::get_json_at(&endpoint, "/api/redirect", false).is_err());
+    assert!(crate::cli::client::get_json_at(&endpoint, "/api/redirect").is_err());
     assert!(register("redirect", "redirect").is_err());
     let requests =
         crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP);
@@ -204,7 +204,7 @@ fn instance_api_stays_on_receipt_endpoint() {
     assert!(requests[2].starts_with("DELETE /api/instance-fixture/instance-proof HTTP/1.1"));
     assert_eq!(escaped.load(std::sync::atomic::Ordering::SeqCst), 0);
     for target in [&foreign_url, "http://127.0.0.1:8791"] {
-        assert!(crate::cli::client::get_json_at(target, "/api/negative", false).is_err());
+        assert!(crate::cli::client::get_json_at(target, "/api/negative").is_err());
         assert!(
             crate::cli::client::post_json_local_at(target, "/api/negative", &json!({})).is_err()
         );
