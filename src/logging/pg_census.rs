@@ -779,7 +779,8 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn runtime_gate_keeps_short_yield_and_ignores_another_pool_pg() {
-        use crate::db::postgres::{background_should_yield, connect};
+        use crate::db::postgres::background_should_yield;
+        use crate::services::settings::startup::connect;
 
         const CHILD: &str = "ADK_PG_CENSUS_YIELD_FIXTURE";
         const NAME: &str =

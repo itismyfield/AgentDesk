@@ -256,9 +256,10 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
                 next.core_endpoint(id),
                 &row.record,
             ) {
-                (None, Some(core), HostedRecord::Known(r)) => {
-                    r.location.as_ref().is_none_or(|at| !at.on_endpoint(core))
-                }
+                (None, Some(core), HostedRecord::Known(r)) => r
+                    .location
+                    .as_ref()
+                    .is_none_or(|at| !at.on_endpoint(core.location_fields())),
                 _ => changes.contains(&id),
             }
         };

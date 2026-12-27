@@ -111,7 +111,7 @@ pub fn audit_and_reconcile_config_only(
     dry_run: bool,
 ) -> AuditRunOutcome {
     let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run);
-    if !crate::db::postgres::database_enabled(&audit.config) {
+    if !crate::services::settings::startup::database_enabled(&audit.config) {
         skip_roster(&mut audit.report);
     }
     finish_audit(audit)
@@ -136,7 +136,7 @@ pub async fn audit_config_for_doctor(
     config: Config,
 ) -> ConfigAuditReport {
     let mut audit = prepare_audit(root, config, path, true, true);
-    match crate::db::postgres::connect(&audit.config).await {
+    match crate::services::settings::startup::connect(&audit.config).await {
         Ok(Some(pool)) => {
             audit_with_pool(&mut audit, &pool).await;
             pool.close().await;
@@ -326,7 +326,7 @@ mod db_agent_drift_tests {
         let db = TestPostgresDb::create().await;
         let observer = db.connect_and_migrate().await;
         let original = yaml_agent_with_provider_channel("claude", "");
-        crate::db::postgres::sync_agents_from_config_pg(&observer, &[original])
+        crate::services::settings::startup::sync_agents_from_config_pg(&observer, &[original])
             .await
             .unwrap();
         let roster = || async {
@@ -410,7 +410,7 @@ mod db_agent_drift_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let original = yaml_agent_with_provider_channel("claude", "");
-        crate::db::postgres::sync_agents_from_config_pg(&pool, &[original])
+        crate::services::settings::startup::sync_agents_from_config_pg(&pool, &[original])
             .await
             .unwrap();
         let read_roster = || {

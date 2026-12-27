@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,17 @@ pub struct ChannelEndpoint {
     pub execution_node: String,
     pub socket_path: PathBuf,
     pub session_name: String,
+}
+
+impl ChannelEndpoint {
+    pub fn location_fields(&self) -> (&str, &str, &str, &Path) {
+        (
+            self.host.as_str(),
+            &self.execution_node,
+            &self.key,
+            &self.socket_path,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

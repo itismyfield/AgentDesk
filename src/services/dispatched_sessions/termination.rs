@@ -170,7 +170,8 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
         actor: &actor,
         detail,
     };
-    let intent = match record_intent(pool, event(detail.clone())).await {
+    let intent = match record_intent(crate::config::runtime_root, pool, event(detail.clone())).await
+    {
         Ok(intent) => intent,
         Err(error) => {
             tracing::error!(%error, "could not persist force-kill audit intent");
@@ -183,7 +184,7 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
     let (reply, outcome) = execute_local(state, prepared, reason).await;
     if let Some(outcome) = outcome {
         detail["outcome"] = json!(outcome);
-        if let Err(error) = stage(pool, event(detail)).await {
+        if let Err(error) = stage(crate::config::runtime_root, pool, event(detail)).await {
             tracing::error!(%error, "force-kill audit left to its recorded intent");
             return reply;
         }

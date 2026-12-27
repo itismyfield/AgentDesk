@@ -327,6 +327,16 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual((target / "plain.list").read_text(), plain)
             self.assertEqual((target / "ignored.list").read_text(), ignored)
 
+    def test_package_without_tests_is_left_out_and_cannot_be_requested(self):
+        source, _ = self.nextest_source()
+        listing = self.nextest_list(source)
+        root = listing["rust-suites"]["agentdesk"]
+        listing["rust-suites"]["adk-base"] = {**root, "binary-id": "adk-base", "testcases": {}}
+        self.import_nextest(source, listing)
+        self.assertEqual(json.loads((self.directory / "metadata.json").read_text())["packages"], [])
+        with self.assertRaisesRegex(ValueError, "lacks the adk-base lib binary"):
+            artifact.validate(self.directory, self.root, "adk-base")
+
     def test_workspace_inventory_consumers_revalidate_members(self):
         self.import_nextest(*self.workspace_nextest_source(), root=artifact.ROOT)
         command = ["list", "--directory", str(self.directory)]
@@ -374,6 +384,22 @@ class LibTestArtifactTests(unittest.TestCase):
         listing["rust-suites"]["adk-runtime"]["testcases"]["gamma::pg"]["ignored"] = True
         with self.assertRaisesRegex(ValueError, "workspace plan"):
             self.import_nextest(source, listing)
+
+    def test_member_without_tests_keeps_owner_proof_runnable_and_never_passes_vacuously(self):
+        source, listing = self.workspace_nextest_source()
+        self.member = ("0 tests, 0 benchmarks\n",) * 2
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.import_nextest(source, listing)
+        _, plan = self.nextest_source()
+        listing["rust-suites"]["adk-runtime"]["testcases"] = {}
+        self.save_plan(source, plan)
+        self.import_nextest(source, listing)
+        owner = ["cargo", "test", "--lib", "--", "--exact", "alpha::test"]
+        self.assertEqual(artifact.run(owner, self.root, require_artifact=True), 0)
+        self.assertEqual(self.executed, [[str(self.directory / "lib-tests"), "--exact", "alpha::test"]])
+        empty = ["cargo", "test", "-p", "adk-runtime", "--lib"]
+        self.assertEqual(artifact.run(empty, self.root, require_artifact=True), 1)
+        self.assertEqual(len(self.executed), 1)
 
     def test_nextest_rejects_foreign_run_sha_build_and_archive_before_listing(self):
         source, original = self.nextest_source()
