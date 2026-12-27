@@ -380,7 +380,6 @@ pub(super) async fn handle_text_message(
                 return pre_admission_control::handled_locally(owner).await;
             }
             Err(adk_thread::Mismatch::KeepFront(reason)) => {
-                #[cfg(unix)]
                 if let Some(owner) = owner {
                     owner.hold_before_submit(&reason).await;
                     return Ok(IntakeExecution::Executed);
@@ -395,7 +394,6 @@ pub(super) async fn handle_text_message(
             Ok(transition) => transition,
             Err(_) => {
                 race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
-                #[cfg(unix)]
                 if let Some(owner) = owner {
                     owner.hold_before_submit("intake_session_transition_busy").await;
                     crate::services::discord::queue_io::kick_after_transition(
@@ -466,7 +464,6 @@ pub(super) async fn handle_text_message(
         if let Err(reason) = resumed {
             race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, true).await?;
             drop(intake_runtime_transition);
-            #[cfg(unix)]
             if let Some(owner) = owner {
                 owner.hold_before_submit(reason).await;
                 return Ok(IntakeExecution::Deferred);
@@ -525,7 +522,6 @@ pub(super) async fn handle_text_message(
 
         if !started {
             race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
-            #[cfg(unix)]
             if let Some(owner) = owner {
                 owner.hold_before_submit("turn_claim_lost").await;
                 return Ok(IntakeExecution::Deferred);

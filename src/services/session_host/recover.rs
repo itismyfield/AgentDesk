@@ -83,24 +83,7 @@ pub struct HostedCurrentExecution {
     pub marker: HostedMarkerEvidence,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostedUnknown {
-    NoStoredEvidence,
-    EndpointChanged,
-    MarkerLost,
-    NotObserved,
-    ProbeFailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostedMismatch {
-    OtherPane,
-    OtherHostMarker,
-    OtherNonce,
-    RootReplaced,
-    ProviderReplaced,
-    ProviderExited,
-}
+use super::model::{HostRecovery, HostedMismatch, HostedUnknown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostedExecutionMatch {
@@ -172,14 +155,6 @@ pub fn compare_hosted_execution(
         return Unknown(HostedUnknown::NotObserved);
     }
     Match
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostRecovery {
-    SameExecution,
-    Gone,
-    Withheld(HostedMismatch),
-    Unknown(HostedUnknown),
 }
 
 #[cfg(any(test, feature = "test-support"))]

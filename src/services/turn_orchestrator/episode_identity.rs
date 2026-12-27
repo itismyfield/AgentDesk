@@ -320,7 +320,6 @@ impl ChannelMailboxState {
             active_turn_nonce: self.active_turn_nonce.clone(),
             active_turn_kind: self.active_turn_kind,
             v2_queue: self.v2_queue(),
-            #[cfg(unix)]
             v2_front: self.v2_front(),
             active_absorbed_source_ids: self.active_absorbed_source_ids.clone(),
             claim_observation: self.claim_log.observation(),

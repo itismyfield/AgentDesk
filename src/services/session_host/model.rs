@@ -3,6 +3,33 @@ use std::time::Duration;
 
 use crate::services::session_host::SessionPresence;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedUnknown {
+    NoStoredEvidence,
+    EndpointChanged,
+    MarkerLost,
+    NotObserved,
+    ProbeFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedMismatch {
+    OtherPane,
+    OtherHostMarker,
+    OtherNonce,
+    RootReplaced,
+    ProviderReplaced,
+    ProviderExited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostRecovery {
+    SameExecution,
+    Gone,
+    Withheld(HostedMismatch),
+    Unknown(HostedUnknown),
+}
+
 pub use crate::domain::host_observation::{HostKind, HostLiveness, HostPresence};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

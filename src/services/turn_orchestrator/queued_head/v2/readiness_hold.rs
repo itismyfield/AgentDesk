@@ -9,7 +9,6 @@ const HOLD_DEADLINE_MS: u64 = 600_000;
 
 pub(super) const FIRST_ATTEMPT: &str = "first_attempt";
 
-#[cfg(unix)]
 const START_UNPROVEN: &str = "start_unproven";
 
 pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
@@ -134,7 +133,6 @@ impl Owner {
         Ok(hold)
     }
 
-    #[cfg(unix)]
     pub fn hold_identity(
         &mut self,
         front: &Front,
@@ -166,7 +164,6 @@ impl Owner {
         Ok(hold)
     }
 
-    #[cfg(unix)]
     pub fn finish_identity_hold(&mut self, front: &Front) -> Result<(), String> {
         let member = refused::refused_member(&front.1);
         let Some(hold) = self.snapshot.hold_for_member(&member) else {
@@ -193,7 +190,6 @@ impl Owner {
         self.commit(next)
     }
 
-    #[cfg(unix)]
     pub fn open_episode(&mut self, front: &Front, now: u64) {
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
@@ -222,12 +218,10 @@ impl Owner {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
         self.keep_granted_episode(front, FIRST_ATTEMPT)
     }
 
-    #[cfg(unix)]
     pub fn hold_refused_start(&mut self, front: &Front) -> Result<(), String> {
         if self.front_hold().is_none() {
             self.keep_granted_episode(front, START_UNPROVEN)?;
@@ -235,7 +229,6 @@ impl Owner {
         self.hold_front(front)
     }
 
-    #[cfg(unix)]
     fn keep_granted_episode(&mut self, front: &Front, cause: &str) -> Result<(), String> {
         if let Some(started) = self.granted_start(&front.1)
             && (self.claimed(front.1.message_id, front) || self.grant_number_of(front).is_some())
@@ -245,7 +238,6 @@ impl Owner {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub fn end_episode_for_turn(&mut self, front: &Front) -> Result<(), String> {
         if !self.front().is_some_and(|f| is_front(&f, front)) {
             return Err("not the owner's unattempted front".into());
@@ -369,7 +361,6 @@ impl Owner {
         Some(hold.due_at_ms)
     }
 
-    #[cfg(unix)]
     pub(super) fn retain_host_retry_front(
         &mut self,
         front: &Front,

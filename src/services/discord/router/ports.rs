@@ -19,7 +19,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         ctx, channel, "", &author.name, author.id, shared, token, None, None, None, None,
         super::HeadlessTurnReservation::opening(),
     )),
-    #[cfg(unix)]
     owner_wake: super::message_handler::owner_wake,
     promote_readiness_blocked,
     owned_original: super::input_payload::owned_original,

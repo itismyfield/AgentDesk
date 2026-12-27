@@ -4,7 +4,7 @@ pub(in crate::services::turn_orchestrator) fn read<T>(
     path: &Path,
     decode: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    match std::fs::read_to_string(path) {
+    match crate::services::discord::runtime_store::durable_publish::read_queue(path) {
         Ok(raw) => decode(&raw)
             .map(Some)
             .map_err(|error| format!("parse {}: {error}", path.display())),

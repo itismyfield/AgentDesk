@@ -69,7 +69,6 @@ impl Owner {
     fn accept_published(&mut self, bytes: String, snapshot: SnapshotV2) {
         self.bytes = Some(bytes);
         self.snapshot = snapshot;
-        #[cfg(unix)]
         self.drive_changes.send_replace(());
         self.last_success_sequence = self.last_success_sequence.saturating_add(1);
         self.warm |= std::mem::take(&mut self.warming);
@@ -93,6 +92,9 @@ impl Owner {
                 "removing queued input v2 admission receipts over the cap"
             );
         }
+        #[cfg(windows)]
+        let status = runtime_store::durable_publish::publish_queue(&self.path, candidate)?;
+        #[cfg(unix)]
         let status = runtime_store::durable_publish::critical_publish_status(
             &self.path,
             candidate,
@@ -284,7 +286,7 @@ fn fingerprint(bytes: Option<&[u8]>) -> String {
 
 impl Owner {
     pub(in super::super) fn read_bytes(path: &std::path::Path) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(path) {
+        match runtime_store::durable_publish::read_queue(path) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.to_string()),
