@@ -45,7 +45,9 @@ adk-discord services::discord::turn_presence::activity::unbound::tests::* | remo
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::git_pointer_fallback_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::onboarding::role_map_retirement_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
+adk-engine services::turn_cancel_finalizer::tests::text_stop_finalizer_uses_stable_surface_labels | removed | #9307 #11789 중단 명령 라벨을 반복 대조한다. 실제 취소 이벤트의 필드와 무효 취소 판정은 남긴다.
 adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::cancel_if_user_message_* | removed | #9307 #11789 제품에서 사라진 메시지 ID 취소 분기를 시험 전용 호출로만 실행한다. 현재 토큰과 동시 취소 회귀는 남긴다.
 adk-runtime config::runtime_settings::herdr_terminate_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime config::session_hosts::migration::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime config::session_hosts::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
@@ -134,8 +136,11 @@ adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
+adk-runtime services::tui_prompt_control::tests::splitting_the_primitive_leaves_the_claude_lowercasing_contract_intact | removed | #9307 #11789 사라진 내부 분리 함수가 버릴 인자까지 반환하는지 확인했다. 명령 분류와 Codex 인자 보존은 남긴다.
 adk-runtime services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::tui_turn_state::tests::* | removed | #9307 #11789 모드 이름과 닫는 괄호를 내부 함수로 반복 대조한다. 잘린 JSONL과 입력 가능 여부는 실제 파일로 확인한다.
 adk-runtime services::turn_host::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::turn_summary_line::tests::* | removed | #9307 #11789 푸터의 경과 시간과 날짜, 백분율 문구를 값만 바꾸어 대조하거나 시험용 정규식 자체를 검증한다. 모델 필드 삽입 방지와 공급자 오류 판정은 남긴다.
 agentdesk cli::doctor::orchestrator::health_snapshot::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk cli::doctor::orchestrator::herdr_policy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk cli::doctor::startup::herdr_checker_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
