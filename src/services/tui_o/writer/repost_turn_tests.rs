@@ -218,7 +218,7 @@ async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
 #[tokio::test(flavor = "current_thread")]
 async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_host::{self, ExecutionMode, HerdrRefusal, TurnHost};
+    use crate::services::turn_host::{self, ExecutionMode, HostedRefusal, TurnHost};
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -268,7 +268,7 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
             ExecutionMode::NonTerminal
         )
         .await,
-        Some(turn_host::HerdrRefusal::HostUnconfigured)
+        Some(turn_host::HostedRefusal::HostUnconfigured)
     );
     assert!(matches!(
         turn_host::for_key(
@@ -290,11 +290,11 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
             ExecutionMode::Interactive
         )
         .await,
-        Some(HerdrRefusal::HostUnconfigured)
+        Some(HostedRefusal::HostUnconfigured)
     ));
     assert!(matches!(
         turn_host::for_turn(Some(&pool), &provider, CHANNEL, None).await,
-        TurnHost::Refused(HerdrRefusal::HostUnconfigured)
+        TurnHost::Refused(HostedRefusal::HostUnconfigured)
     ));
     assert_eq!(harness.port.posts(), ["ignored-home-row"]);
     assert_eq!(read().await, before, "residual home row is untouched");

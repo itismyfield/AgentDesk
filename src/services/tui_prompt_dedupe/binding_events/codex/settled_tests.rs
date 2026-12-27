@@ -77,7 +77,7 @@ fn read_current(history: Vec<(&str, BindingTarget)>) -> Option<SettledSource> {
         })
         .collect();
     fs::write(path, lines).unwrap();
-    let settled = read_herdr(CHANNEL, PANE, "current");
+    let settled = read_hosted(CHANNEL, PANE, "current");
     set_test_root(saved.as_deref());
     settled.unwrap()
 }

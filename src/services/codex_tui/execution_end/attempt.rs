@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::herdr::PendingPublication;
+use super::hosted::PendingPublication;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Scope {
@@ -56,7 +56,7 @@ pub enum Phase {
 
 struct PendingEndTicket(String);
 
-type HerdrPending = Arc<Mutex<Option<PendingPublication>>>;
+type HostedPending = Arc<Mutex<Option<PendingPublication>>>;
 
 #[derive(Default)]
 struct Entry {
@@ -66,13 +66,13 @@ struct Entry {
     ticket: Option<PendingEndTicket>,
     bound: Option<(u64, String)>,
     done: Option<u64>,
-    herdr_pending: Option<HerdrPending>,
+    hosted_pending: Option<HostedPending>,
 }
 
 impl Entry {
     fn evictable(&self) -> bool {
         self.active.is_empty()
-            && self.herdr_pending.as_ref().is_none_or(|pending| {
+            && self.hosted_pending.as_ref().is_none_or(|pending| {
                 Arc::strong_count(pending) == 1
                     && pending.try_lock().is_ok_and(|value| value.is_none())
             })
@@ -356,23 +356,23 @@ pub(super) fn revoke_ticket(channel: u64, authority: &TmuxSourceAuthority<'_>) {
     }
 }
 
-pub(super) fn herdr_pending(
+pub(super) fn hosted_pending(
     channel: u64,
     authority: &TmuxSourceAuthority<'_>,
     create: bool,
-) -> Option<HerdrPending> {
+) -> Option<HostedPending> {
     let scope = Scope::new(channel, authority.session())?;
     let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
     if create {
         let entry = registry.entry(&scope)?;
         Some(
             entry
-                .herdr_pending
+                .hosted_pending
                 .get_or_insert_with(Default::default)
                 .clone(),
         )
     } else {
-        registry.scopes.get(&scope)?.herdr_pending.clone()
+        registry.scopes.get(&scope)?.hosted_pending.clone()
     }
 }
 

@@ -122,7 +122,7 @@ A에서 재시도해야 한다.
 [`/api/discord/send`](../src/server/routes/health_api.rs)에도 별도의 loopback 또는
 Bearer 검사가 있다.
 
-[세션 연결 API](../src/server/routes/herdr_terminate.rs) `/api/sessions/adopt-external`은
+[세션 연결 API](../src/server/routes/session_termination.rs) `/api/sessions/adopt-external`은
 loopback에서 Origin 없이 요청해야 한다. 토큰을 설정한 경우 ServerAdmin Bearer가 필요하다.
 PID를 사용하는 등록과 자기 세션 해제는 전달된 요청을 거부한다.
 

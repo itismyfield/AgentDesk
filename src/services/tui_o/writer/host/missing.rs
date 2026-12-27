@@ -6,7 +6,7 @@ use super::super::rotation::bound_source;
 use super::super::{ProducerObservation, ProducerPresence};
 use super::*;
 #[cfg(unix)]
-use crate::services::claude::herdr_turn::handoff::MissingWriterAdmission;
+use crate::services::claude::hosted_turn::handoff::MissingWriterAdmission;
 use crate::services::tui_o::cutover::claude_thread::hook_verified;
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 use crate::services::tui_o::store::{StoreError, spool::source_key};
@@ -47,7 +47,7 @@ impl ClaudeMissing {
         source: &SourceId,
     ) -> Option<Self> {
         if host.provider != ShadowProvider::Claude
-            || configured_herdr(host.channel).is_none()
+            || configured_hosted(host.channel).is_none()
             || !missing(source)
         {
             return None;
@@ -83,12 +83,12 @@ impl ClaudeMissing {
             HostedLookup, HostedLookupKey, load_hosted_execution_pg,
         };
         let (Some((pool, token, eligible)), Some(endpoint)) =
-            (&self.scope, configured_herdr(channel))
+            (&self.scope, configured_hosted(channel))
         else {
             return false;
         };
         if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str())
-            || crate::services::herdr_admission::check().is_err()
+            || crate::services::hosted_admission::check().is_err()
         {
             return false;
         }
@@ -341,7 +341,7 @@ pub(super) fn prepare_absence<I: HostIo>(
     store: &mut ChannelStore,
     epoch: Option<u64>,
 ) -> Result<bool, StoreError> {
-    if host.provider != ShadowProvider::Claude || configured_herdr(host.channel).is_none() {
+    if host.provider != ShadowProvider::Claude || configured_hosted(host.channel).is_none() {
         return Ok(true);
     }
     let Some(events) = records(host) else {
@@ -403,7 +403,7 @@ fn pending_predecessor_needs_retry(
     })
 }
 
-fn configured_herdr(channel: u64) -> Option<crate::config::session_hosts::ChannelEndpoint> {
+fn configured_hosted(channel: u64) -> Option<crate::config::session_hosts::ChannelEndpoint> {
     use crate::services::session_host::thread_host::{self, PolicyHost};
     match thread_host::parent_policy(channel) {
         PolicyHost::Hosted {

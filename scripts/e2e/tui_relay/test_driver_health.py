@@ -157,7 +157,7 @@ class AgentModeContract(unittest.TestCase):
             path.write_text(
                 """
 id: E-X
-cells: [codex-herdr]
+cells: [codex-hc]
 steps: []
 assertions: []
 """,
@@ -165,7 +165,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-herdr")
+                driver.load_scenarios(Path(tmp), cell="codex-hc")
 
         self.assertIn("agent_mode", str(ctx.exception))
 
@@ -176,7 +176,7 @@ assertions: []
                 """
 id: E-X
 agent_mode: none
-cells: [codex-herdr]
+cells: [codex-hc]
 steps:
   - send_prompt: "hello"
 assertions: []
@@ -185,7 +185,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-herdr")
+                driver.load_scenarios(Path(tmp), cell="codex-hc")
 
         self.assertIn("declares agent_mode='none'", str(ctx.exception))
         self.assertIn("plan 'real_live'", str(ctx.exception))
@@ -197,7 +197,7 @@ assertions: []
                 """
 id: E-X
 agent_mode: real_live
-cells: [codex-herdr]
+cells: [codex-hc]
 steps:
   - send_prompt: "hello"
 assertions: []
@@ -206,7 +206,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-herdr")
+                driver.load_scenarios(Path(tmp), cell="codex-hc")
 
         self.assertIn("coverage_class", str(ctx.exception))
 
@@ -218,7 +218,7 @@ assertions: []
 id: E-X
 agent_mode: none
 coverage_class: live
-cells: [codex-herdr]
+cells: [codex-hc]
 execution: fixture
 steps:
   - replay_fixture:
@@ -231,7 +231,7 @@ assertions: []
             )
 
             with self.assertRaises(ValueError) as ctx:
-                driver.load_scenarios(Path(tmp), cell="codex-herdr")
+                driver.load_scenarios(Path(tmp), cell="codex-hc")
 
         self.assertIn("declares coverage_class='live'", str(ctx.exception))
         self.assertIn("plan 'fixture'", str(ctx.exception))
@@ -445,7 +445,7 @@ assertions: []
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-herdr",
+                cell="codex-hc",
                 channel_id="42",
                 client=FakeClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -490,7 +490,7 @@ assertions: []
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-herdr",
+                cell="codex-hc",
                 channel_id="42",
                 client=FakeClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -541,7 +541,7 @@ class HealthWait(unittest.TestCase):
             "/api/health/detail": payload,
         })):
             driver.wait_for_health("http://agentdesk.test", timeout_s=0.01, poll_interval_s=0,
-                                   target_channel="42", cell="codex-herdr")
+                                   target_channel="42", cell="codex-hc")
 
     def test_wait_accepts_foreign_and_unclassified_node_reasons(self):
         detail = _health_detail(_idle_mailbox(), _busy_mailbox(), status="degraded")
@@ -593,7 +593,7 @@ class RestartGuard(unittest.TestCase):
                 driver._guard_no_foreign_active_turns(  # noqa: SLF001
                     "http://agentdesk.test",
                     "42",
-                    "codex-herdr",
+                    "codex-hc",
                 )
         message = str(ctx.exception)
         self.assertIn("claude:99", message)
@@ -601,13 +601,13 @@ class RestartGuard(unittest.TestCase):
         self.assertIn("relay_stall_state=tmux_alive_relay_dead", message)
 
     def test_explicit_foreign_session_cannot_alias_cell_workspace(self):
-        session = {"session_key": driver.cell_workspace_substring("codex-herdr"), "channel_id":"99",
+        session = {"session_key": driver.cell_workspace_substring("codex-hc"), "channel_id":"99",
                    "status":"active"}
         with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for({
                 "/api/health/detail":[(200,_health_detail(_idle_mailbox()))],
                 "/api/sessions":[(200,{"sessions":[session]})],
         })), self.assertRaisesRegex(assertions.AssertionError, "live turn"):
-            driver._guard_no_foreign_active_turns("http://agentdesk.test","42","codex-herdr")
+            driver._guard_no_foreign_active_turns("http://agentdesk.test","42","codex-hc")
 
     def test_foreign_guard_fails_closed_with_context_on_health_read_error(self):
         payloads = {
@@ -619,7 +619,7 @@ class RestartGuard(unittest.TestCase):
                 driver._guard_no_foreign_active_turns(  # noqa: SLF001
                     "http://agentdesk.test",
                     "42",
-                    "codex-herdr",
+                    "codex-hc",
                 )
         message = str(ctx.exception)
         self.assertIn("unable to read /api/health/detail", message)
@@ -643,7 +643,7 @@ class RestartGuard(unittest.TestCase):
             driver._guard_no_foreign_active_turns(  # noqa: SLF001
                 "http://agentdesk.test",
                 "42",
-                "codex-herdr",
+                "codex-hc",
             )
 
     def test_current_cell_transient_global_finalizing_is_polled_until_drained(self):
@@ -671,7 +671,7 @@ class RestartGuard(unittest.TestCase):
             driver._guard_no_foreign_active_turns(  # noqa: SLF001
                 "http://agentdesk.test",
                 "42",
-                "codex-herdr",
+                "codex-hc",
                 finalizing_drain_timeout_s=1,
                 poll_interval_s=0,
             )
@@ -700,7 +700,7 @@ class RestartGuard(unittest.TestCase):
                 driver._guard_no_foreign_active_turns(  # noqa: SLF001
                     "http://agentdesk.test",
                     "42",
-                    "codex-herdr",
+                    "codex-hc",
                     finalizing_drain_timeout_s=0,
                     poll_interval_s=0,
                 )
@@ -736,7 +736,7 @@ class PostScenarioIdle(unittest.TestCase):
                 result = driver.assert_cell_idle(
                     base_url="http://agentdesk.test",
                     channel_id="42",
-                    cell="codex-herdr",
+                    cell="codex-hc",
                     runtime_root=Path(tmpdir),
                     timeout_s=1,
                     poll_interval_s=0,
@@ -758,7 +758,7 @@ class PostScenarioIdle(unittest.TestCase):
                 result = driver.assert_cell_idle(
                     base_url="http://agentdesk.test",
                     channel_id="42",
-                    cell="claude-herdr",
+                    cell="claude-hc",
                     runtime_root=Path(tmpdir),
                     timeout_s=1,
                     poll_interval_s=0,
@@ -787,7 +787,7 @@ class PostScenarioIdle(unittest.TestCase):
                     mailbox = {**_idle_mailbox("42", provider="claude"), "queue_holds_input": verdict}
                     payloads = {"/api/health/detail": [(200, _health_detail(mailbox))]}
                     with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-                        args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-herdr",
+                        args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-hc",
                                     runtime_root=runtime_root, timeout_s=0.01, poll_interval_s=0)
                         if error is None:
                             self.assertEqual(driver.assert_cell_idle(**args)["status"], "idle")
@@ -837,7 +837,7 @@ class PostScenarioIdle(unittest.TestCase):
             diagnostic = driver._collect_wait_timeout_diagnostics(  # noqa: SLF001
                 base_url="http://agentdesk.test",
                 channel_id="42",
-                cell="claude-herdr",
+                cell="claude-hc",
                 scenario=scenario,
                 after_id="1",
                 wait_kind="relay",
@@ -867,7 +867,7 @@ class PostScenarioIdle(unittest.TestCase):
                     driver.assert_cell_idle(
                         base_url="http://agentdesk.test",
                         channel_id="42",
-                        cell="codex-herdr",
+                        cell="codex-hc",
                         runtime_root=Path(tmpdir),
                         timeout_s=0.01,
                         poll_interval_s=0.01,
@@ -887,7 +887,7 @@ class PostScenarioIdle(unittest.TestCase):
                 result = driver.assert_cell_idle(
                     base_url="http://agentdesk.test",
                     channel_id="42",
-                    cell="codex-herdr",
+                    cell="codex-hc",
                     runtime_root=Path(tmpdir),
                     timeout_s=1,
                     poll_interval_s=0,
@@ -916,7 +916,7 @@ class PostScenarioIdle(unittest.TestCase):
                     driver.assert_cell_idle(
                         base_url="http://agentdesk.test",
                         channel_id="42",
-                        cell="codex-herdr",
+                        cell="codex-hc",
                         runtime_root=Path(tmpdir),
                         timeout_s=0.01,
                         poll_interval_s=0.01,
@@ -1061,7 +1061,7 @@ class ScenarioHealthProbe(unittest.TestCase):
             "/api/health/detail": rows,
         })):
             return driver.assert_health("http://agentdesk.test", {"timeout_s": timeout,"poll_interval_s": 0},
-                                        channel_id="42", cell="codex-herdr")
+                                        channel_id="42", cell="codex-hc")
 
     def test_assert_health_ignores_global_status_counter_and_reason(self):
         detail = _health_detail(_idle_mailbox(), _busy_mailbox(), status="degraded")
@@ -1237,7 +1237,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 return {"turn_id": "discord:42:9100000000000000123", "status": "started"}
 
         args = Namespace(
-            cell="codex-herdr",
+            cell="codex-hc",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -1267,7 +1267,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-herdr",
+                cell="codex-hc",
                 channel_id="42",
                 client=client,  # type: ignore[arg-type]
                 run_id="run-1",
@@ -1300,7 +1300,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 raise AssertionError("local fixture must not send prompts")
 
         args = Namespace(
-            cell="codex-herdr",
+            cell="codex-hc",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -1351,7 +1351,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         with patch("run_tui_relay.assert_cell_idle") as idle:
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-herdr",
+                cell="codex-hc",
                 channel_id="42",
                 client=ForbiddenClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -1387,7 +1387,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 return {"turn_id": "discord:42:9100000000000000123", "status": "started"}
 
         args = Namespace(
-            cell="claude-herdr",
+            cell="claude-hc",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -1446,7 +1446,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="claude-herdr",
+                cell="claude-hc",
                 channel_id="42",
                 client=FakeClient(),  # type: ignore[arg-type]
                 run_id="run-1",
@@ -1481,7 +1481,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         scenarios_dir = ROOT / "tests" / "e2e" / "tui_relay" / "scenarios"
         e18 = next(
             scenario
-            for scenario in driver.load_scenarios(scenarios_dir, cell="claude-herdr")
+            for scenario in driver.load_scenarios(scenarios_dir, cell="claude-hc")
             if scenario.get("id") == "E-18"
         )
         window = assertions.Window(setup_marker_id="setup")
@@ -1550,7 +1550,7 @@ class ControlFlowPrimitives(unittest.TestCase):
                 return {"id": str(len(self.sent))}
 
         args = Namespace(
-            cell="codex-herdr",
+            cell="codex-hc",
             channel_id="42",
             thread_channel_id=None,
             queue_runtime_root="/tmp/agentdesk-e2e-test-runtime",
@@ -1578,7 +1578,7 @@ class ControlFlowPrimitives(unittest.TestCase):
         ):
             record = driver.run_one_cell(
                 scenario=scenario,
-                cell="codex-herdr",
+                cell="codex-hc",
                 channel_id="42",
                 client=client,  # type: ignore[arg-type]
                 run_id="run-1",
@@ -2197,7 +2197,7 @@ class _OutcomeFixture:
         return rc, report, output.getvalue()
 
     def run_health_steps(self, steps):
-        target = {"cell": "claude-herdr", "channel_id": self.args.channel_id}
+        target = {"cell": "claude-hc", "channel_id": self.args.channel_id}
         restarts = []
         for step in steps:
             if "restart_dcserver" in step:
@@ -2649,8 +2649,8 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     ticks = iter([0, 0, 0.5, 2]) if sequence else iter([0, 2])
                     with patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)), patch.object(driver, "_read_api_json", side_effect=sequence), patch.object(driver, "_read_health_detail", side_effect=sequence):
                         with self.assertRaises(expected) as caught:
-                            if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-herdr")
-                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-herdr", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                            if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-hc")
+                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-hc", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
                         self.assertEqual(isinstance(caught.exception, driver.HarnessEvidenceError), expected is driver.HarnessEvidenceError)
         with patch.object(driver.time, "monotonic", return_value=0), patch.object(driver, "_target_health", side_effect=bad) as attempt:
             with self.assertRaises(assertions.AssertionError) as caught: driver.assert_health(self.args.base_url, {"timeout_s": 1, "poll_interval_s": 0})
@@ -2659,8 +2659,8 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
             self.assertEqual(attempt.call_count, 12)
         for probe in ("health", "idle"):
             with patch.object(driver, "_read_api_json", side_effect=[bad, (200, _health_detail(_idle_mailbox("99","claude")))]), patch.object(driver, "_read_health_detail", side_effect=[bad, _health_detail(_idle_mailbox("99", "claude"))]):
-                if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-herdr")
-                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-herdr", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-hc")
+                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-hc", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
 
 
 class PhasePartialEvidenceContract(_OutcomeFixture, unittest.TestCase):
@@ -2833,7 +2833,7 @@ class TurnActiveProbe(unittest.TestCase):
     def test_busy_on_listed_send_passes_idle_or_other_turn_fails(self):
         hold = "1513677517250000000"
         probe = lambda box, ids: driver._assert_target_turn_active(  # noqa: E731
-            {"mailboxes": [box]}, channel_id="99", cell="claude-herdr", allowed_ids=ids)
+            {"mailboxes": [box]}, channel_id="99", cell="claude-hc", allowed_ids=ids)
         self.assertEqual(probe(_busy_mailbox(), {hold})["active_user_message_id"], hold)
         for label, box, ids, reason in (
                 ("turn already ended", _idle_mailbox("99", "claude"), {hold}, "is idle"),

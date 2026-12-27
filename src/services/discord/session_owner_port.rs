@@ -1,0 +1,52 @@
+use futures::future::BoxFuture;
+
+use crate::services::hosted_launch::OwnerPort;
+#[cfg(unix)]
+use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
+
+pub const SESSION_OWNER_PORT: OwnerPort = OwnerPort {
+    #[cfg(unix)]
+    retire_bound,
+};
+
+#[cfg(unix)]
+fn retire_bound<'a>(
+    pool: &'a sqlx::PgPool,
+    row: &'a crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    authority: CloseAuthority,
+) -> BoxFuture<'a, Result<(), RetireFailure>> {
+    use super::session_termination::{
+        TerminationResult as Termination, close_execution, guard_child_close, retire_confirmed,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedRecord, HostedState,
+    };
+    use RetireFailure::{Ended, Refused, Unconfirmed};
+    Box::pin(async move {
+        if let CloseAuthority::Replacement(proof) = &authority
+            && proof.row() != row
+        {
+            return Err(Refused(
+                "codex hosted replacement: observation changed".into(),
+            ));
+        }
+        let record = match &row.record {
+            HostedRecord::Known(record) if record.state == HostedState::Bound => record,
+            _ => return Err(Refused("expected a bound execution".into())),
+        };
+        guard_child_close(pool, row).await.map_err(Refused)?;
+        let holds = async {
+            let current = crate::services::claude::hosted_turn::load(pool, &record.owner).await;
+            matches!(current, HostedLookup::Found(current) if &current == row)
+        };
+        let _fence = close_execution(record, holds, authority)
+            .await
+            .map_err(|e| match e {
+                Termination::Disabled | Termination::Refused(_) => Refused(format!("{e:?}")),
+                _ => Unconfirmed(format!("{e:?}")),
+            })?;
+        retire_confirmed(pool, row, record)
+            .await
+            .map_err(|e| Ended(format!("{e:?}")))
+    })
+}
