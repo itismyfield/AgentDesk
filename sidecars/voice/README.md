@@ -56,8 +56,8 @@ VOICE_ENABLED=1 npm --silent run roundtrip
 
 - `VOICE_ENABLED=1`일 때만 연결한다. [Discord Gateway](https://docs.discord.com/developers/events/gateway)의 IDENTIFY 전송 전에 최근 24시간의 예약 시각을 `~/.local/state/agentdesk-voice/voice.sqlite`의 `identifies`에 기록한다. 이전 JSON 장부를 썼다면 마지막 인증 후 24시간이 지나고 전환한다. 같은 OS 계정의 실험 프로세스 전체에 20회를 적용한다. 다른 호스트나 글 처리기의 사용량은 포함하지 않는다. 한 호스트와 동일한 홈 디렉터리를 유지한다. 잠금 충돌, 기록 오류, 한도 소진 시 새 인증을 보내지 않는다. 명령 Gateway가 끊기면 종료한다.
 - 발화 신호가 있는 사용자별로 6초 동안 디코딩이 멈추면 음성 연결을 끊고 본인의 퇴장 확인 뒤 새로 입장한다. 무음 종료 패킷으로 기한을 연장하지 않는다. 같은 명령 Gateway를 유지하며 한 통화에서 최대 세 번 복구한다. 이후 다시 막히면 오류를 집계하고 종료한다.
-- `src/events.ts`의 `VoiceCall`과 `VoiceEvent`가 후속 조각의 경계다. `startVoice`의 수신 콜백은 연결 세대별로 `joined`, `frame`, `speechEnd`, `sent`, `playbackStopped`, `left`, `reconnecting`, `error`를 전달한다. 프레임에는 `generation`, `userId`, 16 kHz 모노 signed PCM16LE 버퍼 `pcm16`이 있다. 이벤트 원문은 기록하지 않는다.
-- `play`는 현재 세대의 한 발화만 받아 48 kHz 스테레오 Opus를 20 ms 단위로 보낸다. [Discord 음성 전송 규약](https://docs.discord.com/developers/topics/voice-connections)에 따라 정상 재생 끝에 무음 다섯 프레임을 붙인다. `stopPlayback`은 재생을 중단하고 `leave`는 연결을 정리한다.
+- `src/events.ts`의 `VoiceCall`과 `VoiceEvent`가 후속 조각의 경계다. `startVoice`의 수신 콜백은 연결 세대별로 `joined`, `frame`, `speechEnd`, `sent`, `playbackStopped`, `left`, `reconnecting`, `error`를 전달한다. 수신 프레임에는 `generation`, `userId`, 16 kHz 모노 signed PCM16LE 버퍼 `pcm16`이 있다. 이벤트 원문은 기록하지 않는다.
+- `play`는 24 kHz 모노 합성 PCM을 직접 48 kHz 스테레오 Opus로 20 ms 단위로 보낸다. 마이크 루프백(16 kHz)은 별도로 처리한다. 합성된 첫 재생 가능 조각부터 보낸다. [Discord 음성 전송 규약](https://docs.discord.com/developers/topics/voice-connections)에 따라 정상 재생 끝에 무음 다섯 프레임을 붙인다. `stopPlayback`은 재생을 중단하고 `leave`는 연결을 정리한다.
 
 ## 듣기 설정과 데이터 경계
 

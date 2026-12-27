@@ -80,11 +80,13 @@ export function connectVoice(input: Binding, ports: Ports) {
   function say(text: string) {
     speech = speech.then(async () => {
       if (!valid()) return
-      const result = await synthesize(scope, speaker, config, text, io)
-      if ('clip' in result && valid()) {
-        if (text === notice) noticeAudio = result.clip.pcm16
-        player.say(result.clip, generation, ownerId)
-      } else if (valid()) failed()
+      const play = player.stream(generation, ownerId)
+      try {
+        const result = await synthesize(scope, speaker, config, text, io, undefined, clip => { if (valid()) play(clip) })
+        if ('clip' in result && valid()) {
+          if (text === notice) noticeAudio = result.clip.pcm16
+        } else if (valid()) failed()
+      } finally { if (valid()) play.close() }
     }).catch(failed)
   }
   async function send(bot: 'command' | 'notify', content: string) {
@@ -140,9 +142,13 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (result.intent === 'stop' || result.intent === 'status') return work.control(result.intent === 'stop', result.foreground)
     if (pending) return
     if (result.route === 'conversation') {
-      conversation = new AbortController()
-      await answer(scope, u, config, io, clip => { if (valid()) player.say(clip, generation, ownerId) },
-        ports.split, conversation.signal, player.history())
+      const request = conversation = new AbortController()
+      const play = player.stream(generation, ownerId)
+      try {
+        const result = await answer(scope, u, config, io, clip => { if (valid()) play(clip) },
+          ports.split, request.signal, player.history())
+        if (valid() && !request.signal.aborted && result.audio !== 'ready') failed()
+      } finally { if (valid()) play.close() }
       return
     }
     const draft = turnRequest(scope, u, result)
