@@ -10,7 +10,6 @@ pub mod early_pending;
 pub mod effect;
 pub(crate) mod effort_continue;
 pub mod held_watch;
-#[cfg(unix)]
 pub mod hold_once;
 pub mod ingress;
 #[cfg(all(test, unix))]

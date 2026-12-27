@@ -45,7 +45,6 @@ pub(super) use message_handler::{
 pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core};
 pub(in crate::services::discord) use ports::ROUTER_PORTS;
 pub(in crate::services::discord) use transition_wake::SessionTransitionCompletion;
-#[cfg(unix)]
 pub(in crate::services::discord) use transition_wake::wake_installed_owner;
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;

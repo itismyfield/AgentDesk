@@ -34,8 +34,12 @@ pub fn boot_queue_channels(
         {
             queues.1.push(channel);
         }
-        #[cfg(not(unix))]
-        if snapshot.holds_input() {
+        #[cfg(windows)]
+        if snapshot.holds_input()
+            && crate::services::session_host::surface_policy::uses_relay(provider, channel.get())
+        {
+            queues.1.push(channel);
+        } else if snapshot.holds_input() {
             queues.0.push(channel);
         }
     }
@@ -45,7 +49,6 @@ pub fn boot_queue_channels(
     queues
 }
 
-#[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     boot_queue_channels(provider, token_hash).1
 }
