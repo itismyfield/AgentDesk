@@ -921,7 +921,6 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     use std::future::{pending, ready};
     use tokio::sync::{Barrier, mpsc, oneshot};
 
-    let root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let entries = &shared.dispatch.intake_dedup;
     let provider = ProviderKind::Claude;
@@ -1106,14 +1105,12 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     }
     drop(inject_gate);
     shared.mailboxes.remove_fixture_for_test(parent);
-    drop(root);
 }
 
 #[tokio::test]
 async fn a_thread_message_runs_when_its_parent_queue_cannot_be_read() {
     use super::gate::{Arrival, admit_message_id, parent_owns_message};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = &shared.provider;
     let parent = serenity::ChannelId::new(940_632_889_000_000);

@@ -254,7 +254,6 @@ mod attachment_tests {
     #[cfg(unix)]
     async fn attachment_status_on_wire(scenario: u64) -> serde_json::Value {
         use crate::services::discord::admin_host_guard::tests::Recorder;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let api = Recorder::start().await;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = poise::serenity_prelude::ChannelId::new(74_190_100 + scenario);

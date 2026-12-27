@@ -46,7 +46,6 @@ async fn discord_http(request: Request<Body>) -> Response {
 
 #[tokio::test]
 async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let ready = ForumState::Ready(FORUM.to_string());

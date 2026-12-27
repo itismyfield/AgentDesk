@@ -433,7 +433,6 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
 #[tokio::test]
 async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks() {
     use crate::services::discord::test_fixtures::{self, discord_http::MockDiscord};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let blocked = |_: &axum::http::Method, _: &str| Some((429, serde_json::json!({})));
     let discord = MockDiscord::start_with(Arc::new(blocked)).await;
     let (_, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;

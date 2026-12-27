@@ -2257,7 +2257,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn previous_turn_handback_does_not_restart_resend_dedup_window() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         let channel = ChannelId::new(10196001);
@@ -2548,7 +2547,6 @@ mod tests {
         };
         use crate::services::tui_o::writer::agy_delivery::SettledInput;
         use crate::services::turn_orchestrator::{DecisionHeld, Waiting, waiting_origin};
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _process = boot(true);
         let mut shared = make_shared_data_for_tests();
         let provider = ProviderKind::Antigravity;
@@ -2827,7 +2825,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn input_behind_a_capped_agy_setup_runs_next() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(10_196_911);
         let (capped, waiting) = (MessageId::new(10_196_921), MessageId::new(10_196_922));
         let mut shared = crate::services::discord::make_shared_data_for_tests();
@@ -2872,7 +2869,6 @@ mod tests {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedOwner, HostedState, test_support,
         };
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for (index, stored) in [false, true].into_iter().enumerate() {
@@ -2926,7 +2922,6 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
         use crate::services::discord::mailbox_snapshot;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(9474201);
         let message = MessageId::new(9474202);
         let (shared, mut state, cancel) = unsettled_input(channel, message, None, None).await;
@@ -2958,7 +2953,6 @@ mod tests {
     async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_pg() {
         use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
         use crate::services::discord::health::owner_runtime_for_tests;
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut payload = output::tests::payload("9474301", "9474302", "worker");
