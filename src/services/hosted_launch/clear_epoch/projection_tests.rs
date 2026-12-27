@@ -162,3 +162,36 @@ async fn a_cancelled_launch_caller_leaves_the_core_create_exclusive_until_projec
     assert_eq!(placed.location.unwrap().pane_id, "t0");
     assert!(!launch_in_flight(&nonce));
 }
+
+#[tokio::test]
+async fn a_placed_pending_keeps_its_first_evidence_despite_a_late_unsent_result_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg, record_launch_evidence_pg,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let owner = owner(CHANNEL);
+    let mut placed = pending(&owner, "n1");
+    let at = location("t0");
+    placed.location = Some(at.clone());
+    seed_row(&pool, Some(wire(&placed))).await;
+    let unsent = HostedLaunchError::NotSent("connect refused".into());
+    assert_eq!(
+        retire_unsent_for_test(&pool, &owner, "n1", unsent.clone()).await,
+        unsent
+    );
+    assert_eq!(stored(&pool).await, Some(wire(&placed)));
+    for pid in [100, 500] {
+        let key = HostedLookupKey::SessionKey(SESSION_KEY);
+        let HostedLookup::Found(row) = load_hosted_execution_pg(&pool, key).await else {
+            panic!("missing placed launch")
+        };
+        let result =
+            record_launch_evidence_pg(&pool, &row, &owner, "n1", at.clone(), expected("n1", pid))
+                .await;
+        assert_eq!(result.is_ok(), pid == 100);
+    }
+    placed.expected = Some(expected("n1", 100));
+    assert_eq!(stored(&pool).await, Some(wire(&placed)));
+}
