@@ -385,14 +385,6 @@ pub async fn delete_agent_row_pg(
 mod tests {
     use super::*;
 
-    fn binding(provider: &str, primary_channel: &str) -> AgentChannelBindings {
-        AgentChannelBindings {
-            provider: Some(provider.to_string()),
-            discord_channel_id: Some(primary_channel.to_string()),
-            ..AgentChannelBindings::default()
-        }
-    }
-
     #[test]
     fn provider_channels_refuse_ambiguous_owners_and_retired_keys() {
         let mut bindings = AgentChannelBindings {

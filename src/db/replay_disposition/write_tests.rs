@@ -54,16 +54,6 @@ async fn start(pool: &PgPool, request: &CanonicalInput) -> i64 {
     id
 }
 
-fn fenced(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>, operation: &str) {
-    let error = result.expect_err(operation);
-    let constraint = error.as_database_error().and_then(|db| db.constraint());
-    assert_eq!(
-        constraint,
-        Some("replay_disposition_fence"),
-        "{operation}: {error}"
-    );
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn a_source_of_a_started_request_is_not_registered_again_pg() {
     let (fixture, pool) = setup().await;

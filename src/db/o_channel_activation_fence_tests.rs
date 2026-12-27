@@ -24,26 +24,6 @@ async fn intake(pool: &PgPool, channel: &str, status: &str) -> Result<i64, sqlx:
     .await
 }
 
-async fn session(
-    pool: &PgPool,
-    key: &str,
-    channel: &str,
-    instance: Option<&str>,
-    status: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
-         VALUES ($1, 'claude', $2, $3, $4)",
-    )
-    .bind(key)
-    .bind(status)
-    .bind(channel)
-    .bind(instance)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 async fn message(
     pool: &PgPool,
     target: &str,

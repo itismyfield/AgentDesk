@@ -21,30 +21,6 @@ pub(super) async fn advance_legacy_boundary(
     Ok(())
 }
 
-async fn snapshot(
-    pool: &PgPool,
-) -> Result<(
-    Vec<ChannelTranscriptPair>,
-    Option<RecentContextBoundaryKind>,
-    ChannelClearFence,
-)> {
-    let (pairs, boundary) = fetch_recent_channel_prompt_context(pool, CHANNEL, 10).await?;
-    let fence = capture_channel_clear_fence(Some(pool), CHANNEL).await;
-    assert!(fence.generation > 0, "boundary observation must succeed");
-    Ok((pairs, boundary.map(|b| b.kind), fence))
-}
-
-type NativeMarker = (
-    Option<i64>,
-    Option<serde_json::Value>,
-    Option<chrono::DateTime<chrono::Utc>>,
-);
-
-async fn native_marker(pool: &PgPool) -> Result<NativeMarker> {
-    Ok(sqlx::query_as("SELECT native_clear_generation, native_clear_ticket, native_clear_resolved_at FROM channel_session_clear_boundaries WHERE channel_id = $1")
-        .bind(CHANNEL).fetch_one(pool).await?)
-}
-
 fn entry(turn_id: &str) -> PersistSessionTranscript<'_> {
     PersistSessionTranscript {
         turn_id,
