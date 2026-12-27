@@ -4554,10 +4554,7 @@ IFS= read -r stop
                 owner: owner.clone(),
                 identity,
                 execution_nonce: Uuid::new_v4(),
-                witness: crate::services::session_host::hosted::transport::socket_witness(
-                    &core.socket(),
-                )
-                .unwrap(),
+                witness: core.host().server_witness().unwrap(),
             };
             let launch = Arc::new(
                 RelayLaunch::prepare(
@@ -5063,10 +5060,7 @@ IFS= read -r stop
                     owner: owner.clone(),
                     identity,
                     execution_nonce,
-                    witness: crate::services::session_host::hosted::transport::socket_witness(
-                        &core.socket(),
-                    )
-                    .unwrap(),
+                    witness: core.host().server_witness().unwrap(),
                 };
                 let provider = agy_acp::lifecycle_tests::fake_launch(&root, "pending");
                 let relay = Arc::new(

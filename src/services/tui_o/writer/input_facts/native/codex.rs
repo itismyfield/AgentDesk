@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_prompt_dedupe::is_codex_context_record;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -63,10 +62,7 @@ impl Rollout {
         if !self.parent {
             return Err("Codex session metadata missing".into());
         }
-        if value["type"] == "response_item" && p["type"] == "message" && p["role"] == "user" {
-            if is_codex_context_record(p) {
-                return Ok(());
-            }
+        if MembershipReceipt::codex_user(value) {
             if let Some(hash) = digest(&p["content"]) {
                 let turn = p["internal_chat_message_metadata_passthrough"]["turn_id"]
                     .as_str()

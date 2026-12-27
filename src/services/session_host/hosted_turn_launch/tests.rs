@@ -2061,7 +2061,6 @@ mod recorded_relay {
     use crate::services::agy_acp::{
         lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
     };
-    use crate::services::session_host::hosted::transport::socket_witness;
 
     fn endpoint(rig: &Rig) -> HostedLaunchEndpoint {
         let channel = rig.channel;
@@ -2079,7 +2078,7 @@ mod recorded_relay {
             owner: rig.owner.clone(),
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: uuid::Uuid::new_v4(),
-            witness: socket_witness(&core.socket()).unwrap(),
+            witness: core.host().server_witness().unwrap(),
         };
         change(&mut plan);
         let root = rig.root.path();

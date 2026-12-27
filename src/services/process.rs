@@ -623,12 +623,6 @@ mod simple_cancel_watcher_tests {
     }
 
     #[test]
-    fn watcher_is_noop_without_token() {
-        let watcher = spawn_simple_cancel_watcher(None, 0);
-        watcher.disarm();
-    }
-
-    #[test]
     fn watcher_armed_before_stdin_write_honours_immediate_cancel() {
         use std::process::Stdio;
 

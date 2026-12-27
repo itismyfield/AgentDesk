@@ -146,7 +146,6 @@ pub fn codex(
             Ok(false)
         };
     let launcher = || place.starter(None, None);
-    let still = registry::input_waits_for_still_screen(kind);
     codex_turn::execute_on::<CoreExecution>(
         turn,
         child,
@@ -154,7 +153,7 @@ pub fn codex(
         sender,
         (&launcher, &pending),
         || place.settle(),
-        still,
+        registry::registered(kind).map_or(&[], |host| host.codex_args),
     )
 }
 
@@ -363,9 +362,7 @@ impl<'a> Place<'a> {
         });
         let create = || {
             if let Some(relay) = &self.relay {
-                let witness =
-                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
-                        .map_err(|e| format!("{e:?}"))?;
+                let witness = host.server_witness().map_err(|e| format!("{e:?}"))?;
                 relay.admit(CreateView {
                     endpoint: self.endpoint,
                     label: &self.owner.logical_key,

@@ -148,7 +148,7 @@ pub(crate) fn execute_on<T: CodexSeat>(
     sender: Sender<StreamMessage>,
     (launcher, pending): (Launcher<'_>, LookPending<'_>),
     settle: impl FnOnce(),
-    still_screen: bool,
+    host_args: &'static [&'static str],
 ) -> Result<(), String> {
     check_child(
         child.as_ref(),
@@ -169,7 +169,7 @@ pub(crate) fn execute_on<T: CodexSeat>(
                 Some(&turn.owner.logical_key),
             );
             let mut settings = TurnSettings::new(&turn);
-            settings.options.still_screen = still_screen;
+            settings.options.host_args = host_args;
             let (nonce, lineage) = match turn.row {
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
                     let target: T = Seat::of(record)?;
