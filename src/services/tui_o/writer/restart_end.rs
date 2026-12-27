@@ -10,9 +10,7 @@ use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
-use crate::services::tui_o::shadow::capture::{
-    FileMatch, Fingerprint, SourceCapture, file_match, stat,
-};
+use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture, same_file, stat};
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
@@ -22,12 +20,6 @@ use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 use crate::services::tui_o::store::spool::{Cursor, SpoolFrame};
 
-pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
-    left.session_id == right.session_id
-        && left.path == right.path
-        && file_match(left, (right.dev, right.ino)) != FileMatch::Other
-}
-
 pub(super) fn scope_matches(
     end: &RestartEnd,
     event: &BindingEvent,
@@ -35,7 +27,7 @@ pub(super) fn scope_matches(
 ) -> bool {
     end.channel == binding.channel_id
         && end.provider == binding.provider
-        && same_source(&end.source, &binding.source)
+        && same_file(&end.source, &binding.source)
         && event.channel_id == end.channel
         && event.provider == end.provider
         && event.seq == end.binding_seq
@@ -221,12 +213,7 @@ impl VerifiedEnd {
     pub(crate) fn accepts_prefix(&self, prefix: Option<&Sha256>, source: &SourceId) -> bool {
         match prefix {
             Some(hash) => hex::encode(hash.clone().finalize()) == self.prefix_hash,
-            None => {
-                self.captured
-                    || self.snapshot.as_ref().is_some_and(|snapshot| {
-                        Fingerprint::path(source).as_ref().ok() == Some(snapshot)
-                    })
-            }
+            None => self.captured || self.native_current(source),
         }
     }
 }
@@ -292,9 +279,8 @@ pub fn durable_for_binding(
     binding_seq: u64,
 ) -> Result<Vec<VerifiedEnd>, String> {
     let mut records = restart_end::read_durable(root, binding.channel_id)?;
-    records.retain(|end| {
-        end.provider == binding.provider && same_source(&end.source, &binding.source)
-    });
+    records
+        .retain(|end| end.provider == binding.provider && same_file(&end.source, &binding.source));
     let count = records.len();
     let verified = validated_durable(records, history, binding)?;
     if verified.len() != count || verified.iter().any(|end| end.binding_seq > binding_seq) {
@@ -313,7 +299,7 @@ fn verify(
     ends.sort_by_key(|e| (e.binding_seq, e.cutoff));
     let mut checked: Vec<VerifiedEnd> = Vec::new();
     for mut end in ends {
-        let cursor = cursors.iter().find(|c| same_source(&c.source, &end.source));
+        let cursor = cursors.iter().find(|c| same_file(&c.source, &end.source));
         let stored = SourceBinding {
             channel_id: end.channel,
             provider: end.provider,
@@ -325,7 +311,7 @@ fn verify(
             .any(|event| scope_matches(&end, event, binding))
         {
             let reason = "binding scope mismatch";
-            if same_source(&binding.source, &end.source) {
+            if same_file(&binding.source, &end.source) {
                 rejected(&end, reason);
             } else {
                 tracing::debug!(end_id = %end.end_id, reason = %reason, "restart end not applied");
@@ -427,7 +413,7 @@ pub(super) struct Projection {
 
 impl Projection {
     pub(super) fn over(ends: &[VerifiedEnd], source: &SourceId) -> Self {
-        let ends = ends.iter().filter(|end| same_source(&end.source, source));
+        let ends = ends.iter().filter(|end| same_file(&end.source, source));
         Self {
             ends: ends.cloned().collect(),
             ..Self::default()
@@ -471,7 +457,7 @@ impl Projection {
             return None;
         }
         for end in &self.ends {
-            if same_source(&end.source, source)
+            if same_file(&end.source, source)
                 && end.failure.is_none()
                 && through > end.cutoff
                 && !self.applied.contains(&end.end_id)
@@ -483,7 +469,7 @@ impl Projection {
         let window = self.windows.get_mut(key)?;
         let end = self.ends.iter().find(|end| {
             !self.applied.contains(&end.end_id)
-                && same_source(&end.source, source)
+                && same_file(&end.source, source)
                 && window.ends_at(end, source, through)
         })?;
         let record = window.last.clone()?;
@@ -609,11 +595,11 @@ impl Projection {
     }
 
     pub(super) fn needs_source_history(&self, source: &SourceId) -> bool {
-        self.ends.iter().any(|end| same_source(&end.source, source))
+        self.ends.iter().any(|end| same_file(&end.source, source))
     }
 
     pub(super) fn forget(&mut self, source: &SourceId) {
-        self.ends.retain(|end| !same_source(&end.source, source));
+        self.ends.retain(|end| !same_file(&end.source, source));
     }
 
     pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
@@ -780,9 +766,9 @@ where
     }
     let ends = durable_ends(writer.store(), provider)?;
     if ends.is_empty() {
-        deriver.restart_projection().ends.clear();
-        deriver.restart_projection().awaiting_regrowth.clear();
-        deriver.restart_projection().version = Some(version);
+        projection.ends.clear();
+        projection.awaiting_regrowth.clear();
+        projection.version = Some(version);
         return Ok(());
     }
     let history = bindings.binding_history(channel).map_err(halted)?;
@@ -794,7 +780,6 @@ where
     for end in &mut checked {
         end.recover_spooled(writer.store())?;
     }
-    let projection = deriver.restart_projection();
     projection.awaiting_regrowth = checked
         .iter()
         .filter(|end| end.deferred_retired && !end.captured)

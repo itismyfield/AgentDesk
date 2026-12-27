@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::config::Config;
 use crate::services::tui_o::channel_policy;
 
@@ -8,15 +6,12 @@ pub(super) fn server_auth_token(old: &Config, new: &Config) -> bool {
 }
 
 pub(super) fn discord_bot_tokens(old: &Config, new: &Config) -> bool {
-    let tokens = |config: &Config| {
-        config
-            .discord
-            .bots
+    let old = &old.discord.bots;
+    let new = &new.discord.bots;
+    old.len() != new.len()
+        || old
             .iter()
-            .map(|(name, bot)| (name.clone(), bot.token.clone()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    tokens(old) != tokens(new)
+            .any(|(name, bot)| new.get(name).is_none_or(|next| next.token != bot.token))
 }
 
 pub(super) fn tui_o_writer_channels(old: &Config, new: &Config) -> bool {

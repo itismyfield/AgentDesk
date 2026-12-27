@@ -223,19 +223,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         origin: Result<NoticeOrigin, String>,
     ) -> Vec<Derived> {
-        let coord = Coord {
-            source: source.clone(),
-            range: record.start..record.end,
-        };
-        for item in &mut derived {
-            if let Derived::Piece(piece) | Derived::Image(piece, _) = item {
-                if let Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) = &mut piece.reply {
-                    *at = Some(coord.clone());
-                } else {
-                    piece.reply = Some(ReplyRef::At(coord.clone()));
-                }
-            }
-        }
+        bind_replies(&mut derived, source, record.start..record.end);
         if self.notices.enabled()
             && let Ok(Some(piece)) =
                 self.notices
@@ -326,7 +314,7 @@ impl UnitDeriver {
         {
             *facts = classify_with_version(self.provider, value, version);
         }
-        let origin = if self.notices.enabled() && needs_origin(record) {
+        let origin = if self.notice_can_owe(record) {
             notice_origin()
         } else {
             Err("input notice candidate absent".into())
@@ -385,10 +373,6 @@ impl UnitDeriver {
             .unwrap_or_default();
         out.extend(summary);
         for (key, body) in bodies {
-            let bound = ReplyRef::At(Coord {
-                source: ended.source.clone(),
-                range: body.range,
-            });
             let mut parts = self.unit(
                 key,
                 UnitContent::Payload(body.text),
@@ -397,11 +381,7 @@ impl UnitDeriver {
                 UnitProjection::PhysicalEnd(body.version),
                 None,
             );
-            for item in &mut parts {
-                if let Derived::Piece(piece) = item {
-                    piece.reply = Some(bound.clone());
-                }
-            }
+            bind_replies(&mut parts, &ended.source, body.range);
             out.extend(parts);
         }
         out
@@ -419,14 +399,7 @@ impl UnitDeriver {
             (Some(&ended.source), IDENTITY_VERSION),
             (|| None, || None),
         );
-        for item in &mut derived {
-            if let Derived::Piece(piece) = item {
-                piece.reply = Some(ReplyRef::At(Coord {
-                    source: ended.source.clone(),
-                    range: row.clone(),
-                }));
-            }
-        }
+        bind_replies(&mut derived, &ended.source, row.clone());
         derived
     }
 
@@ -665,12 +638,7 @@ impl UnitDeriver {
             "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
         };
         self.unit(
-            UnitKey {
-                channel_id: self.channel,
-                provider: self.provider,
-                native_key: format!("{target}#safety_classifier"),
-                kind: UnitKind::Body,
-            },
+            self.unit_key(format!("{target}#safety_classifier"), UnitKind::Body),
             UnitContent::Payload(notice.into()),
             None,
             None,
@@ -889,6 +857,21 @@ impl UnitDeriver {
         };
         out.extend(pieces.into_iter().enumerate().map(piece));
         out
+    }
+}
+
+fn bind_replies(items: &mut [Derived], source: &SourceId, range: std::ops::Range<u64>) {
+    for item in items {
+        if let Derived::Piece(piece) | Derived::Image(piece, _) = item {
+            let coord = Coord {
+                source: source.clone(),
+                range: range.clone(),
+            };
+            match &mut piece.reply {
+                Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) => *at = Some(coord),
+                reply => *reply = Some(ReplyRef::At(coord)),
+            }
+        }
     }
 }
 

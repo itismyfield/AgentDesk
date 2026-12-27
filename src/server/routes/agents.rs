@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::agents_turn_target::rotation;
-use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
+use super::respond::{POOL_UNAVAILABLE, fail, ok, require_db_pool};
+use super::{AppState, agents_turn_target::start_metadata};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::error::{AppError, AppResult};
@@ -211,33 +212,29 @@ pub async fn agent_diag(
     ))
 }
 
+fn lookup_error(error: impl Into<AgentQueryLookupError>) -> AppError {
+    match error.into() {
+        AgentQueryLookupError::AgentNotFound => AppError::not_found("agent not found"),
+        AgentQueryLookupError::Query(error) => AppError::database(format!("query: {error}")),
+    }
+}
+
 pub async fn agent_skills(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentSkillsResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    match agent_exists_pg(pool, &id).await {
-        Ok(true) => {}
-        Ok(false) => return Err(AppError::not_found("agent not found")),
-        Err(e) => {
-            return Err(AppError::database(format!("query: {e}")));
-        }
+    if !agent_exists_pg(pool, &id).await.map_err(lookup_error)? {
+        return Err(lookup_error(AgentQueryLookupError::AgentNotFound));
     }
-
-    list_agent_skills_pg(pool, &id)
+    let skills = list_agent_skills_pg(pool, &id)
         .await
-        .map(|skills| {
-            let total_count = skills.len();
-            (
-                StatusCode::OK,
-                Json(AgentSkillsResponse {
-                    skills,
-                    shared_skills: Vec::new(),
-                    total_count,
-                }),
-            )
-        })
-        .map_err(|e| AppError::database(format!("query: {e}")))
+        .map_err(lookup_error)?;
+    Ok(ok(AgentSkillsResponse {
+        total_count: skills.len(),
+        skills,
+        shared_skills: Vec::new(),
+    }))
 }
 
 pub async fn agent_dispatched_sessions(
@@ -249,14 +246,10 @@ pub async fn agent_dispatched_sessions(
         .config
         .onboarding
         .effective_guild_id(&state.config.discord);
-    match load_agent_dispatched_sessions_pg(pool, &id, guild_id).await {
-        Ok(sessions) => Ok((
-            StatusCode::OK,
-            Json(AgentDispatchedSessionsResponse { sessions }),
-        )),
-        Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
-    }
+    let sessions = load_agent_dispatched_sessions_pg(pool, &id, guild_id)
+        .await
+        .map_err(lookup_error)?;
+    Ok(ok(AgentDispatchedSessionsResponse { sessions }))
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -272,19 +265,13 @@ pub async fn agent_turn(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    match load_agent_turn_status_pg(pool, &id, turn_busy).await {
-        Ok((status, bindings)) => Ok((
-            StatusCode::OK,
-            Json(json!(AgentTurnResponse {
-                status,
-                turn_presence: super::agents_turn_target::turn_presence(&bindings, &id),
-            })),
-        )),
-        Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(error)) => {
-            Err(AppError::database(format!("query: {error}")))
-        }
-    }
+    let (status, bindings) = load_agent_turn_status_pg(pool, &id, turn_busy)
+        .await
+        .map_err(lookup_error)?;
+    Ok(ok(json!(AgentTurnResponse {
+        status,
+        turn_presence: super::agents_turn_target::turn_presence(&bindings, &id),
+    })))
 }
 
 pub async fn start_agent_turn(
@@ -295,16 +282,16 @@ pub async fn start_agent_turn(
 ) -> (StatusCode, Json<serde_json::Value>) {
     let body = match body {
         Ok(Json(body)) => body,
-        Err(error) => return super::respond::fail(StatusCode::BAD_REQUEST, error.body_text()),
+        Err(error) => return fail(StatusCode::BAD_REQUEST, error.body_text()),
     };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
+    let not_echoed = |channel, reason: &str| {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), channel, "start", reason)
+    };
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "start", "empty_prompt");
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok": false, "error": "prompt is required"})),
-        );
+        not_echoed(0, "empty_prompt");
+        return fail(StatusCode::BAD_REQUEST, "prompt is required");
     }
     let metadata =
         start_metadata(body.metadata, body.origin_id, body.dm_user_id).and_then(|metadata| {
@@ -317,12 +304,7 @@ pub async fn start_agent_turn(
     let metadata = match metadata {
         Ok(metadata) => metadata,
         Err(response) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "start",
-                "invalid_target_or_metadata",
-            );
+            not_echoed(0, "invalid_target_or_metadata");
             return response;
         }
     };
@@ -337,7 +319,7 @@ pub async fn start_agent_turn(
     if let Some(raw) = provider_override
         && crate::services::provider::ProviderKind::from_str(raw).is_none()
     {
-        return super::respond::fail(
+        return fail(
             StatusCode::BAD_REQUEST,
             format!("unsupported provider override: {raw}"),
         );
@@ -346,7 +328,7 @@ pub async fn start_agent_turn(
     if let Some(raw) = channel_override
         && (!raw.bytes().all(|b| b.is_ascii_digit()) || raw.parse::<u64>().unwrap_or(0) == 0)
     {
-        return super::respond::fail(
+        return fail(
             StatusCode::FORBIDDEN,
             format!("channel override {raw} is not allowed for agent {id}"),
         );
@@ -360,30 +342,19 @@ pub async fn start_agent_turn(
         .filter(|value| !value.is_empty())
         && metadata_agent_id != id.trim()
     {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "start",
-            "agent_identity_mismatch",
-        );
-        return (
+        not_echoed(0, "agent_identity_mismatch");
+        return fail(
             StatusCode::FORBIDDEN,
-            Json(json!({
-                "ok": false,
-                "error": format!(
-                    "metadata.agent_id '{metadata_agent_id}' does not match requested agent '{}'",
-                    id.trim()
-                ),
-            })),
+            format!(
+                "metadata.agent_id '{metadata_agent_id}' does not match requested agent '{}'",
+                id.trim()
+            ),
         );
     }
 
     let Some(pool) = state.pg_pool_ref() else {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "start", "pool_unavailable");
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"ok": false, "error": "postgres pool unavailable"})),
-        );
+        not_echoed(0, "pool_unavailable");
+        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
     };
     let mut target = match super::agents_turn_target::resolve_agent_turn_target(
         pool,
@@ -396,12 +367,7 @@ pub async fn start_agent_turn(
     {
         Ok(target) => target,
         Err(response) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "start",
-                "invalid_target_or_metadata",
-            );
+            not_echoed(0, "invalid_target_or_metadata");
             return response;
         }
     };
@@ -414,25 +380,15 @@ pub async fn start_agent_turn(
     )
     .await
     {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            channel_id_num,
-            "start",
-            "invalid_target_or_metadata",
-        );
+        not_echoed(channel_id_num, "invalid_target_or_metadata");
         return response;
     }
 
     let Some(registry) = state.health_registry.as_deref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            channel_id_num,
-            "start",
-            "runtime_unavailable",
-        );
-        return (
+        not_echoed(channel_id_num, "runtime_unavailable");
+        return fail(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"ok": false, "error": "discord runtime health registry unavailable"})),
+            "discord runtime health registry unavailable",
         );
     };
 
@@ -459,12 +415,7 @@ pub async fn start_agent_turn(
     {
         Ok(start) => start,
         Err(error) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                channel_id_num,
-                "start",
-                "runtime_unavailable",
-            );
+            not_echoed(channel_id_num, "runtime_unavailable");
             return start_error(error);
         }
     };
@@ -475,6 +426,13 @@ pub async fn start_agent_turn(
         }
         (StatusCode::OK, Json(response))
     };
+    let retryable_error = |error: String| {
+        not_echoed(channel_id_num, "backend_error");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok": false, "error": error, "retryable": true})),
+        )
+    };
     let _origin_guard = if let Some(origin) = origin {
         let guard = rotation::STARTS
             .lock_for(&format!("{channel_id_num}:{origin}"))
@@ -483,18 +441,7 @@ pub async fn start_agent_turn(
         match start.previous(pool, &origin).await {
             Ok(Some((turn_id, status))) => return success(turn_id, status, false),
             Ok(None) => Some(guard),
-            Err(error) => {
-                super::imessage_input_notice::not_echoed(
-                    notice.as_deref(),
-                    channel_id_num,
-                    "start",
-                    "backend_error",
-                );
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"ok":false,"error":error,"retryable":true})),
-                );
-            }
+            Err(error) => return retryable_error(error),
         }
     } else {
         None
@@ -503,26 +450,10 @@ pub async fn start_agent_turn(
         match rotation.defer(pool, start.hold().await.is_some()).await {
             Ok(true) => return success(start.turn_id(), "queued", false),
             Ok(false) => {}
-            Err(error) => {
-                super::imessage_input_notice::not_echoed(
-                    notice.as_deref(),
-                    channel_id_num,
-                    "start",
-                    "backend_error",
-                );
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"ok":false,"error":error,"retryable":true})),
-                );
-            }
+            Err(error) => return retryable_error(error),
         }
         if let Err(error) = Box::pin(start.clear(&rotation.actor)).await {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                channel_id_num,
-                "start",
-                "clear_unconfirmed",
-            );
+            not_echoed(channel_id_num, "clear_unconfirmed");
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
@@ -544,12 +475,7 @@ pub async fn start_agent_turn(
             success(outcome.turn_id, outcome.status.as_str(), body.new_session)
         }
         Err(error) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                channel_id_num,
-                "start",
-                "backend_error",
-            );
+            not_echoed(channel_id_num, "backend_error");
             start_error(error)
         }
     }
@@ -568,13 +494,9 @@ fn start_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"ok": false, "error": error, "status": "invalid_target"})),
         ),
-        crate::services::discord::HeadlessTurnStartError::Internal(error) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "ok": false,
-                "error": error,
-            })),
-        ),
+        crate::services::discord::HeadlessTurnStartError::Internal(error) => {
+            fail(StatusCode::SERVICE_UNAVAILABLE, error)
+        }
     }
 }
 
@@ -592,14 +514,10 @@ pub async fn agent_timeline(
     let pool = require_db_pool(state.pg_pool_ref())?;
 
     let limit = params.limit.unwrap_or(30);
-    match load_agent_timeline_pg(pool, &id, limit).await {
-        Ok(events) => Ok((
-            StatusCode::OK,
-            Json(json!(AgentTimelineResponse { events })),
-        )),
-        Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
-        Err(AgentQueryLookupError::Query(e)) => Err(AppError::database(format!("query: {e}"))),
-    }
+    let events = load_agent_timeline_pg(pool, &id, limit)
+        .await
+        .map_err(lookup_error)?;
+    Ok(ok(json!(AgentTimelineResponse { events })))
 }
 
 #[cfg(all(test, unix))]
@@ -690,22 +608,15 @@ pub async fn agent_handoff(
         return refused;
     }
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
+    let not_echoed = |reason: &str| {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", reason)
+    };
     let Some(pool) = state.pg_pool_ref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "handoff",
-            "pool_unavailable",
-        );
+        not_echoed("pool_unavailable");
         return super::respond::pool_unavailable();
     };
     let Some(registry) = state.health_registry.as_ref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "handoff",
-            "runtime_unavailable",
-        );
+        not_echoed("runtime_unavailable");
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error": "Discord not available (standalone mode)"})),
@@ -717,12 +628,7 @@ pub async fn agent_handoff(
     ) {
         Ok(channel_kind) => channel_kind,
         Err(error) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "handoff",
-                "invalid_channel_kind",
-            );
+            not_echoed("invalid_channel_kind");
             return bad_request(error);
         }
     };
@@ -734,32 +640,25 @@ pub async fn agent_handoff(
     use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates = body.delegation == Some(true);
     let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
-    let delegation_error =
-        |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
     let refuse = |(status, error): (u16, &str)| {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
+        not_echoed(error);
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-        delegation_error(status, error)
+        fail(status, error)
     };
     let supersedes = body.supersedes_origin_id.as_deref();
-    let terms = DelegationTerms::from_request(
+    let terms = match DelegationTerms::from_request(
         delegates,
         &body.from_agent_id,
         body.report_by,
         body.next_check_at.as_deref(),
         supersedes,
-    )
-    .map_err(|error| (400, error));
-    let admitted = match terms {
-        Ok(terms) => require_superseded_stopped(pool, &body.from_agent_id, supersedes)
-            .await
-            .map(|()| terms),
-        Err(refusal) => Err(refusal),
-    };
-    let terms = match admitted {
+    ) {
         Ok(terms) => terms,
-        Err(refusal) => return refuse(refusal),
+        Err(error) => return refuse((400, error)),
     };
+    if let Err(refusal) = require_superseded_stopped(pool, &body.from_agent_id, supersedes).await {
+        return refuse(refusal);
+    }
     use super::agents_turn_target::{delegation_requester, delegation_worker};
     let requested = body.requester_channel_id.as_deref();
     let requester =
@@ -771,7 +670,7 @@ pub async fn agent_handoff(
     let metadata = match body.interrupt_policy {
         Some(policy) => match policy.place(body.metadata) {
             Ok(metadata) => Some(metadata),
-            Err(error) => return delegation_error(StatusCode::BAD_REQUEST, error),
+            Err(error) => return fail(StatusCode::BAD_REQUEST, error),
         },
         None => body.metadata,
     };
@@ -897,7 +796,7 @@ pub async fn agent_handoff(
         };
         if let Err(error) = settled {
             tracing::warn!(%error, "delegation route settlement failed");
-            return delegation_error(
+            return fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "delegation_route_unavailable",
             );
@@ -926,12 +825,7 @@ pub async fn agent_handoff(
             (StatusCode::OK, Json(value))
         }
         Err(error) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "handoff",
-                "backend_error",
-            );
+            not_echoed("backend_error");
             (error.status(), Json(error.body()))
         }
     };

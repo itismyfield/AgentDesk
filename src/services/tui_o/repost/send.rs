@@ -293,11 +293,6 @@ pub trait BoundedTransport {
 pub struct DispatchCounts(Arc<WireCount>);
 
 impl DispatchCounts {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn report_for_test(&self, outcome: WireOutcome) -> DispatchReport {
-        self.report(outcome)
-    }
-
     pub(crate) fn report(&self, outcome: WireOutcome) -> DispatchReport {
         DispatchReport {
             outcome,

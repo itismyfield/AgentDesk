@@ -15,48 +15,35 @@ pub struct Suspension(Arc<Mutex<Scope>>);
 impl std::fmt::Debug for Suspension {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.debug_struct("Suspension")
-            .field(
-                "count",
-                &self
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .keys
-                    .len(),
-            )
+            .field("count", &self.scope().keys.len())
             .finish_non_exhaustive()
     }
 }
 
 impl Suspension {
+    fn scope(&self) -> std::sync::MutexGuard<'_, Scope> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn contains(&self, source: &SourceId) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys
-            .contains(&source_key(source))
+        self.scope().keys.contains(&source_key(source))
     }
+
     pub fn is_empty(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys
-            .is_empty()
+        self.scope().keys.is_empty()
     }
+
     pub fn nonce(&self) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .nonce
-            .clone()
+        self.scope().nonce.clone()
     }
+
     pub(super) fn install(
         &self,
         store: &mut crate::services::tui_o::store::ChannelStore,
         nonce: String,
         sources: Vec<SourceId>,
     ) -> Result<(), crate::services::tui_o::store::StoreError> {
-        let mut scope = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut scope = self.scope();
         let mut keys = scope.keys.clone();
         keys.extend(sources.iter().map(source_key));
         store.write_fresh_selection(nonce.clone(), keys.iter().cloned().collect())?;
@@ -67,7 +54,7 @@ impl Suspension {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn extend(&self, nonce: String, sources: impl IntoIterator<Item = SourceId>) {
-        let mut scope = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut scope = self.scope();
         scope
             .keys
             .extend(sources.into_iter().map(|source| source_key(&source)));
