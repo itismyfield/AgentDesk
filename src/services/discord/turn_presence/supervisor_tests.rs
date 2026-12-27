@@ -1,6 +1,4 @@
 use crate::services::discord::turn_presence::activity::Reading;
-#[cfg(unix)]
-use crate::services::discord::turn_presence::supervisor::LiveEffects;
 use crate::services::discord::turn_presence::supervisor::tests::{
     BUSY, Fake, IDLE, UNKNOWN, supervise, tick_settled, typing_counts, wait,
 };
@@ -8,6 +6,8 @@ use crate::services::discord::turn_presence::supervisor::{
     Action, NOTICE_EVERY, Presence, REGISTERED, Supervisor, TYPING_EVERY, apply, lock, register,
     registered, status, typed, unknown_snapshots,
 };
+#[cfg(unix)]
+use crate::services::discord::turn_presence::supervisor::{Effects, LiveEffects};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::turn_mode::TestConfirmation;
 use poise::serenity_prelude::ChannelId;

@@ -1,6 +1,6 @@
 use crate::services::discord::turn_presence::activity::tests::{
-    CHANNEL, Probe, SESSION, bound, claude, codex, codex_probe, compact_fixture, end, installed,
-    prompt, publish, settled_reason, summary, write,
+    CHANNEL, Probe, SESSION, claude, codex, codex_probe, compact_fixture, end, prompt, publish,
+    settled_reason, summary, write,
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{
