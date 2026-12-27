@@ -9,13 +9,12 @@ import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 import { projectKey } from "./projectQueries";
 
-vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
 
 const base = "/api/projects/p1";
 const task = (id: string, depends_on: string[] = []) => ({
   number: null, ...projectItemFixture({ id, title: id, status: depends_on.length ? "waiting" : "ready", board_stage: "$todo", pinned_pipeline_revision: null }),
-  priority: "1", depends_on, acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
+  body: "", priority: "1", depends_on, acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
   retryable: false, run_state: null, ready_after: null,
 });
 const sample = () => ({
@@ -50,6 +49,7 @@ const fill = (name: string, value: string) => settle(() => {
 });
 
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   project = sample();
   client = new QueryClient();
@@ -67,6 +67,8 @@ afterEach(async () => {
   await act(async () => root.unmount());
   client.clear();
   el.remove();
+  delete document.documentElement.dataset.theme;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -179,6 +181,26 @@ it("keeps typing through a background refresh and saves the complete draft after
   await settle(release);
   await click("일감 저장");
   expect(saved).toEqual({ expected_revision: 1, title: "초안" });
+});
+
+it("keeps the draft when an old matching read follows a lost edit response", async () => {
+  const a = task("a");
+  project.controls.tasks = [a];
+  await show();
+  await fill("task", "a");
+  await fill("title", "내 변경");
+  const read = globalThis.fetch;
+  write = () => {
+    Object.assign(a, { revision: 3, title: "후속 변경" });
+    project.controls.event_seq++;
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => path === base + "/items/a"
+      ? Promise.resolve(reply({ item: { ...a, revision: 2, title: "내 변경" } })) : read(path, init));
+    throw new TypeError("response lost");
+  };
+  await click("일감 저장");
+  expect(el.textContent).toContain("적용 여부를 확인할 수 없어요");
+  expect(field("title").value).toBe("내 변경");
+  expect(button("일감 저장").disabled).toBe(true);
 });
 
 it("reconciles a lost finish response and never repeats the escalation against a later run", async () => {
@@ -302,6 +324,31 @@ it("copies only the link, observation, revision, event and state, and never turn
   await click("상태 복사");
   const parts = copy.mock.calls[0][0].split(" · ");
   expect(parts).toEqual([expect.stringMatching(/\/projects\?id=p1&item=a$/), expect.stringMatching(/^\d{4}-.*Z$/), "r1", "#7", "확인 불가"]);
-  expect(el.querySelector("header")?.textContent).not.toContain("100%");
+  expect(el.querySelector("header")?.textContent).not.toContain("끝남");
   copy.mockRestore();
+
+  const { pathname, search } = new URL(parts[0]);
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: window.innerWidth <= Number(query.match(/max-width: (\d+)px/)?.[1]), addEventListener() {}, removeEventListener() {},
+  }));
+  for (const width of [390, 820, 1440]) {
+    vi.stubGlobal("innerWidth", width);
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      const fresh = new QueryClient();
+      await settle(() => root.render(
+        <QueryClientProvider client={fresh}><MemoryRouter key={width + theme} initialEntries={[pathname + search]}>
+          <ProjectsPage language="ko" wsConnected />
+        </MemoryRouter></QueryClientProvider>,
+      ));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const detail = document.querySelector('[data-testid="project-item"]')!;
+      expect(detail.querySelector("h2")?.textContent).toBe("private title");
+      expect(detail.querySelector('[data-testid="item-now"]')?.textContent).toContain("확인 불가");
+      expect(detail.querySelector('[data-testid="item-next"]')?.textContent).toContain("실행 상태를 확인");
+      expect(Boolean(detail.closest("aside"))).toBe(width === 1440);
+      await act(async () => root.render(null));
+      fresh.clear();
+    }
+  }
 });
