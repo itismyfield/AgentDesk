@@ -12,7 +12,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_choice::{
     Mode, Range, open_ranges, switch_mode, switch_resume,
 };
-use crate::services::session_host::thread_host::switching;
 use crate::services::tui_o::writer::agy_delivery::{Entry, replace_quiet};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
@@ -185,13 +184,6 @@ pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
     }
     let ids = target.row.provider_session_ids(&target.pool).await.ok()??;
     ids.raw_provider_session_id
-}
-
-pub async fn settle(pool: &PgPool, channel: u64) -> Result<(), String> {
-    match (switch_mode(channel), switching(channel)) {
-        (Some(Mode::Stream), Some(host)) => settle_move(pool, channel, Some(host.as_str())).await,
-        _ => Ok(()),
-    }
 }
 
 pub async fn abandon(pool: &PgPool, selected: Selected, channel: u64) {

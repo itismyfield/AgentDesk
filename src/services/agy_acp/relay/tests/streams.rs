@@ -535,6 +535,33 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
 }
 
 #[tokio::test]
+async fn opened_without_a_prompt_stays_attachable() {
+    use crate::services::agy_acp::relay::Controller;
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let request = RecordedRequest {
+                prompt: "",
+                ..stream.next()
+            };
+            let (done, seen) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    agent.greet().await;
+                    let id = agent.peer.request("session/resume").await;
+                    agent.reply(id, agent.opened()).await;
+                })
+                .await;
+            done.unwrap();
+            assert!(seen.ready);
+            assert_eq!(stream.relay.accepted("session/prompt"), 0);
+            let (dir, header) = stream.source();
+            assert!(Controller::attach(&dir, &header).await.is_ok());
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn adapter_options_follow_advertised_capabilities() {
     let select = |id: &str, current: &str, values: &[&str]| {
         let options: Vec<_> = values.iter().map(|value| json!({"value": value})).collect();
@@ -590,7 +617,7 @@ async fn adapter_options_follow_advertised_capabilities() {
                 fast: Some(true),
                 ..stream.relay.request(None)
             };
-            let (done, _) = stream
+            let (done, seen) = stream
                 .turn(request, async |agent: &mut Agent| {
                     agent.greet().await;
                     let id = agent.peer.request("session/new").await;
@@ -622,6 +649,7 @@ async fn adapter_options_follow_advertised_capabilities() {
                 .await;
             assert_eq!(matches!(done, Err(PromptFailure::Refused(_))), refused);
             assert_eq!(done.is_ok(), !refused, "{done:?}");
+            assert_eq!(seen.ready, !refused);
             let sent = stream.relay.accepted("session/prompt");
             assert_eq!(sent, usize::from(!refused));
         })

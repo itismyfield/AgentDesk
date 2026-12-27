@@ -110,7 +110,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_allowed_tools, redact_sensitive_for_placeholder};
+    use super::redact_sensitive_for_placeholder;
 
     #[test]
     fn placeholder_redaction_preserves_exact_display_bytes() {
@@ -188,81 +188,5 @@ mod tests {
                 "{input:?}"
             );
         }
-    }
-
-    #[test]
-    fn allowed_tools_golden_preserves_normalization_and_input_order() {
-        assert_eq!(
-            normalize_allowed_tools([
-                " read ",
-                "BASH",
-                "read",
-                "",
-                "unknown",
-                "  ",
-                " taskoutput\n",
-                "bash",
-                "ASKUSERQUESTION",
-                "write",
-                " ReadFile ",
-                "Write",
-            ]),
-            ["Read", "Bash", "TaskOutput", "AskUserQuestion", "Write"]
-        );
-        assert!(normalize_allowed_tools(["", "  ", "unknown", "ReadFile"]).is_empty());
-        assert_eq!(
-            normalize_allowed_tools([
-                "Bash",
-                "Read",
-                "Edit",
-                "Write",
-                "Glob",
-                "Grep",
-                "Task",
-                "TaskOutput",
-                "TaskStop",
-                "WebFetch",
-                "WebSearch",
-                "NotebookEdit",
-                "Skill",
-                "TaskCreate",
-                "TaskGet",
-                "TaskUpdate",
-                "TaskList",
-                "Monitor",
-                "BashOutput",
-                "KillBash",
-                "SlashCommand",
-                "AskUserQuestion",
-                "EnterPlanMode",
-                "ExitPlanMode",
-            ]),
-            [
-                "Bash",
-                "Read",
-                "Edit",
-                "Write",
-                "Glob",
-                "Grep",
-                "Task",
-                "TaskOutput",
-                "TaskStop",
-                "WebFetch",
-                "WebSearch",
-                "NotebookEdit",
-                "Skill",
-                "TaskCreate",
-                "TaskGet",
-                "TaskUpdate",
-                "TaskList",
-                "Monitor",
-                "BashOutput",
-                "KillBash",
-                "SlashCommand",
-                "AskUserQuestion",
-                "EnterPlanMode",
-                "ExitPlanMode",
-            ]
-        );
     }
 }

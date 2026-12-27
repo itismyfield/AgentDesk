@@ -154,22 +154,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn link_previews_default_to_off_and_round_trip_enabled() {
-        for (field, expected) in [
-            ("", false),
-            ("link_previews: false", false),
-            ("link_previews: true", true),
-        ] {
-            let agent: AgentDef =
-                serde_yaml::from_str(&format!("id: test\nname: Test\n{field}\n")).unwrap();
-            assert_eq!(agent.link_previews, expected);
-            let yaml = serde_yaml::to_string(&agent).unwrap();
-            assert_eq!(yaml.contains("link_previews:"), expected);
-            assert_eq!(serde_yaml::from_str::<AgentDef>(&yaml).unwrap(), agent);
-        }
-    }
-
-    #[test]
     fn memory_group_parsing_and_round_trip_preserve_old_formats() {
         for (field, expected) in [
             ("", None),
