@@ -17,7 +17,7 @@ use super::super::{
 pub(super) mod hosted;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use hosted::{SeedBlocked, seed_permit as hosted_seed_permit};
+pub(in crate::services::discord) use hosted::seed_permit as hosted_seed_permit;
 
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;

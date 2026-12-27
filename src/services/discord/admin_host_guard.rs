@@ -51,57 +51,7 @@ pub(super) async fn diagnostic_pane(
     .unwrap_or(("probe-failed", None))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[must_use]
-pub(crate) enum ManagedReset {
-    Applied(Option<String>),
-    Refused(String),
-}
-
-impl ManagedReset {
-    pub(crate) async fn report(
-        &self,
-        http: &poise::serenity_prelude::Http,
-        channel_id: ChannelId,
-        command: &str,
-    ) -> bool {
-        let Self::Refused(reason) = self else {
-            return false;
-        };
-        let notice = format!("{command}을(를) 적용하지 않았어요: {reason}");
-        if let Err(error) =
-            crate::services::discord::http::send_channel_message(http, channel_id, &notice).await
-        {
-            tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
-        }
-        true
-    }
-}
-
-pub(crate) async fn return_intake_input(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    (uploads, was_cleared): (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Option<bool>,
-    ),
-) -> bool {
-    let mut data = shared.core.lock().await;
-    let Some(session) = data.sessions.get_mut(&channel_id) else {
-        let (channel_id, lost) = (channel_id.get(), uploads.len());
-        tracing::warn!(
-            channel_id,
-            lost,
-            "no session to return a refused intake's input to"
-        );
-        return false;
-    };
-    session.pending_uploads.splice(0..0, uploads);
-    if let Some(cleared) = was_cleared {
-        session.cleared = cleared;
-    }
-    true
-}
+pub(crate) use super::shared_state::ManagedReset;
 
 pub(super) async fn managed_reset_refusal(
     shared: &SharedData,

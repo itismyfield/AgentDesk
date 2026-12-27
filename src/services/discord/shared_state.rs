@@ -6,7 +6,7 @@ pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{PortFuture, PromoteBlockedFuture, RouterPorts};
+pub use router_ports::{ManagedReset, PortFuture, RouterPorts, SeedBlocked};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;

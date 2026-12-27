@@ -2,37 +2,10 @@ use super::super::effort_capability::{DEFAULT_EFFORT, for_model};
 use super::provider_settings::{ProviderSettingsExt, session_endpoint};
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
+#[cfg(test)]
+use crate::services::discord::model_catalog::launch::channel_launch_settings;
+pub(super) use crate::services::discord::model_catalog::launch::{model_for_write, session_facts};
 use std::io;
-
-pub(super) async fn session_facts(
-    shared: &Arc<SharedData>,
-    channel: serenity::ChannelId,
-) -> (Option<String>, Option<std::path::PathBuf>) {
-    let core = shared.core.lock().await;
-    let session = core.sessions.get(&channel);
-    (
-        session.and_then(|session| session.channel_name.clone()),
-        session.and_then(|session| session.current_path.as_deref().map(Into::into)),
-    )
-}
-
-pub(super) fn model_for_write(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-    channel_name: Option<&str>,
-    explicit: Option<&str>,
-) -> Option<String> {
-    let role = resolve_role_binding(&SettingsChannel::of(channel, channel_name))
-        .and_then(|binding| binding.model);
-    let inherited = inherited_settings_parent(channel)
-        .map(|(parent, _)| parent)
-        .filter(|parent| !is_e2e_channel(*parent))
-        .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
-    let saved = explicit.or(inherited.as_deref());
-    let (model, source) = resolve_effective_model(saved, role.as_deref());
-    runtime_model_for_turn(provider, &model, source)
-}
 
 pub(super) fn check_saved_model(
     settings: &super::super::super::DiscordBotSettings,
@@ -73,41 +46,6 @@ pub(in crate::services::discord) async fn channel_model_and_effort(
         .await
         .model_and_effort(provider)
         .await
-}
-
-pub(in crate::services::discord) async fn channel_effort_level(
-    settings: ChannelLaunchSettings,
-    provider: &ProviderKind,
-    model: Option<&str>,
-) -> Option<String> {
-    if settings.model_grade_wins(provider, model) {
-        return None;
-    }
-    let ChannelLaunchSettings {
-        channel,
-        saved_effort,
-        yaml_effort,
-        ..
-    } = settings;
-    let mut levels = [saved_effort, yaml_effort]
-        .into_iter()
-        .flatten()
-        .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
-        .peekable();
-    levels.peek()?;
-    let model = model.map(str::to_owned);
-    let provider = provider.clone();
-    let capability =
-        tokio::task::spawn_blocking(move || for_model(&provider, model.as_deref(), channel, None))
-            .await
-            .ok();
-    levels.find(|level| {
-        let lacks = capability.as_ref().is_some_and(|caps| caps.lacks(level));
-        if lacks {
-            tracing::warn!(channel_id = channel.get(), %level, "channel effort unsupported by launch model");
-        }
-        !lacks
-    })
 }
 
 async fn check_entry(
