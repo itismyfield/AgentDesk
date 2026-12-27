@@ -7,6 +7,14 @@ use super::{IntakeSubmission, message_handler};
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 use crate::services::discord::outbound::completed_turn_ledger::settle_without_turn;
 
+const UNBOUND: (&str, &str) = (
+    "external_session_unbound",
+    "⛔ 이 스레드에 연결했던 외부 세션은 해제됐습니다. `agentdesk bind`로 새 스레드에 다시 연결하세요.",
+);
+const START_FAILED: (&str, &str) = (
+    "startup_failed",
+    "⛔ 세션을 준비하지 못해 보관해 둔 글을 처리하지 못했어요.",
+);
 const BLOCK_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 static BLOCK_NOTICE_AT: LazyLock<DashMap<(String, u64), Instant>> = LazyLock::new(DashMap::new);
 
@@ -88,11 +96,7 @@ pub(super) async fn notify_blocked_intake(
             ),
             "원본 파일을 새 메시지로 다시 첨부하면 지원하는 노드에 전송할 수 있습니다.",
         ),
-        IntakeBlockedReason::ExternalSessionUnbound => explain(
-            "external_session_unbound",
-            "이 스레드에 연결했던 외부 세션은 해제됐습니다.".to_owned(),
-            "`agentdesk bind`로 새 스레드에 다시 연결하세요.",
-        ),
+        IntakeBlockedReason::ExternalSessionUnbound => (UNBOUND.0, UNBOUND.1.to_owned()),
         IntakeBlockedReason::AttachmentUnavailable { detail } => explain(
             "attachment_unavailable",
             format!("첨부파일을 완전하게 준비할 수 없습니다: {detail}"),
@@ -199,10 +203,12 @@ pub(super) async fn notify_failed_writer_custody(
     provider: &str,
     channel: poise::serenity_prelude::ChannelId,
     input: poise::serenity_prelude::MessageId,
+    released: bool,
 ) -> Result<(), String> {
     use poise::serenity_prelude::{CreateMessage, model::channel::Nonce};
+    let (reason, text) = if released { UNBOUND } else { START_FAILED };
     let message = CreateMessage::new()
-        .content("⛔ 세션을 준비하지 못해 보관해 둔 글을 처리하지 못했어요.")
+        .content(text)
         .nonce(Nonce::String(format!("fail-{input}")))
         .enforce_nonce(true);
     let posted = crate::services::discord::http::dispatch_channel_message(http, channel, message)
@@ -213,7 +219,7 @@ pub(super) async fn notify_failed_writer_custody(
         channel_id = channel.get(),
         input_id = input.get(),
         notice_id = posted.id.get(),
-        reason = "startup_failed",
+        reason,
         reason_class = "permanent",
         notice_kind = "blocked",
         "intake_notice_posted"

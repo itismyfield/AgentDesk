@@ -180,11 +180,13 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
     install_boot_snapshots(config, selection)?;
     #[cfg(unix)]
-    if let Some(pool) = pool
-        && let Err(error) =
+    if let Some(pool) = pool {
+        crate::services::discord::external_adopt::binding::retire_released(pool).await?;
+        if let Err(error) =
             crate::services::session_host::terminal_switch::restore_choices(pool).await
-    {
-        tracing::warn!(%error, "saved /terminal choices were not restored");
+        {
+            tracing::warn!(%error, "saved /terminal choices were not restored");
+        }
     }
     if let Some(pool) = pool {
         crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup(pool).await;

@@ -8,8 +8,8 @@ import { formatDurationMs } from "../../lib/formatDuration";
 import { plainLine } from "../../lib/plainLine";
 import { AgentDetailSection, SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
+import { DiscordText } from "../common/DiscordText";
 import { Cap, cn, StatusDot } from "../common/KitPrimitives";
-import MarkdownContent from "../common/MarkdownContent";
 import { decisionPath } from "../decisions/decisionModel";
 import { ItemProgress } from "./ProjectBoard";
 import { ProjectRunEvidence, stageThread, Thread } from "./ProjectRunEvidence";
@@ -122,12 +122,12 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
         ) : null}
         {detail?.acceptance.length ? (
           <AgentDetailSection title={tr("완료 기준", "Done when")} summary={detail.acceptance.length} fold={fold("acceptance")}>
-            <ul className="m-0 grid list-disc gap-1 pl-4 text-[13px] leading-5 whitespace-pre-line text-[var(--fg-dim)]">{detail.acceptance.map((criterion) => <li key={criterion.id}>{criterion.text}</li>)}</ul>
+            <ul className="m-0 grid list-disc gap-1 pl-4 text-[13px] leading-5 text-[var(--fg-dim)]">{detail.acceptance.map((criterion) => <li key={criterion.id}><DiscordText>{criterion.text}</DiscordText></li>)}</ul>
           </AgentDetailSection>
         ) : null}
         {body ? (
           <AgentDetailSection title={tr("이슈 본문", "Issue text")} fold={fold("body")}>
-            <MarkdownContent content={body} allowImages={false} className="min-w-0 text-[13px] leading-5" />
+            <DiscordText className="min-w-0 text-[13px] leading-5">{body}</DiscordText>
           </AgentDetailSection>
         ) : null}
       </div>
