@@ -1,6 +1,10 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::*;
+use crate::services::tui_o::store::OStore;
+use crate::services::tui_o::writer::host::process_readiness;
+
+const CALL_RECORD_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(in crate::services::discord) fn footer_background_marker_session_key(
     channel_id: ChannelId,
@@ -26,7 +30,7 @@ impl TaskCardEvent {
         )
     }
 
-    pub fn from_task_prompt_with_source_event_id(
+    pub async fn observe_task_prompt(
         channel_id: u64,
         provider: &str,
         session_key: &str,
@@ -34,6 +38,30 @@ impl TaskCardEvent {
         source_event_id: Option<&str>,
     ) -> Self {
         let note = super::super::tui_task_card::parse_task_notification(raw_prompt);
+        if let ("background", Some(call)) = (note.kind(), note.tool_use_id.and_then(clean_owned)) {
+            process_readiness()
+                .undelivered_when(channel_id, CALL_RECORD_LIMIT, |owed| {
+                    owed.uncaptured == 0 && !owed.open_calls.contains(&call)
+                })
+                .await;
+        }
+        Self::from_task_prompt_with_source_event_id(
+            channel_id,
+            provider,
+            session_key,
+            raw_prompt,
+            source_event_id,
+        )
+    }
+
+    pub fn from_task_prompt_with_source_event_id(
+        channel_id: u64,
+        provider: &str,
+        session_key: &str,
+        raw_prompt: &str,
+        source_event_id: Option<&str>,
+    ) -> Self {
+        let mut note = super::super::tui_task_card::parse_task_notification(raw_prompt);
         let task_id = note.task_id.clone().and_then(clean_owned);
         let tool_use_id = note.tool_use_id.clone().and_then(clean_owned);
         let normalized_payload = normalized_task_payload_fingerprint(
@@ -42,6 +70,10 @@ impl TaskCardEvent {
             note.status.as_deref().unwrap_or(""),
             note.summary.as_deref().unwrap_or(""),
         );
+        super::super::tui_task_card::name_command(&mut note, |raw| {
+            let store = OStore::existing(&crate::config::runtime_root()?)?;
+            store.command_name(channel_id, tool_use_id.as_deref()?, raw)
+        });
         let terminal_delivery_fingerprint = source_event_id
             .map(str::trim)
             .filter(|source_event_id| !source_event_id.is_empty())

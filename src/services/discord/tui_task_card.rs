@@ -126,7 +126,7 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 }
 
 mod completion_card;
-pub use completion_card::{format_task_notification_card, notice_title};
+pub use completion_card::{format_task_notification_card, name_command, note_title, notice_title};
 
 pub(super) fn has_completion_body(note: &TaskNotification) -> bool {
     !note

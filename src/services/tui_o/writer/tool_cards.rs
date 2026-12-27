@@ -72,6 +72,10 @@ impl ToolCardRun {
         usize::from(!self.rows.is_empty()) + self.entries.len() + self.edits.dirty()
     }
 
+    pub(super) fn open_calls(&self) -> Vec<String> {
+        self.rows.iter().map(|row| row.meta.id.clone()).collect()
+    }
+
     pub(super) fn restore(&mut self, ledger: &LedgerState) {
         for (key, card) in ledger.tool_cards() {
             let posted = ledger.tool_card_message(key).is_some();
@@ -159,14 +163,11 @@ impl ToolCardRun {
             .map(|block| {
                 let name = block["name"].as_str().unwrap_or("");
                 let claude = provider == ShadowProvider::Claude;
-                let repl_summary = if claude && name == "REPL" {
-                    block
-                        .pointer("/input/description")
-                        .and_then(Value::as_str)
-                        .and_then(|description| description_text(description, true))
-                } else {
-                    None
-                };
+                let repl = claude && name == "REPL";
+                let description = block.pointer("/input/description").and_then(Value::as_str);
+                let repl_summary = description
+                    .filter(|_| repl)
+                    .and_then(|text| description_text(text, true));
                 let input = ["arguments", "input", "action"]
                     .iter()
                     .find_map(|field| block.get(*field));
@@ -190,6 +191,7 @@ impl ToolCardRun {
                     skill,
                     detail,
                     claude_poll: claude && name == "Poll",
+                    described: !repl && description.is_some_and(|text| !text.trim().is_empty()),
                     repl_parent: self.repl_calls.parent(id),
                     minimal: false,
                     repl_eval: None,
@@ -212,7 +214,7 @@ impl ToolCardRun {
         if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
             row.change_repl(&change) && row.meta.minimal
         } else {
-            self.edits.change_repl(id, change, &mut self.entries)
+            self.edits.change_repl(id, change, None, &mut self.entries)
         }
     }
 
@@ -290,6 +292,7 @@ impl ToolCardRun {
                         self.edits.change_repl(
                             parent,
                             ReplChange::Inner(*index, row.meta.label.clone()),
+                            Some(Box::new(row.meta.clone())),
                             &mut self.entries,
                         )
                     }))
@@ -594,6 +597,7 @@ impl ActivityTools {
             skill,
             detail,
             claude_poll: false,
+            described: false,
             repl_parent: None,
             minimal: false,
             repl_eval: None,

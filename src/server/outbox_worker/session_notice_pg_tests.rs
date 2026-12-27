@@ -819,7 +819,7 @@ async fn explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg(
     let (visible, marked) = strip_operational_alert_origin(&raw);
     assert!(marked);
     assert_inline(&visible);
-    assert_eq!(visible, "-# ✅ 끝남 · fixture task");
+    assert_eq!(visible, "-# ✅ 끝남 · 배경 명령");
     assert!(!is_allowed_turn_sender(&[42], None, 42, true, &raw));
 
     assert_eq!(

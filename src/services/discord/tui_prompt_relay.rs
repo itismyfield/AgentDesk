@@ -145,7 +145,8 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         return;
     }
     let injected_class = relay_prompt_decision.injected_class;
-    let task_notification = task_notification_prompt::observe(&prompt, channel_id, injected_class);
+    let task_notification =
+        task_notification_prompt::observe(&prompt, channel_id, injected_class).await;
     synthetic_start_wiring::post_passive_prompt_notice(
         shared,
         &prompt,

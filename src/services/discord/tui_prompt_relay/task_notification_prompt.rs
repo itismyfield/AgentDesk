@@ -3,19 +3,20 @@ use super::super::task_notification_delivery::{
 };
 use super::*;
 
-pub(super) fn observe(
+pub(super) async fn observe(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
 ) -> Option<TaskCardEvent> {
     if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
-        Some(TaskCardEvent::from_task_prompt_with_source_event_id(
+        let event = TaskCardEvent::observe_task_prompt(
             channel_id.get(),
             &prompt.provider,
             &prompt.tmux_session_name,
             &prompt.prompt,
             prompt.source_event_id.as_deref(),
-        ))
+        );
+        Some(event.await)
     } else if injected_class.is_subagent_notification_event() {
         Some(TaskCardEvent::from_subagent_prompt_with_source_event_id(
             channel_id.get(),

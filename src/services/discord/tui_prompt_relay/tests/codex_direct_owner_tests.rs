@@ -16,7 +16,8 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
     let mut prompt = local_control_prompt("codex-5704-notice", "notice-only prompt", "row-5704");
     prompt.provider = "codex".into();
     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
-    let observation = task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+    let observation =
+        task_notification_prompt::observe(&prompt, channel, decision.injected_class).await;
     synthetic_start_wiring::post_passive_prompt_notice(
         &shared,
         &prompt,
@@ -145,7 +146,7 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         panic!("expected exactly one background completion card: {sent:?}");
     };
     assert!(card.starts_with(&format!("POST /api/v10/channels/{CHANNEL}/messages ")));
-    for shown in ["cargo test", "종료 코드 3", "a <b> & c", "BG_DONE", "7s"] {
+    for shown in ["배경 명령", "종료 코드 3", "a <b> & c", "BG_DONE", "7s"] {
         assert!(card.contains(shown), "{shown}: {card}");
     }
 

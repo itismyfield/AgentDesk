@@ -103,7 +103,8 @@ fn observe_hooks(
                         &prompt,
                         channel,
                         decision.injected_class,
-                    );
+                    )
+                    .await;
                     synthetic_start_wiring::post_passive_prompt_notice(
                         &shared,
                         &prompt,
