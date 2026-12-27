@@ -13,20 +13,19 @@ impl Default for Rig {
 
 impl Rig {
     pub fn new() -> Self {
-        let rig = Self {
-            root: crate::config::TestRuntimeRootGuard::new(),
-        };
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let program = root.path().join("tmux");
         let binary = binary_resolver::runtime_command("tmux").unwrap();
         let binary =
             crate::services::process::shell_escape(&binary.get_program().to_string_lossy());
         let socket = format!("i8119-s1-{}", uuid::Uuid::new_v4().simple());
         std::fs::write(
-            rig.program(),
+            &program,
             format!("#!/bin/sh\nexec {binary} -L {socket} -f /dev/null \"$@\"\n"),
         )
         .unwrap();
-        std::fs::set_permissions(rig.program(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        rig
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { root }
     }
 
     pub fn program(&self) -> std::path::PathBuf {
