@@ -233,7 +233,7 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   returns only the static block decision/reason and enters neither prompt-ready,
   broadcast, nor hook-registry delivery. `stop_hook_active=true` bypasses the
   second inspection to bound the retry.
-- tests: `cargo test -p adk-runtime --lib invariant_4371`.
+- tests: `cargo nextest run -p adk-runtime --lib invariant_4371`.
 - related_issues: #4371.
 
 ### `discord_outbound`

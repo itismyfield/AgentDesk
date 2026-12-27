@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use serde_json::{Value, json};
 
 fn context() -> QueuePersistenceContext {
@@ -47,7 +46,6 @@ fn run(work: impl std::future::Future<Output = ()>) {
 
 #[test]
 fn v2_clear_purge_drain_and_restore_preserve_originals_and_marker() {
-    let _root = TestRuntimeRootGuard::new();
     run(async {
         for waiting in [0, 30] {
             let channel = ChannelId::new(7_272_220 + waiting as u64);
@@ -113,7 +111,6 @@ fn shared_ownership_cases() -> Vec<(Value, Value)> {
 #[cfg(unix)]
 #[test]
 fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
-    let _root = TestRuntimeRootGuard::new();
     let ctx = context();
     let mut expected = Vec::new();
     assert!(
@@ -158,8 +155,6 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
 #[test]
 fn expired_unattempted_legacy_opaque_recovers_only_with_exact_terminal_proof() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-
-    let _root = TestRuntimeRootGuard::new();
     let ctx = context();
     let channel = ChannelId::new(7_962_794);
     let _policy = force_pre_key_hold_for_test(channel.get());
@@ -241,7 +236,6 @@ const WRITER_V2_GOLDEN: &str = r#"{"version":2,"items":[],"head_injection":null,
 #[cfg(unix)]
 #[test]
 fn v2_writer_golden_remains_inspectable_as_read_only_and_new_fields_default() {
-    let _root = TestRuntimeRootGuard::new();
     let expected: Value = serde_json::from_str(WRITER_V2_GOLDEN).unwrap();
     let ctx = context();
     let path =
@@ -277,7 +271,6 @@ fn v2_writer_golden_remains_inspectable_as_read_only_and_new_fields_default() {
 
 #[test]
 fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
-    let _root = TestRuntimeRootGuard::new();
     let agy = QueuePersistenceContext::new(&ProviderKind::Antigravity, "v2-compat", None);
     let channel = ChannelId::new(7_299_010);
     let path = pending_queue_file_path(&agy.provider, &agy.token_hash, channel).unwrap();
@@ -339,7 +332,6 @@ fn seed_ownerless(
 
 #[test]
 fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_299_040);
     let (agy, path, _) = seed_ownerless(channel, &fixture(channel.get(), 0));
     run(async {
@@ -377,7 +369,6 @@ fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
 
 #[test]
 fn ownerless_v2_queue_clear_rejects_future_version_without_discarding() {
-    let _root = TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_299_050);
     let mut future = fixture(channel.get(), 0);
     future["version"] = json!(99);
