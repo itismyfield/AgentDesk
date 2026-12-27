@@ -62,6 +62,7 @@ async fn compact_before_worker_and_late_registration_report_distinct_ends() {
     let root = tempfile::tempdir().unwrap();
     let (probe, path) = claude(root.path(), &[prompt("a"), end()]);
     ask(channel);
+    assert_eq!(status(channel), None);
     let second = Utc::now();
     write_now(&path, &finished());
     let (supervisor, fake) = observing(channel, probe);
