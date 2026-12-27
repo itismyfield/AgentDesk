@@ -1,3 +1,4 @@
+use super::resolved::origin_tests::send_resolved_manual_message;
 use super::*;
 use crate::services::discord::outbound::outbound_fingerprint;
 use crate::services::discord::outbound::send_gate::wire_support::{
@@ -145,6 +146,7 @@ async fn send_image(
         &options,
     )
     .await
+    .reply()
 }
 
 #[tokio::test]

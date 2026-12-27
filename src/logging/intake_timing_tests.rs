@@ -97,7 +97,7 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
         });
         join_within(driver, WAIT_CAP);
     });
-    finish_message(MESSAGE, &Ok(()));
+    finish_message(MESSAGE, None);
     span_for(MESSAGE).in_scope(|| settle(None));
 
     let found = lines.timing();

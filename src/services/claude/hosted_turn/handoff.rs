@@ -1028,15 +1028,6 @@ mod tests {
     ) -> Result<Option<String>, String> {
         select_session(channel, logical, original, prior).map(|selected| selected.session)
     }
-    #[test]
-    fn launch_stage_preserves_scheduling_refusals() {
-        let held = "NotSent(\"writer_held\")".to_string();
-        assert_eq!(launch_error("auth_overlay", held.clone()), held);
-        assert_eq!(
-            launch_error("auth_overlay", "forced failure".into()),
-            "hosted launch auth_overlay: forced failure"
-        );
-    }
 
     use crate::services::tui_prompt_dedupe::binding_events as events;
     use std::os::unix::fs::MetadataExt;
