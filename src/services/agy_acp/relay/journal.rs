@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+#[cfg(unix)]
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::platform::private_file::create_private;
 #[cfg(windows)]
@@ -78,7 +79,7 @@ pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
 
 pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    let meta = windows::open(dir)?.metadata()?;
+    let meta = private_windows::open(dir)?.metadata()?;
     #[cfg(unix)]
     let meta = fs::symlink_metadata(dir)?;
     #[cfg(unix)]
@@ -176,7 +177,7 @@ pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> io::Result<()
 
 pub(super) fn open_private(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
-    let file = windows::open(path)?;
+    let file = private_windows::open(path)?;
     #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
@@ -332,9 +333,11 @@ impl Journal {
     pub(super) fn create(dir: &Path, header: &Header) -> io::Result<Self> {
         header.validate()?;
         create_directory(dir)?;
+        #[cfg(unix)]
         fsync_parent_dir(dir)?;
         let path = dir.join(LOG);
         let file = create_private(&path, true)?;
+        #[cfg(unix)]
         fsync_parent_dir(&path)?;
         let mut journal = Self {
             file,
@@ -494,6 +497,7 @@ impl Prefix {
         {
             return Err(invalid("invalid relay frontier"));
         }
+        #[cfg(unix)]
         fsync_parent_dir(&self.frontier_path)?;
         self.limit = next;
         Ok(next.end)
@@ -540,72 +544,5 @@ impl Prefix {
             },
             record,
         }))
-    }
-}
-
-#[cfg(windows)]
-pub(super) mod windows {
-    use super::*;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use std::ptr::{addr_of_mut, null_mut};
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::*;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-
-    pub(in crate::services::agy_acp::relay) fn verify(handle: &impl AsRawHandle) -> io::Result<()> {
-        let mut user = private_windows::User::default();
-        let sid = private_windows::current_user(&mut user)?;
-        let (mut owner, mut acl, mut sd, mut ace) =
-            (null_mut(), null_mut(), null_mut(), null_mut());
-        // SAFETY: GetSecurityInfo owns the returned descriptor, including its ACL and owner, until LocalFree.
-        unsafe {
-            let rc = GetSecurityInfo(
-                handle.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                &mut owner,
-                null_mut(),
-                &mut acl,
-                null_mut(),
-                &mut sd,
-            );
-            if rc != 0 {
-                return Err(io::Error::from_raw_os_error(rc as i32));
-            }
-            let private = !owner.is_null()
-                && EqualSid(owner, sid) != 0
-                && !acl.is_null()
-                && (*acl).AceCount == 1
-                && GetAce(acl, 0, &mut ace) != 0
-                && (*ace.cast::<ACE_HEADER>()).AceType == 0
-                && EqualSid(
-                    addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast(),
-                    sid,
-                ) != 0;
-            LocalFree(sd);
-            if !private {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "invalid relay owner or ACL",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn open(path: &Path) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(invalid("relay reparse point"));
-        }
-        verify(&file)?;
-        Ok(file)
     }
 }

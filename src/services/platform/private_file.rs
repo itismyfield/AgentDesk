@@ -20,8 +20,18 @@ pub(crate) use windows::create_private;
 pub(crate) mod windows {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Component, Prefix};
+
+    use std::ptr::addr_of_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Security::*;
@@ -134,5 +144,97 @@ pub(crate) mod windows {
                 Ok(File::from_raw_handle(handle))
             }
         })
+    }
+
+    pub(crate) fn verify(handle: &impl AsRawHandle) -> io::Result<()> {
+        check_owner(handle, true)
+    }
+
+    fn check_owner(handle: &impl AsRawHandle, private_acl: bool) -> io::Result<()> {
+        let mut user = User::default();
+        let sid = current_user(&mut user)?;
+        let (mut owner, mut acl, mut sd, mut ace) =
+            (null_mut(), null_mut(), null_mut(), null_mut());
+        // SAFETY: GetSecurityInfo owns the returned descriptor, including its ACL and owner, until LocalFree.
+        unsafe {
+            let rc = GetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut sd,
+            );
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+            let private = !owner.is_null()
+                && EqualSid(owner, sid) != 0
+                && (!private_acl
+                    || (!acl.is_null()
+                        && (*acl).AceCount == 1
+                        && GetAce(acl, 0, &mut ace) != 0
+                        && (*ace.cast::<ACE_HEADER>()).AceType == 0
+                        && EqualSid(
+                            addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast(),
+                            sid,
+                        ) != 0));
+            LocalFree(sd);
+            if !private {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "invalid relay owner or ACL",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open(path: &Path) -> io::Result<File> {
+        open_owned(path, true, false)
+    }
+
+    pub(crate) fn open_owned(path: &Path, private_acl: bool, lock: bool) -> io::Result<File> {
+        let mut options = std::fs::OpenOptions::new();
+        if lock {
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        }
+        let file = options
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "reparse point",
+            ));
+        }
+        check_owner(&file, private_acl)?;
+        Ok(file)
+    }
+
+    pub(crate) fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        if let Err(error) = open_owned(to, false, false)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        let (from, to) = (wide(from)?, wide(to)?);
+        if unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }

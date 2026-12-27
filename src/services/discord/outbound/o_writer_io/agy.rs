@@ -194,7 +194,6 @@ impl Transport for GatewayPort {
     }
 }
 
-#[cfg(unix)]
 impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
