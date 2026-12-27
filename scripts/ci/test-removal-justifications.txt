@@ -23,6 +23,9 @@
 adk-discord services::discord::idle_queue_background_supersede_tests::queued_user_message_is_kickable_under_background_turn_and_cancels_token | removed | [platform=windows] #9307: TEST_WHY queued_user_message_is_kickable_under_background_turn_and_cancels_token keep: 배경 턴을 비켜 주고 기다리던 입력을 시작하는 주인 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-discord services::discord::idle_queue_background_supersede_tests::session_transition_preserves_queued_head_order_until_release | removed | [platform=windows] #9307: TEST_WHY session_transition_preserves_queued_head_order_until_release keep: 배경 턴을 비켜 주고 기다리던 입력을 시작하는 주인 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-discord services::discord::krx_tui_o_test_host::host_start::late_host::late_adopt_* | removed | #7819: late_adopt_starts_at_retained_eof_without_reposting 표의 before-clear·late-old 행에서 EOF 시작과 새 본문 1회 게시를 확인한다.
+adk-discord services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::native_boot_* | removed | #11789 부팅 때 원본 파일을 연 횟수만 센다.
+adk-discord services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::restart_replay_host_* | removed | #11789 첫 게시 시간과 정렬 검사 횟수를 잰다. 재시작 뒤 순서와 한 번 게시는 남은 재생 시험이 본다.
+adk-discord services::discord::krx_tui_o_test_host::notice_work::owner::settlement_regression::* | removed | #11789 보류 안내의 재평가 간격과 횟수를 초 단위로 고정한다.
 adk-discord services::discord::queue_io::presleep_tests::* | removed | [platform=windows] #9307: 기다리던 입력을 다시 시작하는 주인 깨우기는 unix에만 있고, Windows에서 이 시험이 돌리던 V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-discord services::discord::queue_io::transport::tests::a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once | removed | [platform=windows] #9307: TEST_WHY a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once keep: 전체 정지 뒤 기다리던 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-engine services::krx_db_b_tests::status_check_migration::* | removed | #11789 폐기한 자동 대기열의 이전 단계만 다시 검사한다.
@@ -65,10 +68,33 @@ adk-runtime services::session_backend::stream_tail_guard_tests::ordinary_read_fa
 adk-runtime services::session_backend::stream_tail_guard_tests::read_output_file_until_result_buffers_split_jsonl_line | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::tool_use_only_turn_forwards_messages_without_text_bytes | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct | removed | [platform=windows] #6082: The create permit fixture reads a Unix dev/inode file witness, which Windows reports as unsupported; the test stays on Unix.
+adk-runtime services::tui_o::writer::actor::idle::tests::* | removed | #11789 쉬지 못한 까닭을 적는 로그 글자만 본다.
+adk-runtime services::tui_o::writer::agy_delivery::translate::tests::* | removed | #11789 번역 주소가 없을 때의 호출 횟수만 센다.
+adk-runtime services::tui_o::writer::input_facts::native::projection::* | removed | #11789 색인 결과를 선형 탐색과 다시 견준다.
 adk-runtime services::tui_o::writer::input_facts::native::tests::native_8487_an_executed_front_input_* | removed | #7819: native_8487_an_unfinished_slot_does_not_hide_an_executed_input 표의 'front input without a receipt' 행에서 두 입력의 같은 실행 판정을 확인한다.
+adk-runtime services::tui_o::writer::input_facts::native::tests::terminal_tests::* | removed | #11789 이미 다루는 입력 정산을 색인 도입 때의 값만 바꿔 반복한다.
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
+adk-runtime services::tui_o::writer::input_notices::tests::history_tests::migration_* | removed | #11789 끝난 안내 이전의 시각 해석을 값만 바꿔 반복한다.
+adk-runtime services::tui_o::writer::input_notices::tests::history_tests::same_* | removed | #11789 끝난 안내 이전의 내부 재시도 캐시를 고정한다.
+adk-runtime services::tui_o::writer::rotation::owe::observe_memo::tests::* | removed | #11789 메모의 해시·읽기·조회 횟수를 센다. 바뀐 원본에 옛 답을 쓰지 않는 시험은 남긴다.
+adk-runtime services::tui_o::writer::tests::actor::native_memo::* | removed | #11789 유휴 점검의 조회와 제안 횟수를 고정한다. 재시작 복구와 한 번 게시는 남긴다.
+adk-runtime services::tui_o::writer::tests::actor::recap::* | removed | #11789 생각 라벨의 분할 경계를 길이만 바꿔 반복한다. 옛 분할 재생은 남긴다.
+adk-runtime services::tui_o::writer::tests::actor::rotation::archive_boot::* | removed | #11789 같은 보관 원본 부팅을 크기만 바꾸거나 유휴 로그 글자만 본다.
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
+adk-runtime services::tui_o::writer::tests::actor::tool_cards::* | removed | #11789 카드 게시와 편집의 밀리초 시각과 내부 순서를 고정한다.
+adk-runtime services::tui_o::writer::tests::post_count_* | removed | #11789 진행 중인 게시의 내부 집계만 센다.
+adk-runtime services::tui_o::writer::tests::source_proof_budget_* | removed | #11789 재시도 예산의 초 단위 합계를 고정한다.
+adk-runtime services::tui_o::writer::tests::tool_result_tests::* | removed | #11789 야간 점검 도구의 집계 숫자와 요약 문구를 고정한다.
+adk-runtime services::tui_o::writer::tests::unsettled_projection_* | removed | #11789 미정산 수 캐시의 갱신을 파일 변형마다 반복한다.
+adk-runtime services::tui_o::writer::tool_card_tests::* | removed | #11789 도구 카드의 표시 문구와 묶는 개수를 고정한다. 비밀값 가림은 남긴다.
+adk-runtime services::tui_o::writer::tool_cards::accuracy_tests::* | removed | #11789 도구 요약 문구를 명령만 바꿔 대조한다.
+adk-runtime services::tui_o::writer::tool_cards::codex_result_tests::* | removed | #11789 두 표시 수준의 같은 문구를 견준다.
+adk-runtime services::tui_o::writer::tool_cards::known_tests::hidden_* | removed | #11789 요약을 숨긴 카드 줄의 문구를 고정한다.
+adk-runtime services::tui_o::writer::tool_cards::known_tests::long_* | removed | #11789 긴 카드의 문구를 줄이는 순서를 고정한다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
+adk-runtime services::tui_o::writer::tool_cards::known_tests::repl_* | removed | #11789 카드 줄을 접은 문구를 호출 조합만 바꿔 대조한다. REPL 실패 귀속은 재생 시험이 본다.
+adk-runtime services::tui_o::writer::translate::tests::* | removed | #11789 번역 판정 값과 요청 문구를 고정한다. 번역 실패 때의 전달은 남긴다.
+adk-runtime services::tui_o::writer::turn_summary_tests::* | removed | #11789 푸터와 종료 안내의 문구를 모델·설정·오류 값만 바꿔 대조한다. 푸터 누락과 재시작은 남긴다.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
 agentdesk ke_routines_tests::reliability_pg::* | removed | #11789 이미 다루는 실행 기록 조회를 최신값만 바꿔 반복한다.
 agentdesk server::routes::agent_input_tests::* | removed | #11789 폐기된 부서 필드의 쓰기만 반복한다.

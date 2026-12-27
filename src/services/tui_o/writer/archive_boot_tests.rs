@@ -134,11 +134,6 @@ async fn observed_shape(length: usize, phantom: bool) {
 }
 
 #[tokio::test]
-async fn archive_boot_observed_small_eof_retires_and_replays_posted_once() {
-    observed_shape(175451, false).await;
-}
-
-#[tokio::test]
 async fn archive_boot_observed_large_phantom_retires_and_replays_posted_once() {
     observed_shape(43609627, true).await;
 }
@@ -360,23 +355,6 @@ async fn changed_regular_call_body_must_block() {
     ));
     assert!(task.await.unwrap().is_some());
     assert_eq!(message_posts(&h), ["first text"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_announcement_that_may_still_be_mirrored_keeps_the_writer_awake() {
-    for (id, delivery) in [("call_example", None), ("msg_example", Some("async"))] {
-        let (h, _, _, bindings) = fixture(&async_message(id, "pending", delivery));
-        let log = IdleLog::start();
-        let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
-        let awake = log.after_settling().await;
-        halt(stop, task).await;
-        assert!(!awake.is_empty(), "{id}");
-        assert!(
-            awake.iter().all(|line| line.contains("\"unsealed\"")),
-            "{awake:?}"
-        );
-        assert_eq!(message_posts(&h), Vec::<String>::new());
-    }
 }
 
 #[tokio::test]
