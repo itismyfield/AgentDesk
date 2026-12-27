@@ -699,6 +699,8 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
 
 #[test]
 fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effort() {
+    use crate::services::discord::e2e_control::TestControlGuard;
+
     fixture(|shared, parent, _| {
         let thread = serenity::ChannelId::new(8109111);
         let _hosted = on_hosted(thread);
@@ -747,23 +749,20 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                 Ok("ultra")
             );
 
-            update_channel_model_override(shared, TOKEN, thread, &provider, Some(SOL.into()))
-                .await
-                .unwrap()
-                .unwrap();
-            update_channel_effort(shared, TOKEN, thread, &provider, "high")
-                .await
-                .unwrap();
-            assert_eq!(launched().await, (SOL.into(), "high".into()));
-            update_channel_effort(shared, TOKEN, thread, &provider, "기본값")
-                .await
-                .unwrap();
-            assert_eq!(launched().await, (SOL.into(), "ultra".into()));
-            update_channel_model_override(shared, TOKEN, thread, &provider, None)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
+            let pick =
+                |model| update_channel_model_override(shared, TOKEN, thread, &provider, model);
+            let think = |level| update_channel_effort(shared, TOKEN, thread, &provider, level);
+            for (e2e, model, effort) in [(true, LUNA, "low"), (false, ASTRA, "ultra")] {
+                let _control = TestControlGuard::set(e2e, e2e.then_some(parent.get()));
+                assert_eq!(launched().await, (model.into(), effort.into()));
+                pick(Some(SOL.into())).await.unwrap().unwrap();
+                think("high").await.unwrap();
+                assert_eq!(launched().await, (SOL.into(), "high".into()));
+                think("기본값").await.unwrap();
+                assert_eq!(launched().await, (SOL.into(), effort.into()));
+                pick(None).await.unwrap().unwrap();
+                assert_eq!(launched().await, (model.into(), effort.into()));
+            }
             let path = crate::config::resolved_config_path();
             let yaml = std::fs::read_to_string(&path).unwrap();
             let stopped = yaml.replace("model:", "thread_inherit: false, model:");

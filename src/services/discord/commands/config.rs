@@ -224,13 +224,6 @@ pub(in crate::services::discord) async fn turn_launch_settings(
     launch_settings(shared, channel, binding).await
 }
 
-fn ignores_saved_settings(
-    channel: serenity::ChannelId,
-    parent: Option<serenity::ChannelId>,
-) -> bool {
-    is_e2e_channel(channel) || parent.is_some_and(is_e2e_channel)
-}
-
 async fn launch_settings(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
@@ -238,19 +231,20 @@ async fn launch_settings(
 ) -> ChannelLaunchSettings {
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
+    let keeps_saved = |id: &serenity::ChannelId| !is_e2e_channel(*id);
+    let own = Some(channel).filter(keeps_saved);
     let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let saved = if ignores_saved_settings(channel, parent) {
-        Default::default()
-    } else {
+    let parent = parent.filter(keeps_saved);
+    let saved = {
         let settings = shared.settings.read().await;
         let models = &shared.overrides.model_overrides;
         let model = |id: serenity::ChannelId| models.get(&id).map(|v| v.clone());
         let levels = &settings.channel_effort_levels;
         let level = |id: serenity::ChannelId| levels.get(&id.to_string()).cloned();
         (
-            model(channel),
+            own.and_then(model),
             parent.and_then(model),
-            level(channel),
+            own.and_then(level),
             parent.and_then(level),
         )
     };
