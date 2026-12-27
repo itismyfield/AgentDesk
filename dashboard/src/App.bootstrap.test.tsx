@@ -3,23 +3,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import ReactDOM, { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "./types";
 
-const fetchDashboardBootstrap = vi.hoisted(() => vi.fn());
-const fetchBootstrapSessions = vi.hoisted(() => vi.fn());
-const fetchBootstrapStats = vi.hoisted(() => vi.fn());
 vi.mock("./app/useDashboardSocket", () => ({
   useDashboardSocket: () => ({ wsConnected: false }),
-}));
-vi.mock("./app/bootstrapQuery", () => ({
-  dashboardBootstrapQueryKey: ["dashboard", "bootstrap"],
-  dashboardBootstrapSessionsQueryKey: ["dashboard", "bootstrap", "sessions"],
-  dashboardBootstrapStatsQueryKey: ["dashboard", "bootstrap", "stats"],
-  fetchDashboardBootstrap,
-  fetchBootstrapSessions,
-  fetchBootstrapStats,
 }));
 
 import App from "./App";
@@ -38,10 +27,6 @@ describe("dashboard bootstrap", () => {
   let bootstrapClient: QueryClient | undefined;
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ sessions: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
-    );
   });
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -49,19 +34,18 @@ describe("dashboard bootstrap", () => {
     bootstrapClient?.clear();
     bootstrapClient = undefined;
     beginAuthentication(null);
-    fetchDashboardBootstrap.mockReset();
-    fetchBootstrapSessions.mockReset();
-    fetchBootstrapStats.mockReset();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
     history.replaceState(null, "", "/");
   });
 
-  it("mounts the shell and home when the initial agent list is unavailable", async () => {
-    fetchDashboardBootstrap.mockResolvedValue({ agents: null, settings: DEFAULT_SETTINGS });
-    fetchBootstrapSessions.mockResolvedValue([]);
-    fetchBootstrapStats.mockResolvedValue(null);
+  async function mountHome() {
+    let navigate!: ReturnType<typeof useNavigate>;
+    function Dashboard() {
+      navigate = useNavigate();
+      return <App />;
+    }
     const client = bootstrapClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -71,7 +55,7 @@ describe("dashboard bootstrap", () => {
         <QueryClientProvider client={client}>
           <MemoryRouter initialEntries={["/"]}>
             <OverlayProvider>
-              <App />
+              <Dashboard />
             </OverlayProvider>
           </MemoryRouter>
         </QueryClientProvider>,
@@ -81,36 +65,39 @@ describe("dashboard bootstrap", () => {
     expect(container.querySelector("[data-testid='bootstrap-loading']")).toBeNull();
     expect(container.querySelector("[data-testid='app-shell-frame']")).toBeTruthy();
     expect(container.querySelector("[data-testid='home-page']")).toBeTruthy();
+    return navigate;
+  }
+
+  it("mounts the shell and home when the initial agent list is unavailable", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/agents") return new Response(null, { status: 400 });
+      return Response.json(url === "/api/settings" ? DEFAULT_SETTINGS : { sessions: [] });
+    });
+    await mountHome();
   });
 
-  it("mounts the shell as soon as core bootstrap resolves while stats and sessions are still in flight", async () => {
-    fetchDashboardBootstrap.mockResolvedValue({
-      agents: [],
-      settings: DEFAULT_SETTINGS,
+  it("opens home before sessions resolve and skips /api/stats through stats and back", async () => {
+    await import("./components/StatsPageView");
+    let resolveSessions!: (response: Response) => void;
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = url.split("?")[0];
+      paths.push(path);
+      if (path === "/api/agents") return Response.json({ agents: [] });
+      if (path === "/api/settings") return Response.json(DEFAULT_SETTINGS);
+      if (path === "/api/dispatched-sessions") return new Promise<Response>((resolve) => { resolveSessions = resolve; });
+      return new Response(null, { status: 400 });
     });
-    fetchBootstrapSessions.mockReturnValue(new Promise(() => {}));
-    fetchBootstrapStats.mockReturnValue(new Promise(() => {}));
-    vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
 
-    const client = bootstrapClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={["/"]}>
-            <OverlayProvider>
-              <App />
-            </OverlayProvider>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    });
+    const navigate = await mountHome();
+    await act(async () => { resolveSessions(Response.json({ sessions: [] })); });
+    await act(async () => { await navigate("/stats"); });
     await settle();
-    expect(container.querySelector("[data-testid='bootstrap-loading']")).toBeNull();
-    expect(container.querySelector("[data-testid='app-shell-frame']")).toBeTruthy();
+    expect(container.querySelector("[data-testid='stats-page']")).toBeTruthy();
+    await act(async () => { await navigate("/home"); });
+    await settle();
     expect(container.querySelector("[data-testid='home-page']")).toBeTruthy();
+    expect(paths).not.toContain("/api/stats");
   });
 
   it("handoff_page_drives_one_window_and_stops_after_done", async () => {
@@ -169,7 +156,6 @@ describe("dashboard bootstrap", () => {
       await act(async () => { await import("./main"); });
       await tick(0);
       expect(requests.slice(count).map((r) => r.url)).toEqual(url === path ? [api + "screen"] : []);
-      expect(fetchDashboardBootstrap).not.toHaveBeenCalled();
       expect(container.querySelector("#dashboard-token")).toBeNull();
     };
     const stopped = async () => {
