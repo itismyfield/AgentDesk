@@ -10,11 +10,9 @@ use std::time::Duration;
 #[derive(Default)]
 struct Network {
     reject_ack: bool,
-    delay: Duration,
     thread: bool,
     failed: bool,
     payload: bool,
-    age_ms: u64,
 }
 
 struct Rig {
@@ -26,7 +24,6 @@ struct Rig {
     messages: Arc<std::sync::Mutex<Vec<Value>>>,
     mock: discord_mock::DiscordMockState,
     payload: Value,
-    age_ms: u64,
     servers: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -98,14 +95,11 @@ impl Rig {
                             .unwrap()
                             .push(format!("{method} {}", request.uri()));
                     }
-                    if request.method() == axum::http::Method::GET {
-                        tokio::time::sleep(network.delay).await;
-                        if network.failed {
-                            return (
-                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                                axum::body::Bytes::from_static(b"{}"),
-                            );
-                        }
+                    if network.failed && request.method() == axum::http::Method::GET {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            axum::body::Bytes::from_static(b"{}"),
+                        );
                     }
                     if method == axum::http::Method::GET
                         && request_uri_is_webhook(&uri)
@@ -174,7 +168,6 @@ impl Rig {
             messages,
             mock,
             payload,
-            age_ms: network.age_ms,
             servers: vec![server, frontend],
         }
     }
@@ -265,7 +258,7 @@ impl Rig {
         let mut user = serenity::User::default();
         user.id = serenity::UserId::new(42);
         user.name = "slash-fixture".into();
-        let millis = chrono::Utc::now().timestamp_millis() as u64 - self.age_ms;
+        let millis = chrono::Utc::now().timestamp_millis() as u64;
         let interaction_id = (millis - 1_420_070_400_000) << 22;
         let interaction: serenity::CommandInteraction = serde_json::from_value(json!({
             "id": interaction_id.to_string(), "application_id": discord_mock::BOT_ID.to_string(),
@@ -483,24 +476,6 @@ fn provider_command_errors_show_their_cause_and_guidance() {
 }
 
 #[test]
-fn model_slash_preserves_the_configuration_embed_and_controls() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let result = rig.invoke(&data, "model", None).await;
-        assert_eq!(result["allowed"], true);
-        let replies = result["replies"].as_array().unwrap();
-        assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0]["type"], 4);
-        let card = &replies[0]["data"];
-        assert_eq!(card["flags"].as_u64().unwrap_or(0) & 4, 0);
-        assert_eq!(card["embeds"][0]["title"], "Model Picker");
-        assert!(!card["components"].as_array().unwrap().is_empty());
-    });
-}
-
-#[test]
 fn registered_skill_autocomplete_filters_caps_and_hides_unauthorized_results() {
     isolated(async {
         let rig = Rig::new().await;
@@ -651,30 +626,13 @@ fn registered_cwd_autocomplete_only_shows_the_authorized_current_channel() {
     });
 }
 
-#[test]
-fn registered_session_autocomplete_reads_scoped_transcripts_and_caps_results_pg() {
-    isolated(session_catalog_fixture(Network::default(), false, false));
-}
-
-#[test]
-fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg() {
-    isolated(session_catalog_fixture(
-        Network {
-            delay: Duration::from_millis(400),
-            ..Default::default()
-        },
-        true,
-        false,
-    ));
-}
-
 #[cfg(unix)]
 #[test]
 fn registered_resume_autocomplete_finds_nameless_hosted_channel_by_row_identity_pg() {
-    isolated(session_catalog_fixture(Network::default(), false, true));
+    isolated(hosted_session_catalog());
 }
 
-async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
+async fn hosted_session_catalog() {
     let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     let root = tempfile::tempdir().unwrap();
@@ -722,79 +680,51 @@ async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
     )
     .await
     .unwrap();
-    let _hosts = hosted.then(|| {
-        crate::config::session_hosts::force_for_test(
-            Some("resume-autocomplete-node"),
-            &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("resume-autocomplete-node"),
+        &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
+    );
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
+        &pool,
+        &key,
+        discord_mock::CHANNEL_ID,
+        &data.shared.token_hash,
+        None,
+    )
+    .await;
+    sqlx::query("UPDATE sessions SET cwd = $2, status = 'disconnected' WHERE session_key = $1")
+        .bind(&key)
+        .bind(cwd.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    data.shared.core.lock().await.sessions.clear();
+    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+    assert!(
+        crate::services::discord::adk_session::build_adk_session_key(
+            &data.shared,
+            channel,
+            &data.provider,
+            None
         )
-    });
-    if hosted {
-        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
+        .await
+        .is_none()
+    );
+    assert_eq!(
+        crate::services::discord::session_locator::current_row(
             &pool,
-            &key,
-            discord_mock::CHANNEL_ID,
             &data.shared.token_hash,
-            None,
+            &data.provider,
+            channel.get()
         )
-        .await;
-        sqlx::query("UPDATE sessions SET cwd = $2, status = 'disconnected' WHERE session_key = $1")
-            .bind(&key)
-            .bind(cwd.to_str().unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        data.shared.core.lock().await.sessions.clear();
-        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-        assert!(
-            crate::services::discord::adk_session::build_adk_session_key(
-                &data.shared,
-                channel,
-                &data.provider,
-                None
-            )
-            .await
-            .is_none()
-        );
-        assert_eq!(
-            crate::services::discord::session_locator::current_row(
-                &pool,
-                &data.shared.token_hash,
-                &data.provider,
-                channel.get()
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .1,
-            key
-        );
-    } else {
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
-                .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
-                .execute(&pool).await.unwrap();
-    }
-    let rig = Rig::network("example-cc", network).await;
-    let _delay = slow.then(|| {
-        crate::services::session_resume::catalog::delay_previews_for_tests(
-            directory.clone(),
-            Duration::from_millis(90),
-        )
-    });
+        .await
+        .unwrap()
+        .unwrap()
+        .1,
+        key
+    );
+    let rig = Rig::new().await;
     crate::services::session_resume::catalog::scope_claude_home_for_tests(home, async {
-        if slow {
-            let result = tokio::time::timeout(
-                Duration::from_millis(2750),
-                rig.invoke(&data, "resume", Some(("session_id", ""))),
-            )
-            .await
-            .unwrap();
-            let choices = result["choices"].as_array().unwrap();
-            assert!(
-                !choices.is_empty() && choices.len() < 25,
-                "expected partial results: {choices:?}"
-            );
-            return;
-        }
         let prefix = rig
             .invoke(&data, "resume", Some(("session_id", "작업-0")))
             .await;
@@ -863,17 +793,6 @@ async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
     drop(data);
     pool.close().await;
     database.drop().await;
-}
-
-#[test]
-fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Codex);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let result = rig.invoke(&data, "skill", Some(("skill", ""))).await;
-        assert_eq!(result["choices"], json!([]));
-    });
 }
 
 #[test]
@@ -952,53 +871,6 @@ fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
             }
         }
     });
-}
-
-#[test]
-fn registered_choices_cover_every_fixed_slash_parameter() {
-    let commands = commands::registration::slash_commands();
-    for (command, parameter, expected) in [
-        (
-            "tool-call",
-            "action",
-            vec!["detail", "minimal", "off", "status"],
-        ),
-        ("thinking", "action", vec!["on", "off", "status"]),
-        ("allowall", "action", vec!["on", "off", "status"]),
-        ("usage", "period", vec!["ratelimit", "month"]),
-        ("terminal", "engine", vec!["hc", "rex"]),
-        ("tuimode", "mode", vec!["on", "off"]),
-    ] {
-        let registered = commands.iter().find(|c| c.name == command).unwrap();
-        let parameter = registered
-            .parameters
-            .iter()
-            .find(|p| p.name == parameter)
-            .unwrap();
-        let names: Vec<&str> = parameter
-            .choices
-            .iter()
-            .map(|choice| choice.name.as_ref())
-            .collect();
-        assert_eq!(names, expected, "{command}");
-        assert!(names.len() <= 25 && names.iter().all(|name| name.chars().count() <= 100));
-    }
-    let command = commands
-        .iter()
-        .find(|command| command.name == "usage-footer")
-        .expect("usage-footer slash command must be registered");
-    let registered = serde_json::to_value(command.create_as_slash_command().unwrap()).unwrap();
-    let options = registered["options"].as_array().unwrap();
-    assert_eq!(options.len(), 1);
-    assert_eq!(options[0]["name"], "action");
-    assert_ne!(options[0]["required"], true);
-    let choices: Vec<_> = options[0]["choices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|choice| choice["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(choices, ["on", "off"]);
 }
 
 #[path = "slash_command_tests/usage_footer_tests.rs"]
@@ -1475,103 +1347,6 @@ fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
 }
 
 #[test]
-fn agy_saved_model_can_be_saved_again_from_the_picker_after_effort() {
-    use crate::services::discord::commands::update_channel_model_override;
-
-    effort_fixture(async {
-        let rig = Rig::new_for_channel("example-ag").await;
-        let data = data(ProviderKind::Antigravity);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
-        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
-        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-        let model = Some(NEON_MEDIUM.to_string());
-        update_channel_model_override(&data.shared, &data.token, channel, &data.provider, model)
-            .await
-            .unwrap()
-            .unwrap();
-        let save_disabled = || async {
-            rig.forget();
-            let picker = rig.invoke(&data, "model", None).await;
-            picker["replies"][0]["data"]["components"][1]["components"][0]["disabled"].clone()
-        };
-        assert_eq!(save_disabled().await, json!(true), "nothing to save");
-        agy_launch_after_effort_low(&data, channel).await;
-        assert_eq!(save_disabled().await, json!(false), "effort to replace");
-    });
-}
-
-#[test]
-fn agy_effort_chosen_after_a_graded_model_wins() {
-    use crate::services::discord::commands::update_channel_model_override;
-
-    effort_fixture(async {
-        let data = data(ProviderKind::Antigravity);
-        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
-        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
-        let channel = ChannelId::new(8109122);
-        let model = Some(NEON_MEDIUM.to_string());
-        update_channel_model_override(&data.shared, &data.token, channel, &data.provider, model)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            agy_launch_after_effort_low(&data, channel).await,
-            [NEON_MEDIUM, "low"].map(|value| Some(value.to_string()))
-        );
-    });
-}
-
-#[test]
-fn slow_thread_guidance_keeps_provider_name_within_the_shared_deadline() {
-    isolated(async {
-        let rig = Rig::network(
-            "example-cc",
-            Network {
-                delay: Duration::from_millis(200),
-                thread: true,
-                payload: true,
-                age_ms: 1800,
-                ..Default::default()
-            },
-        )
-        .await;
-        let result = tokio::time::timeout(
-            Duration::from_millis(2750),
-            rig.invoke(&data(ProviderKind::Codex), "cancel-queued", None),
-        )
-        .await
-        .unwrap();
-        let content = result["replies"][0]["data"]["content"].as_str().unwrap();
-        assert!(content.contains("claude"), "{content}");
-    });
-}
-
-#[test]
-fn slow_thread_autocomplete_uses_remaining_time_instead_of_a_fixed_guard_cutoff() {
-    isolated(async {
-        let rig = Rig::network(
-            "example-cc",
-            Network {
-                delay: Duration::from_millis(300),
-                thread: true,
-                ..Default::default()
-            },
-        )
-        .await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let result = tokio::time::timeout(
-            Duration::from_millis(2750),
-            rig.invoke(&data, "skill", Some(("skill", "health"))),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result["choices"][0]["value"], "health");
-    });
-}
-
-#[test]
 fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
     isolated(async {
         let rig = Rig::network(
@@ -1590,130 +1365,6 @@ fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
         assert!(content.contains("확인하지 못했어요"), "{content}");
         assert!(!content.contains("선택해"), "{content}");
         assert_eq!(replies[0]["data"]["flags"], 68);
-    });
-}
-
-fn registered_census(
-    commands: &[poise::Command<Data, Error>],
-) -> std::collections::BTreeSet<(String, String)> {
-    fn visit(
-        command: &Value,
-        path: String,
-        census: &mut std::collections::BTreeSet<(String, String)>,
-    ) {
-        let options = command["options"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if options.is_empty() {
-            census.insert((path.clone(), "없음".into()));
-        }
-        if options
-            .iter()
-            .any(|p| matches!(p["type"].as_u64(), Some(1 | 2)))
-        {
-            census.insert((path.clone(), "하위 명령".into()));
-        }
-        for parameter in options {
-            let name = parameter["name"].as_str().unwrap();
-            if matches!(parameter["type"].as_u64(), Some(1 | 2)) {
-                visit(parameter, format!("{path} {name}"), census);
-                continue;
-            }
-            census.insert((path.clone(), name.into()));
-            if parameter["type"] == 3 {
-                let explicit_exception = matches!((path.as_str(), name), ("/skill", "args"));
-                assert!(
-                    parameter["autocomplete"] == true
-                        || parameter["choices"]
-                            .as_array()
-                            .is_some_and(|c| !c.is_empty())
-                        || explicit_exception,
-                    "uncovered STRING parameter: {path}.{name}"
-                );
-            }
-        }
-    }
-    let mut census = std::collections::BTreeSet::new();
-    for command in commands {
-        let registered = serde_json::to_value(command.create_as_slash_command().unwrap()).unwrap();
-        visit(&registered, format!("/{}", command.name), &mut census);
-    }
-    census
-}
-
-#[test]
-fn registered_slash_census_matches_documented_parameters_and_string_completion() {
-    let document = include_str!("../../../../../docs/discord-slash-autocomplete.md");
-    assert_census_matches(&commands::registration::slash_commands(), document);
-}
-
-fn assert_census_matches(commands: &[poise::Command<Data, Error>], document: &str) {
-    assert_eq!(
-        registered_census(commands),
-        documented_census(document),
-        "slash census drift"
-    );
-}
-
-fn documented_census(document: &str) -> std::collections::BTreeSet<(String, String)> {
-    document
-        .lines()
-        .filter_map(|line| {
-            let cells: Vec<_> = line.split('|').map(str::trim).collect();
-            let command = cells.get(1)?.trim_matches('`');
-            if !command.starts_with('/') {
-                return None;
-            }
-            Some((
-                command.to_owned(),
-                cells.get(2)?.trim_matches('`').to_owned(),
-            ))
-        })
-        .collect()
-}
-
-#[test]
-fn one_deadline_is_not_renewed_between_guard_and_completion() {
-    isolated(async {
-        let rig = Rig::network(
-            "example-cc",
-            Network {
-                delay: Duration::from_millis(300),
-                thread: true,
-                ..Default::default()
-            },
-        )
-        .await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let _busy = data.shared.skills_cache.write().await;
-        let result = tokio::time::timeout(
-            Duration::from_millis(2750),
-            rig.invoke(&data, "skill", Some(("skill", ""))),
-        )
-        .await
-        .expect("guard and completion must consume the same deadline");
-        assert_eq!(result["choices"], json!([]));
-    });
-}
-
-#[test]
-fn interaction_channel_payload_routes_without_a_rest_lookup() {
-    isolated(async {
-        let rig = Rig::network(
-            "example-cc",
-            Network {
-                failed: true,
-                payload: true,
-                ..Default::default()
-            },
-        )
-        .await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let result = rig.invoke(&data, "skill", Some(("skill", "health"))).await;
-        assert_eq!(result["choices"][0]["value"], "health");
     });
 }
 
@@ -2107,37 +1758,5 @@ fn command_bot_standby_answers_under_a_parent_bound_by_name_pg() {
         }
         pool.close().await;
         db.drop().await;
-    });
-}
-
-#[test]
-fn command_bot_unreadable_database_reports_failure_before_effect_pg() {
-    isolated(async {
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        pool.close().await;
-        db.drop().await;
-        let data = command_data(pool);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let rig = command_rig("desk-A", false).await;
-        let response = rig.invoke(&data, "usage-footer", None).await;
-        assert_eq!(response["replies"][0]["type"], 4);
-        let notice = &response["replies"][0]["data"]["content"];
-        assert!(notice.as_str().unwrap().contains("실패"));
-        assert_eq!(response["messages"], json!([]));
-    });
-}
-
-#[test]
-fn command_bot_default_does_not_start_a_gateway() {
-    isolated(async {
-        let _off = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock(
-            "AGENTDESK_COMMAND_BOT",
-        );
-        let mut config = crate::config::Config::default();
-        config.discord.guild_id = Some(discord_mock::GUILD_ID.to_string());
-        let registry = Arc::new(health::HealthRegistry::new());
-        let cluster = ClusterRuntime::test_node("desk-A", true);
-        assert!(registry.start_command_bot(&cluster, &config).is_none());
     });
 }

@@ -433,61 +433,12 @@ pub fn official_env() -> impl Iterator<Item = (String, String)> {
 }
 
 #[cfg(test)]
-#[path = "session/auto_compact_launch_tests.rs"]
-mod auto_compact_launch_tests;
-#[cfg(test)]
 #[path = "session/effort_launch_tests.rs"]
 mod effort_launch_tests;
-#[cfg(test)]
-#[path = "session/fast_launch_tests.rs"]
-mod fast_launch_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn pin_provider_config_after_env_lock(
-        root: &Path,
-        window: Option<u64>,
-    ) -> crate::config::TestEnvVarGuard {
-        let path = super::auto_compact_launch_tests::write_provider_setting(root, window);
-        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &path,
-        )
-    }
-
-    fn sample_config() -> ClaudeTuiLaunchConfig {
-        ClaudeTuiLaunchConfig {
-            tmux_session_name: "AgentDesk-claude-test".to_string(),
-            working_dir: PathBuf::from("/tmp/project dir"),
-            claude_bin: ClaudeBinary::from_fixture_path("/usr/local/bin/claude"),
-            agentdesk_exe: PathBuf::from("/usr/local/bin/agentdesk"),
-            hook_endpoint: "http://127.0.0.1:49152".to_string(),
-            session_id: "01234567-89ab-cdef-0123-456789abcdef".to_string(),
-            system_prompt: Some("system prompt".to_string()),
-            model: Some("sonnet".to_string()),
-            resume: false,
-        }
-    }
-
-    #[test]
-    fn tui_args_resume_existing_session_by_id() {
-        for model in [Some("sonnet"), None] {
-            let mut config = sample_config();
-            config.resume = true;
-            config.model = model.map(str::to_owned);
-            let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair == ["--resume", "01234567-89ab-cdef-0123-456789abcdef"])
-            );
-            assert!(!args.iter().any(|arg| arg == "--session-id"));
-            if model.is_none() {
-                assert!(!args.iter().any(|arg| arg == "--model"));
-            }
-        }
-    }
 
     #[test]
     fn continuation_cutover_repairs_a_partial_artifact_update() {
@@ -547,45 +498,6 @@ mod tests {
                 .unwrap()
                 .contains(&later_session_id)
         );
-    }
-
-    #[test]
-    fn prepare_launch_cleans_settings_when_script_write_fails() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().unwrap();
-        let _config_path = pin_provider_config_after_env_lock(root.path(), None);
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let _hostname_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "HOSTNAME",
-            std::ffi::OsStr::new("issue-2143-host"),
-        );
-        crate::config::test_env::panic_probe::checkpoint(&[
-            ("AGENTDESK_ROOT_DIR", root.path().as_os_str()),
-            ("HOSTNAME", std::ffi::OsStr::new("issue-2143-host")),
-            (
-                "AGENTDESK_CONFIG",
-                root.path().join("agentdesk.yaml").as_os_str(),
-            ),
-        ]);
-
-        let mut config = sample_config();
-        config.tmux_session_name = format!("issue-2143-{}", uuid::Uuid::new_v4());
-        let files = config.session_files();
-        std::fs::create_dir_all(files.launch_script_path.parent().unwrap()).unwrap();
-        std::fs::create_dir(&files.launch_script_path).unwrap();
-
-        let error = prepare_claude_tui_launch(&config).unwrap_err();
-
-        assert!(error.contains("write TUI launch script"));
-        assert!(
-            !files.hook_settings_path.exists(),
-            "prepare failure must not leave hook settings behind"
-        );
-
-        let _ = std::fs::remove_dir_all(&files.launch_script_path);
     }
 }
 

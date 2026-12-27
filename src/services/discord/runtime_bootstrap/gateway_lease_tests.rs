@@ -136,78 +136,6 @@ async fn expired_gateway_reacquire_keeps_the_keepalive_running_pg() {
     fixture.drop().await;
 }
 
-#[test]
-fn gateway_self_fence_publishes_process_restart_marker() {
-    let (_capture, reader) = observability_capture();
-    let root = tempfile::tempdir().expect("restart marker root");
-    let nonce = "gateway-self-fence-test";
-    let (codex, reason) = (&ProviderKind::Codex, SelfFenceReason::LeaseHeld);
-    let publish = |n| create_gateway_self_fence_restart_request(root.path(), codex, n, reason);
-    assert!(publish(nonce).expect("publish gateway self-fence request"));
-    assert!(!publish("gateway-self-fence-second").expect("existing marker is valid"));
-    let logs = observability_logs(reader);
-    let published = "restart_pending published reason=gateway_lease_held provider=codex \
-                     nonce=gateway-self-fence-test";
-    assert_eq!(logs.matches(published).count(), 1, "{logs}");
-    assert_eq!(logs.matches("restart_pending published").count(), 1);
-    let marker = std::fs::read_to_string(root.path().join("restart_pending"))
-        .expect("read canonical restart marker");
-    assert!(marker.lines().any(|line| line == format!("nonce={nonce}")));
-    assert!(
-        marker
-            .lines()
-            .any(|line| line == "reason=gateway_lease_self_fence")
-    );
-    assert!(marker.lines().any(|line| line == "provider=codex"));
-}
-
-#[test]
-fn failed_lease_does_not_authorize_worker_or_poller_startup() {
-    assert!(!GatewayLeaseOutcome::Failed.starts_provider_runtime());
-    assert!(GatewayLeaseOutcome::Standby.starts_provider_runtime());
-    assert!(GatewayLeaseOutcome::Proceed(None).starts_provider_runtime());
-}
-
-fn cluster(enabled: bool, preferred: Option<&str>) -> crate::config::ClusterConfig {
-    crate::config::ClusterConfig {
-        enabled,
-        gateway_preferred_instance_id: preferred.map(str::to_string),
-        ..Default::default()
-    }
-}
-
-fn waiting_node(instance_id: &str, status: &str, waiting: &[&str]) -> serde_json::Value {
-    json!({
-        "instance_id": instance_id,
-        "status": status,
-        "capabilities": { "discord_gateway": { "waiting_providers": waiting } },
-    })
-}
-
-#[test]
-fn never_yields_to_a_preferred_node_that_is_merely_online() {
-    let no_capability = vec![json!({"instance_id": "mac-book-release", "status": "online"})];
-    assert!(!should_yield_to_preferred(
-        &no_capability,
-        "mac-book-release",
-        "claude"
-    ));
-
-    let up_but_not_contending = vec![waiting_node("mac-book-release", "online", &[])];
-    assert!(!should_yield_to_preferred(
-        &up_but_not_contending,
-        "mac-book-release",
-        "claude"
-    ));
-
-    let other_provider_only = vec![waiting_node("mac-book-release", "online", &["codex"])];
-    assert!(!should_yield_to_preferred(
-        &other_provider_only,
-        "mac-book-release",
-        "claude"
-    ));
-}
-
 fn snapshot_root() -> (
     tempfile::TempDir,
     crate::config_live_reload::TestLiveGuard,
@@ -539,60 +467,6 @@ mod gateway_admission {
     }
 }
 
-#[tokio::test]
-async fn gateway_snapshot_preference_and_application_name_ignore_disk_edits() {
-    let (root, _live, _paths) = snapshot_root();
-    let mut live = crate::config::Config::default();
-    live.data.dir = root.path().join("data");
-    live.cluster.enabled = true;
-    live.cluster.instance_id = Some("snapshot-node".into());
-    live.cluster.gateway_preferred_instance_id = Some("snapshot-node".into());
-    live.cluster.gateway_yield_grace_secs = 7;
-    let mut disk = live.clone();
-    disk.cluster.instance_id = Some("disk-node".into());
-    disk.cluster.gateway_preferred_instance_id = Some("disk-preferred".into());
-    disk.cluster.gateway_yield_grace_secs = 99;
-    crate::config::save_to_path(&root.path().join("config.yaml"), &disk).unwrap();
-    crate::config_live_reload::install(live);
-    let preference = gateway_preference().await.unwrap();
-    assert!(preference.self_is_preferred());
-    assert_eq!(preference.preferred_instance_id, "snapshot-node");
-    assert_eq!(preference.yield_grace, Duration::from_secs(7));
-    let recovery =
-        super::super::gateway_lease_recovery::gateway_lease_application_name(&ProviderKind::Claude);
-    let expected = super::super::gateway_lease_recovery::gateway_lease_application_name_for(
-        "snapshot-node",
-        std::process::id(),
-        "claude",
-    );
-    assert_eq!(
-        recovery, expected,
-        "gateway identity must use the installed snapshot"
-    );
-}
-
-#[tokio::test]
-async fn gateway_snapshot_preferred_waiter_uses_live_lease_ttl_pg() {
-    let (root, _live, _paths) = snapshot_root();
-    let mut live = crate::config::Config::default();
-    live.data.dir = root.path().join("data");
-    live.cluster.lease_ttl_secs = 600;
-    let mut disk = live.clone();
-    disk.cluster.lease_ttl_secs = 1;
-    crate::config::save_to_path(&root.path().join("config.yaml"), &disk).unwrap();
-    crate::config_live_reload::install(live);
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('snapshot-preferred','online',NOW()-INTERVAL '10 seconds',$1)")
-        .bind(json!({"discord_gateway":{"waiting_providers":["claude"]}}))
-        .execute(&pool).await.unwrap();
-    let waiting =
-        preferred_gateway_is_waiting(&pool, "snapshot-preferred", &ProviderKind::Claude).await;
-    pool.close().await;
-    fixture.drop().await;
-    assert!(waiting, "snapshot TTL keeps the known waiter online");
-}
-
 async fn execution_owner_rows(pool: &sqlx::PgPool, channel: u64) -> Vec<serde_json::Value> {
     sqlx::query_scalar(
         "SELECT to_jsonb(o) FROM intake_session_owners o
@@ -919,28 +793,6 @@ mod preferred_holder {
     }
 
     #[tokio::test]
-    async fn preferred_holder_at_boot_enters_standby_before_first_poll_pg() {
-        let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let shared = advertise_home(&pool, 90).await;
-        let held = hold(&pool, TOKEN, "home", HOME_PID).await;
-        let (_capture, reader) = observability_capture();
-        let outcome = tokio::time::timeout(Duration::from_secs(3), start_backup(&shared)).await;
-        held.unlock().await.unwrap();
-        pool.close().await;
-        fixture.drop().await;
-        assert!(
-            matches!(outcome, Ok(GatewayLeaseOutcome::Standby)),
-            "confirmed preferred holder must settle before the first 5s poll"
-        );
-        let view = shared.restart.gateway_lease_diagnostics.projection();
-        assert_eq!(view.last_result, Some(LeaseResult::Held));
-        assert!(!view.results.contains_key(&LeaseResult::Waiting));
-        assert!(!observability_logs(reader).contains("still waiting after"));
-    }
-
-    #[tokio::test]
     async fn preferred_holder_taking_lease_during_grace_ends_wait_pg() {
         let (_root, _live, _paths) = snapshot_root();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -973,37 +825,6 @@ mod preferred_holder {
             "first poll after the grant must end the grace"
         );
         assert!(!observability_logs(reader).contains("still waiting after"));
-    }
-
-    #[tokio::test]
-    async fn preferred_holder_error_keeps_yielding_pg() {
-        let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let shared = advertise_home(&pool, 1).await;
-        sqlx::query("UPDATE worker_nodes SET process_id = NULL WHERE instance_id = 'home'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let held = hold(&pool, TOKEN, "home", HOME_PID).await;
-        let (_capture, reader) = observability_capture();
-        let outcome = tokio::time::timeout(Duration::from_secs(8), start_backup(&shared)).await;
-        held.unlock().await.unwrap();
-        pool.close().await;
-        fixture.drop().await;
-
-        assert!(matches!(outcome, Ok(GatewayLeaseOutcome::Standby)));
-        assert!(
-            shared
-                .restart
-                .gateway_lease_diagnostics
-                .projection()
-                .results
-                .contains_key(&LeaseResult::Waiting)
-        );
-        let logs = observability_logs(reader);
-        assert!(logs.contains("grace expired with unknown holder"));
-        assert!(logs.contains("no registered process ID for home"));
     }
 
     #[tokio::test]

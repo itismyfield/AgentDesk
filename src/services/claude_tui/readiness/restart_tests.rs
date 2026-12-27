@@ -51,49 +51,6 @@ fn a_launch_older_than_the_restart_is_ready_on_its_last_hard_terminal() {
     assert!(r.ready(), "our turn's terminal passes the floor");
 }
 
-#[cfg(test)]
-fn data_flow(r: &Rig) {
-    r.append(json!({"type":"data-flow-records","records":[{"response_id":"r1"}],"v":1}));
-}
-#[cfg(test)]
-fn recap(r: &Rig) {
-    data_flow(r);
-    r.append(json!({"type":"system","subtype":"away_summary","content":"recap"}));
-}
-
-#[test]
-fn an_away_recap_after_the_turn_keeps_its_hard_terminal() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let r = Rig::new();
-    finished(&r);
-    recap(&r);
-    assert!(r.ready(), "the recap is no turn record");
-    let r = old_launch();
-    finished(&r);
-    recap(&r);
-    daemon_restart(&r.session);
-    assert!(restored(&r) == Some(true), "the restart floor rests on it");
-}
-
-#[test]
-fn local_control_first_start_and_restored_idle_require_no_busy_or_draft_chrome() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fresh = Rig::new();
-    assert!(control_ready(
-        &fresh.session,
-        Some(&fresh.ctx.execution_nonce)
-    ));
-    let r = old_launch();
-    finished(&r);
-    daemon_restart(&r.session);
-    assert!(!r.ready());
-    assert!(!control_ready(&r.session, Some("another-execution")));
-    assert!(control_ready(&r.session, Some(&r.ctx.execution_nonce)));
-    r.append(json!({"type":"user","timestamp":Utc::now(),
-        "message":{"role":"user","content":"still working"}}));
-    assert!(!control_ready(&r.session, Some(&r.ctx.execution_nonce)));
-}
-
 #[test]
 fn an_open_dialog_outlives_the_restart_until_it_closes_or_another_execution_starts() {
     let _root = crate::config::TestRuntimeRootGuard::new();

@@ -1,4 +1,3 @@
-pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{
@@ -35,34 +34,6 @@ pub async fn ready_delivery_writer(
     readiness.track(channel, gate, watched);
     readiness.set(channel, true);
     Box::new((claim, resumed_tx))
-}
-
-pub async fn wait_for_missing_evidence(
-    io: &impl HostIo,
-    channel: u64,
-    root: &Path,
-    source: &SourceId,
-) {
-    let provider = ShadowProvider::Claude;
-    let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
-    let host = Hosted {
-        boot: super::super::boot::Trace::new(channel, Some(provider), claim.generation, 0),
-        io,
-        channel,
-        provider,
-        runtime_root: root,
-        gate: &crate::services::tui_o::ownership::gate("claude"),
-        claim: &claim,
-        port: io.port().await,
-        bindings: io.bindings(channel, provider),
-        alarms: io.alarms(),
-        stopping: watch::channel(false).1,
-    };
-    let mut observation = missing::Observation::read(&host).await;
-    observation
-        .wait_for_evidence(&host, source, &[], None)
-        .await;
-    claim.release();
 }
 
 #[derive(Default)]

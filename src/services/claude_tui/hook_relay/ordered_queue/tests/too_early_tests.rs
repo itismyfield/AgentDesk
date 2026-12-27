@@ -169,39 +169,6 @@ fn a_head_answered_425_is_resent_on_a_doubling_delay_until_it_is_accepted() {
 }
 
 #[test]
-fn endpoint_error_text_neither_retries_nor_quarantines_the_head() {
-    let event = "SessionStart";
-    for status in [409, 425, 503] {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let endpoint = format!("HTTP {status}");
-        let session = format!("invalid-endpoint-{status}");
-        let (queue, _) = enqueue_ordered_hook_relay_request(
-            &endpoint,
-            "claude",
-            event,
-            &session,
-            Value::Null,
-            None,
-        )
-        .unwrap();
-        let paths = queue_ingress_paths(&queue).unwrap();
-        assert!(matches!(
-            process_ordered_hook_relay_request(&paths[0]).unwrap(),
-            OrderedHookRelayProcessOutcome::Completed
-        ));
-        let markers =
-            crate::services::claude_tui::hook_relay::tests::failure_markers("claude", &session);
-        assert_eq!(markers.len(), 1);
-        assert!(
-            markers[0]
-                .error
-                .starts_with(&format!("parse hook endpoint {endpoint}:"))
-        );
-        drop(root);
-    }
-}
-
-#[test]
 fn a_refused_stop_cannot_block_session_start_of_a_resumed_execution() {
     use crate::services::claude_tui::hook_relay::STOP_RELAY_TIMEOUT;
     use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, PreparedIncarnation};

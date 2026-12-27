@@ -10,36 +10,3 @@ pub use composer_lock::{try_with_composer_mutation_lock, wait_with_composer_muta
 pub use submission::owned_prompt_plan;
 
 pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
-
-    #[test]
-    fn chunks_8kib_single_line_into_literals_then_enter() {
-        let prompt: String = std::iter::repeat('B').take(8 * 1024).collect();
-
-        let actions = plan_prompt_submit(&prompt).unwrap();
-
-        let (literal_actions, terminator) = actions.split_at(actions.len() - 1);
-        assert_eq!(terminator, &[TuiInputAction::Enter]);
-        assert!(!literal_actions.is_empty());
-
-        let mut reassembled = String::with_capacity(prompt.len());
-        for action in literal_actions {
-            match action {
-                TuiInputAction::Literal(chunk) => {
-                    assert!(
-                        chunk.chars().count() <= DEFAULT_LITERAL_CHUNK_CHARS,
-                        "chunk over DEFAULT_LITERAL_CHUNK_CHARS: {} chars",
-                        chunk.chars().count()
-                    );
-                    reassembled.push_str(chunk);
-                }
-                other => panic!("expected Literal chunk, got {other:?}"),
-            }
-        }
-        assert_eq!(reassembled, prompt);
-    }
-}

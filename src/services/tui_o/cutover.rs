@@ -379,10 +379,6 @@ pub mod test_override {
         static LOOKUPS: RefCell<Option<Lookups>> = const { RefCell::new(None) };
     }
 
-    pub fn channel_lookup_providers() -> Vec<String> {
-        with_lookups(|lookups| lookups.keys().cloned().collect())
-    }
-
     pub struct LookupsGuard(Option<Lookups>);
 
     pub fn force_channel_lookups() -> LookupsGuard {

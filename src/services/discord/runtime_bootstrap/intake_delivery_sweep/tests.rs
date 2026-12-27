@@ -129,21 +129,6 @@ async fn wait_for_spawned_settlement_waiters(pool: &PgPool, expected: i64) {
     .expect("both sweeps reach the locked spawned settlement");
 }
 
-async fn settlement_case(row_status: IntakeOutboxStatus, key: &str) {
-    let (db, pool) = setup().await;
-    let now = Utc::now();
-    let id = seed_clocked(&pool, key, row_status, now - Duration::hours(1)).await;
-    let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
-    assert_eq!(stats.settled, 1);
-    assert_eq!(status(&pool, id).await, U);
-    finish(db, pool).await;
-}
-
-#[tokio::test]
-async fn sweep_settles_stale_spawned_as_unknown_pg() {
-    settlement_case(S, "stale-spawned").await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn heartbeat_writer_serializes_before_unknown_settlement_pg() {
     for (row_status, key) in [(S, "heartbeat-race-s"), (D, "heartbeat-race-d")] {

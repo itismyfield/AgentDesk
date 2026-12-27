@@ -32,7 +32,7 @@ impl EngineRuntime {
         let skills_cache = tokio::sync::RwLock::new(initial_skills);
         let last_turn_at = std::sync::Mutex::new(None);
         let (core, mailboxes) = session_storage();
-        let runtime = Arc::new(Self {
+        Arc::new(Self {
             legacy: LegacyState {
                 session_transition_locks,
                 core,
@@ -43,25 +43,7 @@ impl EngineRuntime {
             provider,
             api_port,
             pg_pool,
-        });
-        #[cfg(any(test, feature = "test-support"))]
-        ALLOCATIONS.with(|slot| {
-            if let Some(records) = slot.borrow().as_ref() {
-                records.borrow_mut().push(Arc::downgrade(&runtime));
-            }
-        });
-        runtime
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn record_allocations_for_tests() -> AllocationRecorder {
-        let records: AllocationLog = Default::default();
-        ALLOCATIONS.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            assert!(slot.is_none(), "allocation recording cannot nest");
-            *slot = Some(std::rc::Rc::clone(&records));
-        });
-        AllocationRecorder { records }
+        })
     }
 }
 
@@ -70,32 +52,5 @@ impl Deref for EngineRuntime {
 
     fn deref(&self) -> &Self::Target {
         &self.legacy
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-type AllocationLog = std::rc::Rc<std::cell::RefCell<Vec<std::sync::Weak<EngineRuntime>>>>;
-
-#[cfg(any(test, feature = "test-support"))]
-std::thread_local! {
-    static ALLOCATIONS: std::cell::RefCell<Option<AllocationLog>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct AllocationRecorder {
-    records: AllocationLog,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl AllocationRecorder {
-    pub fn finish(self) -> Vec<std::sync::Weak<EngineRuntime>> {
-        self.records.take()
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for AllocationRecorder {
-    fn drop(&mut self) {
-        ALLOCATIONS.with(|slot| drop(slot.take()));
     }
 }
