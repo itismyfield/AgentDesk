@@ -28,12 +28,100 @@ fn lone_shell_unreleased_hold_preserves_input_pg() {
     repaired_front_delivers_once(ProviderKind::Codex, Entry::BlockedHold);
 }
 
+#[test]
+fn a_restarted_codex_input_receives_its_first_stop_pg() {
+    for entry in [Entry::Restarted, Entry::RestartedThread] {
+        repaired_front_delivers_once(ProviderKind::Codex, entry);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Entry {
     Missing,
     Discord,
     Imessage,
     BlockedHold,
+    Restarted,
+    RestartedThread,
+}
+
+fn stop_after_restart(fx: &Fixture, intake: Intake, original: tokio::runtime::Runtime) {
+    use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
+    use discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use discord::turn_stop::codex_stop_delivery::{HerdrDelivery, HerdrStop};
+    use discord::turn_stop::codex_stop_delivery_test_support::capture_stop_events;
+    use discord::turn_stop::{CommandStop, judged_stop::begin_slash_stop};
+
+    let config = crate::config_live_reload::current().unwrap();
+    let boot = cutover::boot_snapshot().unwrap();
+    let events = crate::services::tui_prompt_dedupe::binding_events::test_root();
+    let install = fx.rig.thread_installer(NODE, KEY, SESSION);
+    let previous = intake.shared.clone();
+    drop(intake);
+    drop(original);
+    let before = fx.rig.sends().len();
+    let record = fx.record();
+    let guards = move || {
+        (
+            test_override::force_boot(boot.clone()),
+            crate::config::session_hosts::force_config_for_test(&config),
+        )
+    };
+    let _here = guards();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            crate::services::tui_prompt_dedupe::binding_events::set_test_root(events.as_deref());
+            HERDR_CANCEL_OVERRIDE.set(Some(true));
+            WORKER_GUARDS.with(|held| held.borrow_mut().push(Box::new(guards())));
+        })
+        .on_thread_stop(|| WORKER_GUARDS.with(|held| held.borrow_mut().clear()))
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let root = discord::runtime_store::agentdesk_root().unwrap();
+        let shared = StoredRuntime::at(&root).restart(previous).await;
+        let recorded: Option<String> =
+            sqlx::query_scalar("SELECT active_turn_nonce FROM sessions WHERE channel_id=$1")
+                .bind(CHANNEL.to_string())
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        let owners = shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(CHANNEL).await.unwrap();
+        let attempts: Vec<_> = owner
+            .lock()
+            .await
+            .settlement()
+            .attempts()
+            .map(|(_, input)| {
+                let held = input.attribution.as_ref();
+                let episode = held.and_then(|held| held.owning_episode.as_ref());
+                (
+                    input.phase.name(),
+                    episode.map(|episode| episode.turn_nonce.clone()),
+                    held.map(|held| json!(held.key.attempt.target)),
+                )
+            })
+            .collect();
+        let (logs, _capture) = capture_stop_events();
+        let channel = ChannelId::new(CHANNEL);
+        let (stop, _) = begin_slash_stop(&shared, &ProviderKind::Codex, channel).await;
+        let sent = matches!(
+            stop,
+            CommandStop::Herdr(HerdrStop::Requested(HerdrDelivery::Sent))
+        );
+        let sends = fx.rig.sends()[before..].to_vec();
+        let once = matches!(sends.as_slice(), [send]
+            if send["keys"] == json!(["esc"]) || send["keys"] == json!(["escape"]));
+        assert!(
+            sent && once,
+            "sends={sends:?} recorded={recorded:?} attempts={attempts:?} row={record:?} logs={:?}",
+            logs.lock().unwrap()
+        );
+    });
 }
 
 async fn imessage_front(intake: &Intake) -> OwnerFront {
@@ -80,6 +168,8 @@ fn bound_source(fx: &mut Fixture, codex: bool) -> (PathBuf, Option<[Guard; 3]>, 
 fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
     let lone_shell = entry != Entry::Missing;
     let codex = provider == ProviderKind::Codex;
+    let restarts = matches!(entry, Entry::Restarted | Entry::RestartedThread);
+    let thread = (entry == Entry::RestartedThread).then_some((CHANNEL + 100, true));
     let mut fx = Fixture::new("missing-fresh-delivery", None);
     let (codex_home, _codex_env, old_nonce, previous) = bound_source(&mut fx, codex);
     let _registry = fx.rig.registry_on_this_thread();
@@ -92,7 +182,7 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
             &previous,
             ExpectedPin::Verified,
             Arc::default(),
-            (false, None),
+            (false, thread),
             Default::default(),
         )
     } else {
@@ -118,6 +208,14 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
     }
     let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
     original_runtime = recording_runtime(&mut intake, &fx, true);
+    let _turns = restarts.then(|| {
+        use crate::krx_session_host_tests::herdr_terminate_real_tests::serve_api;
+        let registry = Arc::new(discord::health::HealthRegistry::new());
+        let api = serve_api(registry, fx.pool.clone());
+        let port = intake.runtime.block_on(api).port();
+        discord::internal_api::init(port, Some(fx.pool.clone()));
+        crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL)
+    });
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
         "http://127.0.0.1:1".into(),
     );
@@ -302,7 +400,7 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
             assert!(context.expected_native_session_id.is_none());
             assert!(context.resume_start.is_none());
             assert_prompt_reached_new_pane(&fx, &caller, before);
-            answer_codex(&fx, &codex_home, &context_path);
+            answer_codex(&fx, &codex_home, &context_path, !restarts);
         } else {
             let session = context.expected_native_session_id.unwrap();
             let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
@@ -369,6 +467,9 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
                     }
                     tokio::task::yield_now().await;
                 }
+                if restarts {
+                    return;
+                }
                 loop {
                     let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
                     if state["retained_inputs"] == json!([]) {
@@ -381,6 +482,9 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
             },
             LIMIT,
         ));
+    }
+    if restarts {
+        return stop_after_restart(&fx, intake, original_runtime);
     }
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{provider:?}");
@@ -524,7 +628,7 @@ fn assert_prompt_reached_new_pane<T>(
     });
 }
 
-fn answer_codex(fx: &Fixture, home: &Path, context: &Path) {
+fn answer_codex(fx: &Fixture, home: &Path, context: &Path, finish: bool) {
     let (session, path) = codex_rollout(fx, home);
     let envelope = HookBindingEnvelope::capture_from_env("codex", |name| {
         (name == "AGENTDESK_BINDING_CONTEXT").then(|| context.as_os_str().to_owned())
@@ -554,10 +658,19 @@ fn answer_codex(fx: &Fixture, home: &Path, context: &Path) {
     append(
         &path,
         &[
-            json!({"type":"event_msg", "payload":{"type":"task_started","turn_id":"t1"}}),
+            json!({"type":"event_msg","timestamp":chrono::Utc::now(),
+            "payload":{"type":"task_started","turn_id":"t1"}}),
             json!({"type":"response_item","payload":{"type":"message","role":"user",
             "content":[{"type":"input_text","text":prompt}],
             "internal_chat_message_metadata_passthrough":{"turn_id":"t1"}}}),
+        ],
+    );
+    if !finish {
+        return;
+    }
+    append(
+        &path,
+        &[
             json!({"type":"response_item","timestamp":"2026-10-07T07:00:01.000Z","payload":{
             "type":"message","role":"assistant","id":"msg_t1","content":[{"type":"output_text","text":"done"}]}}),
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done"}}),
