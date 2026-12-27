@@ -170,6 +170,17 @@ pub fn no_channel_store(runtime_root: &Path, channel: u64) -> bool {
     not_found(&runtime_root.join(STORE_DIR_NAME).join(channel.to_string()))
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Records", deny_unknown_fields)]
+struct EndRecords<T> {
+    schema: u32,
+    records: T,
+}
+
+fn is_hex(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn not_found(path: &Path) -> bool {
     let entry = std::fs::symlink_metadata(path);
     matches!(entry, Err(error) if error.kind() == io::ErrorKind::NotFound)
@@ -579,7 +590,7 @@ impl ChannelStore {
                 if unit_key.kind == super::shadow::UnitKind::InputNotice);
         let store_root = self.dir.parent().expect("channel has store root");
         if notice_format {
-            input_notice_floor::before_append(store_root, true)?;
+            input_notice_floor::before_append(store_root)?;
         }
         if matches!(&entry, LedgerEntry::InputNotice { entry } if entry.records_scheduled_fire()) {
             input_notice_floor::before_scheduled_append(store_root)?;
