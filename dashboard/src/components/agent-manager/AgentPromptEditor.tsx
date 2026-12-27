@@ -1,41 +1,34 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, ShieldAlert } from "lucide-react";
-import { useInRouterContext, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { TreeView, type TreeNode } from "../../kit/free/tree-view-clean";
 import { InlineDiff } from "../../kit/pro/inline-diff";
 import { Cap, StatusDot } from "../common/KitPrimitives";
 
-export interface PromptHeadingNode {
-  id: string; level: 1 | 2; title: string; line: number; offset: number; children: PromptHeadingNode[];
-}
-
 export function parsePromptHeadings(markdown: string): { tree: TreeNode[]; byId: Map<string, { line: number; offset: number }> } {
-  const roots: PromptHeadingNode[] = [];
+  const tree: TreeNode[] = [];
   const byId = new Map<string, { line: number; offset: number }>();
-  let inFence = false, offset = 0, lastH1: PromptHeadingNode | null = null;
+  let inFence = false, offset = 0, lastH1: TreeNode | null = null;
   markdown.split("\n").forEach((raw, idx) => {
     const trimmed = raw.trimStart();
     if (/^(`{3,}|~{3,})/.test(trimmed)) inFence = !inFence;
     else if (!inFence) {
       const m = /^(#{1,2})\s+(.+?)\s*#*$/.exec(trimmed);
       if (m) {
-        const level = m[1].length as 1 | 2, line = idx + 1, id = `sec-${line}`;
-        const node: PromptHeadingNode = { id, level, title: m[2].trim(), line, offset, children: [] };
+        const line = idx + 1;
+        const id = `sec-${line}`;
+        const node: TreeNode = { id, label: `${m[1]} ${m[2].trim()}`, meta: `L${line}` };
         byId.set(id, { line, offset });
-        if (level === 1) { roots.push(node); lastH1 = node; }
-        else if (lastH1) lastH1.children.push(node);
-        else roots.push(node);
+        if (m[1] === "#") lastH1 = node;
+        if (m[1] === "##" && lastH1) (lastH1.children ??= []).push(node);
+        else tree.push(node);
       }
     }
     offset += raw.length + 1;
   });
-  const toTree = (nodes: PromptHeadingNode[]): TreeNode[] => nodes.map((n) => ({
-    id: n.id, label: `${n.level === 1 ? "#" : "##"} ${n.title}`, meta: `L${n.line}`,
-    children: n.children.length ? toTree(n.children) : undefined,
-  }));
-  return { tree: toTree(roots), byId };
+  return { tree, byId };
 }
 
 export function hasMaskedPromptValue(text: string): boolean {
@@ -56,21 +49,16 @@ interface AgentPromptEditorProps {
   minHeight?: number;
   label: string;
   agentId?: string;
-  promptPath?: string | null;
-  onNavigateAudit?: () => boolean | void;
+  onNavigateAudit?: (proceed: () => void) => void;
   tr?: (ko: string, en: string) => string;
 }
 
 function AuditJumpButton({ agentId, onNavigateAudit, tr }: {
-  agentId: string; onNavigateAudit?: () => boolean | void; tr: (ko: string, en: string) => string;
+  agentId: string; onNavigateAudit?: (proceed: () => void) => void; tr: (ko: string, en: string) => string;
 }) {
-  const inRouter = useInRouterContext(), navigate = useNavigate();
-  const target = `/agents/prompts?agent=${encodeURIComponent(agentId)}`;
-  const go = () => {
-    if (onNavigateAudit?.() === false) return;
-    if (inRouter) navigate(target);
-    else window.location.assign(target);
-  };
+  const navigate = useNavigate();
+  const openAudit = () => navigate(`/agents/prompts?agent=${encodeURIComponent(agentId)}`);
+  const go = () => onNavigateAudit ? onNavigateAudit(openAudit) : openAudit();
   return (
     <Button variant="secondary" size="sm" iconRight={<ArrowRight size={13} aria-hidden />} onClick={go} data-testid="prompt-open-audit">
       {tr("합쳐진 프롬프트 보기", "View the combined prompt")}
@@ -79,7 +67,7 @@ function AuditJumpButton({ agentId, onNavigateAudit, tr }: {
 }
 
 export default function AgentPromptEditor({
-  value, initialValue, onChange, minHeight = 300, label, agentId, promptPath, onNavigateAudit, tr = (ko) => ko,
+  value, initialValue, onChange, minHeight = 300, label, agentId, onNavigateAudit, tr = (ko) => ko,
 }: AgentPromptEditorProps) {
   const baseline = initialValue ?? value;
   const [mode, setMode] = useState<EditorTab>("edit");
@@ -111,7 +99,6 @@ export default function AgentPromptEditor({
           <StatusDot tone="warn" className="mt-[6px]" />
           <span className="min-w-0">
             {tr("공용 지침과 기억 정책은 shared_prompt 원본에서만 고쳐요.", "Edit shared rules and memory policies only in the shared_prompt file.")}
-            {promptPath ? <span className="block font-mono text-[11px] text-(--fg-muted)">{promptPath}</span> : null}
           </span>
         </span>
         {agentId ? <AuditJumpButton agentId={agentId} onNavigateAudit={onNavigateAudit} tr={tr} /> : null}

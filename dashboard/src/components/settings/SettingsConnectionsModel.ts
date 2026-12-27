@@ -7,8 +7,7 @@ import type { CatalogItem, StatusDetail, StatusTone } from "./SettingsModel";
 export { describeDegradedReason };
 
 type Tr = (ko: string, en: string) => string;
-export type ConnectionTone = "ok" | "warn" | "unknown";
-export interface ConnectionStatusRow { key: "bot" | "server" | "owner" | "ai"; label: string; value: string; detail?: string; tone: ConnectionTone }
+export interface ConnectionStatusRow { key: "bot" | "server" | "owner" | "ai"; label: string; value: string; detail?: string; tone: StatusTone }
 type Source<T> = { data: T | undefined; isError: boolean; isPending: boolean; dataUpdatedAt?: number; isFetching?: boolean; refetch?: () => unknown };
 
 function pendingText(source: Source<unknown>, tr: Tr): string | null {
@@ -29,14 +28,16 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
   const botLabel = tr("Discord 봇", "Discord bot"), serverLabel = tr("Discord 서버", "Discord server"), ownerLabel = tr("소유자", "Owner"), aiLabel = tr("AI 서비스", "AI services");
   const limited = publicOnlyHealthNote(health.data, tr);
   const runtimeBots = health.data && !limited ? health.data.providers ?? [] : [];
-  const connectedBots = runtimeBots.filter((b) => b.connected), offlineBots = runtimeBots.filter((b) => !b.connected);
+  const connectedBots = runtimeBots.filter((b) => b.connected).map((b) => providerDisplayName(b.name));
+  const activeNames = connectedBots.join(", ");
+  const offlineBots = runtimeBots.filter((b) => !b.connected).map((b) => providerDisplayName(b.name));
+  const offlineNames = offlineBots.join(", ");
 
   const bot = unknownRow("bot", botLabel, health, tr) ?? (() => {
     if (limited) return { key: "bot" as const, label: botLabel, value: tr("이 기기에서는 확인할 수 없어요", "Not visible from this device"), detail: limited, tone: "unknown" as const };
-    const names = runtimeBots.map((b) => providerDisplayName(b.name)).join(", "), offline = offlineBots.map((b) => providerDisplayName(b.name));
     if (!runtimeBots.length) return { key: "bot" as const, label: botLabel, value: tr("연결된 봇이 없어요", "No bot connected"), tone: "warn" as const };
-    if (offline.length) return { key: "bot" as const, label: botLabel, value: tr(`연결 끊김: ${offline.join(", ")}`, `Disconnected: ${offline.join(", ")}`), tone: "warn" as const };
-    return { key: "bot" as const, label: botLabel, value: tr("연결됨", "Connected"), detail: names, tone: "ok" as const };
+    if (offlineBots.length) return { key: "bot" as const, label: botLabel, value: tr(`연결 끊김: ${offlineNames}`, `Disconnected: ${offlineNames}`), tone: "warn" as const };
+    return { key: "bot" as const, label: botLabel, value: tr("연결됨", "Connected"), detail: activeNames, tone: "ok" as const };
   })();
 
   const resolve = (key: "server" | "owner" | "ai", label: string): ConnectionStatusRow => {
@@ -57,8 +58,7 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
     const configured = [data?.bot_providers?.provider, data?.bot_providers?.provider2].filter((x): x is string => Boolean(x)).map(providerDisplayName);
     if (configured.length) return { key, label, value: tr(`${configured.join(", ")} 사용 중`, `Using ${configured.join(", ")}`), tone: "ok" };
     if (connectedBots.length) {
-      const activeNames = connectedBots.map((b) => providerDisplayName(b.name)).join(", ");
-      if (offlineBots.length) return { key, label, value: tr(`${activeNames} 가동 · 끊김: ${offlineBots.map((b) => providerDisplayName(b.name)).join(", ")}`, `${activeNames} active · Disconnected: ${offlineBots.map((b) => providerDisplayName(b.name)).join(", ")}`), tone: "warn" };
+      if (offlineBots.length) return { key, label, value: tr(`${activeNames} 가동 · 끊김: ${offlineNames}`, `${activeNames} active · Disconnected: ${offlineNames}`), tone: "warn" };
       return { key, label, value: tr(`${activeNames} 사용 중`, `Using ${activeNames}`), detail: tr("지금 연결된 봇 기준", "Live runtime health"), tone: "ok" };
     }
     return unknownRow(key, label, onboarding, tr) ?? { key, label, value: tr("아직 고르지 않았어요", "Not chosen yet"), tone: "warn" };
