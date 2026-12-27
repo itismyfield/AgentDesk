@@ -118,3 +118,123 @@ fn n2a_foreign_provider_binding_cannot_send_a_hosted_stop_key_pg() {
         );
     });
 }
+
+#[test]
+fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
+    use crate::services::claude_tui::activity;
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+
+    with_pool(|pool, root, runtime| {
+        for (n, name, background, nested, expected) in [
+            (805, "Bash", false, false, 1),
+            (820, "Agent", false, false, 1),
+            (821, "Agent", true, false, 0),
+            (822, "mcp__example__run", false, false, 1),
+            (823, "REPL", false, true, 1),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":name,"input":{"run_in_background":background}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            if nested {
+                case.append_claude_row(json!({
+                    "type":"user","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"tool_result","tool_use_id":"fg","content":"started"}]}
+                }));
+            }
+            let later = chrono::Duration::seconds(31);
+            activity::advance_clock_for_tests(&case.owner.logical_key, later);
+            if name == "Bash" || nested {
+                case.append_claude_row(json!({
+                    "type":"progress","timestamp":chrono::Utc::now() + later,"sessionId":"parent",
+                    "parentToolUseID":"fg","data":{"type":"bash_progress","elapsedTimeSeconds":31}
+                }));
+            }
+            let _registry = case.rig.register();
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            assert_eq!(case.escapes(), expected, "{name} background={background}");
+        }
+    });
+}
+
+#[test]
+fn claude_stop_escapes_a_turn_thinking_past_its_last_record_until_its_stop_hook() {
+    use crate::services::claude_tui::activity;
+    use crate::services::claude_tui::hook_server::HookEventKind::{Stop, UserPromptSubmit};
+
+    with_pool(|pool, root, runtime| {
+        for (n, hooks, expected) in [
+            (824, &[UserPromptSubmit][..], 1),
+            (825, &[UserPromptSubmit, Stop][..], 0),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            for hook in hooks {
+                activity::deliver_hook_for_tests(&case.owner.logical_key, hook.clone(), None);
+            }
+            let later = chrono::Duration::seconds(31);
+            activity::advance_clock_for_tests(&case.owner.logical_key, later);
+            let _registry = case.rig.register();
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            assert_eq!(case.escapes(), expected, "{hooks:?}");
+        }
+    });
+}
+
+#[test]
+fn claude_stop_keeps_its_turn_across_records_appended_during_the_host_identity_check() {
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+    use crate::services::discord::turn_stop::{
+        codex_stop_delivery::{HostedDelivery, HostedStop},
+        codex_stop_delivery_hook_test_support::AFTER_IDENTITY,
+    };
+    use std::io::Write;
+
+    type MakeTranscriptRow = fn() -> serde_json::Value;
+
+    let progress = || json!({"type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":4}});
+    let ended = || json!({"type":"system","subtype":"turn_duration","timestamp":chrono::Utc::now(),"sessionId":"parent"});
+    let next = || json!({"type":"user","uuid":"turn-next","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"next"}});
+    let cases: [(&str, MakeTranscriptRow, usize); 3] = [
+        ("streaming", progress, 1),
+        ("ended", ended, 0),
+        ("next turn", next, 0),
+    ];
+    with_pool(|pool, root, runtime| {
+        let (mut observed, mut expected) = (Vec::new(), Vec::new());
+        for (n, (name, row, escapes)) in cases.into_iter().enumerate() {
+            let case = runtime.block_on(Case::new(
+                make,
+                pool,
+                root,
+                ProviderKind::Claude,
+                806 + n as u64,
+            ));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 15"}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            let _registry = case.rig.register();
+            let path = case.path.clone();
+            *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || {
+                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                writeln!(file, "{}", row()).unwrap();
+            }));
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            let sent = reply.text() == HostedStop::Requested(HostedDelivery::Sent).reply();
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            observed.push((name, case.escapes(), sent));
+            expected.push((name, escapes, escapes == 1));
+        }
+        assert_eq!(observed, expected);
+    });
+}
