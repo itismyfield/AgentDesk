@@ -171,7 +171,7 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     fold(entry, pending_prompts, &source, &frame);
     if !entry.tainted {
         if stop {
-            if continuing || (!other_prompt && frame.caught_up() && frame.terminal == 0) {
+            if continuing || (!other_prompt && frame.caught_up() && frame.closed() == 0) {
                 entry.continuation = frame.stamp.len;
             }
             if final_stop {

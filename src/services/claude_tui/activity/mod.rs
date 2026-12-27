@@ -176,7 +176,7 @@ fn foreground(
     let Some(turn) = &frame.turn else {
         return Foreground::Unknown;
     };
-    if frame.terminal > turn.floor && frame.terminal > entry.continuation {
+    if frame.closed() > turn.floor.max(entry.continuation) {
         return Foreground::Idle;
     }
     if tool_active {
@@ -273,8 +273,8 @@ impl Snapshot {
     }
 
     #[cfg(unix)]
-    pub fn starts_at(&self, row: u64) -> bool {
-        self.turn.as_ref().is_some_and(|turn| turn.floor == row)
+    pub fn opener(&self) -> Option<u64> {
+        self.turn.as_ref().map(|turn| turn.floor)
     }
 
     pub fn same_turn(&self, other: &Self) -> bool {
@@ -569,7 +569,7 @@ fn make_snapshot(
         turn: frame.turn.clone(),
         revision: entry.revision,
         stamp: Some(frame.stamp.clone()),
-        terminal: frame.terminal,
+        terminal: frame.closed(),
         release_stop: None,
     }
 }

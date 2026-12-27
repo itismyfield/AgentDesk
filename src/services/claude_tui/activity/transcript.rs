@@ -44,6 +44,10 @@ impl Frame {
     pub(super) fn caught_up(&self) -> bool {
         self.through == self.stamp.len && self.partial.is_empty()
     }
+
+    pub(super) fn closed(&self) -> u64 {
+        self.terminal.max(self.stopped)
+    }
 }
 fn time(row: &Value) -> Option<DateTime<Utc>> {
     row["timestamp"].as_str()?.parse().ok()
@@ -115,7 +119,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         if row["isSidechain"] == true || row["agentId"].is_string() || row["agent_id"].is_string() {
             continue;
         }
-        let closed = frame.terminal.max(frame.stopped) > frame.continued;
+        let closed = frame.closed() > frame.continued;
         let record = ClaudeRecord::new(&row);
         if record.quiet_stop_summary().is_some() {
             frame.stopped = offset;

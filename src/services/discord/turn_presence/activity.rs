@@ -591,6 +591,15 @@ async fn read_now(
 }
 
 #[cfg(unix)]
+pub(in crate::services::discord) fn host_work_from(channel: u64, nonce: &str) -> Option<u64> {
+    let watch = lock(&WATCHES).get(&channel)?.clone();
+    let guard = lock(&watch);
+    let host = guard.osc.as_ref().filter(|host| host.nonce == nonce)?;
+    let (generation, from) = host.working_from?;
+    (generation == guard.generation).then_some(from)
+}
+
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct HostReading {
     route: ReattachRoute,

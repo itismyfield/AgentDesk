@@ -15,6 +15,7 @@ pub use super::codex_stop_verdict::{HostedDelivery, HostedNotSent, HostedStop};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHostedStop;
+use crate::services::discord::native_owners::ChannelOwners;
 use crate::services::discord::native_owners::control::{self, Authority, ControlTurn};
 use crate::services::provider::cancel_token_claude_interrupt::{
     ClaudeInterruptDeliveryGuard, HostedSubmission, LateStop, hosted_stop_settlement_available,
@@ -97,6 +98,29 @@ pub(super) enum RestartedStop {
     Stop(HostedStop),
 }
 
+async fn input_waits<C>(
+    owners: Option<&ChannelOwners<C>>,
+    (provider, token_hash): (&ProviderKind, &str),
+    channel: poise::serenity_prelude::ChannelId,
+) -> Result<bool, String> {
+    use crate::services::turn_orchestrator::{native_settlement::AttemptPhase, read_channel_queue};
+    let queue = read_channel_queue(provider, token_hash, channel)?;
+    if queue.is_some_and(|queue| queue.awaits_turn()) {
+        return Ok(true);
+    }
+    let Some(owners) = owners else {
+        return Ok(false);
+    };
+    let Some(owner) = owners.existing(channel.get()).await? else {
+        return Ok(false);
+    };
+    let owner = owner.lock().await;
+    let inputs = owner.settlement();
+    Ok(inputs.attempts().any(|(id, input)| {
+        matches!(input.phase, AttemptPhase::Keyed { .. }) && inputs.user_receipt(id).is_none()
+    }))
+}
+
 pub(super) async fn stop_restarted(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -104,6 +128,7 @@ pub(super) async fn stop_restarted(
     expected: Option<&AgentHostedStop>,
 ) -> RestartedStop {
     use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::discord::turn_presence::activity as presence;
     use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
     use RestartedStop::{Idle, Refused, Stop};
@@ -205,8 +230,9 @@ pub(super) async fn stop_restarted(
         Some(c) => (c.fence().episode().is_some(), c.user_receipt().await),
         None => (false, None),
     };
-    let provider = provider.clone();
+    let reader = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
+        let provider = reader;
         let Some(path) = source.path.to_str() else {
             return Refused("path");
         };
@@ -217,12 +243,16 @@ pub(super) async fn stop_restarted(
             }
             let turn = match &identity {
                 TurnIdentity::Claude(turn) => {
-                    let now = activity::observe_for_stop(&logical, target.reported());
+                    let reported = target.reported();
+                    let now = activity::observe_for_stop(&logical, reported);
                     if !turn.still_current() {
                         return Err(Refused("identity"));
                     }
                     if now.foreground == Foreground::Idle {
-                        return Err(Idle);
+                        let from = presence::host_work_from(id, &nonce).unwrap_or(0);
+                        let begun = reported == Some(Osc7501State::Working)
+                            && now.opener().is_some_and(|row| row < from);
+                        return Err(if begun { Refused("foreground") } else { Idle });
                     }
                     if !recorded {
                         return Err(Refused("no_claim"));
@@ -235,7 +265,7 @@ pub(super) async fn stop_restarted(
                     if !now.foreground_matches(&source.path, Some(&nonce), Some(file), Some(id)) {
                         return Err(Refused("foreground"));
                     }
-                    if !now.starts_at(receipt.row) {
+                    if now.opener() != Some(receipt.row) {
                         return Err(Refused("foreign_prompt"));
                     }
                     return Ok(Some(now));
@@ -324,6 +354,12 @@ pub(super) async fn stop_restarted(
         && let Err(detail) = claim.record(result).await
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
+    }
+    if matches!(sent, Idle) && *provider == ProviderKind::Claude {
+        let owners = shared.restart.native_channel_owners.get();
+        if input_waits(owners, (provider, &shared.token_hash), channel).await != Ok(false) {
+            return Refused("queued_input");
+        }
     }
     sent
 }
