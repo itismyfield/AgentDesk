@@ -177,6 +177,20 @@ pub async fn activity_now(
     reading_now(shared, provider, channel).await.observed
 }
 
+#[cfg(unix)]
+pub async fn turn_ended_now(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    let _effect = effect_reads::begin(channel.get());
+    let quiet = unbound::live::Quiet::new(None);
+    let tick = Some((&quiet, tokio::time::Instant::now()));
+    let reading = reading_now_supervised(shared, provider, channel, tick).await;
+    let ended = || reading.observed.activity == Activity::Idle && reading.closed_boundary().is_ok();
+    reading.publish_if_current(ended).await == Some(true)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub key: Key,

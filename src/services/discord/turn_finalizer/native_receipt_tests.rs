@@ -4372,6 +4372,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use crate::services::discord::admin_host_guard::tests::start_writer_session;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
     use crate::services::discord::router::test_fixture::StoredRuntime;
+    use crate::services::discord::turn_presence::activity::tests::settled_reason;
     use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
     use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
@@ -4407,6 +4408,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         OtherQuestion,
         AfterCompact,
         AfterCompactThread,
+        LateHook,
+        LateHookThread,
+        Background,
+        Unclosed,
     }
 
     #[test]
@@ -4452,6 +4457,19 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             &[
                 (Rex, Claude, Reply::Retired),
                 (HerdrCore, Claude, Reply::Retired),
+            ],
+        );
+    }
+
+    #[test]
+    fn slash_stop_answers_idle_only_after_the_claude_transcript_closes_pg() {
+        check_stops(
+            109750,
+            &[
+                (Rex, Claude, Reply::LateHook),
+                (HerdrCore, Claude, Reply::LateHookThread),
+                (HerdrCore, Claude, Reply::Background),
+                (HerdrCore, Claude, Reply::Unclosed),
             ],
         );
     }
@@ -4520,7 +4538,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let core = FakeCore::start(kind);
             let mut record = case.record.clone();
             let hosts = runtime.block_on(core.take_over_stored(&pool, &mut record, &[]));
-            let _scope = if matches!(reply, Reply::Thread | Reply::AfterCompactThread) {
+            let _scope = if matches!(
+                reply,
+                Reply::Thread | Reply::AfterCompactThread | Reply::LateHookThread
+            ) {
                 drop(hosts);
                 let parent = channel + 100;
                 let config = boot_config(
@@ -4544,6 +4565,11 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             };
             let status = if asked.is_some() || matches!(reply, Reply::Blocked) {
                 "blocked"
+            } else if matches!(
+                reply,
+                Reply::LateHook | Reply::LateHookThread | Reply::Unclosed
+            ) {
+                "idle"
             } else {
                 "working"
             };
@@ -4568,6 +4594,21 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             activity::forget_for_tests(&case.owner.logical_key);
             if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
                 case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
+            }
+            let closed = matches!(
+                reply,
+                Reply::LateHook | Reply::LateHookThread | Reply::Background
+            );
+            if closed {
+                case.append_claude_row(json!({"type":"system","subtype":"stop_hook_summary",
+                "sessionId":"parent","timestamp":chrono::Utc::now(),"toolUseID":"stop",
+                "preventedContinuation":false,"hookErrors":[]}));
+            }
+            if closed || matches!(reply, Reply::Unclosed) {
+                let (logical, nonce) = (&case.owner.logical_key, &record.execution_nonce);
+                crate::services::tui_prompt_dedupe::admit_hosted_execution(logical, nonce);
+                let settled = runtime.block_on(settled_reason(&shared, provider, channel));
+                assert_eq!(settled, if closed { "closed" } else { "open" });
             }
             if matches!(reply, Reply::Retired) {
                 runtime
@@ -4645,8 +4686,8 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let events = logs.lock().unwrap();
             let keys = core.world().sessions[0].keys.clone();
             let ok = match reply {
-                Reply::Direct | Reply::OtherQuestion | Reply::Blocked => {
-                    let reason = if matches!(reply, Reply::Blocked) {
+                Reply::Direct | Reply::OtherQuestion | Reply::Blocked | Reply::Unclosed => {
+                    let reason = if matches!(reply, Reply::Blocked | Reply::Unclosed) {
                         "foreground"
                     } else {
                         "foreign_prompt"
@@ -4660,7 +4701,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                             == 1
                         && events.iter().all(|s| !s.contains("private direct input"))
                 }
-                Reply::Ended | Reply::Retired => {
+                _ if closed || matches!(reply, Reply::Ended | Reply::Retired) => {
                     matches!(stop, CommandStop::NoActiveTurn) && keys.is_empty()
                 }
                 _ => sent && matches!(keys.as_slice(), [key] if key == "esc" || key == "escape"),

@@ -104,6 +104,7 @@ pub(super) async fn stop_restarted(
     expected: Option<&AgentHostedStop>,
 ) -> RestartedStop {
     use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::discord::turn_presence::activity::turn_ended_now;
     use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
     use RestartedStop::{Idle, Refused, Stop};
@@ -205,8 +206,9 @@ pub(super) async fn stop_restarted(
         Some(c) => (c.fence().episode().is_some(), c.user_receipt().await),
         None => (false, None),
     };
-    let provider = provider.clone();
+    let reader = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
+        let provider = reader;
         let Some(path) = source.path.to_str() else {
             return Refused("path");
         };
@@ -324,6 +326,14 @@ pub(super) async fn stop_restarted(
         && let Err(detail) = claim.record(result).await
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
+    }
+    if matches!(sent, Refused(_))
+        && *provider == ProviderKind::Claude
+        && turn_ended_now(shared, provider, channel).await
+        && let Ok(mailbox) = shared.mailbox(channel).try_snapshot().await
+        && mailbox.queue_depth() == 0
+    {
+        return Idle;
     }
     sent
 }
