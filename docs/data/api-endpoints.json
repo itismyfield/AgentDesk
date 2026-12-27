@@ -1961,21 +1961,6 @@
     "subcategory": "cluster"
   },
   {
-    "category": "dispatches",
-    "description": "Read the bounded output tail from the session owner, including a remote runner. Returns availability information when output cannot be read.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Session ID.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/sessions/{id}/output",
-    "subcategory": "sessions"
-  },
-  {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
     "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery or, with new_session, that the prompt is kept until the running turn ends. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting. For ordinary agent-to-agent messages, use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) instead.",
