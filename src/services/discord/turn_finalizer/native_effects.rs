@@ -18,21 +18,10 @@ use crate::services::discord::{
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::turn_orchestrator::native_settlement::ChannelStore;
 use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn port_for_tests(
-    channel: u64,
-    shared: Arc<SharedData>,
-    bindings: Arc<dyn crate::services::tui_o::writer::binding::BindingEvents>,
-) -> crate::services::tui_o::writer::actor::native_input::NativePort {
-    super::active_supply::port(channel, shared, bindings)
-}
 
 #[derive(Serialize, Deserialize)]
 struct CapturedProof {
@@ -50,7 +39,6 @@ pub fn capture_evidence(
     owner: &Attempt,
     attempt: &AttemptId,
     evidence: &Evidence,
-    classifier: Option<[u64; 2]>,
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     active: bool,
 ) -> Result<(Command, EffectCapture), String> {
@@ -128,23 +116,14 @@ pub fn capture_evidence(
         ),
         _ => None,
     };
-    let detected = if source.provider == "claude"
-        && supersedes.is_none()
-        && (classifier.is_some() || active)
-    {
-        match classifier_refusal(owner, evidence, classifier) {
-            Err(error) if classifier.is_none() => {
-                tracing::warn!(channel_id = evidence.ticket.channel_id, %error, "native classifier scan unavailable");
-                None
-            }
-            result => result?,
-        }
+    let detected = if source.provider == "claude" && supersedes.is_none() && active {
+        classifier_refusal(owner, evidence).unwrap_or_else(|error| {
+            tracing::warn!(channel_id = evidence.ticket.channel_id, %error, "native classifier scan unavailable");
+            None
+        })
     } else {
         None
     };
-    if classifier.is_some() && detected.is_none() {
-        return Err("native classifier does not match the committed member".into());
-    }
     let reason = detected.map_or(EffectReason::Outcome, |notice_key| {
         EffectReason::ClassifierRefused { notice_key }
     });
@@ -221,15 +200,7 @@ pub fn capture_evidence(
     ))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn pin_classifier_view_for_tests(
-    shared: &SharedData,
-    capture: &mut EffectCapture,
-) -> Result<(), String> {
-    pin_classifier_view(shared, capture).await
-}
-
-pub(super) async fn pin_classifier_view(
+pub async fn pin_classifier_view(
     shared: &SharedData,
     capture: &mut EffectCapture,
 ) -> Result<(), String> {
@@ -307,52 +278,6 @@ impl<'a> NativeEffectPorts<'a> {
         Self { shared }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn dispatch(
-        &self,
-        store: &mut ChannelStore,
-        id: &AttemptId,
-    ) -> Result<Option<EffectStep>, String> {
-        let root = crate::services::discord::runtime_store::agentdesk_root()
-            .and_then(|root| root.canonicalize().ok());
-        if root.as_deref() != Some(store.runtime_base()) {
-            return Err("native effect runtime root changed".into());
-        }
-        let Some(claim) = store
-            .claim_effect(id)
-            .await
-            .map_err(|error| format!("{error:?}"))?
-        else {
-            return Ok(None);
-        };
-        let step = claim.step();
-        let original = store
-            .settlement()
-            .attempt(id)
-            .ok_or("native effect attempt missing")?
-            .attribution
-            .as_ref()
-            .ok_or("native effect original missing")?
-            .original_group();
-        let confirmation = self.run(&claim, None, &original, false).await?;
-        let wake = (step == EffectStep::QueueEligible).then(|| {
-            (
-                claim.channel(),
-                claim.episode().map(|episode| episode.user_message_id),
-            )
-        });
-        store
-            .ack_effect(claim, confirmation)
-            .await
-            .map_err(|error| format!("{error:?}"))?;
-        if let Some((channel, message)) = wake
-            && store.settlement().queue_eligible(id)
-        {
-            self.wake(channel, message).await;
-        }
-        Ok(Some(step))
-    }
-
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
         self.drive_execution(channel, id, false).await
     }
@@ -422,7 +347,7 @@ impl<'a> NativeEffectPorts<'a> {
                 ) {
                 EffectConfirmation::Done
             } else {
-                self.run(&claim, Some(channel), &original, ended).await?
+                self.run(&claim, channel, &original, ended).await?
             };
             if matches!(
                 claim.step(),
@@ -515,17 +440,17 @@ impl<'a> NativeEffectPorts<'a> {
     async fn run(
         &self,
         claim: &EffectClaim,
-        owner: Option<&ChannelOwner>,
+        owner: &ChannelOwner,
         original: &OriginalGroup,
         ended: bool,
     ) -> Result<EffectConfirmation, String> {
         use EffectConfirmation as Confirm;
         use EffectStep as Step;
         match claim.step() {
-            Step::QueueEligible | Step::ObserveAck => return Ok(Confirm::Done),
+            Step::QueueEligible | Step::ObserveAck => Ok(Confirm::Done),
             Step::WithdrawalNotice => {
                 self.withdrawal(claim).await?;
-                return Ok(Confirm::Done);
+                Ok(Confirm::Done)
             }
             Step::CloseRefusal => {
                 let notice_key = self.close_refusal(claim).await?;
@@ -534,12 +459,9 @@ impl<'a> NativeEffectPorts<'a> {
                     notice_key,
                     self.shared.serenity_http_or_token_fallback(),
                 );
-                return Ok(Confirm::Done);
+                Ok(Confirm::Done)
             }
-            Step::Projection => return Ok(Confirm::ProjectionRetired),
-            Step::TerminalReceipt | Step::ReleaseLease => {}
-        }
-        match claim.step() {
+            Step::Projection => Ok(Confirm::ProjectionRetired),
             Step::TerminalReceipt => {
                 let turn = ExecutionContext::of_claim(&self.shared.provider, claim)?;
                 let transcript = (claim.outcome().disposition.ran())
@@ -582,7 +504,7 @@ impl<'a> NativeEffectPorts<'a> {
                         .persist_exact(
                             self.shared,
                             &turn,
-                            owner.map(|value| (value, claim.attempt())),
+                            (owner, claim.attempt()),
                             revision.as_ref(),
                             NativeEnd {
                                 session: &session,
@@ -605,7 +527,6 @@ impl<'a> NativeEffectPorts<'a> {
             Step::ReleaseLease => {
                 super::native_control::release_lease(self.shared, claim, original, ended).await
             }
-            _ => Err("unsupported native effect".into()),
         }
     }
 

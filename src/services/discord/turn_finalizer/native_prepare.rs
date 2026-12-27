@@ -115,15 +115,15 @@ pub fn adopt_legacy(
         StoreError, boot::confirm_legacy_file,
     };
     let base = active.legacy_root()?;
-    let custody = native_activation_custody(base, &ProviderKind::Claude, |file| {
-        confirm_legacy_file(base, file).map_err(LegacyCustodyError)
-    })
-    .map_err(|error| error.0)?;
+    let custody = native_activation_custody(base).map_err(StoreError::Reservation)?;
     let writer = process_readiness();
-    for record in custody
-        .iter()
-        .filter(|record| record.namespace == active.namespace())
-    {
+    for (record, files) in &custody {
+        for file in files {
+            confirm_legacy_file(base, file)?;
+        }
+        if record.namespace != active.namespace() {
+            continue;
+        }
         let channel = record.settlement.ticket.channel_id;
         if writer.is_hosted(channel) {
             return Err(StoreError::Unconfirmed(format!(
@@ -138,15 +138,14 @@ fn revision_index(name: &std::ffi::OsStr) -> Option<u32> {
     name.to_str()?.strip_prefix("rev-")?.parse().ok()
 }
 
-fn native_activation_custody<E: From<String>>(
+fn native_activation_custody(
     base: &Path,
-    provider: &ProviderKind,
-    confirm: impl Fn(&Path) -> Result<(), E>,
-) -> Result<Vec<RestoredRecord>, E> {
+) -> Result<Vec<(RestoredRecord, [std::path::PathBuf; 2])>, String> {
     use std::fs;
-    let refuse = |detail: &str| E::from(detail.to_owned());
+    let provider = ProviderKind::Claude.as_str();
+    let refuse = |detail: &str| detail.to_owned();
     let sha = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
-    let custody = base.join("runtime/discord_custody").join(provider.as_str());
+    let custody = base.join("runtime/discord_custody").join(provider);
     for parent in custody.ancestors().take_while(|dir| *dir != base) {
         match fs::symlink_metadata(parent) {
             Ok(metadata) if !metadata.is_dir() => {
@@ -154,14 +153,14 @@ fn native_activation_custody<E: From<String>>(
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string().into()),
+            Err(error) => return Err(error.to_string()),
         }
     }
     match custody.canonicalize() {
         Ok(actual) if actual == custody => {}
         Ok(_) => return Err(refuse("native custody root escaped its owner")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.to_string().into()),
+        Err(error) => return Err(error.to_string()),
     }
     let mut records = Vec::new();
     for episode in fs::read_dir(custody).map_err(|e| e.to_string())? {
@@ -201,7 +200,7 @@ fn native_activation_custody<E: From<String>>(
                     }
                     continue;
                 }
-                Err(error) => return Err(error.to_string().into()),
+                Err(error) => return Err(error.to_string()),
             }
             let value: Value =
                 serde_json::from_slice(&fs::read(&manifest).map_err(|e| e.to_string())?)
@@ -241,29 +240,19 @@ fn native_activation_custody<E: From<String>>(
                     .map(|e| e.user_message_id)
                     .or_else(|| ticket.key.primary())
                     .ok_or_else(|| refuse("native custody identity missing"))?;
-                let key = json!({ "provider": provider.as_str(), "channel_id": ticket.channel_id,
+                let key = json!({ "provider": provider, "channel_id": ticket.channel_id,
                     "anchor_id": message, "anchorless": null });
-                if ticket.key.provider() != Some(provider.as_str())
+                if ticket.key.provider() != Some(provider)
                     || episode.file_name().to_str()
                         != Some(sha(key.to_string().as_bytes()).as_str())
                 {
                     return Err(refuse("native custody episode mismatch"));
                 }
-                confirm(&copy)?;
-                confirm(&manifest)?;
-                records.push(record);
+                records.push((record, [copy, manifest.clone()]));
             }
         }
     }
     Ok(records)
-}
-
-struct LegacyCustodyError(crate::services::turn_orchestrator::native_settlement::StoreError);
-
-impl From<String> for LegacyCustodyError {
-    fn from(reason: String) -> Self {
-        Self(crate::services::turn_orchestrator::native_settlement::StoreError::Reservation(reason))
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
