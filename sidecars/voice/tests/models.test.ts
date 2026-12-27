@@ -119,6 +119,14 @@ test('voice_approval_once', async t => {
       : { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' })
     assert.equal(await classify(w.scope, owner, decide(intent, 0.4)), 'clarify')
   }
+  const draft = await classify(w.scope, owner, decide('work', 0.8))
+  assert.deepEqual(draft, { intent: 'work', route: 'approval-draft' })
+  assert.deepEqual(turnRequest(w.scope, owner, draft as Classified), { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
+  assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
+  assert.equal(await classify(w.scope, owner, decide('work', 0.79)), 'clarify')
+  for (const intent of ['status', 'research', 'stop', 'chat', 'approval']) {
+    assert.equal(await classify(w.scope, owner, decide(intent, 0.89)), 'clarify')
+  }
   w.scope.leave()
   assert.equal(await classify(w.scope, owner, decide('status')), undefined)
   const denied = world(t, {}, false)

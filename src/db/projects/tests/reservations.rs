@@ -743,8 +743,10 @@ async fn owner_device_hold_ignores_member_expired_and_revoked_sessions_pg() {
             .is_some()
     );
     assert!(
-        serde_json::from_value::<waiting::Condition>(json!({"kind":"owner_device","id":1}))
-            .is_err()
+        serde_json::from_value::<crate::domain::pipeline::Condition>(
+            json!({"kind":"owner_device","id":1})
+        )
+        .is_err()
     );
     lab.close().await;
 }
