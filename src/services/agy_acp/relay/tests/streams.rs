@@ -544,7 +544,7 @@ async fn opened_without_a_prompt_stays_attachable() {
                 prompt: "",
                 ..stream.next()
             };
-            let (done, _) = stream
+            let (done, seen) = stream
                 .turn(request, async |agent: &mut Agent| {
                     agent.greet().await;
                     let id = agent.peer.request("session/resume").await;
@@ -552,6 +552,7 @@ async fn opened_without_a_prompt_stays_attachable() {
                 })
                 .await;
             done.unwrap();
+            assert!(seen.ready);
             assert_eq!(stream.relay.accepted("session/prompt"), 0);
             let (dir, header) = stream.source();
             assert!(Controller::attach(&dir, &header).await.is_ok());
@@ -616,7 +617,7 @@ async fn adapter_options_follow_advertised_capabilities() {
                 fast: Some(true),
                 ..stream.relay.request(None)
             };
-            let (done, _) = stream
+            let (done, seen) = stream
                 .turn(request, async |agent: &mut Agent| {
                     agent.greet().await;
                     let id = agent.peer.request("session/new").await;
@@ -648,6 +649,7 @@ async fn adapter_options_follow_advertised_capabilities() {
                 .await;
             assert_eq!(matches!(done, Err(PromptFailure::Refused(_))), refused);
             assert_eq!(done.is_ok(), !refused, "{done:?}");
+            assert_eq!(seen.ready, !refused);
             let sent = stream.relay.accepted("session/prompt");
             assert_eq!(sent, usize::from(!refused));
         })

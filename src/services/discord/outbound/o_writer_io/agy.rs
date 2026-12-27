@@ -1428,6 +1428,48 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn official_mode_waits_for_a_ready_conversation_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::official_range;
+        use crate::services::discord::session_termination::restart_recovery::Selected;
+        use crate::services::session_host::{HostKind, terminal_choice, thread_host};
+        use crate::services::tui_o::writer::agy_delivery::Entry;
+        use terminal_choice::{Mode, saved_mode, switch_mode};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (provider, channel, ready) in [
+            (ProviderKind::Claude, 8_834_611, true),
+            (ProviderKind::Codex, 8_834_612, true),
+            (ProviderKind::Claude, 8_834_613, false),
+        ] {
+            let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            Arc::get_mut(&mut shared).unwrap().provider = provider;
+            let projection = AgyProjection(shared);
+            let owner = test_support::owner(&channel.to_string());
+            let mut record = test_support::record(&owner, "opening", HostedState::Bound);
+            record.location.as_mut().unwrap().host = HostKind::HerdrCore.as_str().into();
+            thread_host::begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Stream));
+            let place = (root.path(), None);
+            let entered = projection.enter_conversation(&record, "opened", place, Entry::Fresh);
+            entered.await.unwrap();
+            let modes = || (switch_mode(channel), saved_mode(channel));
+            assert_eq!(modes(), (Some(Mode::Stream), None));
+            if ready {
+                projection.conversation_ready(&record).await.unwrap();
+            } else {
+                official_range::abandon(&pool, Selected::Vacant, channel).await;
+            }
+            assert_eq!(modes(), (None, ready.then_some(Mode::Stream)));
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn recorded_completion_cut_after_its_receipt_is_finished_once_pg() {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::db::turns::{TerminalOutcome, discord_turn_id};

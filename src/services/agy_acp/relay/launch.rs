@@ -543,6 +543,7 @@ mod recorded_tests {
         pub(super) recover: bool,
         pub(super) refuse_bind: bool,
         pub(super) bound: Option<String>,
+        pub(super) ready: bool,
         pub(super) terminal: Option<String>,
         pub(super) written: Option<std::sync::Arc<tokio::sync::Notify>>,
     }
@@ -565,6 +566,11 @@ mod recorded_tests {
                 return Err("fixture bind refused".into());
             }
             self.bound = Some(session.into());
+            Ok(())
+        }
+
+        async fn ready(&mut self) -> Result<(), String> {
+            self.ready = true;
             Ok(())
         }
 
