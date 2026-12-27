@@ -64,19 +64,12 @@ pub fn thread_plan_for_test(
     claude::thread::plan(events, parent)
 }
 
-pub(super) async fn unbound<I: HostIo>(
+async fn unbound<I: HostIo>(
     io: &I,
     at: (u64, ShadowProvider),
     ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
-) -> Option<bool> {
-    if !matches!(at.1, ShadowProvider::Claude | ShadowProvider::Codex)
-        && candidate.child_surface().is_some()
-    {
-        return None;
-    }
-    let init =
-        super::host::first_init::prelaunch_once(io, at, store, log, candidate, (gate, false));
-    init.await.ok()
+) -> Result<bool, String> {
+    super::host::first_init::prelaunch_once(io, at, store, log, candidate, (gate, false)).await
 }
 
 pub async fn activate<I: HostIo>(
@@ -120,7 +113,7 @@ pub async fn activate<I: HostIo>(
                     continue;
                 }
                 if let Ok(facts) = facts {
-                    if let Some(detail) = facts.final_blocker() {
+                    if let Some(detail) = facts.final_blocker(candidate) {
                         candidate.observe_late_adoption_reason(claude::safe_reason(
                             &detail,
                             "Claude takeover blocked",
@@ -143,11 +136,12 @@ pub async fn activate<I: HostIo>(
                 }
             };
             let parts = ((store, log), candidate, gate);
-            if let Some(done) = unbound(io, (channel, provider), parts).await {
-                return done;
-            }
+            let refusal = match unbound(io, (channel, provider), parts).await {
+                Ok(done) => return done,
+                Err(reason) => reason,
+            };
             let floor = candidate.fix_late_boundary(|| events.last().map_or(0, |event| event.seq));
-            let mut looked = claude::look(&at, &events, floor).await;
+            let mut looked = claude::look(&at, &events, floor, &refusal).await;
             if let claude::Look::Pass(_) = &looked
                 && let Some(first) = claude::look_first_successor(&at, &events).await
             {

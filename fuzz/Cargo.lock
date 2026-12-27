@@ -38,6 +38,7 @@ dependencies = [
  "dashmap 6.2.1",
  "dirs",
  "futures",
+ "hashbrown 0.17.1",
  "hex",
  "libc",
  "log",

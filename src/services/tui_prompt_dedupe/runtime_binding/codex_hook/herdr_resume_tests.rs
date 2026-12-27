@@ -46,7 +46,7 @@ impl Fixture {
         let context: BindingContext = serde_json::from_value(json!({
             "schema":1,"provider":"codex","created_at":chrono::Utc::now(),
             "execution_nonce":uuid::Uuid::new_v4().simple().to_string(),
-            "tmux_session":"herdr-resume-hook","channel_id":812812,
+            "tmux_session":"hosted-resume-hook","channel_id":812812,
             "owner_runtime_root":session_host::current_tmux_owner_marker(),
             "host":null,"expected_native_session_id":resume.then_some(id),
             "launch_mode":if resume {"resume"} else {"fresh"},
@@ -76,8 +76,8 @@ impl Fixture {
 
     fn restore_registry(&self) {
         reset_state_for_tests();
-        install_herdr_execution(&self.context.tmux_session, &self.context.execution_nonce);
-        register_codex_herdr_placeholder(&self.context.tmux_session, 812812);
+        install_hosted_execution(&self.context.tmux_session, &self.context.execution_nonce);
+        register_codex_hosted_placeholder(&self.context.tmux_session, 812812);
     }
 
     fn hook(&self, source: &binding_events::SourceId) -> IngressOutcome {
@@ -114,7 +114,7 @@ impl Fixture {
             received_at: chrono::Utc::now(),
             published_at: None,
         };
-        observe_codex_herdr_hook(&source.session_id, &hook, Some(&envelope)).unwrap()
+        observe_codex_hosted_hook(&source.session_id, &hook, Some(&envelope)).unwrap()
     }
 
     fn binding(&self) -> TuiRuntimeBinding {
@@ -128,14 +128,14 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        release_herdr_execution(&self.context.tmux_session, &self.context.execution_nonce);
+        release_hosted_execution(&self.context.tmux_session, &self.context.execution_nonce);
         binding_events::set_test_root(None);
         reset_state_for_tests();
     }
 }
 
 #[test]
-fn first_resumed_herdr_startup_hook_cannot_publish_the_resume_source() {
+fn first_resumed_hosted_startup_hook_cannot_publish_the_resume_source() {
     let fixture = Fixture::new(true, true);
     assert_eq!(
         fixture.hook_event(&fixture.source, "session_start", Some("startup")),
@@ -220,10 +220,10 @@ fn replaced_execution_cannot_publish_a_late_rollout() {
     );
     let pending = binding_events::binding_events_since(812812, 0).unwrap();
     let logical = &fixture.context.tmux_session;
-    install_herdr_execution(logical, "later-nonce");
+    install_hosted_execution(logical, "later-nonce");
     std::fs::rename(unwritten, &fixture.source.path).unwrap();
     resolve_pending_codex_sources();
-    release_herdr_execution(logical, "later-nonce");
+    release_hosted_execution(logical, "later-nonce");
     assert_eq!(
         binding_events::binding_events_since(812812, 0).unwrap(),
         pending

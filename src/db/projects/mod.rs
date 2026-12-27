@@ -270,7 +270,7 @@ impl Activity {
         if project.control == Control::Stopped {
             return self.quiet();
         }
-        if touches_runs && (self.working || self.sessions > 0) {
+        if touches_runs && self.working {
             return Err(Self::session_live());
         }
         Ok(())

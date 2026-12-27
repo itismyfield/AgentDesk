@@ -1,4 +1,6 @@
 use super::*;
+use adk_runtime::services::discord_http::admitted;
+use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
 pub(in crate::services::discord) async fn build_reply_context(
     http: &serenity::Http,
@@ -7,13 +9,11 @@ pub(in crate::services::discord) async fn build_reply_context(
 ) -> Option<String> {
     new_message.message_reference.as_ref()?;
     let ref_msg = new_message.referenced_message.as_ref()?;
-    let history =
-        crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
+    let history = Span::start(new_message.id.get(), "reply_history_http");
     let page = serenity::builder::GetMessages::new()
         .before(ref_msg.id)
         .limit(4);
-    let preceding =
-        adk_runtime::services::discord_http::admitted(channel_id.messages(http, page)).await;
+    let preceding = admitted(channel_id.messages(http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
     } else {
@@ -29,6 +29,7 @@ pub(in crate::services::discord) async fn build_reply_context(
 
 pub(in crate::services::discord::router) async fn thread_starter_context(
     http: &serenity::Http,
+    cache: Option<&Arc<serenity::Cache>>,
     parent: serenity::ChannelId,
     thread: serenity::ChannelId,
     user_message: serenity::MessageId,
@@ -37,19 +38,33 @@ pub(in crate::services::discord::router) async fn thread_starter_context(
     if user_message == starter {
         return None;
     }
-    let read = crate::logging::intake_stage::Span::start(user_message.get(), "thread_starter_http");
-    let message =
-        adk_runtime::services::discord_http::admitted(http.get_message(parent, starter)).await;
-    read.finish(if message.is_ok() {
-        "read"
-    } else {
-        "unavailable"
-    });
-    let message = message.ok()?;
-    if message.kind == serenity::model::channel::MessageType::ThreadCreated {
-        return None;
+    let quote = |message: &serenity::Message| {
+        if message.kind == serenity::MessageType::ThreadCreated {
+            return None;
+        }
+        message_context(message, &[])
+    };
+    if let Some(message) = cache.and_then(|cache| cache.message(parent, starter)) {
+        return quote(&message);
     }
-    message_context(&message, &[])
+    let read = Span::start(user_message.get(), "thread_starter_http");
+    let route = Route::ChannelMessage {
+        channel_id: parent,
+        message_id: starter,
+    };
+    let request = Request::new(route, LightMethod::Get);
+    let lookup = admitted(http.fire::<serenity::MessageCreateEvent>(request));
+    let result = tokio::time::timeout(Duration::from_secs(2), lookup).await;
+    read.finish(match &result {
+        Ok(Ok(_)) => "read",
+        Ok(Err(_)) => "unavailable",
+        Err(_) => "timeout",
+    });
+    let mut event = result.ok()?.ok()?;
+    if let Some(cache) = cache {
+        cache.update(&mut event);
+    }
+    quote(&event.message)
 }
 
 fn message_context(
@@ -260,10 +275,9 @@ mod tests {
         mock.add_thread(thread.get(), parent.get());
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        assert_eq!(
-            thread_starter_context(&ctx.http, parent, thread, input).await,
-            None
-        );
+        ctx.cache.set_max_messages(8);
+        let context = |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input);
+        assert_eq!(context(thread).await, None);
         let unanswered = mock.unhandled.lock().unwrap().clone();
         assert!(unanswered.is_empty(), "{unanswered:?}");
         let titled = serenity::ChannelId::new(parent.get() + 1_001);
@@ -271,22 +285,31 @@ mod tests {
             discord_mock::history_message_json(titled.get(), "the thread title", false);
         created["type"] = 18.into();
         mock.seed_history_message(created);
-        assert_eq!(
-            thread_starter_context(&ctx.http, parent, titled, input).await,
-            None
-        );
+        assert_eq!(context(titled).await, None);
         mock.seed_history_message(discord_mock::history_message_json(
             thread.get(),
             "the login page is broken",
             false,
         ));
-        let quoted = thread_starter_context(&ctx.http, parent, thread, input)
-            .await
-            .unwrap();
+        mock.stall_message_read
+            .store(thread.get(), Ordering::SeqCst);
+        let slow = context(thread);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), slow)
+                .await
+                .expect("a stalled starter must not block the turn"),
+            None
+        );
+        assert_eq!(mock.stall_message_read.load(Ordering::SeqCst), 0);
+        let quoted = context(thread).await.unwrap();
         assert!(
             quoted.contains("Author: queue-user\nContent: the login page is broken"),
             "{quoted}"
         );
+        mock.stall_message_read
+            .store(thread.get(), Ordering::SeqCst);
+        assert_eq!(context(thread).await.as_deref(), Some(quoted.as_str()));
+        assert_eq!(mock.stall_message_read.load(Ordering::SeqCst), thread.get());
         server.abort();
     }
 }

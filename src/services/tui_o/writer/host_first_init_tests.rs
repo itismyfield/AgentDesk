@@ -73,6 +73,117 @@ fn start_codex(harness: &Harness, io: &Arc<TestIo>, ready: &Arc<Readiness>) -> H
     hosted_as(ShadowProvider::Codex, harness, io, (true, ready))
 }
 
+#[tokio::test]
+async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
+    use crate::services::tui_o::ownership::execution;
+    use crate::services::tui_o::writer::host::{start_managed, test_io::TestHost};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut replies = Vec::new();
+    let mut failures = Vec::new();
+    for (parent, kind, name) in [
+        (93_071u64, ClaudeTui, "claude"),
+        (93_074, CodexTui, "codex"),
+    ] {
+        let provider = ShadowProvider::parse(name).unwrap();
+        let _selected = test_override::force_channels(&[(parent, kind)]);
+        for fresh in [false, true] {
+            let channel = parent + 1 + u64::from(fresh);
+            let thread = serde_json::from_value(serde_json::json!({
+                "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "thread"
+            })).unwrap();
+            assert!(cutover::record_thread_child(&thread, fresh));
+            let owned = || {
+                cutover::boot_ownership()
+                    .into_iter()
+                    .filter(|(id, _, _)| *id == channel)
+                    .collect()
+            };
+            let harness = Harness::before_adoption(channel);
+            harness.gate.acquired();
+            p5::set_test_root(Some(harness._runtime.path()));
+            let gateway = TestIo::for_late_adoption(&harness);
+            *gateway.facts.lock().unwrap() = Ok(ActivationFacts {
+                node_override: Some("peer".into()),
+                ..ActivationFacts::default()
+            });
+            let ready = Arc::new(Readiness::default());
+            tokio::time::pause();
+            let blocked = start_managed(provider, true, owned(), || HostParts {
+                io: gateway.clone(),
+                runtime_root: Some(root(&harness)),
+                gate: harness.gate.clone(),
+                readiness: ready.clone(),
+            })
+            .pop()
+            .unwrap();
+            polls(3).await;
+            assert!(gateway.calls().contains(&("facts", channel)));
+            if !fresh {
+                let candidate = cutover::boot_snapshot()
+                    .unwrap()
+                    .output_candidate_for_test(channel)
+                    .unwrap();
+                assert_eq!(candidate.late_adoption_reason(), Some("node override"));
+                assert!(gateway.alarms.halted().is_empty());
+                assert!(gateway.alarms.released().is_empty());
+            }
+            assert!(!ready.accepts(channel));
+            assert!(!harness.store.has_channel_dir(channel));
+            assert!(harness.port.posts().is_empty());
+            await_within(blocked.stop_and_join(), WAIT_CAP)
+                .await
+                .unwrap();
+            tokio::time::resume();
+
+            execution::tests::admission(&pool, name, channel, "local").await;
+            assert!(execution::read(&pool, name, channel, "peer").await.is_err());
+            let permit = execution::read(&pool, name, channel, "local")
+                .await
+                .unwrap()
+                .unwrap();
+            cutover::boot_snapshot()
+                .unwrap()
+                .install_execution(channel, Some(Ok(permit.clone())));
+            let (path, source) = rollout(&harness, "reply.jsonl", b"");
+            let owner = TestHost::new([(channel, source)]);
+            *owner.permit.lock().unwrap() = Some(permit);
+            tokio::time::pause();
+            let returned = start_managed(provider, false, owned(), || HostParts {
+                io: owner.clone(),
+                runtime_root: Some(root(&harness)),
+                gate: harness.gate.clone(),
+                readiness: ready.clone(),
+            })
+            .pop()
+            .unwrap();
+            polls(3).await;
+            let body = match provider {
+                ShadowProvider::Claude => row("reply", name),
+                ShadowProvider::Codex => answer("reply", name),
+            };
+            append(&path, &body);
+            polls(6).await;
+            replies.push(owner.posts.to(channel));
+            failures.push((name, fresh, owner.alarms.0.lock().unwrap().clone()));
+            await_within(returned.stop_and_join(), WAIT_CAP)
+                .await
+                .unwrap();
+            tokio::time::resume();
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        replies,
+        [["claude"], ["claude"], ["codex"], ["codex"]],
+        "{failures:?}"
+    );
+}
+
 async fn restart_posts_nothing(harness: &Harness, tasks: Hosts, source: &SourceId) {
     let channel = harness.channel_id;
     let posts = harness.port.posts();
@@ -474,7 +585,7 @@ async fn deleted_sessionless_startup_without_incarnation_posts_only_the_next_lau
 
 #[cfg(unix)]
 #[test]
-fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
+fn a_retired_hosted_pending_closes_the_older_own_pane_prefix_at_boot() {
     use crate::services::tui_o::writer::binding::{
         BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
     };
@@ -485,7 +596,7 @@ fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
 
     const CHANNEL: u64 = 9_299_103;
     let root = crate::config::TestRuntimeRootGuard::new();
-    let pane = "expired-before-a-second-herdr-execution";
+    let pane = "expired-before-a-second-hosted-execution";
     let prepare = |native| {
         PreparedIncarnation::prepare_at(
             "claude",

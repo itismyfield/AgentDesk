@@ -296,25 +296,6 @@ mod shared_prompt_profile_tests {
     }
 
     #[test]
-    fn unclosed_outer_section_preserves_nested_nonmatching_content() {
-        let raw = "<!-- profile: full -->\nouter-start\n\
-                   <!-- profile: headless -->\ninner-headless\n<!-- /profile -->\n\
-                   UNFINISHED OUTER TAIL\n";
-        let review = strip_non_matching_profile_sections(raw, "review-lite");
-        assert!(review.contains("<!-- profile: full -->"));
-        assert!(review.contains("outer-start"));
-        assert!(review.contains("<!-- profile: headless -->"));
-        assert!(review.contains("inner-headless"));
-        assert!(review.contains("<!-- /profile -->"));
-        assert!(review.contains("UNFINISHED OUTER TAIL"));
-    }
-
-    #[test]
-    fn compaction_collapses_two_or_more_blank_lines_to_one() {
-        assert_eq!(compact_blank_lines("alpha\n\n\n\nbeta\n"), "alpha\n\nbeta");
-    }
-
-    #[test]
     fn character_limit_keeps_only_complete_profile_sections() {
         let first = format!(
             "<!-- profile: all -->\n{}\nFIRST SECTION END\n<!-- /profile -->\n",

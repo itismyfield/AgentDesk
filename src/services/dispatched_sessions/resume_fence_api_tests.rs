@@ -93,7 +93,7 @@ async fn resume_after_clear_and_idle_exit_uses_only_the_new_conversation_pg() {
         };
         if provider == "antigravity" {
             assert_eq!(exit().await.unwrap(), Written);
-            let clear = host::http_force::clear_retired_selector_pg;
+            let clear = host::http_force::clear_after_retirement_pg;
             assert!(clear(&pool, id, &bound).await.unwrap());
         } else {
             let entry = Some(("first", Some(old.as_str())));

@@ -12,7 +12,6 @@ import { NO_TOPICS, loadRuntimeConfig, useLiveRead } from "../home/useHomeData";
 import { msg } from "./statsModel";
 
 const usageWindow = z.object({ pct: z.number().nullish(), resetsAt: z.string().nullish() });
-export type ClaudeWindow = z.infer<typeof usageWindow>;
 const BASE_WINDOWS = ["fiveHour", "sevenDay"] as const;
 const MODEL_WINDOWS = ["7d Fable", "7d Opus", "7d Sonnet"] as const;
 const account = z.object({

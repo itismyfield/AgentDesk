@@ -246,7 +246,7 @@ class SweepReuse(Fixture):
                     "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
-                 "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
+                 "Lint runner", "CI required", "fake_e2e / Fake Discord and hc", "Script checks runner",
                  *(f"Script checks runner ({shard})" for shard in ("guards", "contracts", "windows"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.history = {}
@@ -361,7 +361,7 @@ class SweepReuse(Fixture):
     def failed_only_rerun(self):
         self.prepare_sweep()
         self.run["run_attempt"] = 2
-        rerun = {"fake_e2e / Fake Discord and Herdr", "CI required"}
+        rerun = {"fake_e2e / Fake Discord and hc", "CI required"}
         self.history[1] = [{**job, "conclusion": "failure" if job["name"] in rerun else "success"}
                            for job in self.jobs]
         for job in self.jobs:
@@ -376,7 +376,7 @@ class SweepReuse(Fixture):
     def test_mixed_worker_rerun_needs_the_last_execution_of_each_worker(self):
         self.failed_only_rerun()
         worker = "Rust tests (worker 0)"
-        self.jobs = [j for j in self.jobs if j["name"] in ("CI required", "fake_e2e / Fake Discord and Herdr", worker)]
+        self.jobs = [j for j in self.jobs if j["name"] in ("CI required", "fake_e2e / Fake Discord and hc", worker)]
         job = next(j for j in self.jobs if j["name"] == worker)
         del job["started_at"], job["completed_at"]
         self.history[1] = [{**j, "conclusion": "failure"} if j["name"] == worker else j for j in self.history[1]]
@@ -472,7 +472,7 @@ class SweepReuse(Fixture):
 
     def test_reuse_requires_the_source_run_to_have_passed_fake_e2e(self):
         self.prepare_sweep()
-        fake = next(job for job in self.jobs if job["name"] == "fake_e2e / Fake Discord and Herdr")
+        fake = next(job for job in self.jobs if job["name"] == "fake_e2e / Fake Discord and hc")
         for conclusion in ("skipped", "failure"):
             for mode in ("main", "pr"):
                 with self.subTest(conclusion=conclusion, mode=mode), mock.patch.dict(fake, conclusion=conclusion):
@@ -697,13 +697,13 @@ class Plan(Fixture):
 
         discord = "services::discord::"
         pg_a = {(BIN, f"{discord}{module}::tests::a_pg") for module in (
-            "router", "commands", "dl_turn_presence_test_host", "dl_herdr_terminate_test_host", "tui_prompt_relay")}
+            "router", "commands", "dl_turn_presence_test_host", "dl_session_termination_test_host", "tui_prompt_relay")}
         pg_a |= {("adk-discord", name) for name in (f"{discord}turn_finalizer::b_pg", f"{discord}router::b_pg", "outside::case_pg")}
         pg_b = {(BIN, f"{discord}{module}::tests::b_pg") for module in (
             "runtime_bootstrap", "dl_turn_finalizer_unix_test_host", "dl_recovery_engine_unix_test_host")}
         pg_b |= {(BIN, "ke_assembly_test_host::slot_reset_host_pg_tests::b_pg"),
                  ("adk-engine", f"{discord}b_pg"), ("adk-runtime", "services::tmux::b_pg"),
-                 ("adk-store", "db::tui_o::b_pg"), ("adk-store", "db::herdr::b_pg")}
+                 ("adk-store", "db::tui_o::b_pg"), ("adk-store", "db::hosted::b_pg")}
         other = {(BIN, f"{discord}router::a"), (BIN, "voice::b_pg_shape"),
                  ("adk-discord", f"{discord}c"), ("adk-runtime", "services::tui_input::d")}
         parallel = {(BIN, "services::store::e_pg"), (BIN, f"{discord}router_ports::e_pg"), ("adk-store", "db::f_pg"),
@@ -1322,6 +1322,14 @@ class BaseDiff(Fixture):
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
 
+    def test_conflicting_removal_files_fail_base_diff(self):
+        self.same_plans()
+        for name in ("one", "two"):
+            self.write(f"test-removals/{name}.txt", f"{BIN} m::a | removed | {name}\n")
+        rc, err = self.diff(SHA)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("two.txt:1: agentdesk m::a removed is listed twice", err)
+
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
         self.plan_ok(["m::a"], workers=1)
@@ -1619,6 +1627,23 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 class BaseDiffScript(ScriptRepo):
     from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
+
+    def test_removal_files_and_legacy_list_share_the_comparison_base(self):
+        directory = "repo/scripts/ci/test-removals"
+        self.write(f"{directory}/old.txt", f"{BIN} m::* | removed | previous batch\n")
+        self.base_sha = self.commit(self.LIB, "previous batch")
+        self.git("update-ref", "refs/remotes/origin/main", self.base_sha)
+        self.write("repo/scripts/ci/test-removal-justifications.txt", f"{BIN} m::b | removed | obsolete")
+        shared = f"{BIN} m::shared | removed | duplicate"
+        self.write(f"{directory}/one.txt", shared + f"\n{BIN} m::c | removed | redundant")
+        self.write(f"{directory}/two.txt", shared + f"\n{BIN} m::d | removed | merged")
+        head = self.head_plan(["m::a"])
+        base = self.baseline(["m::a", "m::b", "m::c", "m::d", "m::e", "m::shared"])
+        rc, out, _, _ = self.run_script(head, **self.main_success(base))
+        self.assertEqual(rc, 1, out)
+        diff = json.loads((self.dir / "nextest/base/diff.json").read_text())
+        self.assertEqual(diff["unjustified"], [f"{BIN} m::e | removed"])
+        self.assertIn(f"{BIN} m::* | removed", diff["landed_justifications"])
 
     def test_main_baseline_is_used_when_it_matches(self):
         head = self.head_plan(["m::a", "m::b"])

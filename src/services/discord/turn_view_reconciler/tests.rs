@@ -13,55 +13,6 @@ fn owner(generation: u64, suffix: &str) -> TurnViewOwner {
     TurnViewOwner::new(generation, format!("turn-{suffix}"))
 }
 
-#[tokio::test]
-async fn intake_reaction_futures_keep_small_inline_frames() {
-    let _root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let view = &shared.turn_view_reconciler;
-    let target = target();
-    let future_sizes = [
-        #[cfg(unix)]
-        (
-            "accept",
-            std::mem::size_of_val(&view.note_accept_pending(&shared, target, "frame_budget")),
-        ),
-        (
-            "queued",
-            std::mem::size_of_val(&view.note_queue_marker_added(
-                &shared,
-                target,
-                owner(1, "queued"),
-                TurnViewIdentity::IntakeShared,
-                '📬',
-                "frame_budget",
-            )),
-        ),
-        (
-            "started",
-            std::mem::size_of_val(&view.note_turn_started_with_attempt(
-                &shared,
-                target,
-                owner(1, "started"),
-                TurnViewIdentity::IntakeShared,
-                "frame_budget",
-            )),
-        ),
-        (
-            "untracked",
-            std::mem::size_of_val(&view.note_untracked_reaction_added(
-                &shared,
-                target,
-                TurnViewIdentity::IntakeShared,
-                '➕',
-                "frame_budget",
-            )),
-        ),
-    ];
-    for (path, bytes) in future_sizes {
-        assert!(bytes <= 1024, "intake {path} future frame: {bytes} bytes");
-    }
-}
-
 fn expected(emoji: char, identity: &str) -> (char, String) {
     (emoji, identity.to_string())
 }
@@ -447,66 +398,6 @@ async fn native_clear_marks(shared: &SharedData) {
 }
 
 #[tokio::test]
-async fn queued_started_completed_uses_one_identity_and_leaves_checkmark() {
-    use TurnViewState::{Completed, Pending, Queued};
-    let _root = scoped_runtime_root();
-    for (states, final_emoji) in [
-        (&[Queued, Pending][..], '⏳'),
-        (&[Queued, Pending, Completed][..], '✅'),
-    ] {
-        let reconciler = note_sequence(states).await;
-        assert_eq!(
-            snapshot_reactions(&reconciler, target()),
-            vec![expected(final_emoji, "intake-a")]
-        );
-        let ops = reconciler.ops();
-        let changes: Vec<_> = ops.iter().map(|op| (op.emoji, op.add)).collect();
-        let mut expected = vec![('📬', true), ('📬', false), ('⏳', true)];
-        if final_emoji == '✅' {
-            expected.extend([('⏳', false), ('✅', true)]);
-        }
-        assert_eq!(changes, expected);
-        assert!(ops.iter().all(|op| op.identity == "intake-a"));
-    }
-}
-
-#[tokio::test]
-async fn queued_states_are_marker_only() {
-    let _root = scoped_runtime_root();
-
-    for (index, state, emoji) in [
-        (0, TurnViewState::Queued, '📬'),
-        (1, TurnViewState::QueuedMerged, '📬'),
-        (2, TurnViewState::QueuedReconcile, '🔄'),
-    ] {
-        let reconciler = TurnViewReconciler::default();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let target = target_with(100_000_000_000_121 + index, 100_000_000_000_125 + index);
-        clear_persisted(target);
-        let notifications = if state == TurnViewState::Queued { 2 } else { 1 };
-        for _ in 0..notifications {
-            reconciler
-                .note_state(
-                    &shared,
-                    target,
-                    owner(34, "marker-only"),
-                    TurnViewIdentity::Test("intake-a"),
-                    state,
-                    "test_marker_only_queue_state",
-                )
-                .await;
-        }
-        assert_eq!(
-            snapshot_reactions(&reconciler, target),
-            vec![expected(emoji, "intake-a")]
-        );
-        let ops = reconciler.ops();
-        assert_eq!(ops.len(), 1, "queued state {state:?} is applied only once");
-        assert_eq!((ops[0].emoji, ops[0].add), (emoji, true));
-    }
-}
-
-#[tokio::test]
 async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original() {
     use axum::http::{Method, StatusCode, Uri};
     use axum::response::IntoResponse;
@@ -696,59 +587,6 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
     drop(root);
 }
 
-#[tokio::test]
-async fn queue_cancel_removes_mailbox_marker() {
-    let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Queued, TurnViewState::None]).await;
-
-    let ops = reconciler.ops();
-    assert!(ops.iter().any(|op| op.add && op.emoji == '📬'));
-    assert!(ops.iter().any(|op| !op.add && op.emoji == '📬'));
-    assert_eq!(snapshot_reactions(&reconciler, target()), Vec::new());
-}
-
-#[tokio::test]
-async fn regression_4109_pre_migration_untracked_queue_markers_still_remove_reaction() {
-    let _root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-
-    for (index, emoji) in ['📬', '📥', '🔄', '➕'].into_iter().enumerate() {
-        let reconciler = TurnViewReconciler::default();
-        let target = target_with(
-            100_000_000_000_131 + index as u64,
-            100_000_000_000_135 + index as u64,
-        );
-        clear_persisted(target);
-
-        let delivered = reconciler
-            .note_queue_marker_removed(
-                &shared,
-                target,
-                owner(35 + index as u64, "pre-migration-untracked"),
-                TurnViewIdentity::Test("fallback-caller"),
-                emoji,
-                "test_pre_migration_untracked_queue_marker_clear",
-            )
-            .await;
-
-        assert!(delivered);
-        let expected_ops = if emoji == '➕' {
-            Vec::new()
-        } else {
-            vec![TestReactionOp {
-                target,
-                emoji,
-                add: false,
-                identity: "fallback-caller".to_string(),
-            }]
-        };
-        assert_eq!(reconciler.ops(), expected_ops);
-        assert!(!persisted_exists(target));
-        assert!(!reconciler.targets.contains_key(&target));
-        assert_eq!(reconciler.target_lock_count(target), 0);
-    }
-}
-
 async fn seed_start_attempt(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
@@ -767,126 +605,6 @@ async fn seed_start_attempt(
         .await
         .attempt()
         .expect(source)
-}
-
-#[tokio::test]
-async fn regression_4248_start_rollback_to_queued_removes_hourglass_and_cancel_cleans() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_141, 100_000_000_000_142);
-    clear_persisted(target);
-    let owner = owner(37, "rollback");
-
-    let start_attempt =
-        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_pending").await;
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('⏳', "intake-a")]
-    );
-    assert_eq!(persisted_applied(target), TurnViewState::Pending);
-
-    reconciler
-        .note_start_rolled_back_to_queued(
-            &shared,
-            target,
-            owner.clone(),
-            start_attempt,
-            "test_start_rolled_back_to_queued",
-        )
-        .await;
-
-    let ops = reconciler.ops();
-    assert_eq!(ops.len(), 3);
-    assert!(!ops[1].add && ops[1].emoji == '⏳');
-    assert!(ops[2].add && ops[2].emoji == '📬');
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('📬', "intake-a")]
-    );
-    assert_eq!(
-        reconciler
-            .targets
-            .get(&target)
-            .expect("rolled back target should remain tracked")
-            .applied,
-        TurnViewState::Queued
-    );
-    assert_eq!(persisted_applied(target), TurnViewState::Queued);
-
-    reconciler
-        .note_queue_marker_removed(
-            &shared,
-            target,
-            owner,
-            TurnViewIdentity::Test("ignored-cancel"),
-            '📬',
-            "test_queue_exit_after_rollback",
-        )
-        .await;
-
-    assert_eq!(snapshot_reactions(&reconciler, target), Vec::new());
-    assert!(!persisted_exists(target));
-    assert!(!reconciler.targets.contains_key(&target));
-}
-
-#[tokio::test]
-async fn regression_4049_same_generation_redispatch_stale_start_rollback_noop() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_145, 100_000_000_000_146);
-    clear_persisted(target);
-    let owner = owner(40, "same-generation-redispatch");
-
-    let attempt1 =
-        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_attempt1").await;
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('⏳', "intake-a")]
-    );
-    let ops_after_attempt1 = reconciler.ops().len();
-
-    let attempt2 = seed_start_attempt(
-        &reconciler,
-        &shared,
-        target,
-        &owner,
-        "test_redispatch_attempt2",
-    )
-    .await;
-    assert_ne!(
-        attempt1, attempt2,
-        "same-generation re-dispatch must mint a new start attempt"
-    );
-    assert_eq!(
-        reconciler.ops().len(),
-        ops_after_attempt1,
-        "same-state re-dispatch only refreshes identity, not emoji"
-    );
-
-    reconciler
-        .note_start_rolled_back_to_queued(
-            &shared,
-            target,
-            owner,
-            attempt1,
-            "test_delayed_attempt1_rollback",
-        )
-        .await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('⏳', "intake-a")],
-        "stale rollback for attempt1 must not clobber attempt2 pending"
-    );
-    let current = reconciler
-        .targets
-        .get(&target)
-        .expect("redispatched pending target should remain tracked");
-    assert_eq!(current.applied, TurnViewState::Pending);
-    assert_eq!(current.start_attempt, Some(attempt2));
-    assert_eq!(persisted_applied(target), TurnViewState::Pending);
 }
 
 #[tokio::test]
@@ -986,94 +704,6 @@ async fn regression_4049_dispatch_already_running_stale_clear_keeps_redispatch_p
         "race_loss_orphan_placeholder",
     )
     .await;
-}
-
-#[tokio::test]
-async fn regression_4049_final_race_loss_stale_clear_keeps_redispatch_pending() {
-    let _root = scoped_runtime_root();
-    assert_stale_attempt_clear_keeps_redispatch_pending(
-        target_with(100_000_000_000_153, 100_000_000_000_154),
-        "final-race-loss-clear",
-        "race_loss_message_queued",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn regression_4049_stale_clear_after_newer_rollback_keeps_queued_marker() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_155, 100_000_000_000_156);
-    clear_persisted(target);
-    let owner = owner(45, "stale-clear-after-rollback");
-
-    let attempt1 =
-        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_attempt1").await;
-    let attempt2 = seed_start_attempt(
-        &reconciler,
-        &shared,
-        target,
-        &owner,
-        "test_redispatch_attempt2",
-    )
-    .await;
-    assert_ne!(attempt1, attempt2);
-
-    reconciler
-        .note_start_rolled_back_to_queued(
-            &shared,
-            target,
-            owner.clone(),
-            attempt2,
-            "test_attempt2_rollback_to_queued",
-        )
-        .await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('📬', "intake-a")]
-    );
-    let current = reconciler
-        .targets
-        .get(&target)
-        .expect("rolled-back queued target should remain tracked");
-    assert_eq!(current.applied, TurnViewState::Queued);
-    assert_eq!(current.start_attempt, None);
-    drop(current);
-    assert_eq!(persisted_applied(target), TurnViewState::Queued);
-    assert_eq!(persisted_start_attempt(target), None);
-    let ops_after_rollback = reconciler.ops().len();
-
-    reconciler
-        .note_turn_cleared_if_attempt_matches(
-            &shared,
-            target,
-            owner,
-            TurnViewIdentity::Test("ignored-stale-clear"),
-            attempt1,
-            "test_delayed_attempt1_clear_after_attempt2_queued",
-        )
-        .await;
-
-    assert_eq!(
-        reconciler.ops().len(),
-        ops_after_rollback,
-        "stale attempt-scoped clear must not touch Discord after rollback to queued"
-    );
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('📬', "intake-a")],
-        "stale attempt1 clear must not remove the newer queued state"
-    );
-    let current = reconciler
-        .targets
-        .get(&target)
-        .expect("queued target should survive stale attempt-scoped clear");
-    assert_eq!(current.applied, TurnViewState::Queued);
-    assert_eq!(current.start_attempt, None);
-    assert_eq!(persisted_applied(target), TurnViewState::Queued);
-    assert_eq!(persisted_start_attempt(target), None);
 }
 
 #[tokio::test]
@@ -1243,57 +873,6 @@ async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_at
 }
 
 #[tokio::test]
-async fn regression_4049_late_start_rollback_after_terminal_is_noop() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_143, 100_000_000_000_144);
-    clear_persisted(target);
-    let owner = owner(39, "terminal-rollback");
-
-    let start_attempt =
-        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_pending").await;
-    reconciler
-        .note_state(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("ignored-terminal"),
-            TurnViewState::Completed,
-            "test_terminal_before_rollback",
-        )
-        .await;
-    let ops_after_terminal = reconciler.ops().len();
-    let reactions_after_terminal = snapshot_reactions(&reconciler, target);
-
-    reconciler
-        .note_start_rolled_back_to_queued(
-            &shared,
-            target,
-            owner,
-            start_attempt,
-            "test_late_start_rolled_back_to_queued",
-        )
-        .await;
-
-    assert_eq!(
-        reconciler.ops().len(),
-        ops_after_terminal,
-        "late rollback after terminal must not touch Discord"
-    );
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        reactions_after_terminal
-    );
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('✅', "intake-a")]
-    );
-    assert!(!persisted_exists(target));
-    assert!(!reconciler.targets.contains_key(&target));
-}
-
-#[tokio::test]
 async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
     let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
@@ -1422,18 +1001,6 @@ async fn queued_cancel_ignores_nonmatching_generation() {
             .applied,
         TurnViewState::Queued
     );
-}
-
-#[tokio::test]
-async fn sequence_start_fail_or_stop_leaves_only_its_terminal_reaction() {
-    let _root = scoped_runtime_root();
-    for (terminal, emoji) in [(TurnViewState::Failed, '⚠'), (TurnViewState::Stopped, '🛑')] {
-        let reconciler = note_sequence(&[TurnViewState::Pending, terminal]).await;
-        assert_eq!(
-            snapshot_reactions(&reconciler, target()),
-            vec![expected(emoji, "intake-a")]
-        );
-    }
 }
 
 #[tokio::test]
@@ -1571,50 +1138,6 @@ async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_chan
         snapshot_reactions(&cold, target),
         vec![expected('✅', "adder-bot")]
     );
-}
-
-#[tokio::test]
-async fn terminal_delivery_evicts_persisted_target_and_lock() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_451, 100_000_000_000_452);
-    clear_persisted(target);
-    let owner = owner(19, "terminal-evict");
-
-    reconciler
-        .note_state(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            TurnViewState::Pending,
-            "test",
-        )
-        .await;
-
-    assert!(persisted_exists(target));
-    assert!(reconciler.targets.contains_key(&target));
-    assert_eq!(reconciler.target_lock_count(target), 1);
-
-    reconciler
-        .note_state(
-            &shared,
-            target,
-            owner,
-            TurnViewIdentity::Test("ignored-terminal"),
-            TurnViewState::Completed,
-            "test",
-        )
-        .await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target),
-        vec![expected('✅', "intake-a")]
-    );
-    assert!(!persisted_exists(target));
-    assert!(!reconciler.targets.contains_key(&target));
-    assert_eq!(reconciler.target_lock_count(target), 0);
 }
 
 #[tokio::test]

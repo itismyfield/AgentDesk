@@ -14,10 +14,10 @@ use super::super::{
 };
 
 #[cfg(unix)]
-pub(super) mod herdr;
+pub(super) mod hosted;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use herdr::{SeedBlocked, seed_permit as herdr_seed_permit};
+pub(in crate::services::discord) use hosted::{SeedBlocked, seed_permit as hosted_seed_permit};
 
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
@@ -271,7 +271,7 @@ where
         }
         #[cfg(unix)]
         HostDecision::Hosted { .. } => {
-            return herdr::run(
+            return hosted::run(
                 shared.clone(),
                 provider.clone(),
                 channel_id,
@@ -367,18 +367,14 @@ pub(in crate::services::discord) async fn cmd_terminal(
     ctx: Context<'_>,
     #[description = "hc / rex"] engine: TerminalEngine,
 ) -> Result<(), Error> {
-    let (user, data) = (ctx.author(), ctx.data());
-    if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
-        return Ok(());
-    }
-    log_command_received!(ctx.channel_id().get(), &user.name, "/terminal");
+    authorize_command!(ctx, "/terminal");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let engine = poise::ChoiceParameter::name(&engine);
     #[cfg(unix)]
-    let by = (&*ctx.id().to_string(), user.name.as_str());
+    let by = (&*ctx.id().to_string(), ctx.author().name.as_str());
     #[cfg(unix)]
-    let switched = switch_terminal(data, ctx.channel_id(), engine, by, say).await;
+    let switched = switch_terminal(ctx.data(), ctx.channel_id(), engine, by, say).await;
     #[cfg(not(unix))]
     let switched = say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await;
     switched
@@ -407,7 +403,7 @@ where
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
     let outcome = switch.outcome.clone();
-    herdr::run(
+    hosted::run(
         Arc::clone(shared),
         data.provider.clone(),
         channel_id,
@@ -446,7 +442,7 @@ mod host_guard_tests {
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
         use crate::services::discord::host_teardown_gate::test_support::Stored;
-        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::hosted_admission::{Admission, force_for_test};
         let channel = serenity::ChannelId::new(1_479_671_303_173_000_000);
         let name = provider.build_tmux_session_name("p9b1-restart");
         map_channel(&shared, channel, "p9b1-restart").await;
@@ -497,7 +493,7 @@ mod seed_tests;
 mod host_hold_tests;
 
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use herdr::{
+pub(in crate::services::discord) use hosted::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
 };
 
@@ -541,7 +537,7 @@ pub(in crate::services::discord) async fn restart_channel_probed_for_tests(
     probe: SayProbe,
 ) -> Result<Vec<String>, Error> {
     async fn forbidden_seed() -> RestartSeedStatus {
-        panic!("a Herdr restart must not invoke the legacy greeting seed");
+        panic!("a Hosted restart must not invoke the legacy greeting seed");
     }
     let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let written = replies.clone();

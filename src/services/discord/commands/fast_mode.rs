@@ -1,7 +1,7 @@
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
 
-use super::super::{Context, Error, check_auth};
+use super::super::{Context, Error};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
 use super::config::{
     channel_fast_mode_setting, feature_target, resolve_model_for_turn, session_toggle_reset_line,
@@ -52,13 +52,7 @@ pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
 /// /fast — Toggle native fast mode for the current provider session
 #[poise::command(slash_command, rename = "fast")]
 pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/fast");
+    authorize_command!(ctx, "/fast");
 
     let channel_id = ctx.channel_id();
     let (effective_provider, _) = feature_target(ctx).await;
@@ -94,13 +88,13 @@ pub(in crate::services::discord) async fn fast_save_notice(
     effective_provider: &ProviderKind,
     settings_channel: impl std::future::Future<Output = poise::serenity_prelude::ChannelId>,
 ) -> std::io::Result<String> {
-    use super::tui_passthrough::herdr_settings;
+    use super::tui_passthrough::hosted_settings;
     let method = effective_provider
         .session_feature(|f| f.fast)
         .map_err(std::io::Error::other)?;
     let command = match method {
         crate::domain::provider::TuiSetting::LiveTui => {
-            Some(herdr_settings::Command::begin(shared, channel_id).await)
+            Some(hosted_settings::Command::begin(shared, channel_id).await)
         }
         _ => None,
     };
@@ -112,7 +106,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
         && endpoint.is_some()
     {
         let store = settings_store_channel(channel_id, settings_channel).await;
-        if !herdr_settings::dormant(shared, channel_id).await {
+        if !hosted_settings::dormant(shared, channel_id).await {
             let model = resolve_model_for_turn(shared, channel_id, effective_provider).await;
             let model = cfg!(unix).then(|| model.unwrap_or("기본값".into()));
             let applied = command.fast(token, store, None, model).await;
@@ -123,11 +117,11 @@ pub(in crate::services::discord) async fn fast_save_notice(
                 let (id, said) = (uuid::Uuid::new_v4().to_string(), std::sync::OnceLock::new());
                 let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
                 let say = async |text| said.set(text).map_err(Error::from);
-                let run = super::restart::herdr::run;
+                let run = super::restart::hosted::run;
                 let ran = run(runtime, provider.clone(), channel_id, by, None, warn, say).await;
                 ran.map_err(std::io::Error::other)?;
                 let mut notice = said.into_inner().unwrap_or_default();
-                if herdr_settings::dormant(shared, channel_id).await {
+                if hosted_settings::dormant(shared, channel_id).await {
                     let save = update_channel_fast_mode;
                     save(shared, token, store, provider, false, channel_id).await?;
                     notice = format!("fast mode를 껐습니다. 새 세션 모델: `{model}`.\n{notice}");

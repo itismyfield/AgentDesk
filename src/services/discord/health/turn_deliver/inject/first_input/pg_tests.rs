@@ -84,7 +84,7 @@ async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_autho
         .shared
         .mailbox(poise::serenity_prelude::ChannelId::new(fixture.channel));
     let path = fixture.disk_path().with_file_name("payload-refusal.json");
-    let attempt = json!({"nonce":"payload-refusal","provider":"codex","target":{"host":"herdr","owner":"payload-refusal","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
+    let attempt = json!({"nonce":"payload-refusal","provider":"codex","target":{"host":"herdr_core","owner":"payload-refusal","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
     v2_cold_fixture(
         &mailbox,
         path.clone(),

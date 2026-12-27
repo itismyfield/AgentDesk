@@ -1,9 +1,10 @@
-use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use super::{GH, GitHubAdapter};
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 use crate::db::projects::{self, Control, Project, ProjectStatus, Workspaces};
 
@@ -46,36 +47,21 @@ pub struct GhPullRequestReference {
 }
 
 pub fn fetch_issues(repo: &str) -> Result<Vec<GhIssue>, String> {
-    fetch_issues_with(super::adapter(), repo)
-}
-
-pub(crate) fn fetch_issues_with(
-    adapter: &dyn super::GitHubAdapter,
-    repo: &str,
-) -> Result<Vec<GhIssue>, String> {
-    fetch_issues_with_cutoff(adapter, repo, Utc::now().date_naive())
-}
-
-fn fetch_issues_with_cutoff(
-    adapter: &dyn super::GitHubAdapter,
-    repo: &str,
-    today: NaiveDate,
-) -> Result<Vec<GhIssue>, String> {
-    let mut issues = fetch_issue_batch(adapter, repo, "all", PRIMARY_FETCH_LIMIT, None)?;
-    let recent_closed_search = recent_closed_search_query(today);
-    let recent_closed = fetch_issue_batch(
-        adapter,
-        repo,
-        "closed",
-        RECENTLY_CLOSED_FETCH_LIMIT,
-        Some(recent_closed_search.as_str()),
-    )?;
-    merge_unique_issues(&mut issues, recent_closed);
+    let cutoff = Utc::now().date_naive() - ChronoDuration::days(RECENTLY_CLOSED_LOOKBACK_DAYS);
+    let search = format!("closed:>{} sort:updated-desc", cutoff.format("%Y-%m-%d"));
+    let mut issues = fetch_issue_batch(repo, "all", PRIMARY_FETCH_LIMIT, None)?;
+    let recent_closed =
+        fetch_issue_batch(repo, "closed", RECENTLY_CLOSED_FETCH_LIMIT, Some(&search))?;
+    let mut seen: HashSet<i64> = issues.iter().map(|issue| issue.number).collect();
+    issues.extend(
+        recent_closed
+            .into_iter()
+            .filter(|issue| seen.insert(issue.number)),
+    );
     Ok(issues)
 }
 
 fn fetch_issue_batch(
-    adapter: &dyn super::GitHubAdapter,
     repo: &str,
     state: &str,
     limit: u32,
@@ -98,19 +84,9 @@ fn fetch_issue_batch(
         args.extend(["--search", search]);
     }
 
-    let output = adapter.run(&args)?;
+    let output = GH.run(&args)?;
     serde_json::from_str::<Vec<GhIssue>>(&output)
         .map_err(|e| format!("failed to parse gh output: {e}"))
-}
-
-fn recent_closed_search_query(today: NaiveDate) -> String {
-    let cutoff = today - ChronoDuration::days(RECENTLY_CLOSED_LOOKBACK_DAYS);
-    format!("closed:>{} sort:updated-desc", cutoff.format("%Y-%m-%d"))
-}
-
-fn merge_unique_issues(target: &mut Vec<GhIssue>, extras: Vec<GhIssue>) {
-    let mut seen: HashSet<i64> = target.iter().map(|issue| issue.number).collect();
-    target.extend(extras.into_iter().filter(|issue| seen.insert(issue.number)));
 }
 
 static REPO_MAPPING_WARN_SENT: OnceLock<dashmap::DashSet<String>> = OnceLock::new();
@@ -157,14 +133,14 @@ pub async fn sync_github_issues_for_repo_pg(
     repo: &str,
     issues: &[GhIssue],
 ) -> Result<crate::db::campaigns::issue_sync::IssueSyncReport, String> {
-    sync_github_issues_for_repo_pg_with_adapter(pool, repo, issues, super::adapter()).await
+    sync_github_issues_for_repo_pg_with_adapter(pool, repo, issues, &GH).await
 }
 
 pub async fn sync_github_issues_for_repo_pg_with_adapter(
     pool: &PgPool,
     repo: &str,
     issues: &[GhIssue],
-    adapter: &dyn super::GitHubAdapter,
+    adapter: &dyn GitHubAdapter,
 ) -> Result<crate::db::campaigns::issue_sync::IssueSyncReport, String> {
     sync_github_issues_for_repo_pg_with_adapter_and_mainline(
         pool,
@@ -180,7 +156,7 @@ async fn sync_github_issues_for_repo_pg_with_adapter_and_mainline<F>(
     pool: &PgPool,
     repo: &str,
     issues: &[GhIssue],
-    adapter: &dyn super::GitHubAdapter,
+    adapter: &dyn GitHubAdapter,
     mainline_scanner: F,
 ) -> Result<crate::db::campaigns::issue_sync::IssueSyncReport, String>
 where
@@ -204,7 +180,9 @@ where
         .bind(repo)
         .execute(pool)
         .await;
-    refresh_open_issues(pool, repo, adapter).await;
+    if let Err(error) = replace_open_issues(pool, repo, adapter).await {
+        tracing::warn!("[github-sync] {repo}: open issue snapshot kept: {error}");
+    }
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)
@@ -215,7 +193,7 @@ const UNSAVED: &str = "github_sync_failed";
 
 pub async fn sync_projects(pool: &PgPool, repo: Option<&str>) {
     if let Some(config) = crate::config::snapshot() {
-        sync_projects_with_adapter(pool, &config.workspaces, repo, super::adapter()).await;
+        sync_projects_with_adapter(pool, &config.workspaces, repo, &GH).await;
     }
 }
 
@@ -223,7 +201,7 @@ pub async fn sync_projects_with_adapter(
     pool: &PgPool,
     workspaces: &Workspaces,
     repo: Option<&str>,
-    adapter: &dyn super::GitHubAdapter,
+    adapter: &dyn GitHubAdapter,
 ) {
     let listed = sqlx::query_as::<_, (sqlx::types::Json<Project>, Vec<String>)>(
         "SELECT to_jsonb(p), ARRAY(SELECT lower(id) FROM github_repos
@@ -251,14 +229,14 @@ pub async fn sync_project(
     id: &str,
 ) -> Result<(), anyhow::Error> {
     let project = projects::find(&mut *pool.acquire().await?, id).await?;
-    follow_project(pool, workspaces, &project, super::adapter(), &[]).await
+    follow_project(pool, workspaces, &project, &GH, &[]).await
 }
 
 async fn follow_project(
     pool: &PgPool,
     workspaces: &Workspaces,
     project: &Project,
-    adapter: &dyn super::GitHubAdapter,
+    adapter: &dyn GitHubAdapter,
     muted: &[String],
 ) -> Result<(), anyhow::Error> {
     if project.status != ProjectStatus::Archived && project.control != Control::Stopping {
@@ -337,16 +315,10 @@ struct OpenIssue {
     labels: Vec<GhLabel>,
 }
 
-async fn refresh_open_issues(pool: &PgPool, repo: &str, adapter: &dyn super::GitHubAdapter) {
-    if let Err(error) = replace_open_issues(pool, repo, adapter).await {
-        tracing::warn!("[github-sync] {repo}: open issue snapshot kept: {error}");
-    }
-}
-
 async fn replace_open_issues(
     pool: &PgPool,
     repo: &str,
-    adapter: &dyn super::GitHubAdapter,
+    adapter: &dyn GitHubAdapter,
 ) -> Result<(), String> {
     let read_at = Utc::now();
     let args = [

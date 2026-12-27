@@ -9,7 +9,7 @@ use crate::services::discord::health::turn_deliver;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
 };
-use crate::services::turn_host::{ExecutionMode, HerdrRefusal};
+use crate::services::turn_host::{ExecutionMode, HostedRefusal};
 
 pub(super) struct Request<'a> {
     pub shared: &'a Arc<SharedData>,
@@ -128,7 +128,7 @@ impl Request<'_> {
         channel_name: Option<&str>,
         cold_parent_name: Option<&str>,
         mode: ExecutionMode,
-    ) -> Option<HerdrRefusal> {
+    ) -> Option<HostedRefusal> {
         crate::services::turn_host::intake_refusal_before_turn_in_mode(
             self.shared.pg_pool.as_ref(),
             self.provider,
@@ -150,15 +150,15 @@ impl Request<'_> {
 
     pub(super) fn host_refusal(
         &self,
-        refusal: Option<HerdrRefusal>,
+        refusal: Option<HostedRefusal>,
         bypass_unsupported: bool,
         #[cfg(unix)] logical: ChannelId,
-    ) -> Option<HerdrRefusal> {
+    ) -> Option<HostedRefusal> {
         #[cfg(unix)]
         if !bypass_unsupported
             && match &refusal {
-                None | Some(HerdrRefusal::ProviderUnsupported { .. }) => true,
-                Some(HerdrRefusal::HostedRowUnreadable { .. }) => false,
+                None | Some(HostedRefusal::ProviderUnsupported { .. }) => true,
+                Some(HostedRefusal::HostedRowUnreadable { .. }) => false,
                 _ => !self.reservation.http_input,
             }
             && super::super::agy_recorded::expects_recorded_writer(
@@ -167,10 +167,10 @@ impl Request<'_> {
                 logical,
             )
         {
-            return Some(HerdrRefusal::OWriterNotReady);
+            return Some(HostedRefusal::OWriterNotReady);
         }
         refusal.filter(|reason| {
-            !bypass_unsupported || !matches!(reason, HerdrRefusal::ProviderUnsupported { .. })
+            !bypass_unsupported || !matches!(reason, HostedRefusal::ProviderUnsupported { .. })
         })
     }
 

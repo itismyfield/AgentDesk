@@ -2,37 +2,6 @@ use super::*;
 use crate::services::session_host::session_temp_path;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-thread_local! {
-    static ISOLATED_HERDR_PATH: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) struct IsolatedHerdrPath(Option<String>);
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(crate) fn isolated_herdr_path_for_test(root: &std::path::Path) -> IsolatedHerdrPath {
-    let root = root.canonicalize().unwrap();
-    assert_eq!(root.parent(), Some(std::path::Path::new("/private/tmp")));
-    let owner = root
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .strip_prefix("adk-e-t14-")
-        .unwrap();
-    assert!(!owner.is_empty() && owner.bytes().all(|c| c.is_ascii_digit()));
-    let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
-    IsolatedHerdrPath(ISOLATED_HERDR_PATH.with_borrow_mut(|slot| slot.replace(path)))
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-impl Drop for IsolatedHerdrPath {
-    fn drop(&mut self) {
-        ISOLATED_HERDR_PATH.with_borrow_mut(|slot| *slot = self.0.take());
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn codex_tui_option_args_for_test(options: &CodexLaunchOptions) -> Vec<String> {
     codex_tui_option_args(options)
 }
@@ -99,14 +68,14 @@ fn exact_codex_resume_id(id: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn validate_herdr_launch_args(
+fn validate_hosted_launch_args(
     prepared: &PreparedIncarnation,
     options: &CodexLaunchOptions,
     args: &[String],
 ) -> Result<(), String> {
     let context = &prepared.context;
     let Some(start) = context.resume_start.as_ref() else {
-        return crate::services::codex::validate_herdr_fresh_argv(
+        return crate::services::codex::validate_hosted_fresh_argv(
             &context.launch_mode,
             options.resume_session_id.as_deref(),
             args,
@@ -116,13 +85,13 @@ fn validate_herdr_launch_args(
         .resume_session_id
         .as_deref()
         .filter(|id| exact_codex_resume_id(id))
-        .ok_or("codex herdr resume: no exact session selector")?;
+        .ok_or("codex hosted resume: no exact session selector")?;
     if context.provider != "codex"
         || context.launch_mode != "resume"
         || context.expected_native_session_id.as_deref() != Some(session)
         || start.operation.trim().is_empty()
     {
-        return Err("codex herdr resume: restart identity differs".into());
+        return Err("codex hosted resume: restart identity differs".into());
     }
     start.validate(
         &crate::services::tui_prompt_dedupe::binding_events::SourceId {
@@ -133,13 +102,13 @@ fn validate_herdr_launch_args(
         },
     )?;
     if !args.is_empty() {
-        validate_herdr_resume_argv(args, session)?;
+        validate_hosted_resume_argv(args, session)?;
     }
     Ok(())
 }
 
 #[cfg(unix)]
-fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), String> {
+fn validate_hosted_resume_argv(args: &[String], session: &str) -> Result<(), String> {
     let mut arguments = args.iter();
     let mut command = false;
     let mut selector = None;
@@ -148,7 +117,7 @@ fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), Stri
             "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
             | "--profile" | "--enable" | "--disable" => {
                 if arguments.next().is_none() {
-                    return Err("codex herdr resume: option value is missing".into());
+                    return Err("codex hosted resume: option value is missing".into());
                 }
             }
             "--no-daemon"
@@ -158,46 +127,42 @@ fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), Stri
             value if !value.starts_with('-') && command && selector.is_none() => {
                 selector = Some(value);
             }
-            _ => return Err("codex herdr resume: unexpected command or argument".into()),
+            _ => return Err("codex hosted resume: unexpected command or argument".into()),
         }
     }
     if !command || selector != Some(session) {
-        return Err("codex herdr resume: rendered session selector differs".into());
+        return Err("codex hosted resume: rendered session selector differs".into());
     }
     Ok(())
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn prepare_codex_herdr_launch_for_test(
+pub fn prepare_codex_hosted_launch_for_test(
     prepared: &PreparedIncarnation,
-    launchable: &CodexHerdrLaunchable,
+    launchable: &CodexHostedLaunchable,
     launch_options: &CodexLaunchOptions,
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     home: &std::path::Path,
-) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    prepare_codex_herdr_launch(prepared, launchable, launch_options, auth_overlay, home)
+) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
+    prepare_codex_hosted_launch(prepared, launchable, launch_options, auth_overlay, home)
 }
 
 #[cfg(unix)]
-pub fn prepare_codex_herdr_launch(
+pub fn prepare_codex_hosted_launch(
     prepared: &PreparedIncarnation,
-    launchable: &CodexHerdrLaunchable,
+    launchable: &CodexHostedLaunchable,
     launch_options: &CodexLaunchOptions,
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     home: &std::path::Path,
-) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
+) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
+    use crate::services::hosted_launch::HostedLaunchCommand;
     crate::config::test_instance::environment::validate_provider_home("codex", home)?;
-    validate_herdr_launch_args(prepared, launch_options, &[])?;
+    validate_hosted_launch_args(prepared, launch_options, &[])?;
     let logical = prepared.context.tmux_session.as_str();
     let (codex_bin, exec_path) = (
         &launchable.codex_bin,
         launchable.resolution.exec_path.as_deref(),
     );
-    #[cfg(any(test, feature = "test-support"))]
-    let isolated_path = ISOLATED_HERDR_PATH.with_borrow(Clone::clone);
-    #[cfg(any(test, feature = "test-support"))]
-    let exec_path = isolated_path.as_deref().or(exec_path);
     let channel = prepared.context.channel_id;
     let mut env_lines = build_tmux_launch_env_lines(exec_path, channel, Some(ProviderKind::Codex));
     env_lines
@@ -212,27 +177,26 @@ pub fn prepare_codex_herdr_launch(
     args.insert(0, "--no-daemon".to_string());
     let mut overrides = prepare_codex_tui_hook_overrides(logical, None);
     if overrides.is_empty() {
-        return Err("codex herdr launch: no hook overrides".into());
+        return Err("codex hosted launch: no hook overrides".into());
     }
     overrides.push(r#"tui.terminal_title=["activity","project-name"]"#.into());
     append_codex_config_overrides(&mut args, overrides);
     insert_codex_resume_option_before_other_options(&mut args, "--dangerously-bypass-hook-trust");
-    validate_herdr_launch_args(prepared, launch_options, &args)?;
+    validate_hosted_launch_args(prepared, launch_options, &args)?;
     let script = render_codex_tui_launch_script(&env_lines, codex_bin, &args);
-    let script = unset_herdr_env_before_exec(&script)?;
     let path = session_temp_path(logical, "sh");
     std::fs::write(&path, script)
-        .map_err(|error| format!("Failed to write Codex Herdr launch script: {error}"))?;
+        .map_err(|error| format!("Failed to write Codex Hosted launch script: {error}"))?;
     let cwd = launch_options.cwd.as_deref().map(PathBuf::from);
-    Ok(HerdrLaunchCommand {
-        cwd: cwd.ok_or("codex herdr launch: no working directory")?,
+    Ok(HostedLaunchCommand {
+        cwd: cwd.ok_or("codex hosted launch: no working directory")?,
         command: format!("bash {}", shell_escape(&path)),
     }
     .with_exit_status(&prepared.path))
 }
 
 #[cfg(unix)]
-pub fn validate_herdr_fresh_argv(
+pub fn validate_hosted_fresh_argv(
     mode: &str,
     resume: Option<&str>,
     args: &[String],
@@ -244,14 +208,14 @@ pub fn validate_herdr_fresh_argv(
             "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
             | "--profile" | "--enable" | "--disable" => {
                 if arguments.next().is_none() {
-                    return Err("codex herdr launch: option value is missing".into());
+                    return Err("codex hosted launch: option value is missing".into());
                 }
             }
             "--no-daemon"
             | "--dangerously-bypass-hook-trust"
             | "--dangerously-bypass-approvals-and-sandbox" => {}
             value if value.starts_with('-') => {
-                return Err("codex herdr launch: unknown fresh option".into());
+                return Err("codex hosted launch: unknown fresh option".into());
             }
             value => {
                 command = Some(value);
@@ -261,7 +225,7 @@ pub fn validate_herdr_fresh_argv(
     }
     if mode != "fresh" || resume.is_some() || command == Some("resume") {
         return Err(
-            "codex herdr launch: fresh mode and no resume session or resume argv are required"
+            "codex hosted launch: fresh mode and no resume session or resume argv are required"
                 .into(),
         );
     }

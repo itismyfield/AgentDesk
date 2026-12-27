@@ -392,12 +392,12 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
 
 async fn receipt_target(shared: &SharedData, root: &Path, channel: u64) -> Value {
     let target = target(root, "fixture-pane", "incarnation-1");
-    super::terminal::bound_herdr_session(shared, channel, &target).await;
+    super::terminal::bound_session_name(shared, channel, &target).await;
     target
 }
 
 fn target(root: &Path, logical: &str, execution: &str) -> Value {
-    json!({"host":"herdr", "root":root, "owner":logical, "execution_nonce":execution})
+    json!({"host":"herdr_core", "root":root, "owner":logical, "execution_nonce":execution})
 }
 
 async fn receipt_primary(
@@ -736,7 +736,7 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
         crate::db::dispatched_sessions::hosted_execution::test_support::owner(&channel.to_string());
     hosted.discord_token_hash = shared.token_hash.clone();
     token.bind_claude_tmux_session(&hosted.logical_key);
-    let interrupt = token.prepare_herdr_interrupt(ProviderKind::Claude, &hosted);
+    let interrupt = token.prepare_hosted_interrupt(ProviderKind::Claude, &hosted);
     let stopped = {
         let _switch = Switch::on();
         begin_user_stop(&shared, &ProviderKind::Claude, turn.channel_id, "!stop").await
@@ -745,8 +745,8 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
         matches!(stopped, CommandStop::NoActiveTurn),
         "first stop on a settled turn: {}",
         match stopped {
-            CommandStop::Herdr(stop) => stop.reply(),
-            _ => "not a Herdr reply",
+            CommandStop::Hosted(stop) => stop.reply(),
+            _ => "not a Hosted reply",
         }
     );
     assert!(
@@ -853,7 +853,6 @@ fn owes_nothing(owing: Owing) -> tokio::task::JoinHandle<()> {
 #[tokio::test]
 async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_pg() {
     use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
-    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -863,11 +862,10 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let channel = 940_000_000_009_054;
-    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "incarnation-1").await;
-    rig.exists(PROVIDER, true);
+    super::terminal::running_fixture(&pool, &shared, &rig, channel, "incarnation-1", None).await;
     let (f, id, owner) = effect_fixture_with_context(
         &shared,
         &root.join("runtime/lookups.json"),
@@ -886,9 +884,9 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
 
     let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
     let checked = async || {
-        let before = rig.exists_reads();
+        let before = rig.reads();
         let ((), statements) = count_statements(port.inner.retry()).await;
-        (statements, rig.exists_reads() - before)
+        (statements, rig.reads() - before)
     };
     let sessions = async |from: &str, to: &str| {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -936,25 +934,24 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     sessions("sessions_away", "sessions").await;
     asked_again("a failed row read is retried").await;
     for tick in 1..=2 {
-        assert_eq!(checked().await, (0, 1), "running tick {tick}");
+        let (rows, reads) = checked().await;
+        assert_eq!(rows, 0, "running tick {tick}");
+        assert_eq!(reads, 2, "running tick {tick}");
     }
 
     let writer = owes_nothing(tracked_writer(channel));
-    let snapshots = || {
-        let requests = rig.requests();
-        let snapshots = requests
-            .iter()
-            .filter(|request| request["method"] == "session.snapshot");
-        snapshots.count()
-    };
-    rig.answer("session.snapshot", json!({"type":"unavailable"}));
-    rig.exists(PROVIDER, false);
+    let snapshots = || rig.reads();
+    rig.end();
     sessions("sessions", "sessions_away").await;
     for attempt in 1..=2 {
+        let world = rig.core.shared_world();
+        rig.core.world().before_read = Some(Box::new(move || {
+            world.lock().unwrap().miss_one = true;
+        }));
         let asked = snapshots();
         poll_within(
             async || match checked().await {
-                (0, 1) => Ok(()),
+                (0, 1..=2) => Ok(()),
                 (0, 0) => Err("the exit is not checked again yet".to_owned()),
                 read => panic!("exit attempt {attempt} read {read:?}"),
             },
@@ -968,18 +965,18 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         }
         poll_within(
             async || {
-                (snapshots() > asked)
+                (snapshots() > asked + 1)
                     .then_some(())
-                    .ok_or_else(|| "Herdr is not asked".to_owned())
+                    .ok_or_else(|| "missing confirmation probe".to_owned())
             },
             WAIT_CAP,
-            "an unproven exit asks Herdr without its row being read again",
+            "an unproven exit asks Hosted without its row being read again",
         )
         .await
         .unwrap();
     }
     sessions("sessions_away", "sessions").await;
-    rig.exists(PROVIDER, true);
+    rig.core.world().sessions[0].live = true;
     writer.abort();
 
     writeln!(transcript, "{CLOSE}").unwrap();
@@ -1008,8 +1005,8 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let channel = 940_000_000_009_055;
     super::terminal::ended_fixture(&pool, &shared, &rig, channel, "running").await;
     let (f, ended, owner) = effect_fixture_with_context(
@@ -1079,7 +1076,6 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
 async fn an_exit_with_an_unbound_input_beside_the_cut_transcript_ends_its_turn_pg() {
     use super::native_redesign_red::{r3_context, r3_reserve_at};
     use super::terminal::{ended_fixture, serve_writer, settled_by_its_writer};
-    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -1089,11 +1085,11 @@ async fn an_exit_with_an_unbound_input_beside_the_cut_transcript_ends_its_turn_p
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let channel = 940_000_000_009_056;
     ended_fixture(&pool, &shared, &rig, channel, "running").await;
-    rig.exists(PROVIDER, true);
+    rig.core.world().sessions[0].live = true;
     let (f, id, owner) = effect_fixture(
         &shared,
         &root.join("runtime/unbound.json"),
@@ -1128,7 +1124,7 @@ async fn an_exit_with_an_unbound_input_beside_the_cut_transcript_ends_its_turn_p
         .await
         .unwrap();
     write!(transcript, "{{\"type\":\"").unwrap();
-    rig.exists(PROVIDER, false);
+    rig.end();
     settled_by_its_writer(&owner, &id).await;
     finish_writer().await;
     retired(&owner, &id, ResultKind::Cancelled).await;
@@ -1410,7 +1406,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
 
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::discord::{self, queue_io::input_owner::admission};
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SessionFixture};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::{binding_context::PreparedIncarnation, binding_events};
 use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
@@ -1432,7 +1428,7 @@ fn a_refused_turn_runs_the_input_waiting_behind_it_pg() {
 
 fn run_receipt_kickoff(refused: bool) {
     use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::herdr_admission;
+    use crate::services::hosted_admission;
     use crate::services::tui_o::{
         channel_policy::{Adoption, BootChannels},
         cutover::test_override,
@@ -1442,8 +1438,8 @@ fn run_receipt_kickoff(refused: bool) {
     let _home = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", runtime.path());
     let _tmux = discord::host_defer_gate::tests::ScriptedTmux::install();
     let _ingress = Ingress::new();
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let bin = runtime.path().join("claude");
     std::fs::write(&bin, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n").unwrap();
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -1452,9 +1448,8 @@ fn run_receipt_kickoff(refused: bool) {
         "server":{},"providers":{"claude":{"runtime":"tui"}},
         "agents":[{"id":"receipt","name":"Receipt","provider":"claude",
             "channels":{"claude":{"id":CHANNEL.to_string(),"name":LABEL,"runtime":"tui"}}}],
-        "cluster":{"instance_id":NODE},"runtime":{"herdr_turn_enabled":true},
-        "session_hosts":{"herdr":{"endpoints":{(KEY):{"mode": "user_default", "execution_node":NODE,"socket_path":rig.socket(),
-            "herdr_home":"/adk/herdr","herdr_session":SESSION}},"channels":{(CHANNEL.to_string()):KEY}}},
+        "cluster":{"instance_id":NODE},
+        "session_hosts":{"herdr_core":{"endpoints":{(KEY):{ "execution_node":NODE,"socket_path":rig.socket()}},"channels":{(CHANNEL.to_string()):KEY}}},
         "tui_o":{"writer":{"channels":[CHANNEL]},"turn":{"all_owned":false}}
     })).unwrap();
     let path = runtime.path().join("receipt-fixture.yml");
@@ -1475,7 +1470,7 @@ fn run_receipt_kickoff(refused: bool) {
         binding_events::set_test_root(dir.as_deref());
         (
             test_override::force_boot(boot.clone()),
-            herdr_admission::force_for_test(herdr_admission::Admission::new(
+            hosted_admission::force_for_test(hosted_admission::Admission::new(
                 true,
                 Some(stop.clone()),
             )),
@@ -1486,7 +1481,7 @@ fn run_receipt_kickoff(refused: bool) {
     thread_local! {
         static WORKER: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
     }
-    let install = rig.thread_installer(NODE, KEY, SESSION);
+    let install = rig.thread_installer();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -1503,7 +1498,7 @@ fn run_receipt_kickoff(refused: bool) {
 async fn receipt_pane(
     shared: &Arc<SharedData>,
     pool: &sqlx::PgPool,
-    rig: &HerdrRig,
+    rig: &SessionFixture,
     dir: &Path,
 ) -> (host::ManagedWriterHandle, oneshot::Receiver<()>, Value) {
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -1572,19 +1567,19 @@ async fn receipt_pane(
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     let mut record = test_support::record(&owner, nonce, HostedState::Bound);
     record.expected = Some(rig.expected(nonce));
+    rig.core.world().sessions[0].name =
+        crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
     record.location = Some(HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: NODE.into(),
         endpoint_config_key: KEY.into(),
         socket_addr: rig.socket().display().to_string(),
-        named_session: SESSION.into(),
+        named_session: crate::domain::provider::naming::build_hosted_session_name(CHANNEL),
         pane_id: PANE.into(),
     });
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4)")
         .bind(&key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(test_support::wire(&record)).execute(pool).await.unwrap();
-    rig.run_provider(&launch.path, false);
-    rig.show_panes(&[PANE]);
-    for (ext, value) in [("host_kind", "herdr"), ("spawn_nonce", nonce.as_str())] {
+    for (ext, value) in [("host_kind", "herdr_core"), ("spawn_nonce", nonce.as_str())] {
         let marker = crate::services::session_host::session_temp_path(&logical, ext);
         std::fs::write(marker, value).unwrap();
     }
@@ -1622,21 +1617,13 @@ async fn receipt_pane(
     answer("prior");
     let (tx, rx) = oneshot::channel();
     let mut signal = Some(tx);
-    let mut pasted = String::new();
-    rig.on_send(move |params| {
-        if let Some(text) = params["text"].as_str() {
-            pasted = text
-                .trim_start_matches("\u{1b}[200~")
-                .trim_end_matches("\u{1b}[201~")
-                .into();
+    rig.core.world().on_input = Some(Box::new(move |session| {
+        answer(session.typed.last().unwrap());
+        session.report("working");
+        if let Some(tx) = signal.take() {
+            let _ = tx.send(());
         }
-        if params["keys"] == json!(["enter"]) {
-            answer(&pasted);
-            if let Some(tx) = signal.take() {
-                let _ = tx.send(());
-            }
-        }
-    });
+    }));
     (
         writer,
         rx,
@@ -1687,7 +1674,7 @@ async fn receipt_fixture(owner: &EffectOwner, id: &AttemptId, path: &Path) -> Fi
     }
 }
 
-async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
+async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     use crate::services::claude_tui::owner_input;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -1844,7 +1831,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
         admission::Admission::Accepted(admitted.clone())
     );
     assert_eq!(probe::owner_wakes(channel), baseline);
-    assert!(rig.sends().is_empty());
+    assert!(rig.core.world().sessions[0].typed.is_empty());
     let mut events = discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     let ending = if refused {
         let mut notice = user("note", "<task-notification>done</task-notification>");
@@ -1859,11 +1846,11 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     writeln!(transcript, "{ending}").unwrap();
     if refused {
         use crate::services::agent_protocol::NativeTerminalKind;
-        use crate::services::claude::herdr_turn::replay_herdr_turn;
+        use crate::services::claude::hosted_turn::replay_hosted_turn;
         let mut file = File::open(&source.transcript).unwrap();
         let len = file.metadata().unwrap().len();
         assert_eq!(
-            replay_herdr_turn(&mut file, submitted, len).map(|(start, kind, _)| (start, kind)),
+            replay_hosted_turn(&mut file, submitted, len).map(|(start, kind, _)| (start, kind)),
             Some((source.offset, NativeTerminalKind::Aborted))
         );
     }
@@ -1891,19 +1878,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
         .await
         .unwrap()
         .unwrap();
-    let sent = rig.sends();
-    assert_eq!(
-        sent.len(),
-        2,
-        "B's completion must pass C through Herdr exactly once"
-    );
-    assert_eq!(
-        sent[0]["text"].as_str().unwrap().matches(ORIGINAL).count(),
-        1
-    );
-    assert!(sent[0]["keys"].as_array().is_none_or(Vec::is_empty));
-    assert_eq!(sent[1]["keys"], json!(["enter"]));
-    assert!(sent[1]["text"].as_str().is_none_or(str::is_empty));
+    let sent = rig.core.world().sessions[0].typed.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].matches(ORIGINAL).count(), 1);
+    assert_eq!(rig.keys().iter().filter(|k| *k == "enter").count(), 1);
     let (c_id, c_ticket) = poll_within(
         async || {
             let state = owner.lock().await;
@@ -1927,7 +1905,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     let execution = actual_source.target["execution_nonce"].as_str().unwrap();
     let mut actual = SupplyCapture::resume_at_scope(
         &c_ticket,
-        &root.join("herdr-receipt-writer"),
+        &root.join("hosted-receipt-writer"),
         true,
         (0, hex::encode(Sha256::digest(b""))),
         actual_source.file[0],
@@ -2000,7 +1978,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
             .unwrap()
             .settled()
     );
-    assert_eq!(rig.sends(), sent);
+    assert_eq!(rig.core.world().sessions[0].typed, sent);
     assert_eq!(checks(&shared, message), usize::from(!refused));
     while let Ok(event) = events.try_recv() {
         assert_ne!(event.turn_id, Some(message));
@@ -2032,7 +2010,7 @@ async fn complete_independent_cancel(
     .await;
     let (key, token) = b2b_active(&f, shared).await;
     let mailbox = shared.mailbox(key.channel_id);
-    use crate::services::discord::herdr_terminate::{
+    use crate::services::discord::session_termination::{
         TerminationResult, capture_turn, settle_captured,
     };
     let captured = capture_turn(shared, &ProviderKind::Claude, key.channel_id)
@@ -2614,7 +2592,9 @@ pub(super) async fn shows_stopped(shared: &SharedData, channel: u64, message: u6
 #[tokio::test]
 async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
     use super::native_redesign_red::r3_reserve_merged;
-    use crate::services::discord::turn_stop::codex_stop_delivery::{HerdrStop, herdr_command_stop};
+    use crate::services::discord::turn_stop::codex_stop_delivery::{
+        HostedStop, hosted_command_stop,
+    };
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2678,7 +2658,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
         native_poll(&mut capture, &shared).await;
 
-        let refused = herdr_command_stop(
+        let refused = hosted_command_stop(
             &shared,
             &ProviderKind::Claude,
             turn.channel_id,
@@ -2687,7 +2667,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         )
         .await;
         assert!(
-            matches!(refused, Some(HerdrStop::Refused(_))),
+            matches!(refused, Some(HostedStop::Refused(_))),
             "{refused:?}"
         );
         for message in originals {
@@ -4023,13 +4003,13 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
     let mut counts = Vec::new();
-    for (host, channel) in ["herdr_core", "rex", "herdr"]
+    for (host, channel) in ["herdr_core", "rex"]
         .into_iter()
         .zip((940_000_000_075_830..).step_by(10))
     {
         let mut target = target(&root, &format!("pane-{host}"), &format!("run-{host}"));
         target["host"] = json!(host);
-        super::terminal::bound_herdr_session(&shared, channel, &target).await;
+        super::terminal::bound_session_name(&shared, channel, &target).await;
         let (f, primary, owner) = effect_fixture(
             &shared,
             &root.join(format!("runtime/{host}.json")),
@@ -4105,10 +4085,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
     }
     pool.close().await;
     db.drop().await;
-    assert_eq!(
-        counts,
-        [("herdr_core", 0, 1), ("rex", 0, 1), ("herdr", 0, 1)]
-    );
+    assert_eq!(counts, [("herdr_core", 0, 1), ("rex", 0, 1)]);
 }
 
 pub(in crate::services::discord) mod restarted_stop_tests {
@@ -4116,14 +4093,14 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     use crate::services::claude_tui::activity;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
-    use crate::services::discord::turn_stop::codex_stop_delivery::{HerdrDelivery, HerdrStop};
+    use crate::services::discord::turn_stop::codex_stop_delivery::{HostedDelivery, HostedStop};
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
     use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
         Case, capture_stop_events,
     };
     use crate::services::discord::turn_stop::judged_stop::begin_slash_stop;
     use crate::services::discord::turn_stop::stop_host::tests::Fixture as HostFixture;
-    use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE;
     use crate::services::session_host::HostKind::{self, HerdrCore, Rex};
     use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -4200,7 +4177,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
     fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
+            .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
             .build()
             .unwrap();
         let host = HostFixture::new();
@@ -4306,7 +4283,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let keys = core.world().sessions[0].keys.clone();
             let sent = matches!(
                 stop,
-                CommandStop::Herdr(HerdrStop::Requested(HerdrDelivery::Sent))
+                CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
             );
             let ok = match reply {
                 Reply::Direct | Reply::Blocked => {

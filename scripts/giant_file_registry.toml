@@ -328,7 +328,6 @@ decompose_issue = "#4712"
 "scripts/e2e/tui_relay/assertions.py" = 1035
 "scripts/e2e/tui_relay/test_assertions.py" = 2431
 "scripts/e2e/tui_relay/test_driver_health.py" = 4414
-"scripts/e2e/tui_relay/test_herdr_observe.py" = 1198
 "scripts/e2e/tui_relay/test_matrix_runner.py" = 1088
 "scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py" = 1525
 "scripts/e2e/tui_relay/test_source_compare.py" = 1008

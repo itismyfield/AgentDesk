@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD};
-use super::{LedgerState, PieceOutcome, latest_fingerprint};
+use super::{LedgerState, PieceOutcome};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -89,8 +89,6 @@ impl LedgerState {
     }
 
     pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32) {
-        self.latest_probe
-            .insert(latest_fingerprint(key, index), serial);
         if let Some(previous) = self.latest.insert((key.clone(), index), serial) {
             self.budget_roots.remove(&previous);
         }

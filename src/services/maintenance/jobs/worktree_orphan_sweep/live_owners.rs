@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
-use crate::services::session_host::{herdr_endpoints, registry};
+use crate::services::session_host::registry;
 use sqlx::Row;
 
 pub(super) async fn hosted_cwds(
@@ -20,10 +20,8 @@ pub(super) async fn hosted_cwds(
     .await
 }
 
-pub(super) fn with_sessions(
-    mut paths: HashSet<String>,
-    rows: Vec<(Option<String>, HostedLookup)>,
-) -> Option<HashSet<String>> {
+pub(super) fn with_sessions(rows: Vec<(Option<String>, HostedLookup)>) -> Option<HashSet<String>> {
+    let mut paths = HashSet::new();
     let node = crate::config::session_hosts::local_node();
     for (cwd, lookup) in rows {
         let HostedLookup::Found(observation) = lookup else {
@@ -47,14 +45,6 @@ pub(super) fn with_sessions(
         if let Some(cwd) = cwd.filter(|path| !path.is_empty()) {
             keep(&mut paths, Path::new(&cwd))?;
         }
-    }
-    Some(paths)
-}
-
-pub(super) fn probe() -> Option<HashSet<String>> {
-    let mut paths = HashSet::new();
-    for path in herdr_endpoints().live_working_dirs().ok()? {
-        keep(&mut paths, &path)?;
     }
     Some(paths)
 }

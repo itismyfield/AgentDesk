@@ -108,8 +108,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
     use crate::domain::{agent_handoff::AgentHandoffChannelKind, bot_role::UtilityBotRole};
     use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
     use crate::services::discord::command_audit::CommandActor;
-    use crate::services::discord::herdr_terminate::route_tests;
     use crate::services::discord::mailbox_snapshot;
+    use crate::services::discord::session_termination::route_tests;
     use crate::services::discord::{
         health::{HealthRegistry, runtime_registry::publish_runtime_registry},
         outbound::{send_gate, send_to_agent},
@@ -148,10 +148,15 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             "AGENTDESK_DISCORD_API_BASE_URL", std::ffi::OsStr::new(&proxy),
         );
         let (reply_a, reply_b) = (206, 207);
+        let channel = serenity::ChannelId::new(940_632_609_000_000);
+        let second = serenity::ChannelId::new(channel.get() + 2);
         let second_read = Arc::new(AtomicBool::new(false));
+        let fail_next_channel_read = Arc::new(AtomicBool::new(false));
+        let failing = fail_next_channel_read.clone();
         let app = axum::Router::new()
-            .route("/api/v10/channels/940632609000002", axum::routing::get(move |request: Request<Body>| {
-                let unavailable = second_read.swap(true, SeqCst);
+            .route("/api/v10/channels/{id}", axum::routing::get(move |axum::extract::Path(id): axum::extract::Path<u64>, request: Request<Body>| {
+                let unavailable = (id == second.get() && second_read.swap(true, SeqCst))
+                    || (id == channel.get() && failing.swap(false, SeqCst));
                 async move {
                     if unavailable {
                         return (StatusCode::FORBIDDEN, axum::Json(json!({"message":"unavailable","code":0}))).into_response();
@@ -213,8 +218,6 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let http = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
         let ctx = discord_mock::serenity_context(proxy,gateway_url).await;
         let bot = ctx.cache.current_user().id.get();
-        let channel = serenity::ChannelId::new(940_632_609_000_000);
-        let second = serenity::ChannelId::new(channel.get() + 2);
         let registration = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reply_address = replies.local_addr().unwrap();
@@ -319,7 +322,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut ordinary = message.clone();
         ordinary.channel_id = serenity::ChannelId::new(channel.get() + 1);
         let agy = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Antigravity };
-        assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, None).await.unwrap());
+        let observation = super::session_runtime::observe_intake_channel(&ctx.http, ordinary.channel_id).await;
+        assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, &observation).await.unwrap());
 
         let event = serenity::FullEvent::Message { new_message: message };
         sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false) NOT VALID")
@@ -352,6 +356,18 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         ).bind(id.to_string()).fetch_one(&pool).await.unwrap();
         assert_eq!(stored, (1, Some("  original  ".into()), Some(reply_a.to_string())));
         assert_eq!(notices.lock().unwrap().len(), 1, "successful deliveries must stay silent");
+        let mut unreadable = discord_mock::user_message(id + 14, "channel unavailable");
+        unreadable.channel_id = channel;
+        unreadable.guild_id = Some(serenity::GuildId::new(guild));
+        fail_next_channel_read.store(true, SeqCst);
+        let result = router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: unreadable }, &data).await;
+        {
+            let replies = notices.lock().unwrap();
+            assert_eq!(replies.len(), 2, "channel lookup failure needs one more reply: {result:?}");
+            assert_eq!(replies[1]["message_reference"]["message_id"], (id + 14).to_string());
+            assert_eq!(replies[1]["content"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
+        }
+        assert!(!mailbox::historical_message(Some(&pool), id + 14).await.unwrap());
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());

@@ -8,7 +8,7 @@ use super::cli::{MUTATION_WAIT, READ_WAIT, RexCli, Terminal};
 use super::events::Connector;
 use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
-use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
+use crate::services::session_host::hosted::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostRefusal, HostResumeObservation, HostSessionRef,

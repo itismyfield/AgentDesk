@@ -910,7 +910,7 @@ def main(argv=None):
     b.add_argument("--head-sha", required=True, help="SHA the head plan must have been planned for")
     b.add_argument("--head-run-id", required=True, help="run whose rust_build must have written the head plan")
     b.add_argument("--base-justifications", type=Path)
-    b.add_argument("--justifications", required=True, help="scripts/ci/test-removal-justifications.txt")
+    b.add_argument("--justifications", required=True, help="legacy list path, also reads test-removals/*.txt beside it")
     b.add_argument("--source-removed", required=True, help="rust_test_sources.py removed JSON")
     b.add_argument("--json-out", required=True)
     delegated = nextest_required.register(sub) | pr_nextest.register(sub) | nextest_archives.register(sub)

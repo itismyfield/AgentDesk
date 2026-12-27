@@ -50,12 +50,12 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _home = set("HOME", scratch_home.path());
     let provider = crate::services::provider::ProviderKind::Claude;
-    let profile = "p4c2-herdr-login";
+    let profile = "p4c2-hosted-login";
     let session =
         crate::services::provider_auth_profile::login_tmux_session_name(&provider, profile);
     let marker = session_host::session_temp_path(&session, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(&marker, "herdr").unwrap();
+    std::fs::write(&marker, "herdr_core").unwrap();
     let home = crate::services::provider_auth_profile::extra_account_home(&provider, profile);
 
     let body = Some(Json(LoginStartBody {
@@ -111,7 +111,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             let moved = format!("{name}-moved");
             let marker = session_host::session_temp_path(&moved, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(&marker, "herdr").unwrap();
+            std::fs::write(&marker, "herdr_core").unwrap();
             token.bind_claude_tmux_session(&moved);
         }
 

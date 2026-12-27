@@ -1,4 +1,4 @@
-use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
+use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -84,8 +84,8 @@ fn relay_queue_subdir(provider: &str) -> String {
     format!("runtime/{provider}_tui_hook_relay_queue")
 }
 
-pub(super) fn relay_queue_dir(provider: &str, session_id: &str) -> Option<PathBuf> {
-    let session_key = blake3::hash(session_id.as_bytes()).to_hex().to_string();
+pub(super) fn relay_queue_dir(provider: &str, queue_key: &str) -> Option<PathBuf> {
+    let session_key = blake3::hash(queue_key.as_bytes()).to_hex().to_string();
     crate::config::runtime_root()
         .map(|root| root.join(relay_queue_subdir(provider)).join(session_key))
 }
@@ -405,7 +405,13 @@ pub(super) fn enqueue_ordered_hook_relay_request_with_binding(
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     let marker_dir =
         failure_marker_dir(provider).ok_or_else(|| "runtime root is unavailable".to_string())?;
-    let queue_dir = relay_queue_dir(provider, session_id)
+    let queue_key = match binding.as_ref().map(|binding| &binding.context) {
+        Some(CapturedContext::Captured(context)) => {
+            format!("{session_id}\0{}", context.execution_nonce)
+        }
+        _ => session_id.to_owned(),
+    };
+    let queue_dir = relay_queue_dir(provider, &queue_key)
         .ok_or_else(|| "runtime root is unavailable".to_string())?;
     let producer_lock = queue_dir.join("producer.lock");
     let Some(_producer_lock) = lock_relay_queue_file_with_mode(&producer_lock, false, false)?

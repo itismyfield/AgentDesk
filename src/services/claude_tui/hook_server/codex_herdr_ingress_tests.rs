@@ -7,7 +7,7 @@ struct ListedExecution {
 
 impl ListedExecution {
     fn new(h: &Harness, nonce: &str) -> Self {
-        dedupe::install_herdr_execution(&h.context.tmux_session, nonce);
+        dedupe::install_hosted_execution(&h.context.tmux_session, nonce);
         Self {
             logical: h.context.tmux_session.clone(),
             nonce: nonce.to_owned(),
@@ -17,7 +17,7 @@ impl ListedExecution {
 
 impl Drop for ListedExecution {
     fn drop(&mut self) {
-        dedupe::release_herdr_execution(&self.logical, &self.nonce);
+        dedupe::release_hosted_execution(&self.logical, &self.nonce);
     }
 }
 
@@ -38,7 +38,7 @@ fn assert_proceeds_unchanged(h: &Harness) {
 }
 
 #[test]
-fn registered_herdr_native_start_records_startup_for_its_logical_key() {
+fn registered_hosted_native_start_records_startup_for_its_logical_key() {
     let h = native_start();
     let _listed = ListedExecution::new(&h, &h.context.execution_nonce);
     let before = h.events().len();
@@ -75,7 +75,7 @@ fn unregistered_tmux_native_start_preserves_binding_and_history() {
         let guard = replacement.map(|nonce| ListedExecution::new(&h, nonce));
         if guard.is_none() {
             assert_eq!(
-                dedupe::herdr_listed_execution(&h.context.tmux_session),
+                dedupe::hosted_listed_execution(&h.context.tmux_session),
                 None
             );
         }
@@ -85,7 +85,7 @@ fn unregistered_tmux_native_start_preserves_binding_and_history() {
 }
 
 #[test]
-fn registered_herdr_native_start_still_checks_channel_and_superseded_source() {
+fn registered_hosted_native_start_still_checks_channel_and_superseded_source() {
     let mut h = native_start();
     let _listed = ListedExecution::new(&h, &h.context.execution_nonce);
     let before = h.snapshot();

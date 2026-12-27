@@ -8,11 +8,11 @@ use crate::services::turn_orchestrator::ClearChannelResult;
 
 const RETRY_FAILED: &str = "일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 const RETRY_LANDED: &str = "일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
-const HERDR_CLEANUP_UNCONFIRMED: &str =
+const HOSTED_CLEANUP_UNCONFIRMED: &str =
     "일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요.";
 const STOP_UNCONFIRMED: &str = "실행 중이던 턴의 종료를 확인하지 못했어요.";
 const TRANSITION_BUSY: &str = "진행 중이던 세션 작업이 끝나기를 기다리지 않고 초기화했어요.";
-const HERDR_TRANSITION_BUSY: &str = "진행 중인 세션 작업의 완료를 확인하지 못했어요.";
+const HOSTED_TRANSITION_BUSY: &str = "진행 중인 세션 작업의 완료를 확인하지 못했어요.";
 const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
 const TURN_CONTINUES: &str = "초기화를 완료하지 못했어요. 현재 턴이 계속 실행 중이에요. 턴이 끝날 때까지 기다리거나 잠시 후 /clear를 다시 실행해 주세요.";
 const COUNT_UNKNOWN: &str = "대기 메시지 수를 확인하지 못했어요.";
@@ -98,13 +98,15 @@ impl ClearReport {
             .iter()
             .any(|what| !matches!(*what, "queue_read_only" | "native_clear"));
         let saved = match (!other_failed, self.retried.is_empty()) {
-            (false, _) if self.execution.is_some() => Some(HERDR_CLEANUP_UNCONFIRMED),
+            (false, _) if self.execution.is_some() => Some(HOSTED_CLEANUP_UNCONFIRMED),
             (false, _) => Some(RETRY_FAILED),
             (true, false) => Some(RETRY_LANDED),
             (true, true) => None,
         };
         let busy_message = match &self.execution {
-            Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_)) => HERDR_TRANSITION_BUSY,
+            Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_)) => {
+                HOSTED_TRANSITION_BUSY
+            }
             _ => TRANSITION_BUSY,
         };
         let busy = self.transition_busy.then_some(busy_message);
@@ -238,7 +240,7 @@ mod clear_count_tests;
 
 #[cfg(test)]
 #[path = "herdr_report_tests.rs"]
-mod herdr_report_tests;
+mod hosted_report_tests;
 
 #[cfg(test)]
 mod read_only_tests {

@@ -2,12 +2,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedLookup, HostedObservation, HostedOwner, HostedRecord,
     HostedState, SourceRef,
 };
-use crate::services::discord::recovery_engine::herdr_reader::{
+use crate::services::discord::recovery_engine::host_reconcile::reconnect_batches;
+use crate::services::discord::recovery_engine::session_reader::{
     Reconnect, reconnect_unless_pending,
 };
-use crate::services::discord::recovery_engine::host_reconcile::reconnect_batches;
-use crate::services::session_host::herdr_socket_rig_tests::{
-    HerdrRig, KEY, NODE, PANE, SESSION, SHELL,
+use crate::services::session_host::session_fixture_tests::{
+    KEY, NODE, PANE, SESSION, SessionFixture,
 };
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_prompt_dedupe::binding_events as events;
@@ -19,7 +19,7 @@ const NONCE: &str = "0123456789abcdef0123456789abcdef";
 #[path = "herdr_reader_missing_tests.rs"]
 mod missing;
 
-fn record(rig: &HerdrRig) -> HostedExecution {
+fn record(rig: &SessionFixture) -> HostedExecution {
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: "hash".into(),
@@ -35,7 +35,7 @@ fn record(rig: &HerdrRig) -> HostedExecution {
         state: HostedState::Bound,
         execution_nonce: NONCE.into(),
         location: Some(HostedLocation {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             execution_node: NODE.into(),
             endpoint_config_key: KEY.into(),
             socket_addr: rig.socket().display().to_string(),
@@ -73,7 +73,7 @@ impl Drop for BindingRoot {
 }
 
 fn boot_row(
-    rig: &HerdrRig,
+    rig: &SessionFixture,
     state: HostedState,
     [id, channel, pane]: [u64; 3],
 ) -> HostedObservation {
@@ -107,7 +107,7 @@ fn boot_row(
 #[test]
 fn bound_rows_scattered_among_retired_rows_reconnect_together() {
     let _root = BindingRoot::new();
-    let rig = HerdrRig::start();
+    let rig = SessionFixture::start();
     let rows: Vec<_> = (1..=16)
         .map(|id| {
             let state = [HostedState::Retired, HostedState::Bound][id as usize % 2];
@@ -140,7 +140,7 @@ fn bound_rows_scattered_among_retired_rows_reconnect_together() {
 #[test]
 fn rows_sharing_a_channel_or_a_pane_reconnect_one_at_a_time_in_order() {
     let _root = BindingRoot::new();
-    let rig = HerdrRig::start();
+    let rig = SessionFixture::start();
     let rows = [
         boot_row(&rig, HostedState::Retired, [1, 1, 1]),
         boot_row(&rig, HostedState::Bound, [2, 1, 2]),
