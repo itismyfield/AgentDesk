@@ -355,7 +355,7 @@ pub mod projection {
             framed: &str,
         ) -> Result<bool, String> {
             let (key, execution) = prompt.ownership();
-            if !Box::pin(self.requeue(key.destination, message, framed)).await? {
+            if !self.requeue(key.destination, message, framed).await? {
                 return Ok(false);
             }
             let retracted = steering::retract(pool, key, execution, message).await;

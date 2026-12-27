@@ -1607,7 +1607,7 @@ mod tests {
             |key: TurnKey| std::iter::from_fn(|| typing.try_recv().ok()).any(|ended| ended == key);
         let projection = AgyProjection(shared.clone());
         let recover = || {
-            boot_recovery::recover_pending(
+            Box::pin(boot_recovery::recover_pending(
                 RecoveryScope {
                     root: root.path(),
                     pool: &pool,
@@ -1635,7 +1635,7 @@ mod tests {
                         .unwrap();
                     Ok(Some(transition))
                 },
-            )
+            ))
         };
         if source.is_some() {
             sqlx::raw_sql(
@@ -1654,7 +1654,7 @@ mod tests {
         }
         if completion_key.is_some() && !restart {
             assert!(
-                recover_custody(
+                Box::pin(recover_custody(
                     root.path(),
                     channel.get(),
                     (&relay_dir, &header, None, Some(&cancel)),
@@ -1662,7 +1662,7 @@ mod tests {
                     &sink,
                     &leases,
                     &projection,
-                )
+                ))
                 .await
                 .unwrap()
             );
@@ -1675,7 +1675,12 @@ mod tests {
             let adopted = recovery::adopt_restarted_turns(&shared, None).await;
             assert_eq!(adopted, [channel.get()]);
             let connect = std::future::ready(Some(sink.clone()));
-            recovery::recover_channels(&shared, Some(channel.get()), connect).await;
+            Box::pin(recovery::recover_channels(
+                &shared,
+                Some(channel.get()),
+                connect,
+            ))
+            .await;
             assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
             assert!(
                 sink.0
@@ -1708,7 +1713,7 @@ mod tests {
             let mut queued = owned_inputs(&shared, channel).await;
             queued.sort_unstable();
             assert_eq!(queued, stopped_inputs);
-            resume_join_inputs(&shared, channel, root.path()).await;
+            Box::pin(resume_join_inputs(&shared, channel, root.path())).await;
             stopped_server.take().unwrap().abort();
             gate.close();
             pool.close().await;
