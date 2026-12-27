@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use chrono::{DateTime, Utc};
@@ -8,7 +7,6 @@ use super::world::{CommentFault, PASSED, SOON, World, codex, headless, pending, 
 use super::*;
 use crate::config_live_reload::install;
 use crate::db::global_stop;
-use crate::db::projects::events;
 use crate::services::discord::pg_wakeup::FALLBACK;
 use crate::services::project_engine::Engine;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;

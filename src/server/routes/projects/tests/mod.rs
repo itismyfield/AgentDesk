@@ -1101,7 +1101,7 @@ async fn a_refused_save_leaves_the_revision_pg() {
             .collect()
     };
     let mut expected = vec![String::new()];
-    expected.extend(tools.iter().keys().cloned());
+    expected.extend(tools.keys().cloned());
     assert_eq!(values(&options["actions"]), expected);
     for action in &actions[1..] {
         let tool = &tools[action["value"].as_str().unwrap()];
