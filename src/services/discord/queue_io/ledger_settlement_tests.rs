@@ -5,37 +5,6 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, SourceMessageQueu
 
 const HANDOFF_BODY: &str = "[family-counsel → project-agentdesk 핸드오프] 제안 수용";
 
-struct ScopedRuntimeRoot {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    temp: tempfile::TempDir,
-    prev: Option<std::ffi::OsString>,
-}
-
-impl Drop for ScopedRuntimeRoot {
-    fn drop(&mut self) {
-        unsafe {
-            match self.prev.take() {
-                Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-            }
-        }
-    }
-}
-
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
-    let lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let prev = std::env::var_os("AGENTDESK_ROOT_DIR");
-    let temp = tempfile::tempdir().expect("temp runtime root");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-    ScopedRuntimeRoot {
-        _lock: lock,
-        temp,
-        prev,
-    }
-}
-
 fn queued(id: u64, text: &str) -> Intervention {
     Intervention {
         author_id: UserId::new(7),
@@ -155,7 +124,6 @@ fn disk_queue_ids(shared: &SharedData, channel: ChannelId) -> Vec<u64> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn released_mailbox_delivers_a_same_body_new_id() {
-    let _root = scoped_runtime_root();
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(6_288_100);
@@ -185,13 +153,11 @@ async fn released_mailbox_delivers_a_same_body_new_id() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn absent_or_unreadable_ledger_settles_nothing() {
-    let root = scoped_runtime_root();
     let provider = ProviderKind::Claude;
     let absent = 6_288_400;
     let corrupt = 6_288_410;
-    let path = root
-        .temp
-        .path()
+    let path = crate::config::runtime_root()
+        .unwrap()
         .join("runtime/discord_completed_turn_ledger/claude")
         .join(format!("{corrupt}.json"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -205,7 +171,7 @@ async fn absent_or_unreadable_ledger_settles_nothing() {
 #[tokio::test(flavor = "current_thread")]
 async fn clock_sample_preserves_original_source_time() {
     for human in [false, true] {
-        let _root = scoped_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = make_shared_data_for_tests();
         let channel = ChannelId::new(6_289_900);
         let h = 1_000_000_006_289_901;

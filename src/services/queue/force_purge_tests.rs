@@ -10,17 +10,6 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext, pending_queue_file_path,
 };
 
-struct EnvReset(Option<std::ffi::OsString>);
-
-impl Drop for EnvReset {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-            None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-        }
-    }
-}
-
 fn durable_item(channel: ChannelId, message_id: u64, text: &str) -> PendingQueueItem {
     serde_json::from_value(serde_json::json!({
         "author_id": 1, "channel_id": channel.get(), "message_id": message_id,
@@ -31,12 +20,6 @@ fn durable_item(channel: ChannelId, message_id: u64, text: &str) -> PendingQueue
 
 #[test]
 fn force_purge_channel_mailbox_drains_queue_without_session_key() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let _env = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
-    let temp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -81,12 +64,7 @@ fn force_purge_channel_mailbox_drains_queue_without_session_key() {
 
 #[test]
 fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let _env = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
-    let temp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -130,9 +108,8 @@ fn queue_truth_purge_requires_a_complete_no_removal_witness() {
     use crate::services::turn_cancel_queue_guard::{
         CancelRemovalWitness, capture_queue_before_cancel, record_queue_loss_after_cancel,
     };
-    use crate::services::turn_orchestrator::queued_head::root_test_support::{root, run};
+    use crate::services::turn_orchestrator::queued_head::root_test_support::run;
 
-    let _root = root();
     run(async {
         let provider = ProviderKind::Claude;
         let registry = ChannelMailboxRegistry::default();
@@ -194,12 +171,11 @@ mod actorless_purge {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::services::turn_orchestrator::queued_head::{
         HeadPhase, QueueIdentity,
-        root_test_support::{bytes, ctx, human, hydrate, path, plant_head, root, run},
+        root_test_support::{bytes, ctx, human, hydrate, path, plant_head, run},
     };
 
     #[test]
     fn an_actorless_force_purge_keeps_held_or_unreadable_snapshots() {
-        let _root = root();
         run(async {
             let channel = ChannelId::new(6_813_171);
             let item = r#"{"author_id":7,"message_id":71,"text":"h"}"#;
@@ -243,7 +219,6 @@ mod actorless_purge {
 
     #[test]
     fn s2a_actorless_purge_preserves_valid_unknown_and_terminal_namespaces() {
-        let _root = root();
         run(async {
             let channel = ChannelId::new(6_813_291);
             let registry = ChannelMailboxRegistry::default();

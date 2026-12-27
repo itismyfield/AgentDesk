@@ -5,7 +5,6 @@ use serde_json::json;
 #[test]
 fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
     use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
-    let root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -30,7 +29,9 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
         (700_002, WINDOW, Cause::Other, Completion::Refused, 1),
     ];
     runtime.block_on(async {
-        let path = root.path().join(format!("effect-{channel}.json"));
+        let path = crate::config::runtime_root()
+            .unwrap()
+            .join(format!("effect-{channel}.json"));
         let first = attempt("first".into());
         v2_cold_fixture(&mailbox, path, first, "fixture original".into(), channel)
             .await
@@ -309,7 +310,6 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
         registry::CoreExecution,
         registry::session_core_rig_tests::{CoreSession, FakeCore},
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for (kind, live, admitted) in [
         (HostKind::HerdrCore, true, true),
         (HostKind::HerdrCore, false, true),
@@ -407,7 +407,6 @@ fn busy_codex_requires_a_live_writer_and_channel_attempt_before_submitting_once(
     use crate::services::tui_prompt_dedupe::{register_injected_steer, withdraw_injected_steer};
 
     const TURN: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let rollout = dir.path().join("rollout.jsonl");
     let fixture = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
