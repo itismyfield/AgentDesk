@@ -30,16 +30,16 @@ pub fn current_launchd_domain() -> Option<String> {
         return None;
     }
     let gui_domain = format!("gui/{uid}");
-    if launchd_domain_available(&gui_domain) {
+    if launchctl_print_succeeds(&gui_domain) {
         return Some(gui_domain);
     }
 
     let user_domain = format!("user/{uid}");
-    if launchd_domain_available(&user_domain) {
+    if launchctl_print_succeeds(&user_domain) {
         return Some(user_domain);
     }
 
-    Some(format!("gui/{uid}"))
+    Some(gui_domain)
 }
 
 #[cfg(all(test, unix, not(target_os = "macos")))]
@@ -52,18 +52,10 @@ pub fn is_launchd_job_loaded(label: &str) -> bool {
     if config::test_instance::environment::refuse_service_management().is_err() {
         return false;
     }
-    if let Some(domain) = current_launchd_domain() {
-        let target = format!("{domain}/{label}");
-        if std::process::Command::new("launchctl")
-            .args(["print", &target])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-        {
-            return true;
-        }
+    if let Some(domain) = current_launchd_domain()
+        && launchctl_print_succeeds(&format!("{domain}/{label}"))
+    {
+        return true;
     }
 
     let output = match std::process::Command::new("launchctl").arg("list").output() {
@@ -77,17 +69,16 @@ pub fn is_launchd_job_loaded(label: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn launchd_domain_available(domain: &str) -> bool {
+fn launchctl_print_succeeds(target: &str) -> bool {
     if config::test_instance::environment::refuse_service_management().is_err() {
         return false;
     }
     std::process::Command::new("launchctl")
-        .args(["print", domain])
+        .args(["print", target])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -128,8 +119,7 @@ pub fn kickstart_launchd_job(label: &str) -> bool {
     std::process::Command::new("launchctl")
         .args(["kickstart", "-k", &target])
         .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -148,8 +138,7 @@ fn systemctl_user(args: &[&str]) -> bool {
         .args(args)
         .arg(SYSTEMD_SERVICE_NAME)
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|status| status.success())
 }
 
 pub fn is_systemd_service_active() -> bool {
@@ -206,7 +195,6 @@ pub fn is_windows_service_installed() -> bool {
     windows_service_query().is_some()
 }
 
-#[allow(dead_code)]
 pub fn is_windows_service_running() -> bool {
     windows_service_query()
         .is_some_and(|output| String::from_utf8_lossy(&output.stdout).contains("RUNNING"))
@@ -221,7 +209,7 @@ pub fn restart_windows_service() -> bool {
     let nssm = std::process::Command::new("nssm")
         .args(["restart", WINDOWS_SERVICE_NAME])
         .status();
-    if matches!(nssm, Ok(s) if s.success()) {
+    if nssm.is_ok_and(|s| s.success()) {
         return true;
     }
     let _ = std::process::Command::new("sc")
@@ -231,8 +219,7 @@ pub fn restart_windows_service() -> bool {
     std::process::Command::new("sc")
         .args(["start", WINDOWS_SERVICE_NAME])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|status| status.success())
 }
 
 pub fn restart_windows_dcserver_and_verify(timeout: Duration) -> Result<(), String> {
@@ -248,35 +235,20 @@ pub fn current_dcserver_launchd_label() -> String {
         .unwrap_or_else(|| AGENTDESK_DCSERVER_LAUNCHD_LABEL.to_string())
 }
 
-pub fn current_dcserver_root_marker() -> Option<String> {
-    trimmed_env(AGENTDESK_ROOT_DIR_ENV)
-}
-
-pub fn dcserver_process_command(pid: u32) -> Option<String> {
-    if !cfg!(unix) {
-        return None;
-    }
-    let output = std::process::Command::new("ps")
+fn dcserver_process_matches_instance(pid: u32) -> bool {
+    let Ok(output) = std::process::Command::new("ps")
         .args(["eww", "-o", "command=", "-p", &pid.to_string()])
         .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let command = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if command.is_empty() {
-        return None;
-    }
-    Some(command)
-}
-
-pub fn dcserver_process_matches_instance(command: &str) -> bool {
-    let is_dcserver = command.contains("agentdesk dcserver");
-    if !is_dcserver {
+    else {
+        return false;
+    };
+    let command = String::from_utf8_lossy(&output.stdout);
+    let command = command.trim();
+    if !output.status.success() || !command.contains("agentdesk dcserver") {
         return false;
     }
 
-    match current_dcserver_root_marker() {
+    match trimmed_env(AGENTDESK_ROOT_DIR_ENV) {
         Some(root) => command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}={root}")),
         None => !command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}=")),
     }
@@ -297,12 +269,7 @@ pub fn dcserver_instance_pids() -> Vec<u32> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
-        .filter(|pid| {
-            dcserver_process_command(*pid)
-                .as_deref()
-                .map(dcserver_process_matches_instance)
-                .unwrap_or(false)
-        })
+        .filter(|pid| dcserver_process_matches_instance(*pid))
         .collect()
 }
 
@@ -330,9 +297,7 @@ pub fn read_release_link_target(path: &Path) -> Option<PathBuf> {
 pub fn update_release_link(link_path: &Path, target: &Path) -> Result<(), String> {
     use std::os::unix::fs::symlink;
 
-    match fs::remove_file(link_path) {
-        Ok(()) | Err(_) => {}
-    }
+    let _ = fs::remove_file(link_path);
     symlink(target, link_path).map_err(|e| format!("create symlink failed: {e}"))
 }
 
@@ -342,12 +307,11 @@ pub fn update_release_link(_link_path: &Path, _target: &Path) -> Result<(), Stri
 }
 
 pub fn dcserver_process_running() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        return is_windows_service_running();
+    if cfg!(target_os = "windows") {
+        is_windows_service_running()
+    } else {
+        !dcserver_instance_pids().is_empty()
     }
-
-    !dcserver_instance_pids().is_empty()
 }
 
 pub fn verify_dcserver_ready_since(start_offset: u64, timeout: Duration) -> Result<(), String> {
@@ -368,17 +332,13 @@ pub fn verify_dcserver_ready_since(start_offset: u64, timeout: Duration) -> Resu
             Ok(bytes) if (start_offset as usize) < bytes.len() => {
                 String::from_utf8_lossy(&bytes[start_offset as usize..]).to_string()
             }
-            Ok(_) => String::new(),
-            Err(_) => String::new(),
+            _ => String::new(),
         };
 
         if recent.contains("Bot connected — Registered commands")
             || recent.contains("✓ Bot connected")
+            || recent.contains("continuing in onboarding mode")
         {
-            return Ok(());
-        }
-
-        if recent.contains("continuing in onboarding mode") {
             return Ok(());
         }
 
@@ -449,10 +409,6 @@ pub fn kill_existing_dcserver_processes() {
         #[cfg(unix)]
         let _ = std::process::Command::new("kill")
             .arg(pid.to_string())
-            .status();
-        #[cfg(not(unix))]
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
             .status();
         killed += 1;
     }
@@ -565,29 +521,19 @@ pub fn handle_restart_dcserver(
         };
     }
 
-    if is_systemd_service_enabled() || is_systemd_service_active() {
+    let (manager, service) = if is_systemd_service_enabled() || is_systemd_service_active() {
         println!("   systemd user service detected: {}", SYSTEMD_SERVICE_NAME);
-        restart_systemd_dcserver_and_verify(READY_TIMEOUT).map(|()| {
-            println!(
-                "✅ Discord bot restarted via systemd '{}' and passed ready check",
-                SYSTEMD_SERVICE_NAME
-            );
-        })?;
-        return Ok(());
-    }
-
-    if is_windows_service_installed() {
+        restart_systemd_dcserver_and_verify(READY_TIMEOUT)?;
+        ("systemd", SYSTEMD_SERVICE_NAME)
+    } else if is_windows_service_installed() {
         println!("   Windows service detected: {}", WINDOWS_SERVICE_NAME);
-        restart_windows_dcserver_and_verify(READY_TIMEOUT).map(|()| {
-            println!(
-                "✅ Discord bot restarted via Windows service '{}' and passed ready check",
-                WINDOWS_SERVICE_NAME
-            );
-        })?;
-        return Ok(());
-    }
-
-    Err("Cannot determine runtime root".to_string())
+        restart_windows_dcserver_and_verify(READY_TIMEOUT)?;
+        ("Windows", WINDOWS_SERVICE_NAME)
+    } else {
+        return Err("Cannot determine runtime root".to_string());
+    };
+    println!("✅ Discord bot restarted via {manager} '{service}' and passed ready check");
+    Ok(())
 }
 
 pub(crate) mod startup;
