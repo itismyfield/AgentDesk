@@ -457,6 +457,14 @@ impl<'a> ClaudeRecord<'a> {
             || self.quiet_stop_summary().is_some()
     }
 
+    pub(crate) fn continuing_stop_summary(self) -> bool {
+        self.kind == Kind::StopSummary
+            && self.raw["preventedContinuation"] == false
+            && self.raw["hookAdditionalContext"]
+                .as_array()
+                .is_some_and(|context| !context.is_empty())
+    }
+
     pub(crate) fn quiet_stop_summary(self) -> Option<&'a str> {
         let empty = |key: &str| self.raw[key].as_array().is_some_and(Vec::is_empty);
         (self.kind == Kind::StopSummary

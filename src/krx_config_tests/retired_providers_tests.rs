@@ -75,10 +75,12 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
         refs.contains(&format!("cluster.capabilities.providers.{provider}")),
         retired
     );
-    let launched: Vec<_> = crate::services::discord::load_discord_bot_launch_configs()
-        .into_iter()
-        .map(|bot| bot.provider)
-        .collect();
+    let launched: Vec<_> = crate::services::discord::load_discord_bot_launch_configs(
+        &crate::config::runtime_config_optional().unwrap_or_default(),
+    )
+    .into_iter()
+    .map(|bot| bot.provider)
+    .collect();
     let expected = match provider.as_str() {
         "claude" => vec![crate::services::provider::ProviderKind::Claude],
         _ => Vec::new(),
