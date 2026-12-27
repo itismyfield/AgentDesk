@@ -1,0 +1,1 @@
+agentdesk services::discord::runtime_bootstrap::bootstrap_tests::bootstrap_session_reset_pending_excludes_restored_model_overrides | removed | #9307 모델 설정 복원이 초기화 대기를 만들지 않는 단언을 restored_settings_count_only_enabled_channels_and_parse_reset_keys에 통합했다.
