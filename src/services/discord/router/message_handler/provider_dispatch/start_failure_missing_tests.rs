@@ -329,7 +329,7 @@ async fn project_card(pool: &sqlx::PgPool) -> serde_json::Value {
 #[cfg(unix)]
 #[test]
 fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
-    use crate::services::claude::hosted_turn::retry_probe::read_for_test;
+    use crate::services::claude::hosted_turn::retry_probe;
     use crate::services::discord::{
         chat_cards::tests::with_desk,
         queue_io::input_owner::{
@@ -373,7 +373,7 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
                 nonce: desk.nonce.clone(),
             };
             let probe = || {
-                read_for_test(
+                retry_probe::read(
                     pool.clone(),
                     owner.clone(),
                     id,

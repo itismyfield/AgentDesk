@@ -30,14 +30,8 @@ pub(in crate::services::discord::turn_presence::activity) async fn read_view(
     let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
-    let record = view_on(shared, provider, channel, &found, &route)?;
-    Some((
-        View {
-            record: Box::new(record.clone()),
-            route,
-        },
-        found,
-    ))
+    let view = view_on(shared, provider, channel, &found, &route)?;
+    Some((view, found))
 }
 
 pub(in crate::services::discord::turn_presence::activity) async fn read_admitted_names(
@@ -59,21 +53,25 @@ pub(in crate::services::discord::turn_presence::activity) async fn read_admitted
         let Some(HostedLookup::Found(found)) = lookups.get(&channel.get()) else {
             return None;
         };
-        let record = view_on(shared, provider, channel, found, &route)?;
-        (record.state == HostedState::Bound).then(|| (channel, record.owner.logical_key.clone()))
+        let View { record, .. } = view_on(shared, provider, channel, found, &route)?;
+        (record.state == HostedState::Bound).then_some((channel, record.owner.logical_key))
     };
     routes.into_iter().filter_map(admitted).collect()
 }
 
-pub(super) fn view_on<'a>(
+pub(super) fn view_on(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-    found: &'a HostedObservation,
+    found: &HostedObservation,
     route: &ReattachRoute,
-) -> Option<&'a HostedExecution> {
+) -> Option<View> {
     reattach_route_is_current(channel.get(), provider, route).then_some(())?;
-    view_at(shared, provider, channel, found, &route.endpoint)
+    let record = view_at(shared, provider, channel, found, &route.endpoint)?;
+    Some(View {
+        record: Box::new(record.clone()),
+        route: route.clone(),
+    })
 }
 
 pub(super) fn canonical_key<'a>(

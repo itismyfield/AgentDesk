@@ -39,18 +39,7 @@ pub fn take() -> Option<RetryObservation> {
     LEFT.with(|left| left.borrow_mut().take())
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn read_for_test(
-    pool: PgPool,
-    owner: HostedOwner,
-    channel: u64,
-    session: String,
-    cause: Cause,
-) -> CauseRead {
-    read(pool, owner, channel, session, cause)
-}
-
-pub(crate) fn read(
+pub fn read(
     pool: PgPool,
     owner: HostedOwner,
     channel: u64,

@@ -686,20 +686,16 @@ impl Quiet {
                 publication::channel_digest_unchanged(pool, wake, now, keys, expected).await
             };
             if let Some((at, generation)) = sample
-                && let Some(record) =
+                && let Some(view) =
                     hosted_bound::view_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
-                let admitted = hosted_bound::View {
-                    record: Box::new(record.clone()),
-                    route: stamp.route.clone(),
-                };
                 (stamp.at, stamp.generation) = (at, generation);
                 lock(&self.hosted).insert(id, stamp);
-                return Some(admitted);
+                return Some(view);
             }
         }
         let generation = self.generation();
-        let (admitted, found) = hosted_bound::read_view(shared, provider, channel).await?;
+        let (view, found) = hosted_bound::read_view(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
@@ -708,12 +704,12 @@ impl Quiet {
                 at: now,
                 generation,
                 found,
-                route: admitted.route.clone(),
+                route: view.route.clone(),
                 digest: (keys, index),
             };
             lock(&self.hosted).insert(id, stamp);
         }
-        Some(admitted)
+        Some(view)
     }
 
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
