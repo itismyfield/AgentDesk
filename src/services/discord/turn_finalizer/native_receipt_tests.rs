@@ -4609,7 +4609,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     chrono::Duration::seconds(8),
                 );
             }
-            if let Some((name, input)) = asked
+            if let Some((name, input)) = &asked
                 && *provider == Claude
             {
                 case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
