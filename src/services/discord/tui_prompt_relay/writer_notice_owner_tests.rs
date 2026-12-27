@@ -56,7 +56,7 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
             let prompt = observed(&format!("writer-notice-{}", uuid::Uuid::new_v4()), raw);
             let decision = relay_observed_prompt_injected_prompt_decision(raw);
             let observation =
-                task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+                task_notification_prompt::observe(&prompt, channel, decision.injected_class).await;
             tokio::time::timeout(
                 Duration::from_secs(5),
                 synthetic_start_wiring::post_passive_prompt_notice(
@@ -148,7 +148,7 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
         async move {
             let decision = relay_observed_prompt_injected_prompt_decision(text);
             let observation =
-                task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+                task_notification_prompt::observe(&prompt, channel, decision.injected_class).await;
             tokio::time::timeout(
                 Duration::from_secs(5),
                 synthetic_start_wiring::post_passive_prompt_notice(
@@ -252,7 +252,8 @@ async fn a_command_finished_before_its_card_is_recorded_is_announced_by_its_repl
     let prompt = observed("quick-background-command", raw);
     let decision = relay_observed_prompt_injected_prompt_decision(raw);
     let channel = ChannelId::new(O_CHANNEL);
-    let observation = task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+    let observation =
+        task_notification_prompt::observe(&prompt, channel, decision.injected_class).await;
     synthetic_start_wiring::post_passive_prompt_notice(
         &shared,
         &prompt,

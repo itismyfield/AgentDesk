@@ -36,7 +36,7 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
         };
         let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
         let observation =
-            task_notification_prompt::observe(&prompt, h.channel_id, decision.injected_class);
+            task_notification_prompt::observe(&prompt, h.channel_id, decision.injected_class).await;
         synthetic_start_wiring::post_passive_prompt_notice(
             &h.shared,
             &prompt,
