@@ -1,7 +1,5 @@
 /*
  * Adapted from affectUI (https://github.com/flohoeller/affectui @ f83f008), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
- * Changes: isolated class/property names, container queries, 44px touch targets,
- * scroll-safe touch selection, reduced-motion scrolling, and resilient measurement.
  */
 "use client";
 
@@ -15,45 +13,25 @@ import {
   type ReactNode,
 } from "react";
 
-/*
- * Segmented Control (Clean) – switch between two to six options, in a single self-contained file.
- * Clean style: "buttons" (the default): separate quiet chips with a hairline, the active one filled light gray;
- * "tray": a compact light-gray track with a white raised pill; "underline": text tabs with a sliding line.
- * The indicator slides to the picked option, short and crisp – its leading edge runs a touch ahead.
- * Labels keep one weight, so nothing shifts; when a label or count changes the control morphs to its new size.
- * Arrow keys, Home and End move and select; press the pill and drag it across the options to pick as you go.
- * If it doesn't fit (phones), it scrolls sideways with soft edges and keeps the active option in view.
- * The styles are injected below, so no extra files are needed.
- */
-
 export type SegmentOption<T extends string = string> = {
   value: T;
   label?: ReactNode;
   icon?: ReactNode;
-  /** A small gray number after the label, e.g. unread items */
   count?: number | string;
-  /** A small tinted tag after the label, e.g. "Save 20%" */
   badge?: ReactNode;
   disabled?: boolean;
-  /** Accessible name – needed when the option only shows an icon */
   ariaLabel?: string;
-  /** With kind="tabs": the id of the panel this tab shows */
   controls?: string;
 };
 
 export type SegmentedControlProps<T extends string = string> = {
   options: SegmentOption<T>[];
-  /** Controlled value */
   value?: T;
-  /** Starting value when uncontrolled – defaults to the first enabled option */
   defaultValue?: T;
   onChange?: (value: T) => void;
   size?: "sm" | "md" | "lg";
-  /** "buttons" = separate chips, the active one filled; "tray" = light track with a raised pill; "underline" = text tabs with a sliding line */
   variant?: "buttons" | "tray" | "underline";
-  /** Fill the container with equal segments */
   fullWidth?: boolean;
-  /** "radio" (a radiogroup, the default) or "tabs" (a tablist that switches panels) */
   kind?: "radio" | "tabs";
   disabled?: boolean;
   "aria-label"?: string;
@@ -82,7 +60,6 @@ export function SegmentedControl<T extends string = string>({
   const scroller = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const pill = useRef<HTMLSpanElement>(null);
-  // Latest value without waiting for a render – dragging picks several options in one frame
   const latest = useRef(current);
   latest.current = current;
   const gliding = useRef(false);
@@ -103,7 +80,6 @@ export function SegmentedControl<T extends string = string>({
     onChange?.(v);
   };
 
-  /** Buttons get the width of their content, so a changed label or count makes them – and the control – glide to the new size */
   const measure = () => {
     const els = buttons();
     if (!els.length || !track.current) return;
@@ -116,7 +92,6 @@ export function SegmentedControl<T extends string = string>({
     } else els.forEach((b, i) => (b.style.width = `${widths[i]}px`));
   };
 
-  /** Moves the pill (or line) under the active option. Without `animate` it follows at once – unless a glide is still running */
   const place = (animate: boolean) => {
     const t = track.current;
     const p = pill.current;
@@ -128,7 +103,6 @@ export function SegmentedControl<T extends string = string>({
     }
     let x = btn.offsetLeft;
     let w = btn.offsetWidth;
-    // The line sits under the text only, not under the whole button
     if (variant === "underline") {
       const content = btn.firstElementChild as HTMLElement;
       x += content.offsetLeft;
@@ -136,7 +110,6 @@ export function SegmentedControl<T extends string = string>({
     }
     const instant = !p.dataset.ready || (!animate && !gliding.current);
     const prev = parseFloat(p.style.left) || 0;
-    // The edge facing the target leads, the other one trails – the stretch
     if (!instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
     if (instant) p.style.transition = "none";
     p.style.opacity = "1";
@@ -149,7 +122,6 @@ export function SegmentedControl<T extends string = string>({
     }
   };
 
-  /** Soft edges only on the sides that can scroll */
   const fades = () => {
     const s = scroller.current;
     if (!s) return;
@@ -159,7 +131,6 @@ export function SegmentedControl<T extends string = string>({
     s.style.setProperty("--aui-segmented-control-clean-fade-r", s.scrollLeft < max - 1 ? "24px" : "0px");
   };
 
-  /** Keeps the active option in view when the control scrolls */
   const reveal = (smooth: boolean) => {
     const s = scroller.current;
     const t = track.current;
@@ -169,7 +140,6 @@ export function SegmentedControl<T extends string = string>({
     s.scrollTo({ left: Math.max(0, left), behavior: smooth && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto" });
   };
 
-  // Sizes: measured on mount and whenever a label, the container or the font changes
   useLayoutEffect(() => {
     const t = track.current;
     const s = scroller.current;
@@ -180,9 +150,7 @@ export function SegmentedControl<T extends string = string>({
       fades();
     };
     sync();
-    // Width transitions only after the first measure, so nothing grows in on load
     const ready = requestAnimationFrame(() => root.current?.setAttribute("data-ready", ""));
-    // One frame later, so setting widths inside the observer never loops
     let frame = 0;
     const ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
       cancelAnimationFrame(frame);
@@ -199,7 +167,6 @@ export function SegmentedControl<T extends string = string>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options.length, fullWidth, variant, size]);
 
-  // A new value: the pill glides there, focus follows if it was inside, and a scrolling control brings it into view
   useLayoutEffect(() => {
     if (placed.current === current) return;
     const first = placed.current === undefined;
@@ -218,8 +185,6 @@ export function SegmentedControl<T extends string = string>({
 
   useEffect(() => () => clearTimeout(glideTimer.current), []);
 
-  /* ---------- Keyboard ---------- */
-
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const enabled = options.filter((o) => !o.disabled);
     if (!enabled.length || disabled) return;
@@ -237,9 +202,6 @@ export function SegmentedControl<T extends string = string>({
     buttons()[options.indexOf(target)]?.focus();
   };
 
-  /* ---------- Pointer: press feedback and dragging across options ---------- */
-
-  /** The option under (or nearest to) a horizontal pointer position */
   const optionAt = (clientX: number) => {
     let best = -1;
     let dist = Infinity;
@@ -266,7 +228,6 @@ export function SegmentedControl<T extends string = string>({
     const touch = e.pointerType === "touch";
     const s = scroller.current;
     const overflow = !!s && s.scrollWidth > s.clientWidth + 1;
-    // Swipes scroll an overflowing control; tapping any option is the drag alternative.
     const drag = !touch || (!overflow && opt.value === latest.current);
     suppressClick.current = false;
     press.current = { id: e.pointerId, touch, drag, x: e.clientX, moved: false };
@@ -276,7 +237,6 @@ export function SegmentedControl<T extends string = string>({
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
-        /* capture is a nicety */
       }
     }
   };
@@ -314,7 +274,6 @@ export function SegmentedControl<T extends string = string>({
         data-full={fullWidth || undefined}
         data-disabled={disabled || undefined}
       >
-        {/* React 19 hoists this into <head> once, no matter how many controls render */}
         <style href="aui-segmented-control-clean" precedence="default">
           {css}
         </style>
@@ -351,14 +310,12 @@ export function SegmentedControl<T extends string = string>({
                   data-active={active || undefined}
                   disabled={o.disabled || disabled}
                   tabIndex={i === tabbable ? 0 : -1}
-                  // Keyboard (Enter / Space) and screen readers – pointers are handled on the track
                   onClick={(event) => {
                     if (event.detail === 0 || !suppressClick.current) select(o.value);
                   }}
                 >
                   <span className="aui-segmented-control-clean__content">
                     {o.icon && <span className="aui-segmented-control-clean__icon">{o.icon}</span>}
-                    {/* One weight for both states – only the color changes, so nothing shifts */}
                     {o.label != null && <span className="aui-segmented-control-clean__label">{o.label}</span>}
                     {o.count != null && (
                       <span key={String(o.count)} className="aui-segmented-control-clean__count">
@@ -377,7 +334,6 @@ export function SegmentedControl<T extends string = string>({
   );
 }
 
-
 const css = /* css */ `
 .aui-segmented-control-clean-container { display: inline-flex; max-width: 100%; min-width: 0; vertical-align: middle; }
 .aui-segmented-control-clean-container[data-full] { display: block; container-type: inline-size; width: 100%; }
@@ -385,7 +341,6 @@ const css = /* css */ `
   .aui-segmented-control-clean[data-size] { --aui-segmented-control-clean-px: 12px; --aui-segmented-control-clean-fs: 14px; --aui-segmented-control-clean-gap: 12px; }
 }
 
-/* Animatable custom properties: the equal segment width and the soft edges glide too */
 @property --aui-segmented-control-clean-min { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @property --aui-segmented-control-clean-fade-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --aui-segmented-control-clean-fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
@@ -404,7 +359,6 @@ const css = /* css */ `
   --aui-segmented-control-clean-accent-soft: rgba(0, 96, 226, 0.08);
   --aui-segmented-control-clean-focus: var(--aui-th-focus, rgba(0, 96, 226, 0.35));
   --aui-segmented-control-clean-ease: cubic-bezier(0.25, 0.9, 0.3, 1);
-  /* Size: md – 28px chips, 4px 10px */
   --aui-segmented-control-clean-h: 28px;
   --aui-segmented-control-clean-px: 10px;
   --aui-segmented-control-clean-fs: 13px;
@@ -434,7 +388,6 @@ const css = /* css */ `
 :where(.aui-segmented-control-clean) button { margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 :where(.aui-segmented-control-clean) svg { display: block; flex: none; }
 
-/* Scrolls sideways only when it doesn't fit; the padding keeps focus rings from being cut off */
 .aui-segmented-control-clean__scroller {
   position: relative;
   flex: 1;
@@ -456,19 +409,15 @@ const css = /* css */ `
   display: flex;
   width: max-content;
   min-width: 100%;
-  /* Horizontal drags move the indicator; vertical ones still scroll the page */
   touch-action: pan-y;
   -webkit-user-select: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-/* When it scrolls, swipes scroll it instead of dragging the indicator */
 .aui-segmented-control-clean[data-overflow] .aui-segmented-control-clean__track { touch-action: pan-x pan-y; }
-/* Equal segments, each as wide as the widest one needs */
 .aui-segmented-control-clean[data-full] .aui-segmented-control-clean__track { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--aui-segmented-control-clean-min), 1fr); }
 .aui-segmented-control-clean[data-ready] .aui-segmented-control-clean__track { transition: --aui-segmented-control-clean-min 200ms var(--aui-segmented-control-clean-ease); }
 
-/* An option */
 .aui-segmented-control-clean__opt {
   position: relative;
   z-index: 1;
@@ -484,7 +433,6 @@ const css = /* css */ `
   word-break: keep-all;
   overflow-wrap: anywhere;
   touch-action: inherit;
-  /* Hover washes are short and crisp, in and out */
   transition: color 90ms ease, background-color 90ms ease;
 }
 .aui-segmented-control-clean[data-ready]:not([data-full]) .aui-segmented-control-clean__opt { transition: color 90ms ease, background-color 90ms ease, width 200ms var(--aui-segmented-control-clean-ease); }
@@ -533,7 +481,6 @@ const css = /* css */ `
 }
 .aui-segmented-control-clean[data-size="sm"] .aui-segmented-control-clean__badge { height: 16px; padding: 0 5px; font-size: 10px; }
 
-/* The indicator: left and right edges slide separately – the one facing the target leads a touch. Short and crisp */
 .aui-segmented-control-clean__pill {
   position: absolute;
   top: 0;
@@ -549,22 +496,17 @@ const css = /* css */ `
 }
 .aui-segmented-control-clean__pill[data-dir="right"] { transition-duration: 220ms, 160ms, 120ms, 120ms; }
 .aui-segmented-control-clean__pill[data-dir="left"] { transition-duration: 160ms, 220ms, 120ms, 120ms; }
-/* Press feedback: the indicator gives a little while held or dragged */
 .aui-segmented-control-clean[data-pressed]:not([data-variant="underline"]) .aui-segmented-control-clean__pill { scale: 0.97; }
 
-/* Buttons (default): separate chips with a hairline; the light-gray fill slides to the active one.
-   The control reaches a few px past its box so focus rings are never clipped, and still lines up with its neighbours */
 .aui-segmented-control-clean[data-variant="buttons"] { --aui-segmented-control-clean-pad: var(--aui-segmented-control-clean-ring); }
 
 .aui-segmented-control-clean[data-variant="buttons"] .aui-segmented-control-clean__track { gap: var(--aui-segmented-control-clean-gap); }
 .aui-segmented-control-clean[data-variant="buttons"] .aui-segmented-control-clean__opt { box-shadow: inset 0 0 0 0.5px var(--aui-segmented-control-clean-line); }
 
-/* Tray: a compact light-gray track with a white raised pill */
 .aui-segmented-control-clean[data-variant="tray"] { background: var(--aui-segmented-control-clean-track); }
 .aui-segmented-control-clean[data-variant="tray"] .aui-segmented-control-clean__opt { height: calc(var(--aui-segmented-control-clean-h) - var(--aui-segmented-control-clean-pad) * 2); }
 .aui-segmented-control-clean[data-variant="tray"] .aui-segmented-control-clean__pill { background: var(--aui-segmented-control-clean-card); box-shadow: var(--aui-segmented-control-clean-card-shadow); }
 
-/* Underline: text tabs on a hairline */
 .aui-segmented-control-clean[data-variant="underline"] { --aui-segmented-control-clean-px: 2px; --aui-segmented-control-clean-gap: 20px; border-radius: 0; box-shadow: inset 0 -0.5px 0 var(--aui-segmented-control-clean-line); }
 .aui-segmented-control-clean[data-variant="underline"] .aui-segmented-control-clean__scroller { padding: 0; }
 .aui-segmented-control-clean[data-variant="underline"]:not([data-full]) .aui-segmented-control-clean__track { gap: var(--aui-segmented-control-clean-gap); }
@@ -578,7 +520,6 @@ const css = /* css */ `
 
 @keyframes aui-segmented-control-clean-in { from { opacity: 0; transform: translateY(2px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
 
-/* Touch screens: every option is a real 44px target, including icon-only options. */
 @media (pointer: coarse) {
   .aui-segmented-control-clean[data-size] { --aui-segmented-control-clean-h: 44px; }
   .aui-segmented-control-clean .aui-segmented-control-clean__opt { min-width: 44px; min-height: 44px; }
@@ -588,7 +529,6 @@ const css = /* css */ `
   .aui-segmented-control-clean *, .aui-segmented-control-clean *::before, .aui-segmented-control-clean *::after { animation: none !important; transition: none !important; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-segmented-control-clean {
   --aui-segmented-control-clean-ink: var(--aui-fg, rgba(255, 255, 255, 0.9));
   --aui-segmented-control-clean-text: var(--aui-fg, rgba(255, 255, 255, 0.62));
