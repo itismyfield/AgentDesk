@@ -434,8 +434,10 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
 }
 
 pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
-    use super::origin::InputOrigin;
-    cfg!(unix) && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
+    use super::origin::{Execution, InputOrigin};
+    let exec = execution(provider, channel);
+    (exec == Execution::Acp || cfg!(unix) && exec == Execution::LocalTui)
+        && exec.owner_takes(InputOrigin::HttpStart)
 }
 
 pub async fn adopt(
@@ -457,9 +459,7 @@ async fn adopt_on(
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
-    use super::origin::Execution::{Acp, LocalTui};
-    let execution = execution(provider, channel.get());
-    if !(execution == Acp || cfg!(unix) && execution == LocalTui) {
+    if !takes_start(provider, channel.get()) {
         return Ok(false);
     }
     let persistence = shared.queue_persistence_context(provider);

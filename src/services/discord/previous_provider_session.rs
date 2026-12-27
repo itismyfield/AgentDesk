@@ -626,10 +626,8 @@ pub async fn expire_before_resume(
         if !recorded.as_ref().is_none_or(ended) {
             return Ok(false);
         }
-        if !matches!(
-            host.await,
-            crate::services::turn_host::TurnHost::NonTerminal
-        ) || !turn.still_expired().await
+        use crate::services::turn_host::TurnHost;
+        if (!relayed && !matches!(host.await, TurnHost::NonTerminal)) || !turn.still_expired().await
         {
             return Err("expired_session_host_unverified");
         }

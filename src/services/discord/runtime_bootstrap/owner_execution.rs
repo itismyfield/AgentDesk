@@ -93,7 +93,12 @@ async fn read_mode(pool: &sqlx::PgPool, channel: u64) -> Result<(), execution::R
     use crate::services::session_host::terminal_switch::restore_mode;
     read_with_deadline("owner_execution.mode", restore_mode(pool, channel))
         .await
-        .unwrap_or_else(|_| Err("channel mode PG read timed out".into()))
+        .unwrap_or_else(|_| {
+            let error = Err("channel mode PG read timed out".into());
+            #[cfg(windows)]
+            let error = crate::services::session_host::terminal_choice::restored(error);
+            error
+        })
         .map_err(execution::ReadError::temporary)
 }
 

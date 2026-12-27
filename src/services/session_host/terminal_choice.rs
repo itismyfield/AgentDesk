@@ -96,6 +96,11 @@ impl Restored {
     }
 }
 
+pub fn restored(result: Result<(), String>) -> Result<(), String> {
+    choices().unread = result.as_ref().err().cloned();
+    result
+}
+
 pub(crate) fn changes() -> u64 {
     choices().changes
 }

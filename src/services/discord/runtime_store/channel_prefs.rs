@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use crate::db::postgres::shared_config::{delete_kv_meta, put_kv_meta};
 use crate::domain::host_observation::EffortResume;
 use crate::services::session_host::terminal_choice::{
-    Mode, Range, Restored, changes, end_switch, install_ranges, switch_mode,
+    Mode, Range, Restored, changes, end_switch, install_ranges, restored, switch_mode,
 };
 
 pub(super) async fn load(pool: &PgPool, key: &str) -> Result<Option<String>, String> {
@@ -116,8 +116,12 @@ pub async fn change_surface(
     Ok(())
 }
 
+pub async fn restore_direct_choices(pool: &PgPool) -> Result<(), String> {
+    restored(restore_surfaces(pool, async |_| Ok(())).await)
+}
+
 pub async fn restore_direct_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
-    restore_surfaces(pool, async |_| Ok(())).await?;
+    restore_direct_choices(pool).await?;
     crate::services::session_host::surface_policy::mode(channel).map(drop)
 }
 

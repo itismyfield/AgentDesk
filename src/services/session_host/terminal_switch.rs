@@ -35,8 +35,7 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         Some(node) => restore(pool, node).await,
         None => Ok(()),
     };
-    choices().unread = restored.as_ref().err().cloned();
-    restored
+    super::terminal_choice::restored(restored)
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
