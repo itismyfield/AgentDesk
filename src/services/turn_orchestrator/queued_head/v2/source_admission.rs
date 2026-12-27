@@ -57,16 +57,16 @@ impl Ticket {
         Ok(Self(raw.to_string()))
     }
 
-    fn prefix(&self) -> String {
+    pub(super) fn prefix(&self) -> String {
         format!("tk:{}:", self.0)
     }
 
     pub(super) fn receipt(&self, original: &PendingQueueItem) -> String {
-        self.receipt_for(&canonical(original))
+        self.receipt_for(&original_digest(original))
     }
 
-    fn receipt_for(&self, canonical: &serde_json::Value) -> String {
-        format!("{}{}", self.prefix(), digest(canonical))
+    fn receipt_for(&self, digest: &str) -> String {
+        format!("{}{digest}", self.prefix())
     }
 }
 
@@ -169,10 +169,6 @@ impl Custody {
         }
     }
 
-    pub(crate) fn resume(original: &PendingQueueItem, ticket: Ticket) -> Self {
-        Self::with_ticket(original, ticket)
-    }
-
     pub fn advance(&mut self, owner: &mut Owner) -> Result<Admitted, AdmitError> {
         if let Some(ticket) = self.ticket.clone() {
             return self.advance_ticket(&ticket, owner, false, &[]);
@@ -241,14 +237,17 @@ impl Custody {
         history: bool,
         known_sources: &[u64],
     ) -> Result<Admitted, AdmitError> {
-        let receipt = ticket.receipt(&self.original);
+        let whole = original_digest(&self.original);
+        let receipt = ticket.receipt_for(&whole);
         let prefix = ticket.prefix();
-        let named = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).cloned();
-        let committed = named(&owner.snapshot);
-        let candidate = (owner.pending.as_ref()).and_then(|(_, next)| named(next));
-        if [&committed, &candidate]
+        let committed = owner.snapshot.ticket_receipt(&prefix);
+        let candidate = owner
+            .pending
+            .as_ref()
+            .and_then(|(_, next)| next.ticket_receipt(&prefix));
+        if committed
             .into_iter()
-            .flatten()
+            .chain(candidate)
             .any(|found| *found != receipt)
         {
             return Err(AdmitError::Conflict(
@@ -268,7 +267,7 @@ impl Custody {
         let Some(mut next) = next else {
             return Err(AdmitError::SourceAlreadyKnown);
         };
-        next.bind_admitted(&receipt, outcome, &digest(&canonical(&self.original)));
+        let _ = next.bind_admitted(&receipt, outcome, &whole);
         let moved = outcome == Admitted::Queued && owner.place_by_message(&mut next, history);
         let result = owner.admit_commit(next, Some(receipt.clone()));
         if moved && matches!(result, Ok(()) | Err(AdmitError::Pending)) {
@@ -300,12 +299,11 @@ impl Owner {
             return Ok(false);
         }
         let receipt = ticket.receipt(original);
-        let index = self.snapshot.queued_index(&receipt);
-        let Some(index) = index else { return Ok(false) };
-        let mut next = self.snapshot.clone();
-        let Some(item) = next.items.get_mut(index) else {
+        let Some(index) = self.snapshot.queued_index(&receipt) else {
             return Ok(false);
         };
+        let mut next = self.snapshot.clone();
+        let item = &mut next.items[index];
         if item.queue_notice_claimed != Some(false) {
             return Ok(false);
         }
@@ -321,18 +319,14 @@ impl Owner {
 
     pub(crate) fn ticket_original(&self, ticket: &Ticket) -> Option<PendingQueueItem> {
         let prefix = ticket.prefix();
-        let candidate = self.pending.as_ref().map(|(_, next)| next);
-        for snapshot in std::iter::once(&self.snapshot).chain(candidate) {
+        for snapshot in self.snapshots() {
             let Some(receipt) = snapshot.ticket_receipt(&prefix) else {
                 continue;
             };
-            let inputs = snapshot.head_injection.iter();
-            let inputs = inputs.chain(snapshot.retained_inputs.iter().map(|r| &r.input));
-            let mut held = snapshot
-                .items
-                .iter()
-                .chain(inputs.flat_map(|i| i.members()));
-            if let Some(found) = held.find(|item| ticket.receipt(item) == *receipt) {
+            if let Some(found) = snapshot
+                .held_items()
+                .find(|item| ticket.receipt(item) == *receipt)
+            {
                 return Some(found.clone());
             }
         }
@@ -369,13 +363,9 @@ impl Owner {
         let binds: Vec<_> = (snapshot.binds())
             .filter(|b| b.receipt == receipt)
             .collect();
-        let live = || {
-            let retained = snapshot.retained_inputs.iter().map(|r| &r.input);
-            snapshot.head_injection.iter().chain(retained)
-        };
         for bind in &binds {
             if let BindAt::Attempt { identity, attempt } = &bind.at
-                && let Some(input) = live().find(|i| {
+                && let Some(input) = snapshot.live_attempts().find(|i| {
                     i.attempt.as_ref() == Some(attempt)
                         && i.members().any(|m| sources::identity(m) == *identity)
                 })
@@ -422,6 +412,26 @@ impl Owner {
     }
 }
 
+impl PendingQueueItem {
+    pub(super) fn matching_queued_binds(&self) -> impl Iterator<Item = &AdmissionBind> {
+        let digest = original_digest(self);
+        self.entry
+            .binds
+            .iter()
+            .filter(move |bind| matches!(&bind.at, BindAt::Queued { item } if *item == digest))
+    }
+}
+
+impl AdmissionBind {
+    pub(super) fn for_attempt(&self, wanted: &AttemptIdentity) -> bool {
+        matches!(&self.at, BindAt::Attempt { attempt, .. } if attempt == wanted)
+    }
+
+    pub(super) fn execution(&self) -> Option<&serde_json::Value> {
+        self.context.as_ref()?.execution.as_ref()
+    }
+}
+
 impl SnapshotV2 {
     pub(super) fn queued_index(&self, receipt: &str) -> Option<usize> {
         self.items.iter().position(|queued| {
@@ -430,10 +440,6 @@ impl SnapshotV2 {
                     && matches!(&bind.at, BindAt::Queued { item } if *item == original_digest(queued))
             })
         })
-    }
-
-    pub(super) fn queued_digest(&self, index: usize) -> Option<String> {
-        self.items.get(index).map(original_digest)
     }
 
     pub(crate) fn closes_opaque_bind(&self, receipt: &str) -> bool {
@@ -466,37 +472,32 @@ impl SnapshotV2 {
         .then_some(row)
     }
 
-    fn bind_admitted(&mut self, receipt: &str, outcome: Admitted, whole: &str) {
-        let at = match outcome {
+    fn bind_admitted(
+        &mut self,
+        receipt: &str,
+        outcome: Admitted,
+        whole: &str,
+    ) -> Option<&mut AdmissionBind> {
+        let (binds, at) = match outcome {
             Admitted::Queued => {
-                let index = self.items.len() - 1;
-                let item = self.queued_digest(index).expect("admitted item is queued");
+                let queued = self.items.last_mut().expect("admitted item is queued");
+                let item = original_digest(queued);
                 if item != whole {
                     self.unbound_admission_members
                         .insert(receipt.to_owned(), item);
-                    return;
+                    return None;
                 }
-                BindAt::Queued { item }
+                (&mut queued.entry.binds, BindAt::Queued { item })
             }
-            Admitted::RetainedOpaque => BindAt::Opaque,
-            Admitted::Duplicate => return,
+            Admitted::RetainedOpaque => (&mut self.admission_binds, BindAt::Opaque),
+            Admitted::Duplicate => return None,
         };
-        let receipt = receipt.to_string();
-        let bind = AdmissionBind {
-            receipt,
+        binds.push(AdmissionBind {
+            receipt: receipt.to_owned(),
             at,
             context: None,
-        };
-        if outcome == Admitted::Queued {
-            self.items
-                .last_mut()
-                .expect("admitted item")
-                .entry
-                .binds
-                .push(bind);
-        } else {
-            self.admission_binds.push(bind);
-        }
+        });
+        binds.last_mut()
     }
 
     pub(super) fn retain_unattempted(&mut self, count: usize) {
@@ -529,8 +530,7 @@ impl SnapshotV2 {
     }
 
     pub(super) fn drop_attempt_binds(&mut self, gone: &AttemptIdentity) {
-        (self.admission_binds)
-            .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt, .. } if attempt == gone));
+        self.admission_binds.retain(|bind| !bind.for_attempt(gone));
     }
 
     pub(super) fn bind_reserved(&mut self) {
@@ -616,10 +616,8 @@ impl SnapshotV2 {
             .map(|b| &b.receipt)
             .collect();
         free.retain(|r| !bound.contains(&r) && !self.routine_withdrawals.contains_key(r));
-        for index in 0..self.items.len() {
-            let Some(item) = self.queued_digest(index) else {
-                continue;
-            };
+        for queued in &mut self.items {
+            let item = original_digest(queued);
             let suffix = format!(":{item}");
             while let Some(at) = free.iter().position(|r| r.ends_with(&suffix)) {
                 let receipt = free.remove(at);
@@ -627,7 +625,7 @@ impl SnapshotV2 {
                     .find(|(r, _)| *r == receipt)
                     .map(|(_, c)| c.clone());
                 let at = BindAt::Queued { item: item.clone() };
-                self.items[index].entry.binds.push(AdmissionBind {
+                queued.entry.binds.push(AdmissionBind {
                     receipt,
                     at,
                     context,
@@ -685,8 +683,7 @@ pub(super) fn same_original(a: &PendingQueueItem, b: &PendingQueueItem) -> bool 
 }
 
 pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64) {
-    let retained = snapshot.retained_inputs.iter().map(|r| &r.input);
-    let input = (snapshot.head_injection.iter().chain(retained)).find(|input| key.matches(input));
+    let input = snapshot.live_attempts().find(|input| key.matches(input));
     let source = input.and_then(|input| input.resolved_source.clone());
     let members: Vec<QueueIdentity> = input
         .map(|input| input.members().map(sources::identity).collect())
@@ -789,7 +786,8 @@ impl Owner {
             };
             fresh = part;
         }
-        if super::effort_continue::queue_full(next.items.len(), continuation) {
+        let capacity = if continuation { 31 } else { 30 };
+        if next.items.len() >= capacity {
             return Err(AdmitError::Full);
         }
         next.push_item(fresh);
@@ -823,8 +821,8 @@ impl super::super::super::ChannelMailboxHandle {
                 "the original's queued generation is unsettled".into(),
             ));
         }
-        self.v2_admit(Arc::new(Mutex::new(Custody::resume(&original, ticket))))
-            .await
+        let custody = Custody::with_ticket(&original, ticket);
+        self.v2_admit(Arc::new(Mutex::new(custody))).await
     }
 
     pub async fn v2_resume_ticket_at_head(
@@ -985,15 +983,15 @@ impl Owner {
         {
             return Ok(outcome);
         }
-        let receipt = ticket.receipt_for(&canonical(original));
+        let canonical = canonical(original);
+        let whole = digest(&canonical);
+        let receipt = ticket.receipt_for(&whole);
         let expected = super::super::v2_types::AdmissionContext {
-            original: Some(canonical(original)),
+            original: Some(canonical),
             execution: Some(execution),
         };
         let prefix = ticket.prefix();
-        for snapshot in
-            std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, next)| next))
-        {
+        for snapshot in self.snapshots() {
             if snapshot.ticket_receipt(&prefix).is_some()
                 && (!snapshot.knows_receipt(&receipt)
                     || Self::context_in(snapshot, &receipt) != Some(&expected))
@@ -1017,17 +1015,12 @@ impl Owner {
         let Some(mut next) = next else {
             return Err(AdmitError::SourceAlreadyKnown);
         };
-        next.bind_admitted(&receipt, outcome, &digest(&canonical(original)));
         let bind = next
-            .items
-            .iter_mut()
-            .flat_map(|i| &mut i.entry.binds)
-            .chain(&mut next.admission_binds)
-            .find(|b| b.receipt == receipt)
+            .bind_admitted(&receipt, outcome, &whole)
             .ok_or_else(|| AdmitError::NotCommitted("admission bind absent".into()))?;
         bind.context = Some(expected);
         if continuation {
-            super::effort_continue::prepend(&mut next);
+            next.items.rotate_right(1);
         }
         let placed = seed.then(|| self.place_seed(&mut next));
         match self.admit_commit(next, Some(receipt.clone())) {
@@ -1076,7 +1069,7 @@ impl super::super::super::ChannelMailboxHandle {
         self.v2_request(move |slot| {
             let owner = slot.as_ref().ok_or("V2 not adopted")?;
             owner.exact_turn(&ticket, &original)?;
-            let receipt = ticket.receipt_for(&canonical(&original));
+            let receipt = ticket.receipt(&original);
             Ok(Owner::context_in(&owner.snapshot, &receipt).and_then(|c| c.execution.clone()))
         })
         .await
