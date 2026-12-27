@@ -453,6 +453,129 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
 }
 
 #[cfg(unix)]
+#[test]
+fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
+    use super::super::owner_input::start_idle;
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as rows};
+    use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
+    use crate::services::discord::catch_up::classification_order_tests::agy_boot;
+    use crate::services::discord::queue_io::input_owner::notice;
+    use crate::services::discord::router::message_handler::HeadlessHost;
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !api_child(concat!(
+        module_path!(),
+        "::queued_start_after_a_host_change_is_kept_with_instructions_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let mut seen = Vec::new();
+        for (id, provider) in [
+            (8212220, ProviderKind::Claude),
+            (8212221, ProviderKind::Codex),
+            (8212222, ProviderKind::Antigravity),
+        ] {
+            let channel = ChannelId::new(id);
+            let host = HeadlessHost::with_provider(&[channel], provider.clone()).await;
+            let boot = (provider == ProviderKind::Antigravity).then(|| {
+                crate::services::tui_o::ownership::gate(provider.as_str()).acquired();
+                agy_boot(id, "book")
+            });
+            host.hold_owner_wakes();
+            let mut owner = rows::owner(&channel.to_string());
+            owner.provider = provider.as_str().into();
+            owner.logical_key = format!("fixture-{channel}");
+            owner.discord_token_hash = host.shared.token_hash.clone();
+            owner.owner_node = "book".into();
+            owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let mut bound = rows::record(&owner, &nonce, HostedState::Bound);
+            let at = bound.location.as_mut().unwrap();
+            at.execution_node = "book".into();
+            at.named_session = crate::domain::provider::naming::build_hosted_session_name(id);
+            bound.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+            rows::insert_session(&host.pool, &bound).await;
+
+            let mailbox = host.shared.mailbox(channel);
+            let queue = host.shared.queue_persistence_context(&provider);
+            mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
+            let context = json!({
+                "origin": "headless", "source": "api",
+                "request_owner": 7, "request_owner_name": "caller"
+            });
+            mailbox
+                .v2_admit_ticket_with_context(
+                    queue_item(id, 42, 7, 1, "queued before the change"),
+                    "queued".into(),
+                    context,
+                )
+                .await
+                .unwrap();
+            let hosts = crate::config::session_hosts::force_at_for_test(
+                Some("book"),
+                &[(id, "book")],
+                "/adk/moved.sock",
+                Some("hosted.default"),
+            );
+            let front = mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    owner.grant_front(&front)?;
+                    Ok(front)
+                })
+                .await
+                .unwrap();
+            let started = start_idle(host.shared.clone(), channel, front);
+            assert!(await_within(started, WAIT_CAP).await.is_err());
+            notice::drain_synchronously_for_tests(&host.pool, &mailbox, provider.as_str(), id)
+                .await
+                .unwrap();
+            let state = mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap();
+            let kept: Vec<_> = state["retained_inputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|kept| kept["input"]["original"]["text"].clone())
+                .collect();
+            let posted: Vec<String> =
+                sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
+                    .bind(format!("channel:{channel}"))
+                    .fetch_all(&host.pool)
+                    .await
+                    .unwrap();
+            let told = posted
+                .iter()
+                .map(|text| text.contains("세션을 종료") && text.contains("다시 보내"))
+                .collect::<Vec<_>>();
+            seen.push((provider, kept, told));
+            drop((hosts, boot, mailbox));
+            host.close().await;
+        }
+        let kept = |provider| {
+            (
+                provider,
+                vec![json!("queued before the change")],
+                vec![true],
+            )
+        };
+        assert_eq!(
+            seen,
+            [
+                kept(ProviderKind::Claude),
+                kept(ProviderKind::Codex),
+                kept(ProviderKind::Antigravity)
+            ]
+        );
+    });
+}
+
+#[cfg(unix)]
 async fn project_stage(pool: &sqlx::PgPool, channel: u64) -> uuid::Uuid {
     use crate::db::projects::{self, items, runs};
     use crate::domain::pipeline::{ProjectInput, ProjectStatus};
