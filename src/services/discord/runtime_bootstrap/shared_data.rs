@@ -145,6 +145,41 @@ pub(super) fn run_bot_build_shared_data(
 }
 
 #[cfg(test)]
+pub(crate) fn shared_data_without_policy_for_tests(
+    registry: &Arc<health::HealthRegistry>,
+    pg_pool: Option<sqlx::PgPool>,
+    #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
+) -> Arc<SharedData> {
+    let shared = run_bot_build_shared_data(
+        DiscordBotSettings::default(),
+        &ProviderKind::Claude,
+        RuntimeServices {
+            initial_skills: Vec::new(),
+            token_hash: "registry-bootstrap".to_owned(),
+            api_port: 9,
+            health_registry: registry.clone(),
+            pg_pool,
+        },
+        ProcessLifecycleCounters {
+            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+        },
+        RestoredSessionState {
+            model_overrides: &[],
+            fast_mode_channels: &[],
+        },
+    );
+    #[cfg(unix)]
+    let mut shared = shared;
+    #[cfg(unix)]
+    if let Some(wake) = owner_wake {
+        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = wake;
+    }
+    shared
+}
+
+#[cfg(test)]
 pub(in crate::services::discord) mod test_fixture {
     use crate::services::discord::SharedData;
     use crate::services::discord::router::ROUTER_PORTS;
@@ -243,5 +278,202 @@ pub(in crate::services::discord) mod test_fixture {
             self.attach(&next);
             next
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RestoreRegistry(Option<Arc<health::HealthRegistry>>);
+
+    impl Drop for RestoreRegistry {
+        fn drop(&mut self) {
+            let restored = self
+                .0
+                .take()
+                .unwrap_or_else(|| Arc::new(health::HealthRegistry::new()));
+            crate::services::discord::health::runtime_registry::publish_runtime_registry(&restored);
+            runtime_store::set_process_generation_for_tests(None);
+        }
+    }
+
+    #[test]
+    fn shared_data_publishes_runtime_registry_without_policy_engine() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
+        let registry = Arc::new(health::HealthRegistry::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let allocations = EngineRuntime::record_allocations_for_tests();
+        let shared = shared_data_without_policy_for_tests(
+            &registry,
+            None,
+            #[cfg(unix)]
+            None,
+        );
+        assert_original_engine_allocation(allocations, &shared);
+        let published = crate::services::discord::health::runtime_registry::runtime_registry()
+            .expect("runtime registry must be published without a policy engine");
+        assert!(Arc::ptr_eq(&published, &registry));
+        let shared_registry = health::registry_for(&shared)
+            .expect("caller retains its registry while the runtime lives");
+        assert!(Arc::ptr_eq(&shared_registry, &registry));
+
+        let replacement = Arc::new(health::HealthRegistry::new());
+        crate::services::discord::health::runtime_registry::publish_runtime_registry(&replacement);
+        let republished = crate::services::discord::health::runtime_registry::runtime_registry();
+        assert!(Arc::ptr_eq(&republished.unwrap(), &replacement));
+        drop(replacement);
+        assert!(crate::services::discord::health::runtime_registry::runtime_registry().is_none());
+    }
+
+    fn assert_original_engine_allocation(
+        allocations: crate::services::discord::health::state::AllocationRecorder,
+        shared: &Arc<SharedData>,
+    ) {
+        let recorded = allocations.finish();
+        assert_eq!(recorded.len(), 1, "one runtime allocation per constructor");
+        assert!(std::ptr::eq(
+            recorded[0].as_ptr(),
+            Arc::as_ptr(&shared.engine)
+        ));
+    }
+
+    fn assert_engine_runtime_identity(shared: &Arc<SharedData>) {
+        use crate::services::discord::health::state::EngineRuntime;
+        let through_shared: &EngineRuntime = shared.as_ref();
+        assert!(std::ptr::eq(through_shared, shared.engine.as_ref()));
+        let retained = Arc::clone(&shared.engine);
+        assert!(Arc::ptr_eq(&retained, &shared.engine));
+        assert!(std::ptr::eq(
+            &shared.session_transition_locks,
+            &retained.session_transition_locks
+        ));
+        assert!(std::ptr::eq(&shared.skills_cache, &retained.skills_cache));
+        assert!(std::ptr::eq(&shared.last_turn_at, &retained.last_turn_at));
+        assert!(std::ptr::eq(&shared.provider, &retained.provider));
+        assert!(std::ptr::eq(&shared.api_port, &retained.api_port));
+        assert!(std::ptr::eq(&shared.pg_pool, &retained.pg_pool));
+        assert!(std::ptr::eq(&shared.core, &retained.core));
+        assert!(std::ptr::eq(&shared.mailboxes, &retained.mailboxes));
+        assert_eq!(Arc::strong_count(&retained), 2);
+    }
+
+    #[tokio::test]
+    async fn shared_data_requires_postgres_fixture() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let pg_test = concat!(
+            module_path!(),
+            "::engine_runtime_both_constructors_preserve_pool_and_policy_pg"
+        )
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap();
+        let output = await_within(
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", pg_test, "--nocapture"])
+                .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
+                .env_remove("AGENTDESK_REQUIRE_PG")
+                .kill_on_drop(true)
+                .output(),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required"),
+            "expected a missing PostgreSQL fixture failure, got {}\n{}\n{stderr}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[tokio::test]
+    async fn engine_runtime_both_constructors_preserve_pool_and_policy_pg() {
+        let base = crate::db::postgres::postgres_test_database_url_base().expect(
+            "POSTGRES_TEST_DATABASE_URL_BASE required for the SharedData constructor PG test",
+        ); // agentdesk-audit: allow-unwrap — test-only fixture requires an explicitly configured PostgreSQL base
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let restore =
+            RestoreRegistry(crate::services::discord::health::runtime_registry::runtime_registry());
+        let database =
+            std::env::var("POSTGRES_TEST_ADMIN_DB").unwrap_or_else(|_| "postgres".into());
+        let pool = crate::db::postgres::connect_test_pool_with_max_connections(
+            &format!("{base}/{database}"),
+            "engine runtime ownership",
+            1,
+        )
+        .await
+        .unwrap();
+        let original_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let original_size = pool.size();
+        for configured in [None, Some(pool.clone())] {
+            let registry = Arc::new(health::HealthRegistry::new());
+            let initial_skills = vec![("retained".into(), "prompt skill".into())];
+            let allocations = EngineRuntime::record_allocations_for_tests();
+            let shared = run_bot_build_shared_data(
+                DiscordBotSettings::default(),
+                &ProviderKind::Codex,
+                RuntimeServices {
+                    initial_skills: initial_skills.clone(),
+                    token_hash: "engine-ownership".into(),
+                    api_port: 8192,
+                    health_registry: registry.clone(),
+                    pg_pool: configured.clone(),
+                },
+                ProcessLifecycleCounters {
+                    global_active: Arc::new(0.into()),
+                    global_finalizing: Arc::new(0.into()),
+                    shutdown_remaining: Arc::new(1.into()),
+                },
+                RestoredSessionState {
+                    model_overrides: &[],
+                    fast_mode_channels: &[],
+                },
+            );
+            assert_original_engine_allocation(allocations, &shared);
+            let allocations = EngineRuntime::record_allocations_for_tests();
+            let fixture = make_shared_data_for_tests_with_storage(configured.clone());
+            assert_original_engine_allocation(allocations, &fixture);
+            assert_engine_runtime_identity(&shared);
+            assert_engine_runtime_identity(&fixture);
+            assert!(shared.engine.core.lock().await.sessions.is_empty());
+            assert!(fixture.engine.core.lock().await.sessions.is_empty());
+            assert!(shared.engine.mailboxes.snapshot_all().await.is_empty());
+            assert!(fixture.engine.mailboxes.snapshot_all().await.is_empty());
+            assert!(!Arc::ptr_eq(&shared.engine, &fixture.engine));
+            assert_eq!(shared.engine.provider, ProviderKind::Codex);
+            assert_eq!(shared.engine.api_port, 8192);
+            assert_eq!(*shared.engine.skills_cache.read().await, initial_skills);
+            assert_eq!(shared.pg_pool.is_some(), configured.is_some());
+            assert_eq!(fixture.engine.pg_pool.is_some(), configured.is_some());
+            if configured.is_some() {
+                for stored in [
+                    &shared.pg_pool,
+                    &shared.engine.pg_pool,
+                    &fixture.pg_pool,
+                    &fixture.engine.pg_pool,
+                ] {
+                    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                        .fetch_one(stored.as_ref().unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(pid, original_pid);
+                }
+            }
+            assert_eq!(pool.size(), original_size);
+        }
+        pool.close().await;
+        drop(restore);
+        drop(root);
     }
 }

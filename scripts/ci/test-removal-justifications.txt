@@ -100,7 +100,6 @@ agentdesk services::discord::health::provider_probe::tests::* | removed | #11789
 agentdesk services::discord::health::recovery::hard_stop_completion_event_tests::* | removed | #11789 같은 정지 길을 런타임 조합만 바꿔 되풀이한다. 주인 판정과 대기열 복원은 남긴다.
 agentdesk services::discord::health::recovery::self_watchdog::tests::* | removed | #11789 기본값 상수를 고정한다.
 agentdesk services::discord::health::routine_delivery::tests::* | removed | #11789 알림 전송 본문의 표시 플래그 모양만 본다.
-agentdesk services::discord::health::session_enrichment::tests::* | removed | #11789 응답 필드가 비었는지만 본다.
 agentdesk services::discord::health::snapshot::health_observation::pg_tests::* | removed | #11789 SQL 호출 횟수를 고정한다.
 agentdesk services::discord::health::snapshot::tests::* | removed | #11789 응답 필드 생략과 내부 조회 방식을 고정한다.
 agentdesk services::discord::health::tests::* | removed | #11789 카드 단추 모양과 내부 읽기 창, 설정 조회 도우미를 확인한다. 카드 복구와 재시작은 남긴다.
@@ -115,7 +114,6 @@ agentdesk services::discord::runtime_bootstrap::intake_delivery_sweep::tests::* 
 agentdesk services::discord::runtime_bootstrap::o_writer_host::thread_lookup_tests::* | removed | #11789 설치하지 않는 배선만 확인한다.
 agentdesk services::discord::runtime_bootstrap::owner_execution::child_view_tests::* | removed | #11789 읽기와 반환의 내부 순서를 고정한다.
 agentdesk services::discord::runtime_bootstrap::owner_execution::tests::* | removed | #11789 빈 표를 읽는 횟수를 고정한다.
-agentdesk services::discord::runtime_bootstrap::shared_data::tests::* | removed | #11789 내부 할당 횟수와 참조 동일성, 시험 DB 도우미를 확인한다.
 agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::* | removed | #11789 시험용 신호 주입 도구를 자식 시험으로 다시 확인한다.
 agentdesk services::discord::runtime_bootstrap::snapshot_reader_tests::* | removed | #11789 선택 도우미를 채널 값만 바꿔 확인한다.
 agentdesk services::discord::runtime_bootstrap::spawns::tests::* | removed | #11789 재시작 표지 파일을 쓰고 지우는 내부 단계를 되풀이한다. 확정 뒤 취소와 되돌리기는 남긴다.

@@ -11,8 +11,8 @@ use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
 pub(in crate::services::discord) mod i7441_tests;
 use super::{
     CatchUpClassification, CatchUpDeps, CatchUpDiscordApi, CatchUpMessageView, ChannelId,
-    MessageId, ProviderKind, RuntimeChannelBindingStatus, classify_catch_up_message,
-    run_catch_up_sweep,
+    MessageId, ProviderKind, RuntimeChannelBindingStatus, catch_up_intervention_text,
+    classify_catch_up_message, run_catch_up_sweep,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
@@ -37,6 +37,45 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
         age_secs,
         trimmed_text: text.trim().to_string(),
     }
+}
+
+#[test]
+fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected() {
+    let visible_marker = "[origin=operational_alert]please resume my work";
+    let human = view(HUMAN_ID, false, 60, visible_marker);
+    let bot = view(ANNOUNCE_BOT_ID, true, 60, visible_marker);
+
+    assert_eq!(
+        classify_catch_up_message(
+            &human,
+            &HashSet::new(),
+            &HashSet::new(),
+            300,
+            &[ANNOUNCE_BOT_ID],
+            Some(ANNOUNCE_BOT_ID),
+            Some(NOTIFY_BOT_ID),
+        ),
+        CatchUpClassification::Recover,
+        "a human's visible provenance literal must not discard catch-up input"
+    );
+    assert_eq!(
+        catch_up_intervention_text(visible_marker),
+        "please resume my work",
+        "catch-up must strip the visible provenance literal before enqueueing human text"
+    );
+    assert_eq!(
+        classify_catch_up_message(
+            &bot,
+            &HashSet::new(),
+            &HashSet::new(),
+            300,
+            &[ANNOUNCE_BOT_ID],
+            Some(ANNOUNCE_BOT_ID),
+            Some(NOTIFY_BOT_ID),
+        ),
+        CatchUpClassification::NotAllowed,
+        "the same marker must continue to reject an announce-bot sender"
+    );
 }
 
 #[test]

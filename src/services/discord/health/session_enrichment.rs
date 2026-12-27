@@ -107,3 +107,41 @@ impl SessionEnrichment {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::discord;
+    #[tokio::test]
+    async fn the_health_poll_reports_an_absent_coordinate_as_absent() {
+        let shared = discord::make_shared_data_for_tests();
+        let channel = ChannelId::new(5_071_000_000_000_043);
+
+        let missed = SessionEnrichment::load(&shared, None, channel).await;
+        assert_eq!(
+            missed.coord_observation,
+            CoordFrontierObservation::Absent,
+            "a channel with no coordinate entry must poll as Absent, not as a zero frontier"
+        );
+        assert_eq!(
+            missed.last_relay_offset, 0,
+            "the tuple's unwrap_or zero is unchanged — S2 owns making it unknown"
+        );
+        assert!(
+            !shared.tmux_relay_coords.contains_key(&channel),
+            "the poll must not create the entry it failed to find"
+        );
+
+        shared.delivery_lease(channel);
+        let present = SessionEnrichment::load(&shared, None, channel).await;
+        assert_eq!(
+            present.coord_observation,
+            CoordFrontierObservation::PresentZero,
+            "an entry that never advanced is a different fact from no entry"
+        );
+        assert_eq!(
+            present.last_relay_offset, missed.last_relay_offset,
+            "both readings still produce the same frontier — only the provenance separates them"
+        );
+    }
+}
