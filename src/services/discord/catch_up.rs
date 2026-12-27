@@ -51,8 +51,6 @@ pub(in crate::services::discord) mod tenure_gate;
 #[path = "catch_up/classification_order_tests.rs"]
 pub(in crate::services::discord) mod classification_order_tests;
 
-#[cfg(test)]
-use api::FetchError;
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
 #[cfg(test)]
 use classification::classify_catch_up_message;
@@ -1000,6 +998,7 @@ fn ready_for_recovery_tests(channel: ChannelId) -> Option<RecoveryReadyForTests>
 
 #[cfg(test)]
 mod catch_up_recovery_tests {
+    use super::api::FetchError;
     use super::classification_order_tests::{
         discord_message, message_id_with_age as recent_message_id_with_age, scoped_runtime_root,
         write_checkpoint as write_last_message_checkpoint,
