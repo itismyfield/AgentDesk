@@ -18,21 +18,13 @@ pub struct QueueIdentity {
 
 impl QueueIdentity {
     pub fn of(item: &Intervention) -> Self {
-        let ids = match item.source_message_ids.as_slice() {
-            [] => vec![item.message_id],
-            ids => ids.to_vec(),
-        };
-        let generation = |id: MessageId| {
-            let owners = item.source_message_queued_generations.iter();
-            owners
-                .filter(|owner| owner.message_id == id)
-                .map(|owner| owner.queued_generation)
-                .next()
-                .unwrap_or(item.queued_generation)
-        };
-        let sources = ids.into_iter().map(|id| SourceIdentity {
+        let sources = item.source_ids().iter().map(|&id| SourceIdentity {
             message_id: id.get(),
-            queued_generation: generation(id),
+            queued_generation: item
+                .source_message_queued_generations
+                .iter()
+                .find(|owner| owner.message_id == id)
+                .map_or(item.queued_generation, |owner| owner.queued_generation),
         });
         Self {
             primary: item.message_id.get(),
