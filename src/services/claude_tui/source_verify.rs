@@ -12,10 +12,10 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::tui_prompt_dedupe::binding_events::{HookSignal, SourceId};
 
 mod renumber;
+pub(crate) use renumber::before_boot;
 #[cfg(test)]
 pub(crate) use renumber::boot_time_for_tests;
 use renumber::renumbered;
-pub(crate) use renumber::{before_boot, renumbered_file};
 
 const FIRST_RECORD_LIMIT: u64 = 1 << 20;
 

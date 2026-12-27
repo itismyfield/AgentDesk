@@ -3,7 +3,7 @@ use uuid::Uuid;
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::domain::provider::ProviderKind;
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::session_host::ServerWitness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +15,7 @@ pub enum Driver {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedStdio {
     pub logical_channel: u64,
-    pub endpoint: HerdrLaunchEndpoint,
+    pub endpoint: HostedLaunchEndpoint,
     pub owner: HostedOwner,
     pub identity: SessionIdentityKind,
     pub execution_nonce: Uuid,

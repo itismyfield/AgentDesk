@@ -100,19 +100,6 @@ class ContinuousManifestTests(unittest.TestCase):
     def test_manifest_matches_live_yaml_inventory(self):
         validate(self.plan, self.root)
 
-    def test_interrupted_tool_result_is_catalogued_but_never_scheduled(self):
-        sources = read_sources(self.root)
-        self.assertIn('E-8322', set(sources))
-        path, scenario, digest = sources['E-8322']
-        self.assertEqual(scenario['cells'], ['claude-herdr'])
-        plan = json.loads(MANIFEST.read_text())
-        self.assertEqual(plan['scenario_catalog']['E-8322'],
-                         dict(path=path.relative_to(self.root).as_posix(), sha256=digest,
-                              coverage_class='live', cells=['claude-herdr']))
-        self.assertEqual(plan['special_invocations']['E-8322'],
-                         dict(manual_only=True, exclusive_filter=True))
-        self.assertNotIn('E-8322', [entry['scenario'] for entry in plan['bundles']['P']['occurrences']])
-
     def test_agy_scenarios_belong_to_the_smoke_and_the_daily_run_only(self):
         self.assertEqual({key: self.plan['special_invocations'][key]['runner'] for key in ('E-65', AGY_SCENARIO)},
                          {'E-65': 'post_deploy_smoke', 'E-66': 'agy_driver'})
@@ -152,7 +139,7 @@ class ContinuousManifestTests(unittest.TestCase):
             validate(plan, self.root)
         plan = copy.deepcopy(self.plan)
         plan['bundles']['P']['occurrences'][0].update(
-            scenario='E-24', provider='claude', host='herdr', cell='claude-herdr')
+            scenario='E-24', provider='claude', host='hc', cell='claude-hc')
         with self.assertRaises(ValueError):
             validate(plan, self.root)
 

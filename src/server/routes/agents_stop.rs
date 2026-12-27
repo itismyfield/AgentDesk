@@ -50,10 +50,10 @@ pub async fn stop_agent_turn(
 
     #[cfg(unix)]
     if let Some(session) = session.as_ref().filter(|candidate| candidate.is_working)
-        && let Some(expected) = &session.herdr_stop
+        && let Some(expected) = &session.hosted_stop
         && let Some(registry) = state.health_registry.as_deref()
     {
-        let stop = crate::services::discord::run_herdr_agent_stop;
+        let stop = crate::services::discord::run_hosted_agent_stop;
         if let Some(mut body) = stop(registry, expected).await {
             let accepted = matches!(
                 body["intent"].as_str(),
@@ -82,9 +82,9 @@ pub async fn stop_agent_turn(
         let reason = session.host_unsupported.as_deref();
         #[cfg(unix)]
         let reason = reason.or(session
-            .herdr_stop
+            .hosted_stop
             .as_ref()
-            .map(|_| "no matching Herdr holder turn"));
+            .map(|_| "no matching Hosted holder turn"));
         if let Some(reason) = reason {
             let (unsupported, key) = ("session_host_unverified", &session.session_key);
             let body = json!({"error": reason, "unsupported": unsupported, "session_key": key});

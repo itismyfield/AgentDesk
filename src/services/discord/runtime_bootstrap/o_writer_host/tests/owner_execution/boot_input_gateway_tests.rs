@@ -130,7 +130,6 @@ async fn first_gateway_input_between_actor_resume_and_writer_publication_is_deli
 async fn ready_gateway(f: &Fixture) -> impl Sized + use<> {
     let hosts =
         crate::config::session_hosts::force_for_test(Some("mac-a"), &[(f.channel, "mac-a")]);
-    let switch = crate::services::turn_host::force_switch_for_test(Some(true));
     prepare_gateway(f).await;
     let policy = sqlx::query("UPDATE agents SET discord_channel_id=$1, preferred_intake_node_labels=jsonb_build_array('local') WHERE id='custody-agent'")
         .bind(f.channel.to_string()).execute(f.shared.pg_pool.as_ref().unwrap()).await.unwrap();
@@ -141,7 +140,7 @@ async fn ready_gateway(f: &Fixture) -> impl Sized + use<> {
             .unwrap();
     std::fs::create_dir_all(workspace).unwrap();
     f.shared.turn_view_reconciler.enable_test_http_reactions();
-    (hosts, switch)
+    hosts
 }
 
 async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {

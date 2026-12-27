@@ -289,10 +289,10 @@ class DocTouchRulesTest(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
-    def test_herdr_execution_change_requires_change_surfaces_touch(self) -> None:
+    def test_hosted_execution_change_requires_change_surfaces_touch(self) -> None:
         for path in (
-            "src/services/discord/recovery_engine/herdr_reader.rs",
-            "src/services/discord/herdr_terminate.rs",
+            "src/services/discord/recovery_engine/session_reader.rs",
+            "src/services/discord/session_termination.rs",
         ):
             with self.subTest(path=path):
                 findings = CHECKER.check_doc_touch_rules({path})

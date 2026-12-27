@@ -31,7 +31,9 @@ pub(super) async fn diagnostic_pane(
     let HostedRecord::Known(record) = row.record else {
         return ("unsupported-host", None);
     };
-    let execution = registry::recorded(&record);
+    let Some(execution) = registry::recorded(&record) else {
+        return ("unsupported-host", None);
+    };
     tokio::task::spawn_blocking(move || match execution.presence() {
         Some(HostPresence::Present) => {
             let cwd = include_cwd

@@ -33,9 +33,6 @@ pub(super) mod etag;
 mod execution_requirements;
 pub mod github;
 pub mod health_api;
-#[cfg(unix)]
-#[cfg(unix)]
-mod herdr_terminate;
 mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
@@ -59,6 +56,9 @@ pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
 mod session_evidence;
+#[cfg(unix)]
+#[cfg(unix)]
+mod session_termination;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
@@ -328,7 +328,7 @@ fn response_is_json(response: &Response) -> bool {
 }
 
 #[cfg(all(test, unix))]
-pub(crate) use herdr_terminate::tests::app as herdr_terminate_test_app;
+pub(crate) use session_termination::tests::app as session_termination_test_app;
 
 #[cfg(test)]
 pub(crate) use queue_api::forwarding_tests::{
