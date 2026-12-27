@@ -52,8 +52,8 @@ function localModels() {
 function echo(text: string, history: string[], playing: string) {
   const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
   const a = normalize(text)
+  if (a.length < 3) return [...history, playing].some(sentence => normalize(sentence).startsWith(a))
   const b = normalize(history.join('') + (history.at(-1) === playing ? '' : playing))
-  if (a.length < 3) return !a || a === b
   let row = new Array<number>(b.length + 1).fill(0)
   for (let i = 0; i < a.length; i++) {
     const next = [i + 1]

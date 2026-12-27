@@ -157,6 +157,7 @@ test('voice_echo_during_a_turn_never_reaches_classification', async t => {
   const one = '빌드가 모두 통과했어', two = '이제 배포만 남아 있어'
   for (const [name, before, during, text] of [
     ['연속 재생', one, two, one + two],
+    ['두 번째 문장의 두 글자 에코', one, '“지금 배포 상태를 확인하고 있어”', '지금'],
     ['오인식한 일부', '지금 배포 상태를 확인하고 있어', '', '지금 배포 상대를'],
     ['발화 도중 재생 시작', '', one, '음 ' + one],
   ]) {
@@ -189,5 +190,6 @@ test('voice_stop_inside_a_longer_playback_is_not_echo', async t => {
     classify: async () => '중단',
   })
   await f.say()
+  assert.deepEqual(f.external, ['멈춰'])
   assert.deepEqual(f.output, ['멈춰/중단'])
 })
