@@ -72,7 +72,6 @@ pub(crate) struct WaitingCancelReport {
 const OBSERVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 const SERVER_AUTHOR: u64 = 1;
 
-#[cfg(unix)]
 fn journal_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
     use crate::services::tui_o::store::agy_delivery::running_origins;
     if crate::services::agy_acp::dialect::Dialect::named(provider).is_none() {
@@ -85,11 +84,6 @@ fn journal_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, S
         .into_iter()
         .map(|(id, origin)| (id.get(), origin))
         .collect())
-}
-
-#[cfg(not(unix))]
-fn journal_origins(_provider: &str, _channel: u64) -> Result<Vec<(u64, String)>, String> {
-    Ok(Vec::new())
 }
 
 #[async_trait::async_trait]

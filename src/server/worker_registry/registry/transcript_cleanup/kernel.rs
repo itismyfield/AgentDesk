@@ -1137,16 +1137,18 @@ mod relay_retention_tests {
         owner.runtime_root = root.display().to_string();
         let plan = RecordedStdio {
             logical_channel: channel,
-            endpoint: HostedLaunchEndpoint {
-                execution_node: owner.owner_node.clone(),
-                config_key: "fixture".into(),
-                socket_addr: "/tmp/hosted-test.sock".into(),
-                session_name: "fixture".into(),
-            },
+            core: Some(crate::services::agy_acp::plan::RelayCore {
+                endpoint: HostedLaunchEndpoint {
+                    execution_node: owner.owner_node.clone(),
+                    config_key: "fixture".into(),
+                    socket_addr: "/tmp/hosted-test.sock".into(),
+                    session_name: "fixture".into(),
+                },
+                witness: ServerWitness::for_test(1),
+            }),
             owner,
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: Uuid::new_v4(),
-            witness: ServerWitness::for_test(1),
         };
         let tmp = root.join(format!("agy_acp/{channel}/tmp"));
         fs::create_dir_all(&tmp).unwrap();

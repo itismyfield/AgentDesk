@@ -147,11 +147,7 @@ pub(super) async fn restore_queued_work(
                     || owners.is_some_and(|owners| owners.knows(channel.get())))
         });
         let recover = |channel| async move {
-            let recovered =
-                super::super::router::message_handler::owner_recover(shared, channel).await;
-            if cfg!(windows) && !recovered {
-                return;
-            }
+            super::super::router::message_handler::owner_recover(shared, channel).await;
             shared.finish_restart_work(channel, RestartWork::Owner);
         };
         futures::future::join(
@@ -163,7 +159,6 @@ pub(super) async fn restore_queued_work(
             },
         )
         .await;
-        #[cfg(unix)]
         for channel in shared.remaining_restart_work(RestartWork::Owner) {
             shared.finish_restart_work(channel, RestartWork::Owner);
         }

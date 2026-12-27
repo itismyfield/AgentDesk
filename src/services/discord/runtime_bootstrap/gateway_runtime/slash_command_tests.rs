@@ -1162,16 +1162,18 @@ fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str
     owner.provider = "antigravity".into();
     let plan = crate::services::agy_acp::plan::RecordedStdio {
         logical_channel: channel,
-        endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
-            execution_node: owner.owner_node.clone(),
-            config_key: "test".into(),
-            socket_addr: "/tmp/hosted-test.sock".into(),
-            session_name: "test".into(),
-        },
+        core: Some(crate::services::agy_acp::plan::RelayCore {
+            endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
+                execution_node: owner.owner_node.clone(),
+                config_key: "test".into(),
+                socket_addr: "/tmp/hosted-test.sock".into(),
+                session_name: "test".into(),
+            },
+            witness: crate::services::session_host::ServerWitness::for_test(1),
+        }),
         owner,
         identity: SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: crate::services::session_host::ServerWitness::for_test(1),
     };
     let provider = crate::services::agy_acp::lifecycle_tests::fake_launch(&root, "pending");
     let entry = std::path::Path::new("/bin/false");

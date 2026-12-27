@@ -14,8 +14,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use super::journal::{check_socket, create_directory, invalid, open_private};
+use super::journal::{SPEC, check_socket, create_directory, invalid, lifetime_lock, open_private};
 use super::{Controller, Header, Prefix, Relay};
+use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::domain::host_observation as engines;
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
@@ -23,12 +24,12 @@ use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
 use crate::services::process::reaping::CommandReapExt;
-use crate::services::session_host::ServerWitness;
+use crate::services::session_host::{ServerWitness, process_stamp};
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
 pub const RELAY_ENV: &str = "AGENTDESK_AGY_ACP_RELAY_SPEC";
-const SPEC: &str = "spec.json";
 const RELAY: &str = "relay";
+const PROCESS: &str = "process.json";
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -40,9 +41,16 @@ pub(crate) struct Spec {
     cwd: PathBuf,
     env: Vec<(String, String)>,
     unset_env: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
 }
 
 impl Spec {
+    pub(crate) fn process(&self) -> Option<ProcessStamp> {
+        let file = open_private(&self.dir.with_file_name(PROCESS)).ok()?;
+        serde_json::from_reader(file).ok()
+    }
+
     pub(crate) fn recorded(&self) -> bool {
         Prefix::header(&self.dir, self.header.log_id).is_ok_and(|header| header == self.header)
     }
@@ -65,17 +73,6 @@ pub struct CreateView<'a> {
     pub cwd: &'a Path,
     pub command: &'a str,
     pub witness: &'a ServerWitness,
-}
-
-fn lifetime_lock(base: &Path) -> io::Result<fs::File> {
-    #[cfg(unix)]
-    {
-        fs::File::open(base)
-    }
-    #[cfg(windows)]
-    {
-        open_private(&base.join(SPEC))
-    }
 }
 
 pub fn retention_status(
@@ -162,6 +159,21 @@ fn detached_command() -> io::Result<std::process::Command> {
     Ok(command)
 }
 
+#[cfg(all(unix, test))]
+fn detached_command() -> io::Result<std::process::Command> {
+    use std::os::unix::process::CommandExt;
+    let module = module_path!().split_once("::").unwrap().1;
+    let entry = format!("{module}::recorded_tests::relay_started_without_a_terminal");
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["--exact", &entry])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
 #[cfg(windows)]
 fn run_detached() -> io::Result<()> {
     let status = detached_command()?.status()?;
@@ -204,6 +216,7 @@ impl RelayLaunch {
             cwd: provider.cwd.clone(),
             env: resolved_env(provider),
             unset_env: provider.unset_env.clone(),
+            direct: plan.core.is_none(),
         };
         let mut file = create_private(&spec_path, false)?;
         file.write_all(&serde_json::to_vec(&spec)?)?;
@@ -358,10 +371,11 @@ impl RelayLaunch {
     }
 
     pub fn admit(&self, create: CreateView<'_>) -> Result<(), String> {
-        if create.witness != &self.plan.witness {
+        let core = self.plan.core.as_ref().ok_or("relay runs without a core")?;
+        if create.witness != &core.witness {
             return Err("relay create witness differs from the plan".into());
         }
-        if create.endpoint != &self.plan.endpoint || create.label != self.plan.owner.logical_key {
+        if create.endpoint != &core.endpoint || create.label != self.plan.owner.logical_key {
             return Err("relay create names another owner or endpoint".into());
         }
         if create.nonce != self.plan.nonce() {
@@ -371,6 +385,27 @@ impl RelayLaunch {
             return Err("relay create names another command".into());
         }
         Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_direct(&self) -> io::Result<ProcessStamp> {
+        let spec = self.dir.with_file_name(SPEC);
+        let context = context_path(&self.plan.owner.provider, &self.plan.nonce())?;
+        let mut command = detached_command()?;
+        command.env(RELAY_ENV, spec).env(CONTEXT_ENV, context);
+        #[cfg(windows)]
+        let mut relay = command.spawn()?;
+        #[cfg(unix)]
+        let mut relay = command.spawn_reaping()?;
+        process_stamp(relay.id()).map_err(|error| {
+            let _ = relay.kill().and_then(|()| relay.wait());
+            io::Error::other(format!("{error:?}"))
+        })
+    }
+
+    #[cfg(not(any(windows, test)))]
+    pub(crate) fn start_direct(&self) -> io::Result<ProcessStamp> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub async fn attach(&self, within: Duration) -> io::Result<Controller> {
@@ -427,6 +462,11 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     let spec: Spec = serde_json::from_slice(&body).map_err(|_| invalid("invalid relay spec"))?;
     if base.join(RELAY) != spec.dir {
         return Err(invalid("relay spec names another directory"));
+    }
+    if spec.direct {
+        let process = process_stamp(std::process::id())
+            .map_err(|error| io::Error::other(format!("{error:?}")))?;
+        super::journal::replace_json(&base.join(PROCESS), &process)?;
     }
     let relay = Relay::create(&spec.dir, spec.header)?.observing(on_tool_result)?;
     let mut command = std::process::Command::new(&spec.program);
@@ -585,6 +625,14 @@ mod recorded_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn relay_started_without_a_terminal() {
+        if let Some(served) = super::run_from_env(|_, _| {}) {
+            served.unwrap();
+        }
+    }
+
     pub(super) struct TestRelay {
         pub(super) launch: RelayLaunch,
         pub(super) running: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -595,19 +643,21 @@ mod recorded_tests {
         pub(super) fn plan() -> RecordedStdio {
             RecordedStdio {
                 logical_channel: 41,
-                endpoint: HostedLaunchEndpoint {
-                    execution_node: "test".into(),
-                    config_key: "fixture".into(),
-                    socket_addr: "/tmp/hosted-test.sock".into(),
-                    session_name: "fixture".into(),
-                },
+                core: Some(crate::services::agy_acp::plan::RelayCore {
+                    endpoint: HostedLaunchEndpoint {
+                        execution_node: "test".into(),
+                        config_key: "fixture".into(),
+                        socket_addr: "/tmp/hosted-test.sock".into(),
+                        session_name: "fixture".into(),
+                    },
+                    witness: ServerWitness::for_test(1),
+                }),
                 owner: HostedOwner {
                     provider: "antigravity".into(),
                     ..owner("41")
                 },
                 identity: SessionIdentityKind::DiscordChannel,
                 execution_nonce: Uuid::new_v4(),
-                witness: ServerWitness::for_test(1),
             }
         }
 

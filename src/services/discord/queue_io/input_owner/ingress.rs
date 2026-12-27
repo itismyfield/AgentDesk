@@ -459,7 +459,7 @@ async fn adopt_on(
 ) -> Result<bool, String> {
     use super::origin::Execution::{Acp, LocalTui};
     let execution = execution(provider, channel.get());
-    if !cfg!(unix) || !matches!(execution, LocalTui | Acp) {
+    if !(execution == Acp || cfg!(unix) && execution == LocalTui) {
         return Ok(false);
     }
     let persistence = shared.queue_persistence_context(provider);

@@ -90,17 +90,19 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
     };
     let plan = RecordedStdio {
         logical_channel: 1_479_671_299_260_000_006,
-        endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
-            execution_node: "test-node".into(),
-            config_key: "hosted.default".into(),
-            socket_addr: "/adk/hosted.sock".into(),
-            session_name: "agentdesk".into(),
-        },
+        core: Some(crate::services::agy_acp::plan::RelayCore {
+            endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
+                execution_node: "test-node".into(),
+                config_key: "hosted.default".into(),
+                socket_addr: "/adk/hosted.sock".into(),
+                session_name: "agentdesk".into(),
+            },
+            witness: crate::services::session_host::ServerWitness::for_test(1),
+        }),
         owner,
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: crate::services::session_host::ServerWitness::for_test(1),
     };
     let provider = fake_launch(tmp.path(), "pane");
     let entry = std::env::current_exe().unwrap();
@@ -186,17 +188,19 @@ fn recorded_relay_enters_from_test_instance_hosted_home() {
     owner.runtime_root = root.display().to_string();
     let plan = RecordedStdio {
         logical_channel: 7,
-        endpoint: HostedLaunchEndpoint {
-            execution_node: owner.owner_node.clone(),
-            config_key: "test".into(),
-            socket_addr: root.join("runtime/hc/socket").display().to_string(),
-            session_name: "test".into(),
-        },
+        core: Some(crate::services::agy_acp::plan::RelayCore {
+            endpoint: HostedLaunchEndpoint {
+                execution_node: owner.owner_node.clone(),
+                config_key: "test".into(),
+                socket_addr: root.join("runtime/hc/socket").display().to_string(),
+                session_name: "test".into(),
+            },
+            witness: ServerWitness::for_test(1),
+        }),
         owner,
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: ServerWitness::for_test(1),
     };
     let provider = Launch {
         program: "/bin/sh".into(),

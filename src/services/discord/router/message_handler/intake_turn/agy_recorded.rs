@@ -17,11 +17,13 @@ use super::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
+#[cfg(unix)]
 use crate::services::discord::official_range;
 pub(super) use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::execution_of,
 };
+#[cfg(unix)]
 use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
@@ -34,11 +36,11 @@ use crate::services::tui_o::{
         produce_recorded, settled_input, unfinished,
     },
 };
-use crate::services::turn_host::{TurnHost, recorded_endpoint};
+use crate::services::turn_host::{TurnHost, recorded_seat};
 
 use super::recorded_admission::{ReadyChannel, ready_channel, selected};
 use crate::services::tui_o::ownership::OwnershipGate;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use {
     crate::services::tui_o::{
         cutover, store::agy_spool::AgyTarget, writer::agy_delivery::idle_scan_complete,
@@ -51,7 +53,7 @@ pub(super) fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, channel) && recorded_endpoint(channel.get(), logical.get()).is_some()
+    selected(provider, channel) && recorded_seat(channel.get(), logical.get()).is_some()
 }
 
 pub(super) fn admission(
@@ -551,6 +553,7 @@ impl Handoff {
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
             }
+            #[cfg(unix)]
             if !matches!(error, SetupError::PreviousTurnOpen | SetupError::TimerWoken) {
                 let (provider, channel) = (&shared.provider, self.candidate.destination);
                 if let Some(pool) = shared.pg_pool.as_ref() {
@@ -616,7 +619,7 @@ impl Handoff {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::services::discord::router::offer_seat;
@@ -1264,7 +1267,7 @@ mod tests {
             &[&core],
         );
         let _hosts = crate::config::session_hosts::force_config_for_test(&hosted);
-        assert!(recorded_endpoint(channel.get(), logical).is_some());
+        assert!(recorded_seat(channel.get(), logical).is_some());
         let config = serde_json::from_value(json!({
             "server": {},
             "agents": [{"id": "fixture", "name": "Fixture", "channels":{
@@ -1983,13 +1986,10 @@ mod tests {
             let launch = crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
             &root.path().join("ar"),
             crate::services::agy_acp::plan::RecordedStdio {
-                logical_channel: channel.get(),
-                endpoint: recorded_endpoint(channel.get(), channel.get()).unwrap(),
+                logical_channel: channel.get(), core: Some(crate::services::agy_acp::plan::RelayCore { endpoint: crate::services::turn_host::recorded_endpoint_for_test(channel.get(), channel.get()).unwrap(), witness: crate::services::session_host::ServerWitness::for_test(1) }),
                 owner: owner.clone(),
                 identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
-                execution_nonce: execution,
-                witness: crate::services::session_host::ServerWitness::for_test(1),
-            },
+                execution_nonce: execution,},
             &provider_launch,
             "fixture".into(),
             std::path::Path::new("/bin/false"),
@@ -2021,7 +2021,7 @@ mod tests {
                 pending.source_ref.initial_source = Some("unrelated-source".into());
             }
             if placed {
-                let endpoint = &launch.plan().endpoint;
+                let endpoint = launch.plan().endpoint().unwrap();
                 let mut location = test_support::location("pane-1");
                 location.host = core.kind().as_str().into();
                 location.execution_node.clone_from(&endpoint.execution_node);
@@ -4394,16 +4394,18 @@ mod tests {
             &root.join("ar"),
             RecordedStdio {
                 logical_channel: placed,
-                endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
-                    execution_node: owner.owner_node.clone(),
-                    config_key: "hosted.default".into(),
-                    socket_addr: root.join("absent-hosted.sock").display().to_string(),
-                    session_name: "agentdesk".into(),
-                },
+                core: Some(crate::services::agy_acp::plan::RelayCore {
+                    endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
+                        execution_node: owner.owner_node.clone(),
+                        config_key: "hosted.default".into(),
+                        socket_addr: root.join("absent-hosted.sock").display().to_string(),
+                        session_name: "agentdesk".into(),
+                    },
+                    witness: crate::services::session_host::ServerWitness::for_test(1),
+                }),
                 owner,
                 identity: SessionIdentityKind::DiscordChannel,
                 execution_nonce: uuid::Uuid::new_v4(),
-                witness: crate::services::session_host::ServerWitness::for_test(1),
             },
             &crate::services::agy_acp::lifecycle_tests::fake_launch(root, "pending"),
             "fixture".into(),

@@ -177,7 +177,6 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
             }
             None => {}
         }
-        #[cfg(unix)]
         if let Some(message) = recorded_input(channel, origin_id)? {
             return Ok(Some(running(id, message.get())));
         }
@@ -192,7 +191,6 @@ fn running(channel_id: u64, message: u64) -> InputResult {
     }
 }
 
-#[cfg(unix)]
 fn recorded_input(
     channel: &OriginChannel,
     origin_id: &str,
