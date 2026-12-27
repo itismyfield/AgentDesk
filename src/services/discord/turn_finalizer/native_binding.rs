@@ -5,7 +5,7 @@ use crate::services::claude_tui::source_verify::{
     observe_transcript,
 };
 use crate::services::discord::native_owners::ChannelOwner;
-use crate::services::discord::queue_io::input_owner::refusal::NoKey;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::discord::{SharedData, shared_state::ChannelOwners};
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -140,9 +140,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     }
     if shared.provider == ProviderKind::Codex {
         let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Codex);
-        return bind_codex(shared, &bindings, &id, ticket, true)
-            .await
-            .map_err(NoKey::from);
+        return bind_codex(shared, &bindings, &id, ticket, true).await;
     }
     let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
     let pin = {
@@ -159,14 +157,11 @@ pub(in crate::services::discord) async fn pin_channel_source(
                     .pin_source(wanted, pin)
             })
             .await?;
-        return bind_channel_pending(shared, &bindings, &id, ticket, true)
-            .await
-            .map_err(NoKey::from);
+        return bind_channel_pending(shared, &bindings, &id, ticket, true).await;
     };
     channel_owners(shared)?
         .bind_source(ticket.channel_id, &id, source.clone(), pin.binding_seq)
         .await
-        .map_err(NoKey::from)
 }
 
 pub(in crate::services::discord::turn_finalizer) fn channel_attempt(
@@ -190,7 +185,7 @@ async fn bind_codex(
     id: &AttemptId,
     ticket: &Ticket,
     before_key: bool,
-) -> Result<(), String> {
+) -> Result<(), NoKey> {
     let channel = ticket.channel_id;
     let target = ticket.key.target();
     let logical = target["owner"]
@@ -263,7 +258,7 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     id: &AttemptId,
     ticket: &Ticket,
     before_key: bool,
-) -> Result<(), String> {
+) -> Result<(), NoKey> {
     if shared.provider == ProviderKind::Codex {
         return bind_codex(shared, bindings, id, ticket, before_key).await;
     }
@@ -363,6 +358,7 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
                 .ack_source(&wanted, Some(&source))
         })
         .await
+        .map_err(NoKey::from)
 }
 
 fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {
@@ -558,7 +554,7 @@ impl ChannelOwners {
         attempt: &AttemptId,
         source: crate::domain::human_input::native_source::Source,
         ordinal: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), NoKey> {
         use crate::services::tui_o::shadow::capture::SourceCapture;
         let root = self.activation_root();
         if attempt.namespace != root.namespace() {
@@ -584,7 +580,7 @@ impl ChannelOwners {
                     Some((binding, None)),
                 )
                 .await
-                .map_err(|error| format!("{error:?}"));
+                .map_err(|error| format!("{error:?}").into());
         }
         let attempt = attempt.clone();
         let device = binding.file[0];
@@ -618,10 +614,18 @@ impl ChannelOwners {
                 let newest = root
                     .source_route(&key, binding.file[0], &binding.session)
                     .map_err(|error| format!("{error:?}"))?;
-                if prior != newest {
-                    return Err("native source ownership changed".into());
+                if prior != newest
+                    && newest.as_ref().is_some_and(|(_, route)| {
+                        route.binding.channel != channel
+                            || route.binding.namespace != attempt.namespace
+                    })
+                {
+                    return Err(NoKey::new(
+                        Cause::SourceAuthorityBusy,
+                        "native source ownership changed",
+                    ));
                 }
-                runtime.block_on(async move {
+                let bound: Result<(), String> = runtime.block_on(async move {
                     let mut released = None;
                     if let Some((old_key, old)) = newest {
                         if old.binding.channel == channel {
@@ -702,7 +706,8 @@ impl ChannelOwners {
                         )
                         .await
                         .map_err(|error| format!("{error:?}"))
-                })
+                });
+                bound.map_err(NoKey::from)
             })
         })
         .await
@@ -717,7 +722,8 @@ impl ChannelOwners {
         let staged = owner.lock().await.staged_source_grants();
         for (attempt, grant) in staged {
             self.bind_source(channel, &attempt, grant.source, grant.release.to.ordinal)
-                .await?;
+                .await
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
