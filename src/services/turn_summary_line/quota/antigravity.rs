@@ -74,10 +74,7 @@ pub fn for_prompt(
         .for_prompt(account, model_id, now)
 }
 
-pub(crate) async fn for_recorded_prompt(
-    pool: &sqlx::PgPool,
-    model_id: Option<&str>,
-) -> Option<Quota> {
+pub async fn for_recorded_prompt(pool: &sqlx::PgPool, model_id: Option<&str>) -> Option<Quota> {
     let model_id = model_id?;
     let profile = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
     let (data, fetched): (String, i64) = sqlx::query_as(

@@ -95,10 +95,12 @@ fn resolve_legacy_discord_tokens(
         selection,
         crate::services::discord::resolve_discord_token_by_hash,
         || {
-            crate::services::discord::load_discord_bot_launch_configs()
-                .into_iter()
-                .map(|config| config.token)
-                .collect()
+            crate::services::discord::load_discord_bot_launch_configs(
+                &crate::config::runtime_config_optional().unwrap_or_default(),
+            )
+            .into_iter()
+            .map(|config| config.token)
+            .collect()
         },
     )
 }

@@ -120,7 +120,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 60 | 지도에 없음 / 쉬는 동안 저절로 끝난 세션 | 끝난 것을 확인해 정리한다. 다음 세션은 Claude가 같은 대화로, Codex가 새 대화로 연다 | 같음(시험) | 같음(시험) | 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1061` |
 | 61 | 지도에 없음 / 답하는 도중 끝난 세션 | 턴을 닫고 끝났다고 알린다. Codex는 다음 글에서 같은 대화를 잇는다 | 다름(코드) · 결함. 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 다름(코드) · 결함. hc와 같다 | 코드 `src/services/discord/turn_finalizer/active_supply.rs:322`, `src/services/discord/turn_finalizer/provider_exit.rs:25`. Herdr 시험 `src/services/discord/turn_finalizer/native_root_tests.rs:2085` |
 | 62 | 지도에 없음 / 터미널 서버가 다시 뜬 뒤 같은 대화 잇기 | 세션이 없어진 것을 확인하고 같은 대화를 다시 연다 | 미확인 · 서버를 다시 띄운 뒤를 본 시험과 실측이 없다 | 미확인 · hc와 같다 | 코드 `src/services/discord/recovery_engine/herdr_server_replaced.rs:244` |
-| 63 | 지도에 없음 / 터미널에 보이는 세션 이름 | 창 이름에 채널 이름이 들어 있어 어느 채널인지 알아볼 수 있다 | 다름(코드) · 영문 소문자 이름은 채널(스레드) 이름으로 보인다. 한글이거나 이미 쓰는 이름이면 hc가 붙인 주소로 보인다 | 같음(시험) · 세션은 채널(스레드) 이름, 창은 `Claude`나 `Codex`다 | 코드 `src/services/session_host/hc/host.rs:39`, `src/services/session_host/rex/host.rs:82`, Herdr `src/services/herdr_launch/prepared.rs:36`. 시험 `src/services/session_host/event_stream/contract_tests.rs:142` |
+| 63 | 지도에 없음 / 터미널에 보이는 세션 이름 | 창 이름에 채널 이름이 들어 있어 어느 채널인지 알아볼 수 있다 | 부분(코드) · hc가 붙이는 주소는 유지하고 새 세션의 WHERE 라벨에 채널(스레드) 이름을 보낸다. 창 제목은 미변경, 실물 표시는 미확인 | 같음(시험) · 세션은 채널(스레드) 이름, 창은 `Claude`나 `Codex`다 | 코드 `src/services/session_host/hc/host.rs:39`, `src/services/session_host/rex/host.rs:82`, Herdr `src/services/herdr_launch/prepared.rs:36`. 시험 `src/services/session_host/event_stream/contract_tests.rs:142` |
 | 64 | 지도에 없음 / 같은 노드: 사람이 띄운 Claude를 스레드 하나에 묶기 | 같은 대화를 쓰는 세션이 하나일 때만 묶는다. AgentDesk가 띄운 세션과 이미 묶인 세션은 거절한다(M7) | 같음(시험) | 같음(시험) | 코드 `src/services/discord/external_adopt.rs`, `src/services/session_host/herdr/external_probe.rs:157`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs`, `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs` |
 | 65 | 지도에 없음 / 같은 노드: 묶은 스레드에 보낸 첫 두 글의 순서 | 두 글이 순서대로 한 번씩 들어간다(M7) | 같음(시험) | 같음(시험) | 64번 시험이 넣은 글 목록까지 견준다 |
 | 66 | 지도에 없음 / 같은 노드: 답이 묶은 스레드에 한 번 올라온다 | 글마다 답이 한 번 올라온다(M7) | 같음(코드) | 같음(코드) | 17번과 같은 출력 길이고, 올릴 곳은 실행 기록에 적힌 채널(묶은 스레드)이다. 이 줄을 따로 본 hc·rex 시험과 실측은 없다 |
@@ -147,7 +147,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 32 | 배포 점검은 `claude-hc`와 `codex-hc`로 바꿨다. rex는 자동 점검하지 않는다 | 하루 순환은 E-66 agy 전용이다 | 없음 | hc 시험 충족, rex 미확인 | 두 시험 채널을 hc로 옮긴 뒤 E-50·E-51 실측을 확인한다 |
 | 43·44 | 세션 화면을 보여 주는 API와 도구가 빈 답을 낸다 | AgentDesk는 화면을 읽지 않기로 했다(U3) | 방침만 있음. 이 결과를 두고 답한 기록은 없다 | 미충족 | 이 API를 없앨지, provider 기록으로 채울지 사용자가 고른다 |
 | 61 | 답하는 도중 세션이 끝나면 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 결함이다. `src/services/discord/turn_finalizer/active_supply.rs:322`가 호스트 이름이 `herdr`인 시도만 고르는데, 12-24(`b63ce3d638`)부터 hc·rex의 시도에는 실제 호스트 이름이 적힌다. 코드로 확인했고 재현하지는 않았다 | 없음 | 미충족 | 고친 뒤 두 호스트에서, 답하는 도중 시험 채널의 Claude와 Codex를 끝낸다. 종료 안내가 1번 오고 다음 글이 같은 대화로 이어지는지 본다 |
-| 63 | hc에서는 한글 채널이나 이미 쓰는 이름이 채널 이름으로 보이지 않고 hc가 붙인 주소로 보인다 | hc 0.1.23이 한글 이름과 겹치는 이름을 거절한다. 원래 이름은 라벨 `adk_name`에 남긴다 | 없음. 사용자는 채널 이름으로 보이게 해 달라고 했다(U7) | 미충족 | 사용자가 이 차이를 받아들이거나, hc가 한글 표시 이름을 받게 되면 끝난다 |
+| 63 | hc의 주소에는 한글 채널 이름을 쓸 수 없거나 이름이 겹칠 수 있다 | 주소의 검증은 유지한다. 새 세션의 `where` 라벨에 원래 이름을 보낸다(제어 문자 포함 시 라벨 생략) | WHERE 코드 반영, 창 제목 변경은 보류(U7) | 부분 충족(코드), 실물 미확인 | 새 hc 세션의 WHERE와 창 제목을 각각 확인한다. 기존 주소나 세션 선택 계약을 바꾸지 않는다 |
 | 74 | 사람이 hc·rex에서 띄운 Codex는 묶을 수 없다 | 이번에는 Claude만 hc·rex로 넓혔다 | 없음. 사용자가 Codex도 되게 해 달라고 했다(U6) | 미충족 | #11414에서 만들고, hc와 rex에서 띄운 Codex를 묶어 글의 답이 스레드에 한 번 오는지 본다 |
 | 73 | 터미널 서버만 다시 떴을 때 묶음이 남는지 모른다 | 모델로만 확인했다. rex는 세션만 남고 프로그램은 사라지므로(M9) 묶음이 정리되어야 한다 | 없음 | 미충족 | 격리한 hc와 rex에서 띄운 Claude를 묶고 서버만 다시 띄운다. 세션이 남았으면 다음 글이 들어가고, 없어졌으면 묶음이 정리된다 |
 | 2 | rex 창에서 사람이 먼저 시작한 턴에 Discord 글이 합류하는지 모른다 | 시험과 실측이 없다 | 없음 | 미충족 | rex 창에서 글을 쳐 턴을 시작하고, 도는 동안 Discord 글을 보낸다. 같은 턴에 한 번 들어가고 ➕가 하나 달린다 |
@@ -160,7 +160,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 
 - 31·34·39·45번은 배포 뒤 hc와 rex에서 루틴 1시간, 일반 6시간이 지나면 해당 실행만 끝나고 대화가 남는지 확인한다.
 - 54번: 고친 판을 배포한 뒤 hc와 rex에서 답하는 도중 글 하나를 보낸다. 답은 한 번씩, 안내는 0개다. 터미널에 직접 친 글의 안내는 그대로 1개다.
-- 63번: 배포한 뒤 rex에서 새로 뜬 세션과 비운 뒤의 세션이 채널(스레드) 이름으로 보이는지 본다. 배포 전에 뜬 세션은 옛 이름 그대로다.
+- 63번: 배포한 뒤 hc에서 새로 뜬 세션과 비운 뒤의 세션의 WHERE에 한글 채널(스레드) 이름이 보이는지 확인한다. rex의 세션 이름은 기존대로 확인하며 창 제목 검증은 별도로 남긴다. 배포 전에 뜬 세션의 라벨은 바꾸지 않는다.
 - 59번: 부하가 낮을 때 hc와 rex에서 지어낸 작은 기록과 270MB 안팎 기록을 각각 세 번 열어, 시작부터 `SessionStart`까지의 시간과 그때 부하를 적는다. 09:10에 rex가 37초 안에 시작하지 못한 까닭이 기록 크기인지 부하인지는 아직 모른다.
 - 24번: `/restart`를 연속 5번 하고 매번 바로 뒤에 글을 보낸다. 인사말 턴이 끝나고 그 글이 답을 받는다(#8399).
 - 51번: 쉬는 Codex 채널을 rex에서 hc로 옮긴다. 앞 대화를 기억한다.

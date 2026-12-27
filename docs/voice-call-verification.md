@@ -12,6 +12,7 @@ npm test
 python3 -m unittest discover -s tests -p test_endpoint.py
 node bench/compare.ts
 node bench/playback.ts
+node tests/talk.ts 2500
 ```
 
 | 환경 또는 실패 경로 | 기대 동작 | 확인 |
@@ -24,6 +25,7 @@ node bench/playback.ts
 | 백그라운드·하위 작업과 전경 작업 교체 | 중단·최종 답 범위 유지 | `voice_stop_is_fenced`, `voice_terminal_projection` |
 | 연결 장애와 프로세스 강제 종료 | 로컬 HTTP 글 처리기가 이미 받은 요청을 끝내고 결과를 반환 | `voice_gateway_failure_isolated`, `voice_kill_keeps_text` |
 | 동시 예약·재시작·월 변경, 429, 시간 만료 | 한도 집행과 종료 안내, 실제 생성과 429 분리 | `voice_budget_shared`, `voice_external_failure`, `voice_limits_end_the_call` |
+| 답 도중의 맞장구·기침·옆 사람 말, 답이 들리기 전의 새 질문, 결정 대기 중 대화 | 앞 답을 멈춘 자리부터 잇고 질문마다 답, 새 일만 거절 | `voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused`, `voice_question_before_the_reply_is_heard_keeps_both_answers_in_order`, `voice_waiting_decision_blocks_new_work_but_not_talk_and_spoken_approval_creates_nothing` |
 | 중간에 끊긴 답, 만료된 전사와 요청 | 송신을 마친 조각만 기록, 30일 경계에서 조회 제외 후 삭제 | `voice_interrupted_reply_is_not_heard`, `voice_transcript_expires` |
 
 ## 맥미니 실기

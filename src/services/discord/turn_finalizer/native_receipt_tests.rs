@@ -788,6 +788,32 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     }
     sessions("sessions_away", "sessions").await;
     asked_again("a failed row read is retried").await;
+    let (started, entered) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    rig.core.world().before_read = Some(Box::new(move || {
+        started.send(()).unwrap();
+        adk_test_support::test_support::wait::recv_within(&blocked, WAIT_CAP);
+    }));
+    let other = async {
+        entered.await.unwrap();
+        shared
+            .mailbox(ChannelId::new(channel + 2))
+            .try_snapshot()
+            .await
+            .unwrap()
+    };
+    let mut retry = port.inner.retry();
+    let progressed = tokio::select! {
+        biased;
+        () = &mut retry => false,
+        _ = adk_test_support::test_support::wait::await_within(other, WAIT_CAP) => true,
+    };
+    release.send(()).unwrap();
+    assert!(
+        progressed,
+        "another channel must answer while exit detection waits"
+    );
+    retry.await;
     for tick in 1..=2 {
         let (rows, reads) = checked().await;
         assert_eq!(rows, 0, "running tick {tick}");

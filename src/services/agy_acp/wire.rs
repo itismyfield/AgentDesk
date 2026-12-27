@@ -184,7 +184,7 @@ pub(super) fn bounded(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
-pub(super) fn permission_outcome(params: &Value, cancelling: bool) -> Value {
+pub fn permission_outcome(params: &Value, cancelling: bool) -> Value {
     let options = params.get("options").and_then(Value::as_array);
     let pick = |field: &str, wanted: &str| {
         let mut options = options.into_iter().flatten();

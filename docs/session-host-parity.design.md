@@ -614,7 +614,163 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 다섯 효과의 현재 전수표
 
-기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `f2a5492ed0` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
+조사 좌표 기준: main `973f3d46fe5b74f3cc00d8122af3615bc3e3aa7e`. 재측정: main `eecafb56a8c4399bf67613d831207491140e911c`를 병합하고 이번 미사용 계약 삭제를 반영한 소스. 실제 호스트는 hc와 rex 두 개다. `src/domain/host_observation.rs:3–18`의 `Retired`는 옛 저장값 `herdr`의 판독용이고, hc의 저장·설정 이름 `herdr_core`와는 다르다.
+
+| 효과 | 공통 계약 진입점(조사 기준 좌표) | 어댑터·등록부 밖 우회 좌표 수 |
+|---|---|---:|
+| 생성 | `src/services/session_host/hosted_turn_launch.rs:623–626` → create / find_by_idempotency_key | 0 |
+| 입력 | `src/services/session_host/registry.rs:551–587` → submit_input / send_keys | 0 |
+| 관찰 | `src/services/session_host/registry.rs:400–419,669–713`, `src/services/session_host/event_stream.rs:244–278` | 0 |
+| 중단 | `src/services/session_host/registry.rs:597–602` → interrupt | 0 |
+| 종료 | `src/services/session_host/registry.rs:451–495` → terminate / terminate_idle | 0 |
+| 구체 어댑터 생성 또는 직접 실행 | `src/services/session_host/registry.rs:99–134,283–289` | 0 |
+| 구현·등록부·설정·도메인 밖 종류·저장명 질문 후보 | 아래 검출식 | 0 |
+
+현 소스의 명시적 호출 철자·문자열과 종류 리터럴 기준이다. 위 수치는 운영 호출 수나 실기 시험 결과가 아니다. 등록부의 ServerProbe, 설정·도메인의 엔진 이름/은퇴 판정은 등록 및 정책 경계이므로 우회로 세지 않는다. 별명·매크로가 새 철자를 조립하는 경우와 동적 호출에는 별도 검토가 필요하다.
+
+### 현 호스트 계약 조사
+
+InteractiveSessionHost 25개 → 23개. 연결 이벤트 계약 HostOscEventStream::next_event는 1개 유지. 아래 후보 수는 조사 기준의 제품 소스에서 `.메서드(` 철자를 센 값이다. 일반 이름은 다른 타입의 호출도 포함하므로 실제 호스트 호출 근거를 함께 적고 후보 수만으로 삭제하지 않았다.
+
+| 메서드 | 이름 후보 수(삭제 전) | 판정 및 실제 사용 근거 |
+|---|---:|---|
+| kind | 319 | 유지, registry:520,552 |
+| liveness | 16 | 유지, registry:404,418 |
+| presence | 3 | 삭제, 다른 타입의 세 후보와 달리 해당 trait의 호출은 시험 1개뿐 |
+| capabilities | 3 | 유지, terminal_switch:300 |
+| socket | 4 | 유지, traits의 reachable/server_witness |
+| list_response | 3 | 유지, ServerProbe trait 구현 및 registry:197,328 |
+| reachable | 1 | 유지, health_api/runtime_profile.rs:15–16 |
+| server_witness | 5 | 유지, hosted_turn_launch:377,474 |
+| answers | 2 | 유지, terminal_switch:301 |
+| create | 31 | 유지, hosted_turn_launch:623 |
+| find_by_idempotency_key | 4 | 유지, hosted_turn_launch:477,524,626 |
+| submit_input | 1 | 유지, registry:553 |
+| send_keys | 2 | 유지, registry:568,587 |
+| interrupt | 3 | 유지, registry:598 |
+| terminate | 5 | 유지, registry:478 |
+| terminate_idle | 2 | 유지, registry:476 |
+| left_idle | 1 | 유지, registry:460 |
+| observe_status | 9 | 유지, registry:585,634 |
+| observe_resume_command | 1 | 유지, terminal_switch:398 |
+| subscribe_osc_events | 1 | 유지, event_stream:244 |
+| capture_screen | 1 | 유지, registry:712에서 지원하지 않음 결과도 전달 |
+| current_working_dir | 1 | 유지, registry:696 |
+| sessions | 0 | 삭제, 시험 1개는 같은 가짜 서버의 전체 활성 핸들 및 실제 liveness를 단언 |
+| processes | 2 | 유지, execution_pid 및 rex 유휴 판독 |
+| execution_pid | 1 | 유지, registry:410 |
+
+`model.rs`의 공개 구조체 10→9, enum 17→17, 구조체 필드 33→29(비공개 window 포함), enum 옵션 68→67. 삭제한 `HostedRuntimeLocator`는 정의와 재수출 외 참조 0, `HostError::Remote`는 정의 외 참조 0이며 payload 필드 2개도 함께 없앴다.
+
+| 구조체 | 필드 전수 및 유지 근거 |
+|---|---|
+| HostSessionRef | kind: 시험 지원의 호스트별 증거 분리, name: hc/rex 대상 조회 |
+| HostCapabilities | create: terminal_switch:300 |
+| Osc7501Record | state, turn, kind, reported_at, window: 이벤트 스트림, session_choice.rs:177,608 |
+| Osc7577ResumeRecord | argv: terminal_switch:402 |
+| SubmitAck | mutation, turn, started: event_stream:205–220 |
+| SettingRequest | setting, channel_model, logical_key, provider_session, current, timeout: hosted_run:191–243 |
+| SettingApplied | setting, changed, relaunch, note: hosted_run:235–261 및 hosted_settings.rs:281–286 |
+| CreateSpec | host_name, cwd, argv, env, idempotency_key, labels: hc/host.rs:84–98 및 rex/host.rs:85–105 |
+| CreatedSession | handle: hosted_turn_launch:633 및 registry |
+| HostedRuntimeLocator | execution_node, host_kind, host_session_id, pane: 미사용 삭제 |
+| SessionProcesses (traits.rs) | root, foreground: execution_pid 및 rex 유휴 프로세스 확인 |
+| ServerProbe (traits.rs) | kind, socket 튜플: 등록부의 목록 응답 및 서버 연결 확인 |
+
+| enum | 옵션 전수(삭제 후) |
+|---|---|
+| HostedUnknown | NoStoredEvidence, EndpointChanged, MarkerLost, NotObserved, ProbeFailed |
+| HostedMismatch | OtherPane, OtherHostMarker, OtherNonce, RootReplaced, ProviderReplaced, ProviderExited |
+| HostRecovery | SameExecution, Gone, Withheld, Unknown |
+| HostKey | Enter, Escape, CtrlS, CtrlU, Digit |
+| HostRefusal | Unsupported, TargetMissing, NotReady, Precondition |
+| HostMutation | Confirmed, Refused, Indeterminate |
+| HostError | Transport, Timeout, Unsupported, Protocol |
+| Osc7501State | Idle, Working, Done, Blocked, Error |
+| BlockedKind | Permission, Question, Auth |
+| HostOscEvent | Status7501, Exited(exit_code) |
+| HostStatusObservation | Unsupported, Silent, Reported, Exited, Unavailable |
+| HostResumeObservation | Unsupported, NoneReported, Available, Unavailable |
+| InterruptOutcome | Stopped, Exited, StillWorking, SentUnverified, Refused, Indeterminate |
+| LiveSetting | Effort, Fast |
+| SettingError | NotSent, Unconfirmed |
+| CreateError | NotSent, Indeterminate, Unsupported |
+| TerminateOutcome | Closed, AlreadyGone, Refused, Indeterminate |
+| CoreEngineUsability (traits.rs) | Absent, Usable, Unanswered |
+| HostKind (domain) | Retired(저장 판독), HerdrCore, Rex |
+| HostLiveness (domain) | Live, DeadOrAbsent, ProbeError |
+| HostPresence (domain) | Present, Missing, ProbeFailed |
+
+복구 판정 옵션은 recover.rs에서, 키·상태·오류·종료 옵션은 각 어댑터·공통 실행·이벤트 계약에서 사용한다. 실제 생산된 오류/상태 값이 없어도 지원하지 않음·불확실·거절을 반환하는 기본 갈래는 안전한 실패 계약이므로 보존한다. Enter와 HostSessionRef.kind는 시험이 실제 키 전달 및 호스트별 정체성을 검증하는 데 쓰므로 지우지 않았다. Captured 별칭은 registry의 관찰 결과에 사용되어 유지한다.
+
+### 닫기 응답 불확실 뒤 재시도
+
+`src/services/session_host/host_action_gate.rs:108–159`의 실행별 잠금은 동시에 두 번 닫는 것을 제외하고 입력을 막지만, 앞선 닫기의 응답이 불확실하면 후속 종료 자체는 허용한다. `registry.rs:400–419,669–675`의 프로세스 출생 시각 재확인과 `451–495`의 종료 확인은 보존된다. `registry/tests.rs:59–83`은 다른 프로세스를 닫지 않고, 같은 실행으로 확인된 뒤 재시도하는 계약을 고정한다.
+
+hc·rex 서버의 식별자 비재사용과 새로운 서버 세대에 대한 조건부 종료 보장은 이 저장소의 클라이언트 코드만으로 증명할 수 없다. 특히 남은 빈 화면 정리와 기존 실행 종료는 구분해야 한다. 모든 재시도를 거절하면 종료됐지만 정산되지 못한 실행의 회수를 막는다. 서버 세대 및 동일 실행의 종료 권한을 함께 증명할 수 있는 계약이 확보되기 전에는 무해하다고도, 이 조각으로 수리됐다고도 판정하지 않는다. 닫기·권한·잠금 구현은 변경하지 않았다.
+
+### 재측정 명령
+
+저장소 최상위에서 Python 3.11 이상으로 실행한다. 기존 검사 모듈의 현재 소스 열거·시험 제외·제품 텍스트 함수만 사용한다. CI 관문 자체를 실행하지 않는다.
+
+```python
+import re, sys
+from collections import Counter
+from pathlib import Path
+sys.path.insert(0, 'scripts')
+import check_destructive_call_site_ratchet as census
+
+ADAPTER = r'src/services/session_host/(?:hc|rex)/'
+REGISTRY = r'src/services/session_host/registry\.rs$'
+OWNERS = ADAPTER + '|' + REGISTRY + r'|src/(?:config|domain)/'
+CALLS = {
+    '생성': r'"(?:terminal\.run|session\.create)"',
+    '입력': r'"(?:terminal\.(?:send|keys)|block\.event|send-key)"',
+    '중단': r'"terminal\.interrupt"',
+    '종료': r'"(?:terminal\.(?:kill|rm)|session\.destroy|block\.close)"',
+    '관찰': r'"(?:terminal\.(?:get|list)|session\.(?:list|list_blocks|view)|events\.subscribe|com\.superlogical\.terminal\.[^"]+)"',
+    '구체 생성': r'\b(?:HcHost|RexHost)::new\s*\(|\bCommand::new\s*\(\s*"(?:hc|rex)"',
+}
+QUESTIONS = {
+    '종류': r'\bHostKind::(?:Retired|HerdrCore|Rex|Herdr)\b',
+    '저장명': r'\b(?:host|host_kind)\s*[!=]=\s*"(?:herdr|herdr_core|rex)"'
+               r'|"(?:herdr|herdr_core|rex)"\s*[!=]=\s*\b(?:host|host_kind)\b',
+}
+sources = list(census.rust_sources(Path('.').resolve()))
+texts = {path: path.read_text() for path, _ in sources}
+test_files = census.whole_test_files(texts)
+
+def rows(table, skip):
+    for path, rel in sources:
+        source = texts[path]
+        if re.match(skip, rel) or path in test_files:
+            continue
+        if not any(re.search(pattern, source) for pattern in table.values()):
+            continue
+        production = census._production_text(path).split('\n')
+        for at, (raw, code) in enumerate(zip(source.split('\n'), production), 1):
+            if not code.strip() or re.match(r'\s*(?:pub(?:\([^)]*\))?\s+)?use\s+', raw):
+                continue
+            for kind, pattern in table.items():
+                if re.search(pattern, raw):
+                    yield kind, rel, at
+                    break
+
+for title, table, skip in (
+    ('우회', CALLS, ADAPTER + '|' + REGISTRY),
+    ('종류 후보', QUESTIONS, OWNERS),
+):
+    found = list(rows(table, skip))
+    print(title, len(found), dict(Counter(kind for kind, *_ in found)))
+    for kind, rel, at in found:
+        print(f'  {kind}	{rel}:{at}')
+```
+
+재측정 출력: `우회 0 {}`, `종류 후보 0 {}`.
+
+## #7583 다섯 효과의 과거 전수표 (Herdr 삭제 전)
+
+아래는 2026-12-26 당시 main `f2a5492ed0` 포함 소스의 보존 기록이다. 현재 수치는 위 전수표를 따른다. tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
 
 **결론: 전환은 아직 끝나지 않았다.** hc와 rex는 다섯 효과가 모두 `InteractiveSessionHost`를 지난다. Herdr는 다섯 효과 모두에 trait을 거치지 않는 길이 남아 있고, 운영 채널이 아직 그 길을 쓴다.
 
@@ -941,72 +1097,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 그다음 지우는 차례는 생성(C1–C3) → 입력·중단(I1–I5, S1·S2) → 종료(T1–T8) → 관찰·회수(O1–O7, T7) → 서버·정책·워크스페이스(C6, T9) → 등록부의 Herdr 행과 `HostKind::Herdr`, 설정 칸이다. 새 실행이 생기지 않게 먼저 막고, 남은 실행을 끝낼 수단은 마지막까지 둔다.
 
-삭제한 뒤 아래 명령이 **우회 0, 종류 질문 0**을 내야 #7583의 이 기준이 끝난다. 지금 0이라고 적지 않는다. 종류 질문의 판정에서 `질문 아님`과 `고정값`으로 분류한 줄도 그때 함께 없어진다. 저장소 맨 위에서 실행한다.
-
-```python
-import re, sys
-from collections import Counter
-from pathlib import Path
-sys.path.insert(0, 'scripts')
-import check_destructive_call_site_ratchet as census
-
-ADAPTER = r'src/services/session_host/(herdr|rex/|create\.rs|submit\.rs|termination\.rs)'
-CALLS = {
-    '생성': r'\b(launch_(planned|from_predecessor|herdr_session(_as)?)|create_herdr)\(|\.create_user_default\(',
-    '입력': r'\brun_(herdr|codex_herdr|plan)\(|\.submit_plan\(',
-    '중단': r'\bHerdrTarget::interrupt\(',
-    '종료': r'\bterminate_(herdr(_once)?|fenced|placed_recovery_once)\(|\.(dispose_residue|sweep_idle_channel)\('
-            r'|\.close_unrecorded\)\(',
-    '관찰': r'\.(read_execution(_with_peer)?|execution_confirmed|provider_absent|execution_alive|window_title)\(\)'
-            r'|\.(revalidate_termination_reads|recovery_end|confirm_recovery_end|ended_reading'
-            r'|execution_presence|live_working_dirs|idle_cleanup_support)\(|\bHerdrTarget::present\('
-            r'|\bherdr_registry::listed_workspaces\b|\bunrecorded_launch_may_run\(',
-    '준비': r'\.(create_permit|current_witness|parent_workspace|child_panes|channel_panes|unplaced_witness'
-            r'|launch_evidence|observe_policy|prepare_existing_policy|granted_server|termination_fence'
-            r'|check_child_close|probe_external|admit_external|keep_grant)\('
-            r'|\bautostart::(demand|ensure|supported)\(|\bself\.(pin|pin_after_write|discard_pin|writes_sent)\(',
-    '대상': r'\.(view|target)\((&?record|stored)\)|\.(retired_probe|placed_pending_target)\('
-            r'|\.launch_host\(\)|\bboot_launch_host\(\)|\bSocketHerdrReader::of\('
-            r'|\bherdr_registry::adopted_pane\b|\brecorded_(view|target)\(record\)',
-}
-OWNERS = ADAPTER + r'|src/(config|domain)/|src/services/session_host/(registry|model|pane_state|turn_switch)\.rs'
-QUESTIONS = {
-    '값': r'\bHostKind::(Herdr|HerdrCore|Rex)\b|\bHERDR_HOST\b|\bhost [!=]= "(herdr|herdr_core|rex)"',
-    '갈래': r'\bExecution::(Core|Herdr)\b|(?<!Self::of\()\bCoreExecution::of\(',
-    '스위치': r'\bherdr_turn_switched_on(_for)?\(|\b(herdr_canary|has_herdr_endpoint)\(',
-}
-FN = re.compile(r'\bfn\s+(\w+)')
-
-
-def rows(table, skip):
-    table = {name: re.compile(pattern) for name, pattern in table.items()}
-    for path, rel in census.rust_sources(Path('.').resolve()):
-        source = path.read_text()
-        if re.match(skip, rel) or census._is_whole_test_file(path, rel):
-            continue
-        if not any(pattern.search(source) for pattern in table.values()):
-            continue
-        name, raw = '', source.split('\n')
-        for at, line in enumerate(census.RUST_LEXER._production_text(path).split('\n'), 1):
-            seen = raw[at - 1] if line.strip() else ''
-            if FN.search(line):
-                name = FN.search(line)[1]
-            if re.match(r'\s*(pub(\(.*?\))? )?(use|const|(async )?fn) |[\w\s,{}:]+$', seen):
-                continue
-            kind = next((kind for kind, pattern in table.items() if pattern.search(seen)), None)
-            if kind:
-                yield kind, rel, at, name
-
-
-if __name__ == '__main__':
-    for title, table, skip in (('우회', CALLS, ADAPTER), ('종류 질문', QUESTIONS, OWNERS)):
-        found = list(rows(table, skip))
-        print(title, len(found), dict(Counter(kind for kind, *_ in found)))
-        for kind, rel, at, name in found:
-            print(f'  {kind}\t{rel}:{at}\t{name}')
-```
-
-출력의 줄 수가 4절과 5절의 좌표 수와 같아야 한다. 별명, 함수 인수로 넘긴 호출, 실행 중에 고르는 대상은 이 식으로 찾지 못한다. 새 우회를 만들 수 있는 함수를 어댑터에 더하면 식에도 더한다.
+이 절의 옛 Herdr 기준 자동 검출식은 현재 전수표의 검출식으로 대체했다. 위 과거 좌표 및 그 수치에는 적용하지 않는다.
 
 ### 10. 합쳐진 PR과 크기
 
@@ -1043,3 +1134,9 @@ tmux·Process 시대의 조사(기준 `f7730305c8`, 2026-11-14)는 [지난 표](
 <!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/monitoring_status_inline_tests.rs -->
+
+## #7583 63번 표시 이름 보완
+
+[사용자 기능 전수표 63번](herdr-parity-next-feature-map.design.md)의 hc 새 세션은 `src/services/session_host/hc/host.rs:90–94`에서 WHERE에 채널(스레드) 이름을 보낸다. 이름에 제어 문자가 포함되면 표시 라벨을 생략한다. hc 주소와 기존 ASCII 이름 검증은 그대로이고, 생성 회수는 `adk_op`와 주소를 계속 쓴다. 기존 세션의 라벨을 바꾸지 않는다.
+
+창 제목은 별도 확인이 남았다. Claude의 [--name 계약](https://code.claude.com/docs/en/cli-reference)은 재개 목록과 이름 기반 재개에도 영향을 주고, Codex의 [tui.terminal_title 계약](https://learn.chatgpt.com/docs/config-file/config-reference)은 표시 항목의 목록이다. 임의 채널 이름을 넣는 창 전용 계약이 확인되기 전에는 시작 인자를 바꾸지 않는다. 현재 변경은 코드 단계이며 실제 WHERE 표시와 창 제목은 아직 관측하지 않았다.
