@@ -101,8 +101,17 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     }
   }
 
+  function say(clip: SpokenClip, source: number, userId: string) {
+    if (source !== generation || !clip.pcm16.length || clip.pcm16.length % 2) return
+    cancelTimer()
+    waiting = undefined
+    queue.push({ ...clip, userId, offset: 0, filler: false })
+    pump()
+  }
+
   return {
-    observe,
+    observe, say,
+    playing: () => (active ?? paused)?.text ?? '',
     speechDecision(source: number, userId: string, id: number, decision: SpeechDecision) {
       if (source !== generation || pending.get(userId) !== id) return
       pending.delete(userId)
@@ -121,10 +130,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       return id
     },
     answer(clip: SpokenClip, source: number, userId: string, id: number) {
-      if (source !== generation || request?.id !== id || request.userId !== userId || !clip.pcm16.length || clip.pcm16.length % 2) return
-      cancelTimer(); waiting = undefined
-      queue.push({ ...clip, userId, offset: 0, filler: false })
-      pump()
+      if (request?.id === id && request.userId === userId) say(clip, source, userId)
     },
     echoCandidate(text: string) {
       const clip = active ?? paused
