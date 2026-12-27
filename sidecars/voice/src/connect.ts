@@ -80,11 +80,13 @@ export function connectVoice(input: Binding, ports: Ports) {
   function say(text: string) {
     speech = speech.then(async () => {
       if (!valid()) return
-      const result = await synthesize(scope, speaker, config, text, io)
-      if ('clip' in result && valid()) {
-        if (text === notice) noticeAudio = result.clip.pcm16
-        player.say(result.clip, generation, ownerId)
-      } else if (valid()) failed()
+      const play = player.stream(generation, ownerId)
+      try {
+        const result = await synthesize(scope, speaker, config, text, io, undefined, clip => { if (valid()) play(clip) })
+        if ('clip' in result && valid()) {
+          if (text === notice) noticeAudio = result.clip.pcm16
+        } else if (valid()) failed()
+      } finally { if (valid()) play.close() }
     }).catch(failed)
   }
   async function send(bot: 'command' | 'notify', content: string) {
@@ -134,15 +136,17 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   async function accept(u: Turn, result?: Instruction) {
     if (!valid() || !result || !scope.accepts(u)) return
-    conversation?.abort()
-    player.classified('stop', generation, ownerId)
-    clarifying = false
+    hush()
     if (result.intent === 'stop' || result.intent === 'status') return work.control(result.intent === 'stop', result.foreground)
     if (pending) return
     if (result.route === 'conversation') {
-      conversation = new AbortController()
-      await answer(scope, u, config, io, clip => { if (valid()) player.say(clip, generation, ownerId) },
-        ports.split, conversation.signal, player.history())
+      const request = conversation = new AbortController()
+      const play = player.stream(generation, ownerId)
+      try {
+        const result = await answer(scope, u, config, io, clip => { if (valid()) play(clip) },
+          ports.split, request.signal, player.history())
+        if (valid() && !request.signal.aborted && result.audio !== 'ready') failed()
+      } finally { if (valid()) play.close() }
       return
     }
     const draft = turnRequest(scope, u, result)
@@ -172,9 +176,14 @@ export function connectVoice(input: Binding, ports: Ports) {
       throw error
     }
   }
+  function hush() {
+    conversation?.abort()
+    player.classified('stop', generation, ownerId)
+  }
   function clarify() {
-    if (!clarifying && valid()) say('잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
-    clarifying = true
+    if (!valid()) return
+    say(clarifying ? '이번에도 확실하지 않아서 아무것도 하지 않았어요.' : '잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
+    clarifying = !clarifying
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
   const receiveAudio = listen<Instruction | 'clarify' | undefined>(ownerId, {
@@ -197,12 +206,14 @@ export function connectVoice(input: Binding, ports: Ports) {
       const awaitingApproval = !!pending
       const active = work.watcher().catch(() => undefined)
       const result = await classify(scope, turn, io)
+      if (result === 'clarify') return result
       if (result?.intent === 'stop' || result?.intent === 'status') return { ...result, foreground: await active }
       if (!awaitingApproval) return result
     },
     clarify,
     accept(turn, intent) {
-      if (intent === 'clarify') return clarify()
+      if (intent === 'clarify') { hush(); return clarify() }
+      clarifying = false
       void accept(turn, intent).catch(failed)
     },
   }, ports.models)
