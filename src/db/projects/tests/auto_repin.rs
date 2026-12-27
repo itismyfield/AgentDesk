@@ -6,11 +6,9 @@ const BODY: &str = "설계\n완료 기준 2개 중 0개 끝남\n## DoD\n- [ ] �
 
 async fn issue(reviewer: &str) -> (Lab, Uuid) {
     let mut lab = Lab::new().await;
-    let tools = &mut lab.workspaces.get_mut("lab").unwrap().tools;
-    tools.get_mut("lane").unwrap().lane = vec!["claude".into(), reviewer.into()];
     let pipeline = &mut lab.pipelines["reviewed"];
     pipeline["roles"]["judge"][0]["provider"] = json!(reviewer);
-    pipeline["roles"]["author"] = json!([{"lane":"lane","provider":"claude"}]);
+    pipeline["roles"]["author"] = json!([{"agent":"lab-agent","provider":"claude"}]);
     pipeline["stages"][0]["run"] = json!({"agent":"author","brief":"설계하고 구현한다"});
     lab.project("code", "reviewed").await;
     let input = json!({

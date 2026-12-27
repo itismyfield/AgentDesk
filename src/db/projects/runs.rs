@@ -88,9 +88,7 @@ macro_rules! due {
         "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
          AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
               OR p.control = 'stopping' AND r.node_id IS NOT NULL AND r.state <> 'reserved'
-                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL
-              OR r.node_id IS NOT NULL AND r.executor->>'lane' IS NOT NULL
-                 AND r.evidence->'cancel' = 'true')"
+                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL)"
     };
 }
 
@@ -574,7 +572,7 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
          JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
          JOIN projects w ON w.id = v.project_id
          WHERE r.owner = 'server' AND (r.node_id IS NULL OR r.node_id = $1)
-           AND (r.executor->>'type' = 'tool' OR r.executor->>'lane' IS NOT NULL)
+           AND r.executor->>'type' = 'tool'
            AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
         due!(),
         ") ORDER BY i.priority NULLS LAST, r.reserved_at"
@@ -1129,8 +1127,7 @@ pub async fn consume(
         let refused = conflict("tool_changed", "등록 도구가 예약할 때와 다릅니다.");
         return Err(refused.with_context("tool", name));
     }
-    let most = tool.and_then(|tool| tool.batch_max);
-    let most = most.filter(|_| lead.agent().is_none()).unwrap_or(1);
+    let most = tool.and_then(|tool| tool.batch_max).unwrap_or(1);
     let mates = mates(&mut tx, id, most).await?;
     let mut projects: Vec<_> = mates.iter().map(|mate| &mate.project_id).collect();
     projects.sort();
@@ -1184,11 +1181,7 @@ pub async fn consume(
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
-    let cancelling_lane = lead.state != State::Reserved
-        && lead.node_id.as_deref() == Some(node)
-        && lead.agent().is_some_and(|by| by.lane.is_some())
-        && lead.evidence["cancel"] == true;
-    if !lead.resource_held && !cancelling_lane {
+    if !lead.resource_held {
         let wait = tool.map_or(0, |tool| tool.batch_wait_s);
         let first = runs.iter().map(|run| run.reserved_at).min();
         let early = lead.started_at.is_none()

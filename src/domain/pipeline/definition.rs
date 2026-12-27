@@ -202,7 +202,6 @@ pub enum LimitChoice {
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineTool"))]
 pub struct Tool {
     pub argv: Vec<String>,
-    pub lane: Vec<String>,
     pub resource: Option<String>,
     pub measures: Vec<String>,
     pub fail_classes: Vec<String>,
@@ -302,7 +301,7 @@ pub(super) fn elements(value: &Value) -> Option<Vec<(String, &Value)>> {
 
 impl Candidate {
     pub fn subject(&self) -> (&str, &str) {
-        (self.agent.as_deref().unwrap_or("lane"), &self.provider)
+        (self.agent.as_deref().unwrap_or_default(), &self.provider)
     }
 }
 
@@ -444,10 +443,7 @@ impl Stage {
     }
 
     pub fn gate(&self, role: &str, by: &Candidate) -> Option<String> {
-        let who = match &by.agent {
-            Some(agent) => json!([agent, by.provider]),
-            None => json!([by.provider, by.model, by.effort]),
-        };
+        let who = json!([by.agent, by.provider]);
         match &self.run {
             Work::Agent { agent, brief } if agent == role => {
                 let judge = self.judge();
@@ -529,6 +525,11 @@ impl Definition {
             .is_some_and(|made| made.role().is_some() && made.commits())
     }
 
+    pub fn takes_model(&self, role: &str) -> bool {
+        let mut stages = self.stages.iter();
+        stages.any(|stage| stage.role() == Some(role) && self.code_stage(stage))
+    }
+
     pub fn judges_commit(&self, stage: &Stage, role: &str) -> bool {
         let target = stage.judges().and_then(|id| self.stage(id));
         role != "triage" && target.is_some_and(Stage::commits)
@@ -577,7 +578,11 @@ impl Definition {
 
     pub(super) fn pool(&self, role: &str, level: Option<&str>) -> Vec<&Candidate> {
         let role = self.roles.get(role).map_or(&[][..], |role| role);
-        let at = |level| role.iter().filter(move |by| by.level.as_deref() == level);
+        let threads = role.iter().filter(|by| by.lane.is_none());
+        let at = |level| {
+            let threads = threads.clone();
+            threads.filter(move |by| by.level.as_deref() == level)
+        };
         let pool: Vec<_> = at(level).collect();
         if pool.is_empty() {
             at(None).collect()
@@ -679,28 +684,19 @@ impl Check<'_> {
 
     fn candidate(&mut self, role: &str, by: &Candidate) {
         let provider = &by.provider;
-        match (&by.agent, &by.lane) {
-            (Some(agent), None) => {
-                let def = self.definition;
-                let code = |s: &Stage| s.role() == Some(role) && def.code_stage(s);
-                let sized = by.model.is_some() || by.effort.is_some();
-                let unsupported = sized && !def.stages.iter().any(code);
-                self.flag(unsupported, "", "model_needs_lane", agent);
-                for s in by.model.iter().chain(&by.effort) {
-                    let bad = s.is_empty() || s.starts_with('-') || s.contains(char::is_whitespace);
-                    self.flag(bad, "", "malformed", agent);
-                }
-                let thread = (agent.clone(), provider.clone());
-                let missing = !self.catalog.threads.contains(&thread);
-                self.flag(missing, "", UNKNOWN, &format!("{agent}/{provider}"));
-            }
-            (None, Some(lane)) => {
-                let tool = self.catalog.tools.get(lane);
-                let missing = !tool.is_some_and(|tool| tool.lane.contains(provider));
-                self.flag(missing, "", UNKNOWN, &format!("{lane}/{provider}"));
-            }
-            _ => self.flag(true, "", "malformed", "either agent or lane"),
+        let Some(agent) = by.agent.as_ref().filter(|_| by.lane.is_none()) else {
+            return self.flag(true, "", "malformed", "an agent");
+        };
+        let sized = by.model.is_some() || by.effort.is_some();
+        let unsupported = sized && !self.definition.takes_model(role);
+        self.flag(unsupported, "", "model_needs_code_stage", agent);
+        for s in by.model.iter().chain(&by.effort) {
+            let bad = s.is_empty() || s.starts_with('-') || s.contains(char::is_whitespace);
+            self.flag(bad, "", "malformed", agent);
         }
+        let thread = (agent.clone(), provider.clone());
+        let missing = !self.catalog.threads.contains(&thread);
+        self.flag(missing, "", UNKNOWN, &format!("{agent}/{provider}"));
     }
 
     fn stage(&mut self, stage: &Stage) {
@@ -733,8 +729,6 @@ impl Check<'_> {
         let Some(tool) = self.catalog.tools.get(&call.tool) else {
             return self.flag(true, ".run.tool", UNKNOWN, &call.tool);
         };
-        let lane = !tool.lane.is_empty();
-        self.flag(lane, ".run.tool", NOT_HERE, "a lane is a candidate");
         let per = tool.paid.as_ref().is_some_and(|price| price.per.is_some());
         let alone = per && self.definition.each(stage).is_none();
         self.flag(alone, ".run.tool", NOT_HERE, "a per price needs each");

@@ -1,6 +1,6 @@
 use crate::core::{Config, Id, Point, Span};
 
-// rustc runs the field-privacy pass (E0451) only once nothing else failed, so this crate keeps no residue.
+
 fn span_width() -> u32 {
     let span = Span { lo: 8 };
     crate::core::span_lo(&span)

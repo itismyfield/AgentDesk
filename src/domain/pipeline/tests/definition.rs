@@ -90,8 +90,8 @@ fn a_broken_definition_is_refused_at_its_place() {
 #[test]
 fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
     let mut source = yaml(FLOWS[0].2);
-    let roles = "{designer: [&a {lane: lane_mac, provider: codex}], implementer: [*a],
-        reviewer: [*a, {lane: lane_mac, provider: antigravity}]}";
+    let roles = "{designer: [&a {agent: project-agentdesk, provider: codex}], implementer: [*a],
+        reviewer: [*a, {agent: project-agentdesk, provider: antigravity}]}";
     merge(&mut source["roles"], yaml(roles));
     source["stages"][5]["on_fail"] = json!({"default": "implement", "design": "design"});
     assert_eq!(problems(&source, "agentdesk"), []);

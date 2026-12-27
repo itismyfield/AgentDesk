@@ -52,7 +52,7 @@ pub fn review_options(open: &Open, run: &Run) -> (bool, bool) {
     let implementation = definition.stages.iter().any(|stage| {
         stage.role().is_some() && stage.commits() && !case.spec.skip.contains(&stage.id)
     });
-    let built = |by: &Run| by.builds(definition) && super::lane::commit(by).is_some();
+    let built = |by: &Run| by.builds(definition) && work::commit(by).is_some();
     let retried = |by: &Run| owner_review(by) && by.ended(Outcome::Granted) && by.chose("retry");
     let retry = !case.runs.iter().any(retried);
     let escalate = !implementation || case.runs.iter().any(built);
