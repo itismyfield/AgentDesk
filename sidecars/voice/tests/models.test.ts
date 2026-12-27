@@ -307,7 +307,7 @@ test('voice initial HTTP 429 retry success plays one completed sentence and char
   const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async (_, body) => {
     const request = body as InteractionRequest
     if (request.response_format.type === 'text') return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }), success(usage))
-    return ++attempts === 1 ? new Response(null, { status: 429 }) : audio(request)
+    return ++attempts === 1 ? new Response('limit: 10 requests per minute', { status: 429 }) : audio(request)
   }), clip => clips.push(clip), false)
   assert.equal(attempts, 2)
   assert.equal(result.audio, 'ready')

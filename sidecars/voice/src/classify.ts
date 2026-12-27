@@ -12,7 +12,7 @@ export class VoiceScope {
   private generation: number
   private allowed: boolean
   private consent = new AbortController()
-  private budget: VoiceBudget
+  readonly budget: VoiceBudget
   constructor(binding: { ownerId: string; generation: number; ownerVerified: boolean; externalConsent: boolean }, budget: VoiceBudget) {
     this.owner = binding.ownerId
     this.generation = binding.generation
