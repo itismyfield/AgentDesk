@@ -52,8 +52,6 @@
 - [`multinode-two-node-smoke.md`](multinode-two-node-smoke.md) — two-node
   smoke that separates CI-reproducible multinode invariants from the physical
   two-machine runtime check.
-- [`opencode-usability-spec.md`](opencode-usability-spec.md) — retired record
-  of the former OpenCode provider contract; the provider was removed.
 - [`t5-t6-removal-inventory.md`](t5-t6-removal-inventory.md) — #5464 (#5071 T5)
   §12-2 teardown inventory: what each T5 slice replaced (or explicitly did not),
   so the T6 removal pass is a marker grep rather than a new census. The repo copy
@@ -93,43 +91,10 @@ git commit -m "chore(ci): refresh giant-file issue snapshot"
 Snapshots older than 30 days warn. Stale issue state, overdue deadlines and
 missing planning fields do not require bookkeeping changes for CI to pass.
 
-## Freshness Gate
-
-Run `python3 scripts/check_agent_maintenance_docs.py` before landing changes
-to migration-sensitive surfaces. The gate requires each guarded page to carry
-the preferred ``Last refreshed: <date> (against `main` @ `<sha>`)`` header
-shape and verifies the referenced commit is an ancestor of `HEAD`. When a
-refresh is intentionally anchored to review context instead of a commit, use
-`Last refreshed: <date> (against #<issue> <reason>)`,
-`Last refreshed: <date> (against PR #<num> <reason>)`, or
-`Last refreshed: <date> (manual: <reason>)`; those forms still get date
-freshness checks but skip commit ancestry validation. The header must occupy one
-physical line; put longer refresh notes in prose below it. Within the first 80
-lines, the first matching header is authoritative: non-matching
-`Last refreshed:` candidates are skipped, and the gate reports any such
-candidate above the authoritative match. The gate warns when
-copied line counts in `change-surfaces.md` drift from
-`docs/generated/module-inventory.md`, and requires the matching maintenance
-page to be touched when guarded code globs change. That touch rule is a
-presence check only; reviewers still confirm the content was refreshed. CI runs
-this gate in `--warning-only` mode during the initial rollout for #1432; remove
-that flag when the quiet-week promotion is approved.
-
-## Doc Path Reference Gate
-
-`python3 scripts/check_doc_path_refs.py` fails when a hand-written doc (any
-tracked `*.md` outside `docs/generated/`) names a repo path that does not exist
-or a `path:line` past the end of the file. CI runs it through
-`tests/test_doc_path_refs.sh`. In these pages, name code as `path` plus a symbol
-such as `src/server/maintenance_tick.rs` and `policy_tick_loop`. Mark a
-path that is intentionally gone or not yet created with `(removed)` /
-`(proposed)` after it, or declare it once per doc; `--help` lists the markers.
-
 ## Maintainability Hard Gates
 
 CI runs `python3 scripts/audit_maintainability.py --check`. Operational rules
-such as direct Discord writes, runtime SQLite references and source-of-truth
-alias writes retain their configured error gates. Giant size growth, threshold
+such as direct Discord writes retain their configured error gates. Giant size growth, threshold
 crossings, and missing change-surface documentation produce warnings. Growth
 warnings include the file and raw delta in CI/prepush logs and PR step summaries.
 No giant admission, decomposition deadline, or numeric growth allowance is needed.

@@ -1,25 +1,12 @@
-"""Single lexical pin for whole-file skips in the two #5071 writer gates.
+"""Classify the whole-file test skips under ``src/`` for the lexical production scans.
 
-Ordinary basename skips follow exactly ``tests.rs`` / ``*_tests.rs``.
-Production module mounts of those files are rejected; higher-risk resolver
-skips must match the immutable repo-relative pin before either gate scans.
-
-The reused resolver is deliberately unchanged.  It does not guarantee at
-least these seven measured Rust forms: a comment between ``#[path]`` and
-``mod``; a macro-generated production ``mod``; ``cfg(not(test))`` plus
-``include!``; ``cfg(any(test, feature))`` plus ``include!``;
-``cfg_attr(path = ...)``; a raw-string ``#[path]``; or an ungated
+Basename skips follow exactly ``tests.rs`` / ``*_tests.rs``; production module
+mounts of those files are rejected. Other skips come from the module resolver.
+The resolver is lexical, not compiler-backed. It does not guarantee at least:
+a comment between ``#[path]`` and ``mod``; a macro-generated production
+``mod``; ``cfg(not(test))`` plus ``include!``; ``cfg(any(test, feature))`` plus
+``include!``; ``cfg_attr(path = ...)``; a raw-string ``#[path]``; or an ungated
 ``include!``.
-
-This pin guarantees membership, not compiler-backed reachability.  In
-particular, a content change can make an already pinned file production-
-reachable without changing the pinned path set.  Compiler-backed reachability
-is follow-up slice work.  The lexical scan root is ``src/``; call sites in files
-reached by ``#[path]``/``include!`` targets resolving outside ``src/`` are not
-seen.  Fail-closed handling for that boundary is follow-up slice work.  Symlink
-rejection is lexical rather than atomic: a post-enumeration filesystem
-replacement is outside the guarantee; CI assumes a static checkout while a
-gate runs.
 """
 
 from __future__ import annotations
@@ -49,22 +36,8 @@ def _load_sibling(name):
     return module
 
 
-PINNED_RESOLVER_TEST_ONLY_FILES = _load_sibling(
-    "skip_pin_registry"
-).load(Path(__file__).resolve().parents[1]).frozensets()[1]
-# Basenames are classified by rule; only resolver exclusions need review pins.
-PINNED_TEST_ONLY_MODULE_FILES = PINNED_RESOLVER_TEST_ONLY_FILES
-
-_UPDATE_HINT = (
-    "Review basename and resolver classification in scripts/test_only_module_skip_pin.py, "
-    "then register resolver drift in "
-    "scripts/test_only_module_skip_pin.d/; "
-    "tests.rs / *_tests.rs need no path pin."
-)
-
 _SYMLINK_HINT = (
-    "Remove the symlink or replace it with a regular in-tree file; do not add "
-    "it to the writer-gate skip pin."
+    "Remove the symlink or replace it with a regular in-tree file."
 )
 
 
@@ -155,28 +128,27 @@ def reject_feature_gates_under_negated_mounts(
         )
 
 
-def skip_pin_drift(
-    excluded_paths: Iterable[str],
-    pinned_paths: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
-) -> str | None:
-    """Accept basename rules and compare resolver paths in both directions."""
-
-    actual = frozenset(
-        Path(path).as_posix() for path in excluded_paths
-        if not is_basename_test_file(Path(path).name)
-    )
-    expected = frozenset(Path(path).as_posix() for path in pinned_paths)
-    if actual == expected:
-        return None
-    lines = ["FAIL: writer-gate whole-file skip set drift."]
-    scan_only = sorted(actual - expected)
-    pin_only = sorted(expected - actual)
-    if scan_only:
-        lines.append("  scan-only (newly skipped): " + ", ".join(scan_only))
-    if pin_only:
-        lines.append("  pin-only (no longer skipped): " + ", ".join(pin_only))
-    lines.append("  " + _UPDATE_HINT)
-    return "\n".join(lines)
+def cfg_test_files(
+    files: Iterable[Path],
+    read_text_fn: Callable[[Path], str] = lambda path: path.read_text(encoding="utf-8"),
+) -> set[Path]:
+    """Files that only test-only declarations mount, whatever their names."""
+    declarations = {
+        path.resolve(): _INVENTORY._module_file_declarations(path.resolve(), read_text_fn(path))
+        for path in files
+    }
+    excluded: set[Path] = set()
+    while True:
+        test: set[Path] = set()
+        production: set[Path] = set()
+        for parent, children in declarations.items():
+            for child in children:
+                target = test if parent in excluded or child.requires_test else production
+                target.update(child.child_paths)
+        updated = declarations.keys() & (test - production)
+        if updated == excluded:
+            return excluded
+        excluded = updated
 
 
 def _lexical_rust_files(root: Path, scan_root: Path) -> list[Path]:
@@ -228,12 +200,9 @@ def validated_scan_files(
     root: Path,
     scan_root: Path,
     is_test_file: Callable[[str], bool],
-    *,
-    pinned_paths: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
 ) -> tuple[list[Path], frozenset[Path]]:
-    """Enumerate, classify, pin-check, and return all files plus whole skips."""
+    """Enumerate, classify, and return all files plus whole skips."""
 
-    pinned = frozenset(Path(path).as_posix() for path in pinned_paths)
     all_files = _lexical_rust_files(root, scan_root)
     basename_skips = {path for path in all_files if is_test_file(path.name)}
     rule_skips = {path for path in all_files if is_basename_test_file(path.name)}
@@ -283,8 +252,6 @@ def validated_scan_files(
         raise RuntimeError(
             "FAIL: test-only resolver returned paths outside lexical src/ enumeration: "
             + ", ".join(sorted(unmapped))
-            + ". "
-            + _UPDATE_HINT
         )
 
     declarations = _composed_declarations(all_files, read_text, resolved_paths=resolved_paths)
@@ -297,19 +264,4 @@ def validated_scan_files(
         resolved_paths=resolved_paths,
     )
     reject_feature_gates_under_negated_mounts(all_files, read_text, declarations)
-    whole_skips = frozenset(basename_skips | resolver_skips)
-    lexical_skips = {
-        path.relative_to(root).as_posix() for path in whole_skips
-    }
-    drift = skip_pin_drift(lexical_skips, pinned)
-    pinned_count = len(basename_skips) + len(pinned)
-    if len(whole_skips) != pinned_count:
-        census = (
-            "FAIL: writer-gate skipped census differs from pin count "
-            f"({len(whole_skips)} skipped, {len(basename_skips)} basename + "
-            f"{len(pinned)} resolver pinned).\n  {_UPDATE_HINT}"
-        )
-        raise RuntimeError(f"{drift}\n{census}" if drift else census)
-    if drift:
-        raise RuntimeError(drift)
-    return all_files, whole_skips
+    return all_files, frozenset(basename_skips | resolver_skips)

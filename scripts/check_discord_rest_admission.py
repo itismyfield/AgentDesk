@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 import sys
 
-import check_durable_frontier_writer_call_sites as rust
-from test_input_mapping_census import cfg_test_files
+from rust_production import _production_text
+from test_only_module_skip_pin import cfg_test_files
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPERS = {"admitted"}
@@ -65,7 +65,7 @@ def scan(root: Path) -> list[str]:
         raw = path.read_text()
         bot_token = '"Bot {' in raw
         if unadmitted(raw, bot_token):
-            calls = unadmitted(rust._production_text(path), bot_token)
+            calls = unadmitted(_production_text(path), bot_token)
             found += [f"{name}:{line}: {call}" for line, call in calls]
     return found
 

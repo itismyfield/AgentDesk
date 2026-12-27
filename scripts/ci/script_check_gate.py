@@ -78,8 +78,6 @@ def gate(env, temp):
             shard_env = dict(env, RUNNER_TEMP=str(runner_temp))
             if shard != "cargo":
                 shard_env.pop("CARGO_TARGET_DIR")
-            if shard == "contracts":
-                shard_env["GENERATED_ARTIFACT_REPORT_DIR"] = str(runner_temp / "generated-contracts")
             results.append(workers.submit(run_shard, root, shard_env, shard, titles))
         failures = {title for result in results for title in result.result()}
         return [title for _, title in checks if title in failures]
@@ -88,7 +86,7 @@ def gate(env, temp):
 def main():
     env = dict(os.environ)
     for key in ("SCRIPT_CHECK_SHARD", "SCRIPT_CHECK_SELF_TESTS_ONLY", "GITHUB_ACTIONS", "GITHUB_SHA",
-                "GENERATED_ARTIFACT_REPORT_DIR", "ADK_LIB_TEST_ARTIFACT"):
+                "ADK_LIB_TEST_ARTIFACT"):
         env.pop(key, None)
     if env.get("SCRIPT_CHECK_LIST"):
         checks, _ = inventory(".", env)

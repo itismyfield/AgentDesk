@@ -339,8 +339,7 @@ Render the full table locally from the repository root:
 python3 scripts/ci/statechart_index.py --output docs/statecharts/index.generated.md
 ```
 
-Open the generated index alongside this README for working relative links. The PR and main
-contracts jobs publish the full tables and an index change summary as an artifact named `statechart-index-*`.
+Open the generated index alongside this README for working relative links.
 
 The [campaign ledger deploy-check row](index.d/campaign-ledger-deploy-check.md) covers verified deployment receipts, restart, expiry, and dependent handoff.
 

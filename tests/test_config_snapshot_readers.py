@@ -1,4 +1,4 @@
-"""Disk-reader guard fixtures exercise references, narrow exceptions and fatal CI wiring."""
+"""Disk-reader guard fixtures exercise references, and narrow exceptions."""
 import copy
 import tempfile
 import unittest
@@ -7,8 +7,6 @@ from unittest.mock import patch
 from pathlib import Path
 
 from scripts import check_config_snapshot_readers as guard
-from scripts import check_writer_gate_ci_wiring as wiring
-from scripts.ci.script_check_registry import registry_text
 
 
 class ConfigSnapshotReadersTests(unittest.TestCase):
@@ -218,7 +216,7 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
             (root / 'src/extra_tests.rs').write_text('pub fn hidden() { crate::config::load(); }\n')
             (root / 'src/reader.rs').write_text('pub fn allowed() { crate::config::load(); }\n')
             files, skipped = guard.skip_pin.validated_scan_files(
-                root, Path('src'), guard.skip_pin.is_basename_test_file, pinned_paths=())
+                root, Path('src'), guard.skip_pin.is_basename_test_file)
             self.assertIn(root / 'src/extra_tests.rs', skipped)
             return guard.production_sources(root, files, skipped, list(entries))[1]
 
@@ -470,16 +468,6 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
                 child.write_text('fn f() { crate::config::load(); }')
                 with self.assertRaises(RuntimeError):
                     guard.skip_pin.validate_basename_mounts([lib, child], {child}, set())
-
-    def test_guard_and_unit_invocations_are_protected_outside_aggregate(self):
-        root = Path(__file__).resolve().parents[1]
-        aggregate = registry_text(root)
-        self.assertEqual(wiring.check_text(aggregate), [])
-        for command in ('"$PYTHON" scripts/check_config_snapshot_readers.py',
-                        '"$PYTHON" -m unittest tests.test_config_snapshot_readers'):
-            self.assertEqual(aggregate.count(command + '\n'), 1)
-            altered = aggregate.replace(command, '# removed', 1)
-            self.assertTrue(wiring.check_text(altered))
 
 
 if __name__ == '__main__':

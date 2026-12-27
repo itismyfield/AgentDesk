@@ -1,5 +1,0 @@
-resolver | src/services/discord/dl_turn_finalizer_test_host.rs
-resolver | src/services/discord/dl_turn_finalizer_unix_test_host.rs
-resolver | src/services/discord/queue_io/backstop_hook_test_support.rs
-resolver | src/services/discord/queue_io/input_owner/ingress_hook_test_support.rs
-resolver | src/services/discord/turn_finalizer/native_read_hook_test_support.rs

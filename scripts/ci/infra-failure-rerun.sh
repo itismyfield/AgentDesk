@@ -853,8 +853,7 @@ BASH
   done
 }
 
-# #5207: smoke check for the `abandoned` upstream label; the full matrix lives
-# in tests/test_infra_failure_classifier_5207.sh, which CI runs alongside this.
+# #5207: smoke check for the `abandoned` upstream label.
 run_upstream_abandoned_assertions() {
   local mirror_log="$TMP_DIR/selftest-upstream-abandoned.log"
   local word_log="$TMP_DIR/selftest-abandoned-word.log"

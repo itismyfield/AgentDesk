@@ -10,13 +10,14 @@ from contextlib import contextmanager
 from hashlib import sha256
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator, TypeVar
+from typing import Callable, Iterable, Iterator, TypeVar
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SRC_ROOT = REPO_ROOT / "src"
-SCRIPTS_ROOT = REPO_ROOT / "scripts"
 
 TEST_FILE_NAMES = {"integration_tests.rs", "tests.rs"}
+USE_TREE = re.compile(r"\b(?P<public>pub(?:\s*\([^)]*\))?\s+)?use\s+(?P<tree>[^;]+);")
+USE_TOKEN = re.compile(r"\$crate|(?:r#)?[A-Za-z_]\w*|::|[{},*]")
 
 _T = TypeVar("_T")
 _RUN_CACHE: dict[tuple, object] | None = None
@@ -76,14 +77,6 @@ def is_test_rs(path: Path) -> bool:
 
 def production_rust_files() -> list[Path]:
     return [p for p in _sorted_rust_files() if not is_test_rs(p)]
-
-
-def operational_shell_scripts() -> list[Path]:
-    """Shell scripts under ``scripts/`` that may be run against live runtime data."""
-
-    if not SCRIPTS_ROOT.is_dir():
-        return []
-    return sorted(p for p in SCRIPTS_ROOT.glob("*.sh") if p.is_file())
 
 
 def all_rust_files() -> list[Path]:
@@ -152,3 +145,32 @@ def strip_rust_comments(text: str) -> str:
     text = _BLOCK_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
     text = _LINE_COMMENT.sub("", text)
     return text
+
+
+def _use_paths(text: str, start: int, end: int) -> Iterable[list[tuple[str, int]]]:
+    """Read source paths, carrying group prefixes and skipping alias names."""
+    tokens = list(USE_TOKEN.finditer(text, start, end))
+    index = 0
+
+    def group(prefix: list[tuple[str, int]]) -> Iterable[list[tuple[str, int]]]:
+        nonlocal index
+        while index < len(tokens) and tokens[index][0] != "}":
+            path = list(prefix)
+            while index < len(tokens) and tokens[index][0] not in {"{", "}", ",", "as"}:
+                token = tokens[index]
+                if token[0] != "::":
+                    path.append((token[0].removeprefix("r#"), token.start()))
+                index += 1
+            if index < len(tokens) and tokens[index][0] == "{":
+                index += 1
+                yield from group(path)
+            else:
+                yield path
+                if index < len(tokens) and tokens[index][0] == "as":
+                    index += 2
+            if index < len(tokens) and tokens[index][0] == ",":
+                index += 1
+        if index < len(tokens):
+            index += 1
+
+    yield from group([])

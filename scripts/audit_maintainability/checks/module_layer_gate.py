@@ -46,7 +46,6 @@ MEASURING_CODE = (
     "scripts/audit_maintainability/checks/module_layer_baseline.py",
     "scripts/audit_maintainability/checks/structure_public.py",
     "scripts/audit_maintainability/checks/structure_ratchet.py",
-    "scripts/audit_maintainability/checks/service_server_backflow.py",
     "scripts/ci/rust_test_relocations.py",
     "scripts/ci/rust_test_sources.py",
     "scripts/rust_production.py",
