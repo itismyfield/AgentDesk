@@ -19,8 +19,8 @@ pub use self::channel_routing::{
 };
 pub use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, fallback_channel_name, interaction_binding,
-    known_thread_parent, provider_handles_channel, resolve_channel_category, resolve_channel_name,
-    resolve_is_dm_channel, resolve_queued_channel_binding_status,
+    known_thread_parent, provider_handles_channel, read_thread_parent, resolve_channel_category,
+    resolve_channel_name, resolve_is_dm_channel, resolve_queued_channel_binding_status,
     resolve_runtime_channel_binding_status, resolve_thread_parent,
     resolve_thread_parent_and_record, scope_intake_reads, synthetic_thread_channel_name,
     timed_channel_read, validate_live_channel_routing, validate_live_channel_routing_with_dm_hint,

@@ -1,4 +1,3 @@
-use super::super::provider_choice::read_thread_parent;
 use super::*;
 use crate::domain::provider::ProviderKind;
 
@@ -48,7 +47,6 @@ pub async fn routine_thread_delivery_bot(
         Ok(route) => route,
         Err(error) => return Some(Err(unread(error.to_string()))),
     };
-    let thread = ChannelId::new(thread);
     Some(thread_owner_bot(bot_http, &channels, &route.provider, &agent_id, thread).await)
 }
 
@@ -57,7 +55,7 @@ pub(super) async fn thread_owner_bot(
     channels: &AgentProviderChannels,
     preferred: &ProviderKind,
     agent_id: &str,
-    thread: ChannelId,
+    thread: u64,
 ) -> Result<String, ThreadOwnerUnread> {
     let refused = |message: String| ThreadOwnerUnread {
         transient: false,
@@ -80,22 +78,21 @@ pub(super) async fn thread_owner_bot(
                 continue;
             }
         };
-        let parent = match read_thread_parent(&resolved.http, thread).await {
+        let parent = match resolved.target.read_parent(thread).await {
             Ok(Some(parent)) => parent,
             Ok(None) => {
                 return Err(refused(format!(
                     "saved routine discord_thread_id {thread} is not a thread"
                 )));
             }
-            Err(error) => {
-                transient |= !matches!(&error, poise::serenity_prelude::Error::Http(http)
-                    if http.status_code().is_some_and(|status| status.is_client_error()));
+            Err((retryable, error)) => {
+                transient |= retryable;
                 errors.push(format!("{}: {error}", reader.as_str()));
                 continue;
             }
         };
         let (owner, _) = channels
-            .registered_parent(parent.get(), Some(preferred))
+            .registered_parent(parent, Some(preferred))
             .ok_or_else(|| {
                 refused(format!(
                     "agent {agent_id} does not own routine thread {thread} parent {parent}"
