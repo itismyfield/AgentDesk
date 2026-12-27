@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ProviderBotEntry, ProviderStatus } from "../onboardingDraft";
-import { ONBOARDING_WIZARD_STYLES } from "./OnboardingWizardLayout";
 import {
   Step2ProviderVerification,
   buildCliReadiness,
@@ -50,16 +49,12 @@ describe("Step2ProviderVerification", () => {
 
     const verification = (
       <Step2ProviderVerification
-        actionRow={ONBOARDING_WIZARD_STYLES.actionRow}
-        btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
-        btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
         checkingProviders={false}
         providerBots={providerBots}
         goToStep={goToStep}
         onCheckProviders={onCheckProviders}
         providerStatuses={providerStatuses}
         providersReady={false}
-        stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
         stepHeadingRef={createRef<HTMLHeadingElement>()}
         tr={ko}
       />
@@ -118,16 +113,12 @@ describe("Step2ProviderVerification", () => {
     await act(async () => {
       root.render(
         <Step2ProviderVerification
-          actionRow={ONBOARDING_WIZARD_STYLES.actionRow}
-          btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
-          btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
           checkingProviders={false}
           providerBots={[{ provider: "antigravity", token: "tok-g", botInfo: null }]}
           goToStep={() => undefined}
           onCheckProviders={async () => undefined}
           providerStatuses={{ antigravity: { installed: true, logged_in: true, version: "1.6.4", install: { kind: "open", value: "https://example.test/agy" }, login: "agy login" } }}
           providersReady={true}
-          stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
           stepHeadingRef={createRef<HTMLHeadingElement>()}
           tr={en}
         />,

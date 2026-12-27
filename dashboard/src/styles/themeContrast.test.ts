@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
-import { ONBOARDING_WIZARD_STYLES } from "../components/onboarding/OnboardingWizardLayout";
+import { btnPrimary } from "../components/onboarding/OnboardingWizardSections";
 
 const STYLES_DIR = import.meta.dirname;
 const MAIN_CSS = fs.readFileSync(path.join(STYLES_DIR, "main.css"), "utf8");
@@ -307,7 +307,7 @@ describe("WCAG 2.2 theme token contrast", () => {
     const style = document.head.appendChild(document.createElement("style"));
     style.textContent = MAIN_CSS;
     const button = document.createElement("button");
-    button.className = ONBOARDING_WIZARD_STYLES.btnPrimary;
+    button.className = btnPrimary;
     document.body.append(button);
     button.focus();
     for (const { theme, accent } of THEME_ACCENT_MATRIX) {

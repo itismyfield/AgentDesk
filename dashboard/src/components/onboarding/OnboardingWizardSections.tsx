@@ -3,6 +3,19 @@ import { Tip } from "../common/Tip";
 import { useI18n } from "../../i18n";
 import { Cap, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
 
+const BUTTON_CLASS =
+  "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[var(--r-sm)] text-[13px] leading-5 font-medium disabled:cursor-not-allowed disabled:opacity-50 max-[899px]:min-h-11 pointer-coarse:min-h-11";
+
+export const stepBox = "flex min-w-0 flex-col gap-7";
+export const inputStyle = "min-h-11 w-full min-w-0 rounded-[var(--r-sm)] border bg-[var(--bg-2)] px-3 py-2 text-[13.5px] text-[var(--fg)] placeholder:text-[var(--fg-muted)] max-[899px]:text-base pointer-coarse:text-base";
+export const btnPrimary = `${BUTTON_CLASS} border border-transparent bg-[var(--accent)] px-4 text-[var(--accent-ink)] hover:opacity-90`;
+export const btnSecondary = `${BUTTON_CLASS} border border-[var(--line)] bg-transparent px-4 text-[var(--fg)] hover:bg-[var(--bg-1)]`;
+export const btnSmall = `${BUTTON_CLASS} border border-[var(--line)] bg-transparent px-3 text-[var(--fg)] hover:bg-[var(--bg-1)]`;
+export const labelStyle = "block text-[13px] leading-5 font-medium text-[var(--fg)]";
+export const actionRow = "flex flex-wrap items-center justify-end gap-2";
+export const borderLight = "var(--line-soft)";
+export const borderInput = "var(--th-input-border)";
+
 export interface ChecklistItem {
   key: string;
   label: string;
