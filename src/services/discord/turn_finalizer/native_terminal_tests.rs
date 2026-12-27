@@ -300,7 +300,7 @@ pub(super) async fn ended_fixture(
     rig.end();
 }
 
-async fn running_fixture(
+pub(super) async fn running_fixture(
     pool: &sqlx::PgPool,
     shared: &SharedData,
     rig: &SessionFixture,

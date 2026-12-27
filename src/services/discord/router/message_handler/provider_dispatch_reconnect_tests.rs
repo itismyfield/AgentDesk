@@ -1,5 +1,7 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::services::discord::recovery_engine::session_reader::reconnect_restarted_sessions_forced;
+use crate::services::discord::recovery_engine::session_reader::{
+    reconnect_counts, reconnect_restarted_sessions_with_shared,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
 use crate::services::tui_prompt_dedupe as dedupe;
@@ -9,7 +11,6 @@ use std::sync::Arc;
 async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg() {
     for (kind, channel) in [(HostKind::HerdrCore, 75832301), (HostKind::Rex, 75832302)] {
         let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
-        let _writer = rig.ready_writer();
         rig.answers();
         rig.turn().unwrap();
         let record = rig.record();
@@ -25,11 +26,11 @@ async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg
             runtime.token_hash = record.owner.discord_token_hash.clone();
             runtime.restart.current_generation = 1;
             tokio::task::block_in_place(|| {
-                reconnect_restarted_sessions_forced(&shared, &ProviderKind::Claude)
+                reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude)
             });
             dedupe::admitted_hosted_source_at(channel, logical, nonce)
         };
-        assert!(restart(), "{kind:?}");
+        assert!(restart(), "{kind:?}: {:?}", reconnect_counts());
         assert_eq!(rig.record().state, HostedState::Bound);
         rig.core(kind).world().sessions[0].end(Some(0));
         assert!(!restart(), "{kind:?}");
@@ -55,20 +56,16 @@ fn fresh_launch(rig: &Rig, old: &str, forced: bool) {
     }
     let fresh = rig.conversation();
     assert_ne!(fresh, old);
-    let world = rig.core(HostKind::HerdrCore).world();
     let path = crate::services::session_host::session_temp_path(
         &rig.record().owner.logical_key,
         crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
     );
-    let script = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        world.sessions.last().unwrap().argv[2]
-            .as_str()
-            .unwrap()
-            .contains(path.as_str())
-    );
-    assert!(script.contains("--session-id") && script.contains(&fresh));
-    assert!(!script.contains("--resume"));
+    let world = rig.core(HostKind::HerdrCore).world();
+    let command = world.sessions.last().unwrap().argv[2].as_str().unwrap();
+    assert!(command.contains(&path));
+    let script = std::fs::read_to_string(path).unwrap();
+    assert!(script.contains(&format!("'--session-id' '{fresh}'")));
+    assert!(!script.contains("'--resume'"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

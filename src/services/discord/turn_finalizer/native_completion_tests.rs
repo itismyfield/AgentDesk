@@ -808,10 +808,11 @@ mod work_dispatch {
                     .await
                     .unwrap()
             };
-            _switches.set_terminate(Some(false));
+            rig.core.reachable(false);
             let failed = clear(ClearCommand::Slash).await;
-            _switches.set_terminate(Some(true));
+            rig.core.reachable(true);
             assert!(!failed.confirmed());
+            assert!(!rig.pane_gone());
             assert!(rig.writes().is_empty());
             assert!(
                 owner

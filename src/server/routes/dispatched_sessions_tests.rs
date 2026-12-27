@@ -523,13 +523,10 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 shared.token_hash.clone()
             };
             let mut execution = idle_bound_execution(&rig, &owner, NONCE);
-            let core=Some(FakeCore::start(kind.unwrap_or(session_host::HostKind::HerdrCore)));
+            let core = FakeCore::start(kind.unwrap_or(session_host::HostKind::HerdrCore));
             let beside = matches!(case, IdleScanCase::OrdinaryThread | IdleScanCase::Ended);
-            let _hosts = core.as_ref().map(|host| {
-                let hosts = host.take_over(&mut execution, &[]);
-                host.world().beside = beside;
-                hosts
-            });
+            let _hosts = core.take_over(&mut execution, &[]);
+            core.world().beside = beside;
             let key = format!("{provider}/{}/{NODE}:{logical}", owner.discord_token_hash);
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
@@ -680,7 +677,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 relay_last_offset: None,
             });
             if !codex { crate::services::claude_tui::activity::bind_source_for_tests(logical); }
-            let closes=||rig.core.world().calls.iter().filter(|m|*m=="terminal.kill").count();
+            let closes = || core.world().calls.iter().filter(|m| *m == "terminal.kill").count();
             let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
             let ctx = (&state).into();
             let channel = poise::serenity_prelude::ChannelId::new(channel_id);
@@ -706,7 +703,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert_eq!(queue(&mailbox).await, [(31, "waiting".to_owned())]);
                     assert_eq!(read_row().await.unwrap(), preserved());
-                    assert!(core.as_ref().unwrap().world().sessions[0].live);
+                    assert!(core.world().sessions[0].live);
                     pool.close().await;
                     db.drop().await;
                     return;
@@ -725,7 +722,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 }
                 IdleScanCase::OrdinaryThread if kind == Some(session_host::HostKind::Rex) => {
                     scan.set_hosted_port(Some(registry));
-                    let host = core.as_ref().unwrap();
+                    let host = &core;
                     host.world().sessions[0].report("working");
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert_eq!(read_row().await.unwrap(), preserved());
@@ -828,7 +825,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     scan.set_hosted_port(Some(registry));
                 }
                 IdleScanCase::RefusedDestroy => {
-                    let host = core.as_ref().unwrap();
+                    let host = &core;
                     host.world().refuse_destroy = true;
                     scan.set_hosted_port(Some(registry));
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
@@ -837,7 +834,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     host.world().refuse_destroy = false;
                 }
                 IdleScanCase::Reappeared => {
-                    let host = core.as_ref().unwrap();
+                    let host = &core;
                     let world = host.shared_world();
                     crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         world.lock().unwrap().unseen = 1;
@@ -849,7 +846,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert_eq!(read_row().await.unwrap(), preserved());
                 }
                 IdleScanCase::Ended => {
-                    core.as_ref().unwrap().world().sessions[0].end(None);
+                    core.world().sessions[0].end(None);
                     let (active, busy) = host_runtime::runtime(&pool).await;
                     host::allow_channels(&active, &[channel_id]).await;
                     let token = host::nameless_turn(&active, channel).await;
@@ -862,7 +859,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     scan.set_hosted_port(Some(registry));
                 }
             }
-            if case == IdleScanCase::External {
+            if kind.is_none() || case == IdleScanCase::External {
                 for (stored, managed) in [
                     (externally_owned(&execution, &path, SID), false),
                     (execution.clone(), true),
@@ -874,8 +871,8 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                         crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                         assert_eq!(read_row().await.unwrap(), preserved());
                         assert_eq!(closes(), 0);
-                        if let Some(core) = &core {
-                            assert!(core.world().sessions[0].live);
+                        assert_eq!(core.world().sessions[0].live, case != IdleScanCase::Ended);
+                        if case == IdleScanCase::External {
                             pool.close().await;
                             db.drop().await;
                             return;
@@ -884,31 +881,26 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 }
             }
             crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            if let Some(core) = &core {
-                {
-                    let world = core.world();
-                    assert!(!world.sessions[0].live);
-                    if core.kind() == session_host::HostKind::Rex {
-                        let kept = world.sessions.iter().filter(|it| !it.destroyed).count();
-                        assert_eq!((kept, world.beside), (usize::from(beside), beside));
-                    } else {
-                        assert_eq!(world.calls.iter().filter(|m| *m == "terminal.kill").count(), usize::from(case != IdleScanCase::Ended));
-                    }
+            {
+                let world = core.world();
+                assert!(!world.sessions[0].live);
+                if core.kind() == session_host::HostKind::Rex {
+                    let kept = world.sessions.iter().filter(|it| !it.destroyed).count();
+                    assert_eq!((kept, world.beside), (usize::from(beside), beside));
                 }
-                assert_eq!(closes(), 0);
-                assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
-                if case == IdleScanCase::WithAgy {
-                    let state: String = sqlx::query_scalar("SELECT hosted_execution->>'state' FROM sessions WHERE provider='antigravity'").fetch_one(&pool).await.unwrap();
-                    assert_eq!(state, "bound");
-                }
-                if kind.is_some() {
+            }
+            let expected_closes = usize::from(core.kind() == session_host::HostKind::HerdrCore && case != IdleScanCase::Ended);
+            assert_eq!(closes(), expected_closes);
+            assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
+            if case == IdleScanCase::WithAgy {
+                let state: String = sqlx::query_scalar("SELECT hosted_execution->>'state' FROM sessions WHERE provider='antigravity'").fetch_one(&pool).await.unwrap();
+                assert_eq!(state, "bound");
+            }
+            if kind.is_some() {
                 pool.close().await;
                 db.drop().await;
                 return;
-                }
             }
-            let expected_closes = closes();
-            assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
             let selectors = crate::db::dispatched_sessions::load_provider_session_ids_pg(
                 &pool, &key, Some("claude"),
             ).await.unwrap().unwrap();
