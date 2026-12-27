@@ -1,5 +1,5 @@
 use crate::domain::host_observation::{EffortResume, HostKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(Default)]
@@ -10,6 +10,7 @@ pub(super) struct Choices {
     pub(super) saved: HashMap<u64, HostKind>,
     pub(super) switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
     pub(super) live: HashMap<u64, HostKind>,
+    pub(super) released: HashSet<u64>,
 }
 
 static CHOICES: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
