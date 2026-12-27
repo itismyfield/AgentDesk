@@ -303,9 +303,11 @@ pub(crate) fn execute(
             super::args::DiscordAction::ThreadArchive {
                 thread,
                 expect_parent,
+                remove_owner,
             } => super::direct::run_async(super::direct::cmd_discord_thread_archive(
                 &thread,
                 &expect_parent,
+                remove_owner,
             )),
         }),
         Commands::ClaudeHookRelay(ClaudeHookRelayArgs {
