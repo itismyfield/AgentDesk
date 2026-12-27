@@ -151,6 +151,52 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
     assert!(marker.encode_utf16().count() <= 2000);
 }
 
+#[test]
+fn completed_command_path_uses_existing_description_or_safe_executable() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    store_background_calls(root.path(), 4912);
+    for (status, ending, title) in [
+        ("completed", "completed (exit code 0)", "✅ 끝남 · git"),
+        (
+            "failed",
+            "failed with exit code 1",
+            "❌ 실패 · git (코드 1)",
+        ),
+        ("killed", "was stopped", "🛑 멈춤 · git"),
+    ] {
+        for (tool, expected) in [
+            ("lost", title.to_owned()),
+            ("own", title.replace("git", "빌드")),
+        ] {
+            let raw = format!(
+                "<task-notification><task-id>fixture</task-id><tool-use-id>{tool}</tool-use-id><status>{status}</status><summary>Background command \"/fixtures/private/bin/git status /fixtures/work\" {ending}</summary><result>done</result></task-notification>"
+            );
+            let event = TaskCardEvent::from_task_prompt(4912, "claude", "fixture", &raw);
+            let named = event.named();
+            assert_eq!(
+                visible(&named.footer_only_marker_content()),
+                format!("-# {expected}")
+            );
+            let content = named.payload.render(1);
+            assert_eq!(
+                content.lines().next().unwrap(),
+                format!(
+                    "{} **{}**",
+                    expected.split_once(' ').unwrap().0,
+                    expected.split_once(' ').unwrap().1
+                )
+            );
+            assert!(!content.contains("/fixtures/"), "{content}");
+            if tool == "lost" {
+                assert_eq!(
+                    visible(&event.footer_only_marker_content()),
+                    format!("-# {expected}")
+                );
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct FakeTransport {
     by_nonce: Mutex<HashMap<String, u64>>,

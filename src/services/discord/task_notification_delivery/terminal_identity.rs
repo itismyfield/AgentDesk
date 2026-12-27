@@ -21,12 +21,15 @@ impl TaskCardEvent {
         let ("background", Some((kind, quoted))) = (note.kind(), summary.split_once('"')) else {
             return event;
         };
-        let ending = quoted.rsplit_once('"').map_or("", |(_, ending)| ending);
+        let (command, ending) = quoted.rsplit_once('"').unwrap_or(("", ""));
         let stored = crate::config::runtime_root()
             .and_then(|root| OStore::existing(&root))
             .zip(self.tool_use_id.as_deref())
             .and_then(|(store, call)| store.command_name(self.scope.channel_id, call));
-        let name = stored.as_deref().unwrap_or("배경 명령");
+        let name = stored
+            .or_else(|| crate::domain::tool_summary::background_command_name(command))
+            .unwrap_or_else(|| "배경 명령".into());
+        note.background_named = true;
         note.summary = Some(format!("{kind}\"{name}\"{ending}").replace('&', "&amp;"));
         event
     }

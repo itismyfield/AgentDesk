@@ -154,7 +154,7 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
                 .map(str::to_owned),
             at,
             success: !notification_is_error(&status),
-            stopped: tui_task_card::notice_title(&status, "").0 == "🛑",
+            stopped: tui_task_card::notice_title(&status, "", false).0 == "🛑",
             waiting,
             summary: Some(SubagentSummary {
                 tool_count: note.tool_uses.and_then(|n| n.parse().ok()),

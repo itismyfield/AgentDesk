@@ -814,6 +814,59 @@ async fn background_command_is_named_by_its_stored_call_after_restart() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn failed_poll_names_only_the_proven_waiting_repl_in_its_card() {
+    for (eval, count, failed, expected) in [
+        (7, 1, true, Some("-# ▸ Poll  Inspect build output  ✗")),
+        (8, 1, true, Some("-# ▸ Poll  ✗")),
+        (7, 2, true, Some("-# ▸ Poll  ✗")),
+        (7, 1, false, None),
+    ] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let mut writer = harness.writer();
+        let mut stream = repl_stream(&mut writer, Level::Detail);
+        let edited = |record: CapturedRecord, field: &str, data: serde_json::Value| {
+            let mut value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
+            *value.pointer_mut(field).unwrap() = data;
+            captured(value)
+        };
+        let repl = edited(
+            tool("root", "REPL"),
+            "/message/content/0/input",
+            serde_json::json!({"description":"Inspect build output"}),
+        );
+        let mut dispatch: serde_json::Value = serde_json::from_slice(&result("root").line).unwrap();
+        dispatch["toolUseResult"] = serde_json::json!({"asyncDispatched":true,"evalId":7});
+        let poll = edited(
+            tool("poll", "Poll"),
+            "/message/content/0/input",
+            serde_json::json!({}),
+        );
+        let mut settled: serde_json::Value = serde_json::from_slice(&result("poll").line).unwrap();
+        settled["message"]["content"][0]["is_error"] = failed.into();
+        let envelope = format!(
+            "<event nonce=\"n\" kind=\"repl-eval\" eval=\"{eval}\" status=\"settled\">\n<result>done</result>\n</event>"
+        );
+        settled["toolUseResult"] = serde_json::json!({"content":envelope,"eventCount":count});
+        for record in [repl, captured(dispatch), poll, captured(settled)] {
+            let _ = stream.derive(&record);
+        }
+        let payload = card(&stream.derive(&body("done"))).payload;
+        assert_eq!(
+            payload.lines().find(|line| line.starts_with("-# ▸ Poll")),
+            expected,
+            "{payload}"
+        );
+        if eval == 7 {
+            assert!(
+                payload.contains("-# ▸ REPL  Inspect build output  ✓"),
+                "{payload}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
     let edited = |record: CapturedRecord, change: &dyn Fn(&mut serde_json::Value)| {
         let mut value = serde_json::from_slice(&record.line).unwrap();
