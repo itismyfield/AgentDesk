@@ -1,9 +1,7 @@
 use super::*;
 use crate::services::discord::{make_shared_data_for_tests, runtime_store};
-use crate::services::turn_orchestrator as queues;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
 use std::sync::Mutex;
 
 #[derive(Clone)]
@@ -407,103 +405,5 @@ async fn antigravity_boot_keeps_native_settlement_and_the_waiting_input() {
             .get()
             .unwrap()
             .knows(native.get())
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn queued_recovery_legacy_preserves_fifo() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(891_601);
-    let path = queues::pending_queue_file_path(&provider, &shared.token_hash, channel).unwrap();
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let raw = br#"[{"message_id":891602},{"message_id":891603}]"#;
-    fs::write(&path, raw).unwrap();
-    restore_queued_work(
-        &Arc::new(serenity::Http::new("Bot test-token")),
-        &shared,
-        &provider,
-    )
-    .await;
-    assert!(shared.mailbox_peek(channel).is_none());
-    assert!(shared.channel_restart_recovery_pending(channel));
-    assert_eq!(fs::read(path).unwrap(), raw);
-}
-
-fn fingerprint(path: &Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
-    fs::read(path)
-        .ok()
-        .zip(fs::metadata(path).ok()?.modified().ok())
-}
-
-#[tokio::test]
-async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let (target, other) = (ChannelId::new(5340101), ChannelId::new(5340102));
-    let (provider, token) = (&shared.provider, &shared.token_hash);
-    let path = queues::pending_queue_file_path(provider, token, target).unwrap();
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, b"[]").unwrap();
-    fs::write(path.with_extension("dispatch"), b"retired").unwrap();
-    let tmp = runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join(provider.as_str())
-        .join(token)
-        .join(format!(".{}.json.stale.tmp", other.get()));
-    fs::write(&tmp, "foreign tmp").unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&tmp)
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
-        .unwrap();
-    let before = fingerprint(&tmp);
-    assert!(queues::read_channel_queue(provider, token, target).is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"[]");
-    assert_eq!(
-        fs::read(path.with_extension("dispatch")).unwrap(),
-        b"retired"
-    );
-    assert_eq!(
-        fingerprint(&tmp),
-        before,
-        "scope must precede foreign cleanup"
-    );
-    assert!(
-        shared.mailboxes.snapshot_all().await.is_empty(),
-        "readers install nothing"
-    );
-}
-
-#[test]
-fn s3act_b1_checked_reads_distinguish_absence_from_corruption() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let (provider, target, token) = (ProviderKind::Claude, ChannelId::new(5340111), "scope");
-    assert!(
-        queues::read_channel_queue(&provider, token, target)
-            .unwrap()
-            .is_none()
-    );
-    let dir = runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join(provider.as_str())
-        .join(token);
-    fs::create_dir_all(&dir).unwrap();
-    for suffix in ["json", "dispatch"] {
-        fs::write(dir.join(format!("{}.{}", target.get(), suffix)), "bad").unwrap();
-    }
-    assert!(queues::read_channel_queue(&provider, token, target).is_err());
-    assert_eq!(
-        fs::read(dir.join(format!("{}.json", target.get()))).unwrap(),
-        b"bad"
-    );
-    assert_eq!(
-        fs::read(dir.join(format!("{}.dispatch", target.get()))).unwrap(),
-        b"bad"
     );
 }

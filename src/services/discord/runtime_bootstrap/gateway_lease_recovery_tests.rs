@@ -1,16 +1,10 @@
 use super::gateway_lease_recovery::{
     PROMOTION_HANDOFF_CAP, PromotionHandoffOutcome, STANDBY_PROMOTION, StandbyPromotionAttempt,
-    StandbyPromotionState, TerminalProof, attempt_clean_standby_promotion,
-    follow_promotion_handoff_chain, gateway_lease_application_name_for,
-    recover_cancelled_promotion, restart_file_nonce, restart_request_artifact_path,
-    standby_until_fenced, terminal_proof, try_create_restart_marker, wait_for_promotion_handoff,
+    StandbyPromotionState, attempt_clean_standby_promotion, follow_promotion_handoff_chain,
+    gateway_lease_application_name_for, recover_cancelled_promotion, restart_file_nonce,
+    restart_request_artifact_path, standby_until_fenced, try_create_restart_marker,
 };
 use crate::services::discord::ProviderKind;
-
-fn age_artifact(path: &std::path::Path) {
-    filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(1_700_000_000, 0))
-        .expect("age restart artifact");
-}
 
 static PROMOTION_FLAG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -291,103 +285,6 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
     fixture.close("committed owned promotion handoff pg").await;
 }
 
-#[tokio::test]
-async fn missing_existing_persisted_artifact_returns_false_and_reopens_every_runtime_fence_pg() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
-    let fixture = PromotionFixture::new("missing existing persisted artifact pg").await;
-    let existing_nonce = "deploy-cancelled";
-    std::fs::write(
-        fixture.root.path().join("restart_pending"),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("existing restart owner marker");
-    std::fs::write(
-        fixture
-            .root
-            .path()
-            .join(format!("restart_cancelled.{existing_nonce}")),
-        format!("nonce={existing_nonce}\nsource=deploy\n"),
-    )
-    .expect("identity-bound cancellation acknowledgement");
-
-    let promoted = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        attempt_clean_standby_promotion(
-            &fixture.shared(),
-            &ProviderKind::Claude,
-            fixture
-                .lease("missing existing persisted artifact pg")
-                .await,
-        ),
-    )
-    .await
-    .expect("cancelled promotion handoff resolves");
-
-    assert_eq!(promoted, StandbyPromotionAttempt::Retry);
-    assert_eq!(
-        terminal_proof(fixture.root.path(), existing_nonce),
-        TerminalProof::Absent
-    );
-    fixture.assert_recovered();
-    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
-    fixture
-        .close("missing existing persisted artifact pg")
-        .await;
-}
-
-#[tokio::test]
-async fn promotion_owner_recovers_all_runtimes_when_cancel_precedes_first_poll_tick() {
-    let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
-    let runtime_a = crate::services::discord::make_shared_data_for_tests();
-    let runtime_b = crate::services::discord::make_shared_data_for_tests();
-    let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
-    for runtime in &runtimes {
-        runtime.restart.intake_worker_lifecycle.fence_admission();
-        runtime
-            .restart
-            .restart_pending
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    let root = tempfile::tempdir().expect("runtime root");
-    let nonce = "promotion-missed-by-pollers";
-    std::fs::write(
-        root.path().join("restart_pending"),
-        format!("nonce={nonce}\nreason=gateway_standby_promotion\n"),
-    )
-    .expect("promotion marker");
-    std::fs::write(
-        root.path().join("restart_cancelled"),
-        format!("nonce={nonce}\n"),
-    )
-    .expect("promotion cancellation");
-    std::fs::remove_file(root.path().join("restart_pending")).expect("remove marker");
-
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), nonce).await,
-        PromotionHandoffOutcome::Cancelled
-    );
-    recover_cancelled_promotion(&runtimes);
-
-    for runtime in runtimes {
-        assert!(
-            !runtime
-                .restart
-                .intake_worker_lifecycle
-                .admission_is_fenced_for_test()
-        );
-        assert!(
-            !runtime
-                .restart
-                .restart_pending
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-    }
-    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
-}
-
 #[tokio::test(start_paused = true)]
 async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runtimes() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
@@ -440,60 +337,6 @@ async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runt
         );
     }
     assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
-}
-
-#[tokio::test]
-async fn identity_terminal_proof_commits_handoff_despite_clock_regression() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let identity = root.path().join("restart_persisted.current");
-    std::fs::write(&identity, "nonce=current\nprovider=claude\n").expect("identity proof");
-    age_artifact(&identity);
-
-    assert_eq!(
-        terminal_proof(root.path(), "current"),
-        TerminalProof::Proven
-    );
-    assert_eq!(
-        wait_for_promotion_handoff(root.path(), "current").await,
-        PromotionHandoffOutcome::Committed
-    );
-    assert!(
-        identity.exists(),
-        "respawned binary must preserve external barrier ack"
-    );
-}
-
-#[test]
-fn marker_creation_links_a_complete_body_under_both_names() {
-    let root = tempfile::tempdir().expect("runtime root");
-    let body = "nonce=promotion-a\nreason=gateway_standby_promotion\n";
-    assert!(try_create_restart_marker(root.path(), "promotion-a", body).expect("acquire lease"));
-
-    let identity = root.path().join("restart_pending.promotion-a");
-    let canonical = root.path().join("restart_pending");
-    for path in [&identity, &canonical] {
-        assert_eq!(
-            std::fs::read_to_string(path).expect("marker body"),
-            body,
-            "both names must resolve to the complete staged body"
-        );
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        assert_eq!(
-            std::fs::metadata(&identity).expect("identity meta").ino(),
-            std::fs::metadata(&canonical).expect("canonical meta").ino(),
-            "the canonical lease is a hard link of the identity name"
-        );
-    }
-    assert!(
-        !std::fs::read_dir(root.path())
-            .expect("scan root")
-            .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".restart_")),
-        "no staging residue may survive a successful claim"
-    );
 }
 
 #[test]

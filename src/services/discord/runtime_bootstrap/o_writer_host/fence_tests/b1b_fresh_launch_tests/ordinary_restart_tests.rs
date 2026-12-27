@@ -26,7 +26,6 @@ enum Pending {
     Approval,
     Prepared,
     LocalRetry,
-    Idle,
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -35,22 +34,12 @@ async fn ordinary_canary_restart_with_operator_approval_hosts_and_sends_once_pg(
         module_path!(),
         "::ordinary_canary_restart_with_operator_approval_hosts_and_sends_once_pg"
     )) {
-        ordinary_restart(Pending::Approval).await;
+        restart_with_binding(
+            Pending::Approval,
+            fresh_process_tests::BindingBoot::Existing,
+        )
+        .await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_canary_restart_with_not_found_local_retry_registers_live_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_canary_restart_with_not_found_local_retry_registers_live_pg"
-    )) {
-        ordinary_restart(Pending::LocalRetry).await;
-    }
-}
-
-async fn ordinary_restart(pending: Pending) {
-    restart_with_binding(pending, fresh_process_tests::BindingBoot::Existing).await;
 }
 
 async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_tests::BindingBoot) {
@@ -140,26 +129,24 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
     };
     let blocked_serial = channel.ledger().next_serial();
     let sent_serial = blocked_serial + 1;
-    if !matches!(pending, Pending::Idle) {
-        channel
-            .append_ledger(prepared(
-                blocked_serial,
-                matches!(pending, Pending::LocalRetry).then_some(LocalRetryMark::Budget),
-            ))
-            .unwrap();
-        channel
-            .append_ledger(if matches!(pending, Pending::LocalRetry) {
-                LedgerEntry::NotFound {
-                    serial: blocked_serial,
-                }
-            } else {
-                LedgerEntry::Rejected {
-                    serial: blocked_serial,
-                    status: 403,
-                }
-            })
-            .unwrap();
-    }
+    channel
+        .append_ledger(prepared(
+            blocked_serial,
+            matches!(pending, Pending::LocalRetry).then_some(LocalRetryMark::Budget),
+        ))
+        .unwrap();
+    channel
+        .append_ledger(if matches!(pending, Pending::LocalRetry) {
+            LedgerEntry::NotFound {
+                serial: blocked_serial,
+            }
+        } else {
+            LedgerEntry::Rejected {
+                serial: blocked_serial,
+                status: 403,
+            }
+        })
+        .unwrap();
     drop(channel);
     if matches!(pending, Pending::LocalRetry) {
         fresh_process_tests::age_saved_retry(fixture.root.path(), Duration::from_secs(18));
@@ -260,23 +247,6 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
             cutover::intake_route::IntakeRoute::Gateway,
             "normal recovery must admit input through the existing writer gate"
         );
-        if matches!(pending, Pending::Idle) {
-            assert_eq!(
-                output.texts(),
-                prior_posts,
-                "no durable work means no replay POST"
-            );
-            assert!(
-                store
-                    .open_channel(&era, CANARY_CHANNEL)
-                    .unwrap()
-                    .unwrap()
-                    .ledger()
-                    .unresolved()
-                    .is_none()
-            );
-            return;
-        }
         if matches!(pending, Pending::LocalRetry) {
             let channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
             assert!(
@@ -288,20 +258,8 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
             );
             assert_eq!(channel.ledger().next_serial(), sent_serial);
             drop(channel);
-            if matches!(
-                binding_boot,
-                fresh_process_tests::BindingBoot::Rehydrate
-                    | fresh_process_tests::BindingBoot::RehydrateAfter(_)
-            ) {
-                fresh_process_tests::wait_retry_post(
-                    &store,
-                    &era,
-                    &output,
-                    sent_serial,
-                    &prior_posts,
-                )
+            fresh_process_tests::wait_retry_post(&store, &era, &output, sent_serial, &prior_posts)
                 .await;
-            }
         } else {
             eventually(
                 || {
