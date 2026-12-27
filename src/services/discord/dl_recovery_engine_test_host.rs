@@ -2,5 +2,5 @@
 mod terminal_notice_tests;
 
 #[cfg(unix)]
-#[path = "recovery_engine/herdr_reader_tests.rs"]
+#[path = "recovery_engine/session_reader_tests.rs"]
 mod session_reader_tests;

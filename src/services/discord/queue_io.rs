@@ -76,28 +76,38 @@ async fn release_waiting_front(
         .map_err(|error| format!("{error:?}"))
 }
 
-fn settle_cancelled(
+async fn settle_cancelled(
+    shared: &SharedData,
+    mailbox: &ChannelMailboxHandle,
     provider: &ProviderKind,
     channel: ChannelId,
     events: &[QueueExitEvent],
     error: &mut Option<String>,
-) {
-    if provider != &ProviderKind::Antigravity {
-        return;
+) -> Vec<u64> {
+    if provider == &ProviderKind::Antigravity {
+        let ids = events
+            .iter()
+            .filter(|event| event.kind == QueueExitKind::Cancelled)
+            .flat_map(|event| {
+                let item = &event.intervention;
+                std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
+            })
+            .map(MessageId::get);
+        if let Err(reason) =
+            outbound::completed_turn_ledger::settle_without_turn(provider, channel.get(), ids)
+        {
+            error.get_or_insert(reason);
+        }
     }
-    let ids = events
-        .iter()
-        .filter(|event| event.kind == QueueExitKind::Cancelled)
-        .flat_map(|event| {
-            let item = &event.intervention;
-            std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
-        })
-        .map(MessageId::get);
-    if let Err(reason) =
-        outbound::completed_turn_ledger::settle_without_turn(provider, channel.get(), ids)
-    {
-        error.get_or_insert(reason);
-    }
+    super::receipt_settle::settle_v2_drops(
+        shared.pg_pool.as_ref(),
+        mailbox,
+        provider.as_str(),
+        channel,
+    )
+    .await;
+    apply_queue_exit_feedback(shared, channel, events).await;
+    waiting_inputs::record_cancelled(shared, channel, events).await
 }
 
 pub async fn mailbox_cancel_queued_primary_message(
@@ -118,18 +128,17 @@ pub async fn cancel_queued_with_audit(
     channel_id: ChannelId,
     target: QueuedCancelTarget,
 ) -> (CancelQueuedMessageResult, Vec<u64>) {
+    let failed = |error| {
+        let result = CancelQueuedMessageResult {
+            removed: None,
+            queue_exit_events: Vec::new(),
+            persistence_error: Some(error),
+        };
+        (result, Vec::new())
+    };
     let mailbox = match waiting_inputs::load_waiting_queue(shared, provider, channel_id).await {
         Ok(mailbox) => mailbox,
-        Err(error) => {
-            return (
-                CancelQueuedMessageResult {
-                    removed: None,
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                },
-                Vec::new(),
-            );
-        }
+        Err(error) => return failed(error),
     };
     let cancel = mailbox.cancel_queued_primary_message(
         target.clone(),
@@ -161,36 +170,20 @@ pub async fn cancel_queued_with_audit(
     .await
     {
         Ok(result) => result,
-        Err(error) => {
-            return (
-                CancelQueuedMessageResult {
-                    removed: None,
-                    queue_exit_events: Vec::new(),
-                    persistence_error: Some(error),
-                },
-                Vec::new(),
-            );
-        }
+        Err(error) => return failed(error),
     };
     #[cfg(not(unix))]
     let result = cancel.await;
     let mut result = result;
-    settle_cancelled(
+    let audit_missing = settle_cancelled(
+        shared,
+        &mailbox,
         provider,
         channel_id,
         &result.queue_exit_events,
         &mut result.persistence_error,
-    );
-    super::receipt_settle::settle_v2_drops(
-        shared.pg_pool.as_ref(),
-        &mailbox,
-        provider.as_str(),
-        channel_id,
     )
     .await;
-    apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    let audit_missing =
-        waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
     (result, audit_missing)
 }
 
@@ -252,16 +245,15 @@ pub async fn mailbox_cancel_all_waiting(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> CancelAllReport {
+    let failed = |error| CancelAllReport {
+        error: Some(error),
+        count_unknown: true,
+        ..Default::default()
+    };
     let (mailbox, _) = match waiting_inputs::adopt_waiting_queue(shared, provider, channel_id).await
     {
         Ok(adopted) => adopted,
-        Err(error) => {
-            return CancelAllReport {
-                error: Some(error),
-                count_unknown: true,
-                ..Default::default()
-            };
-        }
+        Err(error) => return failed(error),
     };
     let clear =
         mailbox.v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose());
@@ -313,24 +305,17 @@ pub async fn mailbox_cancel_all_waiting(
             )
         }
         Ok(None) => return CancelAllReport::default(),
-        Err(error) => {
-            return CancelAllReport {
-                error: Some(error),
-                count_unknown: true,
-                ..Default::default()
-            };
-        }
+        Err(error) => return failed(error),
     };
-    settle_cancelled(provider, channel_id, &events, &mut report.error);
-    super::receipt_settle::settle_v2_drops(
-        shared.pg_pool.as_ref(),
+    report.audit_missing = settle_cancelled(
+        shared,
         &mailbox,
-        provider.as_str(),
+        provider,
         channel_id,
+        &events,
+        &mut report.error,
     )
     .await;
-    apply_queue_exit_feedback(shared, channel_id, &events).await;
-    report.audit_missing = waiting_inputs::record_cancelled(shared, channel_id, &events).await;
     report
 }
 

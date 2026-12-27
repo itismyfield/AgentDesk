@@ -45,12 +45,6 @@ impl WorkerRecoveryState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorkerRunOutcome {
-    Unexpected(WorkerLocalTerminalReason),
-    Shutdown(WorkerLocalTerminalReason),
-}
-
 pub(super) async fn supervise_worker_local<MakeFuture, Fut, RecordTerminal>(
     spec: WorkerSpec,
     shutdown: Arc<AtomicBool>,
@@ -61,26 +55,9 @@ pub(super) async fn supervise_worker_local<MakeFuture, Fut, RecordTerminal>(
     Fut: Future<Output = ()> + Send + 'static,
     RecordTerminal: FnOnce(WorkerLocalTerminalReason, bool) + Send + 'static,
 {
-    match run_worker_once(spec, shutdown, make_future()).await {
-        WorkerRunOutcome::Unexpected(reason) => {
-            record_recovery_state(spec.name, reason);
-            record_terminal(reason, false);
-        }
-        WorkerRunOutcome::Shutdown(reason) => record_terminal(reason, true),
-    }
-}
-
-async fn run_worker_once<F>(
-    spec: WorkerSpec,
-    shutdown: Arc<AtomicBool>,
-    future: F,
-) -> WorkerRunOutcome
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    let mut worker_handle = tokio::spawn(future);
-    tokio::select! {
-        result = &mut worker_handle => classify_join_result(result),
+    let mut worker_handle = tokio::spawn(make_future());
+    let (result, expected_shutdown) = tokio::select! {
+        result = &mut worker_handle => (result, false),
         _ = wait_until_shutdown(shutdown) => {
             tracing::info!(
                 worker = spec.name,
@@ -89,8 +66,8 @@ where
             );
             let grace = tokio::time::sleep(WORKER_LOCAL_SHUTDOWN_GRACE);
             tokio::pin!(grace);
-            let outcome = tokio::select! {
-                result = &mut worker_handle => classify_join_result(result),
+            let result = tokio::select! {
+                result = &mut worker_handle => result,
                 _ = &mut grace => {
                     tracing::warn!(
                         worker = spec.name,
@@ -98,34 +75,28 @@ where
                         "worker-local Tokio worker exceeded graceful shutdown timeout; aborting"
                     );
                     worker_handle.abort();
-                    classify_join_result(worker_handle.await)
+                    worker_handle.await
                 }
             };
-            let WorkerRunOutcome::Unexpected(reason) = outcome else {
-                unreachable!("classify_join_result always returns an unexpected terminal reason")
-            };
-            WorkerRunOutcome::Shutdown(reason)
+            (result, true)
         }
-    }
-}
-
-fn classify_join_result(result: Result<(), tokio::task::JoinError>) -> WorkerRunOutcome {
-    match result {
-        Ok(()) => WorkerRunOutcome::Unexpected(WorkerLocalTerminalReason::Returned),
-        Err(error) if error.is_panic() => {
-            WorkerRunOutcome::Unexpected(WorkerLocalTerminalReason::Panicked)
-        }
-        Err(error) if error.is_cancelled() => {
-            WorkerRunOutcome::Unexpected(WorkerLocalTerminalReason::Cancelled)
-        }
+    };
+    let reason = match result {
+        Ok(()) => WorkerLocalTerminalReason::Returned,
+        Err(error) if error.is_panic() => WorkerLocalTerminalReason::Panicked,
+        Err(error) if error.is_cancelled() => WorkerLocalTerminalReason::Cancelled,
         Err(error) => {
             tracing::warn!(join_error = %error, "worker-local Tokio worker join failed");
-            WorkerRunOutcome::Unexpected(WorkerLocalTerminalReason::Cancelled)
+            WorkerLocalTerminalReason::Cancelled
         }
+    };
+    if !expected_shutdown {
+        record_recovery_state(spec.name, reason);
     }
+    record_terminal(reason, expected_shutdown);
 }
 
-async fn wait_until_shutdown(shutdown: Arc<AtomicBool>) {
+pub(super) async fn wait_until_shutdown(shutdown: Arc<AtomicBool>) {
     while !shutdown.load(Ordering::Acquire) {
         tokio::time::sleep(SHUTDOWN_POLL_INTERVAL).await;
     }

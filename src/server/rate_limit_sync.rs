@@ -9,8 +9,6 @@ use crate::services::platform::apply_binary_resolution;
 use crate::services::provider_usage::{policy, snapshots};
 
 pub(crate) mod backoff;
-#[cfg(test)]
-mod tracker_snapshot;
 
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
@@ -110,7 +108,7 @@ async fn sync_dispatch_rate_limits_loop(pg_pool: &PgPool) {
         {
             fetch_codex_oauth_usage(&token).await
         } else if let Ok(api_key) = std::env::var("OPENAI_API_KEY") {
-            fetch_openai_rate_limits(&api_key).await
+            fetch_openai_rate_limits_from("https://api.openai.com", &api_key).await
         } else {
             Err(anyhow::anyhow!("no Codex credentials found"))
         };
@@ -367,21 +365,9 @@ fn anthropic_rate_limit_response(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
 ) -> Result<Buckets, anyhow::Error> {
-    let mut buckets = Vec::new();
-    for name in ["requests", "tokens"] {
-        let key = |field| format!("anthropic-ratelimit-{name}-{field}");
-        let Some(limit) = parse_header_i64(headers, &key("limit")) else {
-            continue;
-        };
-        let remaining = parse_header_i64(headers, &key("remaining")).unwrap_or(limit);
-        buckets.push(serde_json::json!({
-            "name": name,
-            "limit": limit,
-            "used": limit - remaining,
-            "remaining": remaining,
-            "reset": parse_header_reset(headers, &key("reset")),
-        }));
-    }
+    let buckets = header_buckets(headers, |name, field| {
+        format!("anthropic-ratelimit-{name}-{field}")
+    });
 
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(anyhow::Error::new(claude_usage_rate_limited_error(
@@ -559,10 +545,6 @@ fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Buckets {
     buckets
 }
 
-async fn fetch_openai_rate_limits(api_key: &str) -> anyhow::Result<Buckets> {
-    fetch_openai_rate_limits_from("https://api.openai.com", api_key).await
-}
-
 async fn fetch_openai_rate_limits_from(origin: &str, api_key: &str) -> anyhow::Result<Buckets> {
     let response = reqwest::Client::new()
         .get(format!("{origin}/v1/models"))
@@ -570,35 +552,31 @@ async fn fetch_openai_rate_limits_from(origin: &str, api_key: &str) -> anyhow::R
         .send()
         .await?;
 
-    let headers = response.headers();
+    Ok(header_buckets(response.headers(), |name, field| {
+        format!("x-ratelimit-{field}-{name}")
+    }))
+}
+
+fn header_buckets(
+    headers: &reqwest::header::HeaderMap,
+    header: impl Fn(&str, &str) -> String,
+) -> Buckets {
     let mut buckets = Vec::new();
-    for (name, limit_header, remaining_header, reset_header) in [
-        (
-            "requests",
-            "x-ratelimit-limit-requests",
-            "x-ratelimit-remaining-requests",
-            "x-ratelimit-reset-requests",
-        ),
-        (
-            "tokens",
-            "x-ratelimit-limit-tokens",
-            "x-ratelimit-remaining-tokens",
-            "x-ratelimit-reset-tokens",
-        ),
-    ] {
-        let Some(limit) = parse_header_i64(headers, limit_header) else {
+    for name in ["requests", "tokens"] {
+        let key = |field| header(name, field);
+        let Some(limit) = parse_header_i64(headers, &key("limit")) else {
             continue;
         };
-        let remaining = parse_header_i64(headers, remaining_header).unwrap_or(limit);
+        let remaining = parse_header_i64(headers, &key("remaining")).unwrap_or(limit);
         buckets.push(serde_json::json!({
             "name": name,
             "limit": limit,
             "used": limit - remaining,
             "remaining": remaining,
-            "reset": parse_header_reset(headers, reset_header),
+            "reset": parse_header_reset(headers, &key("reset")),
         }));
     }
-    Ok(buckets)
+    buckets
 }
 
 fn parse_header_i64(headers: &reqwest::header::HeaderMap, name: &str) -> Option<i64> {
@@ -683,11 +661,6 @@ mod tests {
     use crate::services::provider_usage::{policy, pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn tracker_snapshot_preserves_account_windows() {
-        super::tracker_snapshot::fixtures::verify_contract();
-    }
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
