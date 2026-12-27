@@ -1,7 +1,5 @@
 use serde::Serialize;
 
-pub(crate) const LATEST_STARTUP_DOCTOR_ENDPOINT: &str = "/api/doctor/startup/latest";
-
 enum_labels!(
     #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
     #[serde(rename_all = "snake_case")]
@@ -23,17 +21,6 @@ pub(crate) enum SecurityExposure {
     CredentialMetadata,
     PublicSurface,
 }
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-    #[serde(rename_all = "snake_case")]
-    pub(crate) enum RunContext {
-        ManualCli => "manual_cli",
-        StartupOnce => "startup_once",
-        RestartFollowup => "restart_followup",
-    }
-    pub(crate) fn as_str(self) -> &'static str
-);
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
