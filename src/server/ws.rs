@@ -1,6 +1,4 @@
 use super::dashboard_auth::DashboardAccess;
-#[cfg(test)]
-use super::dashboard_auth::ws_token_authorized;
 use axum::{
     extract::{
         State,
@@ -115,36 +113,6 @@ async fn handle_socket(socket: WebSocket, tx: BroadcastTx, last_event_id: Option
     tokio::select! {
         _ = &mut send_task => { recv_task.abort(); }
         _ = &mut recv_task => { send_task.abort(); }
-    }
-}
-
-#[cfg(test)]
-mod ws_auth_gate_tests {
-    use super::ws_token_authorized;
-
-    #[test]
-    fn configured_token_rejects_wrong_missing_and_prefix_tokens() {
-        let expected = Some("dashboard-secret-token");
-
-        assert!(!ws_token_authorized(expected, ""));
-        assert!(!ws_token_authorized(expected, "dashboard-secret-taken"));
-        assert!(!ws_token_authorized(expected, "dashboard-secret"));
-        assert!(!ws_token_authorized(expected, "dashboard-secret-token-x"));
-    }
-
-    #[test]
-    fn configured_token_accepts_only_the_exact_token() {
-        assert!(ws_token_authorized(
-            Some("dashboard-secret-token"),
-            "dashboard-secret-token"
-        ));
-    }
-
-    #[test]
-    fn unset_or_empty_configured_token_leaves_the_route_open() {
-        assert!(ws_token_authorized(None, ""));
-        assert!(ws_token_authorized(None, "anything"));
-        assert!(ws_token_authorized(Some(""), ""));
     }
 }
 

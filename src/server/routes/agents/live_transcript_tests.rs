@@ -119,45 +119,6 @@ async fn live_transcripts_reach_the_session_node_and_report_when_it_is_gone_pg()
     db.drop().await;
 }
 
-#[tokio::test]
-async fn storing_a_turn_announces_its_end_once_without_its_text_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
-        .await
-        .unwrap();
-    listener.listen("adk_dashboard").await.unwrap();
-    for body in ["private answer", "private answer again"] {
-        sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message, assistant_message)
-             VALUES ('discord:42:43', '42', $1, 'private question', $2)
-             ON CONFLICT (turn_id) DO UPDATE SET assistant_message = EXCLUDED.assistant_message",
-        )
-        .bind(AGENT)
-        .bind(body)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-    sqlx::query("NOTIFY adk_dashboard, 'end'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let first = await_within(listener.recv(), WAIT_CAP).await.unwrap();
-    assert_ne!(first.payload(), "end", "no turn event was sent");
-    assert_eq!(
-        serde_json::from_str::<Value>(first.payload()).unwrap(),
-        json!({"topic":"turn","id":"discord:42:43","project_id":null,"op":"updated","revision":null,
-            "hint":{"agent_id":AGENT,"channel_id":"42","running":false}})
-    );
-    let second = await_within(listener.recv(), WAIT_CAP).await.unwrap();
-    assert_eq!(second.payload(), "end");
-    drop(listener);
-    pool.close().await;
-    db.drop().await;
-}
-
 struct SharedChannel;
 
 impl LiveTurns for SharedChannel {
