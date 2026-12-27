@@ -160,10 +160,8 @@ pub async fn observe_source_busy(
 }
 
 pub fn expect_compact_end(channel: u64, sent_at: DateTime<Utc>) {
-    let presence = lock(&PRESENCE).get(&channel).cloned();
-    if let Some(presence) = presence {
-        lock(&presence).compact.push(sent_at);
-    }
+    let presence = lock(&PRESENCE).entry(channel).or_default().clone();
+    lock(&presence).compact.push(sent_at);
 }
 
 pub fn snapshot() -> serde_json::Value {
@@ -187,7 +185,8 @@ pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
 fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
-        return Some(read(&lock(&presence)));
+        let presence = lock(&presence);
+        return presence.observed_at.map(|_| read(&presence));
     }
     use adk_runtime::services::agy_acp::relay::{
         launch::recorded_state,
@@ -243,6 +242,7 @@ pub struct Presence {
     held_noticed: bool,
     mismatch: Option<(String, String)>,
     compact: Vec<DateTime<Utc>>,
+    compact_through: u64,
 }
 
 impl Presence {
@@ -438,11 +438,10 @@ impl<E: Effects> Supervisor<E> {
 
     pub fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
         let presence = self.channels.entry(channel).or_insert_with(|| {
-            let presence = Arc::new(Mutex::new(Presence {
-                notice: Some(notices::Owner::get(self.effects.notice_scope(channel))),
-                ..Presence::default()
-            }));
-            lock(&PRESENCE).insert(channel, presence.clone());
+            let presence = lock(&PRESENCE).entry(channel).or_default().clone();
+            lock(&presence)
+                .notice
+                .get_or_insert_with(|| notices::Owner::get(self.effects.notice_scope(channel)));
             presence
         });
         presence.clone()
@@ -496,10 +495,15 @@ impl<E: Effects> Supervisor<E> {
             .publish_if_current(|| {
                 let mut presence = lock(presence);
                 let mut actions = Vec::new();
-                for (at, end) in ends.into_iter().flatten() {
-                    let asked = presence.compact.len();
-                    presence.compact.retain(|sent_at| *sent_at > at);
-                    if presence.compact.len() < asked {
+                if presence.source.as_deref() != reading.source() {
+                    presence.compact_through = 0;
+                }
+                for (offset, at, end) in ends.into_iter().flatten() {
+                    if offset > presence.compact_through
+                        && let Some(index) = presence.compact.iter().position(|sent| *sent <= at)
+                    {
+                        presence.compact_through = offset;
+                        presence.compact.remove(index);
                         actions.push(Action::Notice(end.into()));
                     }
                 }

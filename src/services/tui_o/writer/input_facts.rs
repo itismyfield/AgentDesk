@@ -107,9 +107,8 @@ pub struct InputFacts {
     pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
     local: bool,
     compacting: Option<bool>,
-    pub compact_ends: Vec<(chrono::DateTime<chrono::Utc>, &'static str)>,
+    pub compact_ends: Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)>,
     pub question_pending: bool,
-    compact_pending: bool,
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
     assistant_only_from: Option<u64>,
@@ -188,7 +187,6 @@ impl InputFacts {
             compacting: None,
             compact_ends: Vec::new(),
             question_pending: false,
-            compact_pending: false,
             queued: queued::QueuedInputs::default(),
             open_after: None,
             assistant_only_from: None,
@@ -715,6 +713,12 @@ impl InputFacts {
                     }
                 }
                 let local = local_row(self.binding.provider, &fact);
+                if self.local
+                    && self.local_command.pending()
+                    && matches!(fact, RecordFact::Prompt(true, _))
+                {
+                    self.tracker = TurnTracker::starting_at(0);
+                }
                 let event = self.tracker.observe(&fact, row.as_ref());
                 let (next, closed) = match event {
                     TurnEvent::Opened(id) => (
@@ -786,7 +790,9 @@ impl InputFacts {
                     }
                 });
                 let at = value["timestamp"].as_str().and_then(|s| s.parse().ok());
-                self.compact_ends.extend(at.zip(end));
+                if let Some((at, end)) = at.zip(end) {
+                    self.compact_ends.push((record.end, at, end));
+                }
             }
             let open = matches!(self.state, TurnState::Open { .. });
             let provider = self.binding.provider;

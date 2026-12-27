@@ -86,7 +86,6 @@ impl Approved {
             let original = std::cell::RefCell::new(self);
             let sent_at = std::cell::Cell::new(chrono::Utc::now());
             let sent = run.compact(claude, &logical, &|| {
-                sent_at.set(chrono::Utc::now());
                 let mut pinned = original.borrow_mut();
                 let now = runtime
                     .block_on(prepare(&shared, &pinned.provider, channel, &logical))
@@ -97,6 +96,7 @@ impl Approved {
                 if pinned.native.is_none() {
                     pinned.native.clone_from(&now.native);
                 }
+                sent_at.set(chrono::Utc::now());
                 (*pinned == now)
                     .then_some(now.record.state == HostedState::Bound && now.native.is_some())
             });

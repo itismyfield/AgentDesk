@@ -111,7 +111,7 @@ impl Watch {
         }
     }
 
-    pub fn compact_ends(&self) -> Vec<(chrono::DateTime<chrono::Utc>, &'static str)> {
+    pub fn compact_ends(&self) -> Vec<(u64, chrono::DateTime<chrono::Utc>, &'static str)> {
         self.facts()
             .map(|facts| facts.compact_ends.clone())
             .unwrap_or_default()
