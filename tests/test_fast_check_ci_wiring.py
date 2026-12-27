@@ -1091,7 +1091,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
         owners = {
             "src/services/claude/**": "src/services/claude/tui_session_launch.rs",
-            "src/services/session_host/**": "src/services/session_host/herdr_registry.rs",
+            "src/services/session_host/**": "src/services/session_host/registry.rs",
         }
         self.assertTrue(selects(cross_os_paths, "src/services/session_host.rs"))
         for selector, sample in owners.items():
@@ -1103,16 +1103,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 )["cross_os_rust"]
                 self.assertFalse(selects(survivors, sample))
 
-    def test_herdr_macos_ids_file_matches_the_macos_source_inventory(self) -> None:
+    def test_hosted_macos_ids_file_matches_the_macos_source_inventory(self) -> None:
         rust_test_sources = rust_test_sources_module()
-        ids = (REPO_ROOT / "scripts/ci/herdr_loaded_image_macos_ids.txt").read_text(encoding="utf-8").split()
+        ids = (REPO_ROOT / "scripts/ci/hosted_loaded_image_macos_ids.txt").read_text(encoding="utf-8").split()
         docs = (REPO_ROOT / "docs/ci/rust-quality-gates.md").read_text(encoding="utf-8")
-        package = re.search(r"--expected-ids scripts/ci/herdr_loaded_image_macos_ids\.txt -- .*?cargo test -p (\S+) --lib",
+        package = re.search(r"--expected-ids scripts/ci/hosted_loaded_image_macos_ids\.txt -- .*?cargo test -p (\S+) --lib",
                             docs)[1]
         macos = rust_test_sources.compiled_lib_tests(REPO_ROOT, "macos", package)
         linux = set().union(*map(linux_lib_tests, rust_test_sources.workspace_lib_roots(REPO_ROOT)))
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(set(ids), {t for t in macos if "herdr_loaded_image_macos_" in t})
+        self.assertEqual(set(ids), {t for t in macos if "hosted_loaded_image_macos_" in t})
         self.assertFalse(set(ids) & linux)
 
     def test_pg15_and_macos_inventory_checks_walk_each_linux_package_once(self) -> None:
@@ -1120,7 +1120,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         with mock.patch.object(rust_test_sources, "compiled_lib_tests",
                                wraps=rust_test_sources.compiled_lib_tests) as compiled:
             self.test_pg15_required_ids_are_inventoried_and_never_ledgered()
-            self.test_herdr_macos_ids_file_matches_the_macos_source_inventory()
+            self.test_hosted_macos_ids_file_matches_the_macos_source_inventory()
         linux_walks = [args[2] if len(args) > 2 else kwargs.get("package") or "agentdesk"
                        for args, kwargs in compiled.call_args_list
                        if (args[1] if len(args) > 1 else kwargs.get("platform", "linux")) == "linux"]

@@ -2,26 +2,15 @@ mod contract;
 
 pub use contract::CloseAuthority;
 #[cfg(unix)]
-pub(crate) use contract::HerdrTermination;
-#[cfg(unix)]
 pub use contract::RetireFailure;
+
+#[cfg(unix)]
+use contract::ExpiredBound;
 
 impl CloseAuthority {
     #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn expiry_switch_permits_for_test(operator_switch: Option<bool>) -> bool {
         expiry_switch_permits(operator_switch)
-    }
-
-    pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
-        #[cfg(not(unix))]
-        let _ = target;
-        match self {
-            #[cfg(unix)]
-            Self::Replacement(proof) => proof.pane() == Some(target) && self.enabled(),
-            #[cfg(unix)]
-            Self::Expired(proof) => proof.target.as_ref() == Some(target) && self.enabled(),
-            _ => self.enabled(),
-        }
     }
 
     #[cfg(unix)]
@@ -50,27 +39,23 @@ impl CloseAuthority {
     #[cfg(unix)]
     fn expiry_enabled() -> bool {
         let config = crate::config_live_reload::current();
-        expiry_switch_permits(config.and_then(|config| config.runtime.herdr_terminate_enabled))
-            && crate::services::herdr_admission::check().is_ok()
+        expiry_switch_permits(config.and_then(|config| config.runtime.session_terminate_enabled))
+            && crate::services::hosted_admission::check().is_ok()
     }
 
     #[cfg(unix)]
     pub fn for_expired_bound(
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    ) -> Option<(Self, crate::services::session_host::registry::Execution)> {
-        use crate::services::session_host::registry::{Execution, execution_host};
+    ) -> Option<(
+        Self,
+        Box<crate::services::session_host::registry::CoreExecution>,
+    )> {
+        use crate::services::session_host::registry::execution_host;
         if !Self::owns_expired(record) {
             return None;
         }
         let target = execution_host(record)?;
-        let proof = herdr_terminate::ExpiredBound {
-            codex: record.owner.provider == "codex",
-            target: match &target {
-                Execution::Core(_) => None,
-                Execution::Herdr(target) => Some(target.clone()),
-            },
-        };
-        Some((Self::Expired(proof), target))
+        Some((Self::Expired(ExpiredBound(())), target))
     }
 
     pub fn enabled(&self) -> bool {
@@ -78,26 +63,10 @@ impl CloseAuthority {
             Self::Operator => crate::services::session_host::operation_policy::terminate_enabled(),
             #[cfg(unix)]
             Self::Replacement(proof) => {
-                use crate::services::provider::ProviderKind;
-                !proof.cancelled()
-                    && (proof.pane().is_none()
-                        || crate::services::turn_host::herdr_turn_switched_on_for(
-                            &ProviderKind::Codex,
-                        ))
-                    && crate::services::herdr_admission::check().is_ok()
+                !proof.cancelled() && crate::services::hosted_admission::check().is_ok()
             }
             #[cfg(unix)]
-            Self::Expired(proof) => {
-                use crate::services::provider::ProviderKind;
-                let provider = if proof.codex {
-                    ProviderKind::Codex
-                } else {
-                    ProviderKind::Claude
-                };
-                Self::expiry_enabled()
-                    && (proof.target.is_none()
-                        || crate::services::turn_host::herdr_turn_switched_on_for(&provider))
-            }
+            Self::Expired(_) => Self::expiry_enabled(),
         }
     }
 }
@@ -105,74 +74,6 @@ impl CloseAuthority {
 #[cfg(unix)]
 fn expiry_switch_permits(operator_switch: Option<bool>) -> bool {
     operator_switch != Some(false)
-}
-
-#[cfg(unix)]
-pub mod herdr_terminate {
-    use super::{CloseAuthority, HerdrTermination};
-    use crate::services::session_host::herdr_gate::placed_pending::{
-        PlacedPendingClose, PlacedPendingRecovery,
-    };
-    use crate::services::session_host::termination::terminate_herdr;
-    use crate::services::session_host::{HerdrTarget, TerminationFence};
-
-    mod contract;
-
-    pub(super) use contract::ExpiredBound;
-    pub(crate) use contract::{HerdrCloseProof, PlacedRecoveryWarrant};
-    pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
-
-    impl<'a> OperatorTerminateWarrant<'a> {
-        #[cfg(any(test, feature = "test-support"))]
-        pub fn issue(target: HerdrTarget) -> Self {
-            Self {
-                proof: HerdrCloseProof::Recorded(target, None),
-            }
-        }
-        pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
-            Self {
-                proof: HerdrCloseProof::Placed(Box::new(placed), fence),
-            }
-        }
-    }
-
-    pub fn terminate_herdr_once(warrant: OperatorTerminateWarrant<'_>) -> HerdrTerminateResult {
-        terminate_herdr(HerdrTermination::Checked(
-            warrant.into_proof(),
-            CloseAuthority::Operator,
-        ))
-    }
-
-    pub(crate) fn terminate_placed_recovery_once(
-        recovery: PlacedPendingRecovery,
-        fence: &TerminationFence,
-    ) -> HerdrTerminateResult {
-        terminate_herdr(HerdrTermination::PlacedRecovery(PlacedRecoveryWarrant {
-            proof: Box::new(recovery),
-            fence,
-        }))
-    }
-
-    pub fn terminate_fenced(
-        target: HerdrTarget,
-        fence: &TerminationFence,
-        authority: CloseAuthority,
-    ) -> HerdrTerminateResult {
-        let target = match &authority {
-            CloseAuthority::Operator => target,
-            CloseAuthority::Replacement(proof) if proof.pane() == Some(&target) => target,
-            CloseAuthority::Expired(proof) if proof.target.as_ref() == Some(&target) => target,
-            _ => {
-                return HerdrTerminateResult::Refused(TerminateRefusal::Gate(
-                    crate::services::session_host::HerdrGateRefusal::OtherNonce,
-                ));
-            }
-        };
-        terminate_herdr(HerdrTermination::Checked(
-            HerdrCloseProof::Recorded(target, Some(fence)),
-            authority,
-        ))
-    }
 }
 
 #[cfg(all(test, unix))]

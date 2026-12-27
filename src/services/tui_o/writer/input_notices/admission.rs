@@ -151,7 +151,7 @@ pub(crate) fn admit_notice<R>(
             Some(endpoint) => {
                 session_host::try_notice_fence(&endpoint, &reader.execution_nonce, || start(store))
                     .map_err(|reason| match reason {
-                        session_host::HerdrGateRefusal::MutationBusy => NoticeRefusal::Busy,
+                        session_host::HostedGateRefusal::MutationBusy => NoticeRefusal::Busy,
                         _ => withheld(format!("input notice execution fence: {reason:?}")),
                     })
             }

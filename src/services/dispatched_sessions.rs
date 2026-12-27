@@ -37,11 +37,11 @@ mod output;
 mod resume_fence_api_tests;
 pub use output::session_output;
 
-#[cfg(unix)]
-mod herdr_kill;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod herdr_probe_tests;
 mod hook;
+#[cfg(unix)]
+mod hosted_kill;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod hosted_probe_tests;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
 
@@ -247,7 +247,7 @@ pub struct IdleCleanupOptions {
     pub minimum_idle_minutes: Option<u64>,
 }
 
-pub async fn cleanup_idle_session<R: session_host::herdr_host::HostedIdlePort>(
+pub async fn cleanup_idle_session<R: session_host::idle_cleanup::HostedIdlePort>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,

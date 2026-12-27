@@ -841,7 +841,7 @@ mod boot_input_tests;
 #[cfg(unix)]
 mod bind_window {
     use super::*;
-    use crate::services::session_host::herdr::external_probe;
+    use crate::services::session_host::hosted::external_probe;
     use std::path::{Path, PathBuf};
 
     const SID: &str = "82650000-0000-4000-8000-000000000061";
