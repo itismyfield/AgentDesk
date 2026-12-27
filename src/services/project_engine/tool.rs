@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{WHY_LIMIT, end, excused, submit, work};
+use super::{WHY_LIMIT, end, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
@@ -38,7 +38,7 @@ pub struct Runner {
 type Answer = Result<Value, (Outcome, String)>;
 
 fn halted(run: &Run) -> bool {
-    excused(run) && run.evidence["cancel"] != true
+    run.excused() && run.evidence["cancel"] != true
 }
 
 fn dispatched(run: &Run) -> bool {
@@ -400,7 +400,6 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
                 .into_iter()
                 .flatten(),
         )
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
     configure_child_process_group(&mut command);
