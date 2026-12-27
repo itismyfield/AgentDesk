@@ -1,4 +1,4 @@
-use super::super::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;
+use super::super::recovery_engine::session_reader::reconnect_restarted_sessions_with_shared;
 use super::*;
 use crate::services::claude_tui::hook_server;
 
@@ -29,7 +29,7 @@ pub(super) async fn claude_rehydrate_source_phase(
     let shared = shared.clone();
     rehydrate_when_due(ProviderKind::Claude, next_rehydrate, move |provider| {
         hook_server::retry_deferred_claude_adoptions();
-        reconnect_restarted_herdr_with_shared(&shared, provider);
+        reconnect_restarted_sessions_with_shared(&shared, provider);
         hook_server::mark_boot_discovery_complete();
     })
     .await;
@@ -63,7 +63,7 @@ pub(super) async fn codex_source_phase(
     let shared = shared.clone();
     rehydrate_when_due(ProviderKind::Codex, next_rehydrate, move |provider| {
         crate::services::tui_prompt_dedupe::resolve_pending_codex_sources();
-        reconnect_restarted_herdr_with_shared(&shared, provider);
+        reconnect_restarted_sessions_with_shared(&shared, provider);
     })
     .await;
 }

@@ -13,9 +13,9 @@ use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::IntakeRequest;
 #[cfg(unix)]
-use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
+use crate::services::discord::recovery_engine::hosted_attach::HostedSourceAttach;
 #[cfg(unix)]
-use crate::services::session_host::HerdrExecutionReader;
+use crate::services::session_host::HostedExecutionReader;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
@@ -44,12 +44,12 @@ type AgyCompact = for<'a> fn(
 >;
 
 #[cfg(unix)]
-type AttachRestartedHerdrSource = for<'a> fn(
+type AttachRestartedHostedSource = for<'a> fn(
     &'a sqlx::PgPool,
     &'a HostedObservation,
     u64,
-    &'a (dyn HerdrExecutionReader + Sync),
-) -> PortFuture<'a, HerdrSourceAttach>;
+    &'a (dyn HostedExecutionReader + Sync),
+) -> PortFuture<'a, HostedSourceAttach>;
 
 #[derive(Clone, Copy)]
 pub struct RouterPorts {
@@ -61,7 +61,7 @@ pub struct RouterPorts {
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
     #[cfg(unix)]
-    pub attach_restarted_herdr_source: AttachRestartedHerdrSource,
+    pub attach_restarted_hosted_source: AttachRestartedHostedSource,
     #[cfg(unix)]
     pub rehydrate_codex_rollout: fn(&str, &Path, Option<String>) -> Option<TuiRuntimeBinding>,
     #[cfg(unix)]

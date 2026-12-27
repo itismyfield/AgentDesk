@@ -85,7 +85,7 @@ pub(crate) use runtime_resolve::owner_runtime_for_tests;
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
+    BusyChannel, HostedReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
     queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
     start_without_gateway,
 };

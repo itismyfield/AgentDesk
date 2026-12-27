@@ -39,7 +39,7 @@ fn prepared(nonce: &str, pane: &str, frame: &str, sources: &[&str]) -> PreparedP
         frame: frame.into(),
         sources: sources.iter().map(|s| s.to_string()).collect(),
         attempt: json!({"nonce":nonce,"provider":"claude",
-            "target":{"host":"herdr","owner":pane,"root":"/pump","execution_nonce":nonce},
+            "target":{"host":"herdr_core","owner":pane,"root":"/pump","execution_nonce":nonce},
             "source":{"kind":"pre_source","expected_session_id":null,
                 "expected_transcript":null,"binding_watermark":null}}),
     }
@@ -128,7 +128,7 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
             let owner = slot.as_mut().unwrap();
             let key = owner.active_attempt()?;
             let mut lease = owner.arm_bootstrap(&key, 10_000)?.consume(&key)?;
-            lease.add_physical("herdr:shared-physical-9101".into())?;
+            lease.add_physical("herdr_core:shared-physical-9101".into())?;
             Ok(lease)
         })
         .await

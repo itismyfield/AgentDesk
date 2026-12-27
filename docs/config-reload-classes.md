@@ -123,10 +123,12 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.queue_owner_pre_key_hold_enabled` | live | `src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry) |
 | `runtime.dispatch_rate_limit_gate_enabled` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled |
 | `runtime.dispatch_rate_limit_gate_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct |
-| `runtime.herdr_turn_enabled` | live | `src/services/session_host/turn_switch.rs` herdr_turn_switched_on (current()) |
-| `runtime.herdr_codex_turn_enabled` | live | `src/services/session_host/turn_switch.rs` herdr_turn_switched_on_for (current()) |
-| `runtime.herdr_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` herdr_cancel_enabled (current()) |
-| `runtime.herdr_terminate_enabled` | live | `src/services/session_host/herdr_gate.rs` send_close_pinned (current()) |
+| `runtime.herdr_turn_enabled` | live | `src/config/session_hosts.rs` ignore_retired (retired, ignored with one warning) |
+| `runtime.herdr_codex_turn_enabled` | live | `src/config/session_hosts.rs` ignore_retired (retired, ignored with one warning) |
+| `runtime.herdr_cancel_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_cancel_enabled is set) |
+| `runtime.herdr_terminate_enabled` | live | `src/config/runtime_settings.rs` read (false unless session_terminate_enabled is set) |
+| `runtime.session_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` session_cancel_enabled (current()) |
+| `runtime.session_terminate_enabled` | live | `src/services/session_host/operation_policy.rs` terminate_enabled (current()) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
 | `routines.enabled` | restart | `src/server/worker_registry/registry.rs` start_worker (RoutineRuntime gate) |
 | `routines.dir` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |

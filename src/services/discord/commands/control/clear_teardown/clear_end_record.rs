@@ -7,7 +7,7 @@ use crate::services::tui_prompt_dedupe::{
     binding_context, binding_events::claude_fold::settled_pane_source,
 };
 
-pub(in super::super) fn record_herdr_clear(channel: u64, execution: &HostedExecution) {
+pub(in super::super) fn record_hosted_clear(channel: u64, execution: &HostedExecution) {
     let owner = &execution.owner;
     if owner.provider != "claude"
         || owner.channel_id != channel.to_string()
@@ -16,18 +16,18 @@ pub(in super::super) fn record_herdr_clear(channel: u64, execution: &HostedExecu
         return;
     }
     let written = session_host::with_tmux_source_authority(&owner.logical_key, |authority| {
-        write_herdr_clear(channel, execution, authority.session())
+        write_hosted_clear(channel, execution, authority.session())
     });
     match written {
         Ok(Appended::Durable) => {}
         Ok(Appended::PublishedUnsynced(error)) => {
-            tracing::warn!(channel, error, "Herdr clear end published unsynced");
+            tracing::warn!(channel, error, "Hosted clear end published unsynced");
         }
-        Err(reason) => tracing::warn!(channel, reason, "Herdr clear end not recorded"),
+        Err(reason) => tracing::warn!(channel, reason, "Hosted clear end not recorded"),
     }
 }
 
-fn write_herdr_clear(
+fn write_hosted_clear(
     channel: u64,
     execution: &HostedExecution,
     pane: &str,

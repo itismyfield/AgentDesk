@@ -162,7 +162,7 @@ async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases_pg() {
         pool
     })
     .await;
-    let _herdr = h.host_ready().await;
+    let _hosted = h.host_ready().await;
     let probe = observe(&h, false);
     let _settled = start_waiting(&h, MESSAGE, "admission effect boundary").await;
     let released = super::wait_until(DEADLINE, {
@@ -220,7 +220,7 @@ async fn only_a_new_thread_session_reads_the_message_that_opened_the_thread_pg()
         session.channel_name = Some("relay-e2e-cc".into());
         session.restore_provider_session(None);
     }
-    let _herdr = discord::health::HerdrReadyChannel::claude(THREAD);
+    let _hosted = discord::health::HostedReadyChannel::claude(THREAD);
     h.channel_id = thread;
     let probe = observe(&h, false);
     let starter = format!("/api/v10/channels/{CHANNEL_ID}/messages/{THREAD}");
