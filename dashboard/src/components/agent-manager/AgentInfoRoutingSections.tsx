@@ -17,10 +17,10 @@ import {
   SectionLoading,
   type DetailFold,
 } from "./AgentInfoCardSections";
-import { bindingSourceLabel, inferBindingSource, isTurnSession } from "./AgentInfoCardModel";
+import { bindingSourceLabel, inferBindingSource } from "./AgentInfoCardModel";
 import type { Read } from "./useAgentDetailData";
 import {
-  describeDiscordBinding,
+  extractRawChannelSnowflake,
   describeDiscordTarget,
   describeDispatchedSession,
   formatDiscordSummary,
@@ -30,42 +30,6 @@ type ChannelLookup = (channelId: string | null | undefined) => api.DiscordChanne
 type ParentLookup = (channelInfo: api.DiscordChannelInfo | null | undefined) => api.DiscordChannelInfo | null;
 
 const FINISHED_PAGE = 20;
-const RAW_SNOWFLAKE_RE = /^#?(\d{15,22})$/;
-
-function extractRawChannelSnowflake(value: string): string | null {
-  const match = value.trim().match(RAW_SNOWFLAKE_RE);
-  return match ? match[1] : null;
-}
-
-function ConnectionSummaryLabel({
-  summary,
-  tr,
-}: {
-  summary: { title: string; subtitle: string | null; webUrl: string | null; deepLink: string | null };
-  tr: Translator;
-}) {
-  const rawId = extractRawChannelSnowflake(summary.title);
-  if (!rawId) return <DiscordSummaryLabel summary={summary} />;
-  const shortLabel = `${tr("#채널", "#channel")} · ...${rawId.slice(-6)}`;
-  const text = summary.subtitle ? `${shortLabel} · ${summary.subtitle}` : shortLabel;
-  const href = summary.deepLink ?? summary.webUrl;
-  if (!href) {
-    return (
-      <span className="block min-w-0 flex-1 truncate font-mono text-xs text-(--fg)" title={rawId}>
-        {text}
-      </span>
-    );
-  }
-  return (
-    <a
-      href={href}
-      className="block min-w-0 flex-1 truncate rounded-sm font-mono text-xs leading-11 text-(--fg) hover:underline sm:leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
-      title={rawId}
-    >
-      {text}
-    </a>
-  );
-}
 
 export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, resolveChannel, resolveParent, onRetrySessions }: {
   tr: Translator;
@@ -82,31 +46,19 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
   const finished = sessions?.finished ?? [];
   const rest = finished.length - shown;
 
-  const closedLabel = (status: DispatchedSession["status"]) => {
-    if (status === "aborted") return tr("중단됨", "Aborted");
-    if (status === "disconnected") return tr("연결 끊김", "Disconnected");
-    return tr("끝남", "Finished");
-  };
-
   const sessionRow = (session: DispatchedSession, open: boolean) => {
     const channelInfo = open ? resolveChannel(session.thread_channel_id ?? null) : null;
     const target = describeDispatchedSession(session, channelInfo, resolveParent(channelInfo));
-    const working = isTurnSession(session);
-    const waitingBg = open && session.status === "awaiting_bg";
     return (
       <li key={session.id} className={DETAIL_ROW_CLASS}>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1">
-            <ConnectionSummaryLabel summary={target} tr={tr} />
+            <DiscordSummaryLabel summary={target} shortenIdWith={tr("#채널", "#channel")} />
             <DiscordDeepLinkChip deepLink={target.deepLink} label={tr("앱", "App")} />
           </div>
           <div className="mt-0.5 truncate text-xs text-(--fg-muted)">{session.session_info || session.model || "AgentDesk session"}</div>
         </div>
-        <SessionState
-          provider={session.provider}
-          tone={open ? (working ? "info" : waitingBg ? "warn" : "neutral") : undefined}
-          label={working ? tr("작업 중", "Working") : waitingBg ? tr("기다림", "Background wait") : open ? tr("쉬는 중", "Idle") : closedLabel(session.status)}
-        />
+        <SessionState session={session} tr={tr} open={open} />
       </li>
     );
   };
@@ -119,7 +71,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
           {bindings.map((binding) => {
             const source = inferBindingSource(binding);
             const channelInfo = resolveChannel(binding.channelId);
-            const target = describeDiscordBinding(binding, channelInfo, resolveParent(channelInfo));
+            const target = describeDiscordTarget(binding.channelId, channelInfo, resolveParent(channelInfo));
             const counterInfo = resolveChannel(binding.counterModelChannelId ?? null);
             const counter = binding.counterModelChannelId && binding.counterModelChannelId !== binding.channelId
               ? describeDiscordTarget(binding.counterModelChannelId, counterInfo, resolveParent(counterInfo))
@@ -129,7 +81,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
               <li key={`${binding.channelId}:${source}`} className={`${DETAIL_ROW_CLASS} items-center`}>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1">
-                    <ConnectionSummaryLabel summary={target} tr={tr} />
+                    <DiscordSummaryLabel summary={target} shortenIdWith={tr("#채널", "#channel")} />
                     <DiscordDeepLinkChip deepLink={target.deepLink} label={tr("앱", "App")} />
                   </div>
                   {counter ? (
