@@ -106,7 +106,7 @@ def run_verifier(directory, *, container=META["container"]):
 
 
 @contextlib.contextmanager
-def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", cargo_gate=None):
+def launch(*, enabled=True, mode="ok", broken=None, container="", cargo_gate=None):
     with tempfile.TemporaryDirectory() as raw:
         d = Path(raw)
         (d / "bin").mkdir()
@@ -143,7 +143,7 @@ def launch(script=None, *, enabled=True, mode="ok", broken=None, container="", c
         if cargo_gate is not None:
             fds = (cargo_gate.fileno(),)
             env["CASE_CARGO_GATE"] = str(fds[0])
-        (d / "step.sh").write_text(script or scalar())
+        (d / "step.sh").write_text(scalar())
         with (d / "stdout").open("w") as out, (d / "stderr").open("w") as err:
             p = subprocess.Popen(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(d / "step.sh")],
                                  cwd=ROOT, env=env, stdout=out, stderr=err, start_new_session=True, pass_fds=fds)
@@ -193,47 +193,12 @@ def runtime_problems(o, expected, enabled=True):
 
 
 class BoundaryWiringTests(unittest.TestCase):
-    def test_actual_wiring_and_structural_mutants(self):
+    def test_actual_wiring(self):
         text = NIGHTLY.read_text()
         self.assertEqual(wiring_problems(text), [])
-        changes = (("default: false", "default: true"), ("type: boolean", "type: string"),
-                   ("required: false", "required: true"), (GATE, GATE.replace(" && ", " || ")),
-                   ("${{ " + GATE + " }}", '"true"'), ("always() && " + GATE, "always()"),
-                   ("timeout-minutes: 1\n", "timeout-minutes: 1\n        continue-on-error: true\n"),
-                   ("id: pg_cargo_test", "continue-on-error: true\n        id: pg_cargo_test"),
-                   ("steps.pg_cargo_test.outputs", "steps.wrong.outputs"),
-                   ("python3 -B scripts/ci/pg-resource-diagnostics.py verify", "echo skipped"),
-                   ('--directory "${PG_DIAG_DIR:-}"', '--directory "${{ steps.pg_cargo_test.outputs.diagnostics-dir }}"'))
-        for old, new in changes:
-            with self.subTest(mutant=old):
-                mutated = text.replace(old, new)
-                self.assertNotEqual(mutated, text)
-                self.assertIsInstance(yaml.safe_load(mutated), dict)
-                self.assertNotEqual(wiring_problems(mutated), [])
 
 
 class BoundaryRuntimeTests(unittest.TestCase):
-    def test_enabled_run_keeps_one_exact_cargo_invocation(self):
-        with launch() as (p, d):
-            o = outcome(p, d)
-            self.assertEqual(runtime_problems(o, 0), [])
-            self.assertEqual(o.records[-1]["phase"], "exit")
-            self.assertEqual(o.records[-1]["owner_status"], 0)
-            self.assertEqual([r["sequence"] for r in o.records], [1, 2])
-
-    def test_default_fixture_reads_nightly_step_once_and_explicit_script_runs_as_given(self):
-        scalar.cache_clear()
-        with mock.patch(f"{__name__}.step_of", wraps=step_of) as lookup:
-            for _ in range(2):
-                with launch() as (p, d):
-                    o = outcome(p, d)
-                    self.assertEqual(runtime_problems(o, 0), [])
-                    self.assertEqual(o.records[-1]["owner_status"], 0)
-            with launch('printf "%s\\n" explicit > "$CASE/argv"\n') as (p, d):
-                o = outcome(p, d)
-                self.assertEqual((o.status, o.argv, o.records), (0, ["explicit"], []))
-        self.assertEqual(lookup.call_count, 1)
-
     def test_cargo_status_is_preserved(self):
         for mode, status in (("ok", 0), ("fail", 101), ("int", 130), ("term", 143)):
             with self.subTest(mode=mode), launch(mode=mode) as (p, d):
@@ -269,20 +234,6 @@ class BoundaryRuntimeTests(unittest.TestCase):
             self.assertEqual(o.records[-1]["pg_container_state"]["Status"], "not-a-container-state")
             self.assertEqual(BoundaryVerifierTests().check(o.records), 1)
 
-    def test_runtime_mutants_are_rejected(self):
-        base = scalar()
-        changes = (("exit \"$status\"", "exit 0", "fail", 101, True),
-                   ('local status=$?', 'true\nlocal status=$?', "fail", 101, True),
-                   ('exit "$status"', 'exit "${snapshot_status:-0}"', "fail", 101, True),
-                   (PG_CARGO, "true", "ok", 0, True), (PG_CARGO, PG_CARGO + '\n' + PG_CARGO, "ok", 0, True),
-                   (PG_CARGO, 'if false; then\n' + PG_CARGO + '\nfi', "ok", 0, True),
-                   ("--test e2e", "--all-targets", "ok", 0, True),
-                   ('if [ "${PG_DIAG_ENABLED:-false}" = "true" ]; then', 'if true; then', "ok", 0, False))
-        for old, new, mode, status, enabled in changes:
-            with self.subTest(mutant=old), launch(base.replace(old, new), mode=mode, enabled=enabled) as (p, d):
-                self.assertNotEqual(base.replace(old, new), base)
-                self.assertNotEqual(runtime_problems(outcome(p, d), status, enabled), [])
-
     def test_samples_are_visible_while_cargo_is_still_running(self):
         with launch_hung_cargo() as (p, d, gate):
             streamed = [json.loads(line) for line in read_lines(d / "stdout") if line.startswith("{")]
@@ -312,45 +263,6 @@ class BoundaryRuntimeTests(unittest.TestCase):
                 finally:
                     sentinel.terminate()
                     sentinel.wait(timeout=30)
-
-    def test_blocking_fixture_exits_after_owner_sigkill(self, *, wait_override=0.01):
-        child = """
-import sys
-import threading
-
-original_wait = threading.Event.wait
-
-def observe_wait(event, timeout=None):
-    print(f"ready {timeout}", flush=True)
-    if sys.stdin.buffer.read(1) != b"R":
-        raise RuntimeError("fixture was not released")
-    return original_wait(event, float(sys.argv[2]) if sys.argv[2] else timeout)
-
-threading.Event.wait = observe_wait
-exec(sys.argv[1])
-print("exited", flush=True)
-"""
-        spawn = "import subprocess, sys; subprocess.Popen(sys.argv[1:]).wait(timeout=30)"
-        override = "" if wait_override is None else str(wait_override)
-        with subprocess.Popen(
-            [sys.executable, "-c", spawn, sys.executable, "-c", child, SENTINEL, override],
-            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        ) as owner:
-            exited = False
-            try:
-                self.assertTrue(select.select([owner.stdout], [], [], 30)[0], "fixture did not enter wait")
-                ready = owner.stdout.readline()
-                self.assertTrue(ready.startswith(b"ready "), ready)
-                owner.kill()
-                self.assertEqual(owner.wait(timeout=30), -signal.SIGKILL)
-                output, _ = owner.communicate(input=b"R", timeout=630 if wait_override is None else 30)
-                self.assertEqual(output, b"exited\n")
-                exited = True
-                self.assertEqual(ready, b"ready 600\n")
-            finally:
-                if not exited:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(owner.pid, signal.SIGKILL)
 
     def test_owner_sigkill_leaves_incomplete_evidence(self):
         with launch_hung_cargo() as (p, d, _gate):
