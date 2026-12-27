@@ -470,7 +470,7 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
     }
     intake_replay_rt().block_on(async {
         use crate::db::dispatched_sessions::load_provider_session_ids_pg;
-        use crate::services::discord::{adk_session, internal_api, session_status_hook};
+        use crate::services::discord::{adk_session, internal_api};
         let channel = ChannelId::new(9_307_005);
         let provider = ProviderKind::Claude;
         let host = Host::with_provider(&[channel], provider.clone()).await;
@@ -536,19 +536,22 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
         drop(guard);
         assert_eq!(session.key.as_deref(), Some(new.as_str()));
         assert_eq!(session.session_id.as_deref(), Some(saved.as_str()));
-        session_status_hook::post_channel_turn(
-            shared,
-            channel,
-            session.key.as_deref(),
-            Some(&name),
-            None,
-            &provider,
-            "resume",
-            &session.path,
-            "working",
-            None,
-            None,
-        )
+        adk_session::TurnStatus {
+            token_hash: &shared.token_hash,
+            channel_id: channel,
+            session_key: session.key.as_deref(),
+            name: Some(&name),
+            model: None,
+            provider: &provider,
+            session_info: Some("resume"),
+            tokens: None,
+            cwd: Some(&session.path),
+            status: "working",
+            thread_channel_id: None,
+            agent_id: None,
+            marker: adk_session::TurnMarker::Status,
+        }
+        .post()
         .await;
         adk_session::record_turn_start_origin(
             shared,

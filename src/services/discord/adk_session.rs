@@ -141,27 +141,26 @@ pub async fn record_turn_start_origin(
     {
         return;
     }
-    super::session_status_hook::post_status(
-        &shared.token_hash,
-        Some(session_key),
-        None,
-        None,
-        crate::db::session_status::TURN_ACTIVE,
+    TurnStatus {
+        token_hash: &shared.token_hash,
+        session_key: Some(session_key),
+        name: None,
+        model: None,
+        status: crate::db::session_status::TURN_ACTIVE,
         provider,
-        None,
-        None,
-        None,
-        None,
+        session_info: None,
+        tokens: None,
+        cwd: None,
+        thread_channel_id: None,
         channel_id,
-        None,
-        super::session_status_hook::TurnMarker::Start(turn_nonce),
-    )
+        agent_id: None,
+        marker: TurnMarker::Start(turn_nonce),
+    }
+    .post()
     .await;
 }
 
-pub use super::session_status_hook::{
-    TurnTerminalStatus, post_turn_terminal as post_adk_turn_terminal_status,
-};
+pub use super::session_status_hook::{TurnMarker, TurnStatus};
 
 #[path = "adk_session_selector.rs"]
 mod selector;

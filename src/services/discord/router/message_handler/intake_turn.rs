@@ -1143,28 +1143,36 @@ impl TurnStart<'_> {
         let recorded = self.recorded.is_some();
         #[cfg(not(unix))]
         let recorded = false;
-        post_adk_session_status_for_channel(
-            shared,
-            channel,
-            session.key.as_deref(),
+        adk_session::TurnStatus {
+            token_hash: &shared.token_hash,
+            channel_id: channel,
+            session_key: session.key.as_deref(),
             name,
-            model.as_deref(),
+            model: model.as_deref(),
             provider,
-            &derive_adk_session_info(Some(self.text), name, Some(&session.path)),
-            &session.path,
-            if recorded || self.opening {
+            session_info: Some(&derive_adk_session_info(
+                Some(self.text),
+                name,
+                Some(&session.path),
+            )),
+            tokens: None,
+            cwd: Some(&session.path),
+            status: if recorded || self.opening {
                 "idle"
             } else {
                 "working"
             },
-            name.and_then(adk_session::parse_thread_channel_id_from_name)
+            thread_channel_id: name
+                .and_then(adk_session::parse_thread_channel_id_from_name)
                 .or_else(|| {
                     self.parent
                         .filter(|_| !self.headless)
                         .map(|_| channel.get())
                 }),
-            role,
-        )
+            agent_id: role.map(|binding| binding.role_id.as_str()),
+            marker: adk_session::TurnMarker::Status,
+        }
+        .post()
         .await;
         turn.turn_nonce = self.cancel.turn_nonce().map(str::to_owned);
         #[cfg(unix)]
