@@ -184,3 +184,95 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
     );
     assert_eq!(post().await, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_command_finished_before_its_card_is_recorded_is_announced_by_its_repl_description_pg() {
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::actor::{Owing, spawn_projecting};
+    use crate::services::tui_o::writer::host::{OwedView, drained, process_readiness};
+    use crate::services::tui_o::writer::test_support::{
+        O_CHANNEL, append, halt, row, startup_log, switched_over,
+    };
+    use crate::test_support::wait::WAIT_CAP;
+    use serde_json::json;
+    use tokio::sync::watch;
+
+    let (harness, transcript, _) = switched_over(&row("before", "before"));
+    let _root = crate::config::set_agentdesk_root_for_test(harness._runtime.path());
+    let _turns = crate::services::tui_o::turn_mode::TestConfirmation::new(O_CHANNEL);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let bindings = startup_log(&mut writer);
+    let owing = Owing::default();
+    let owed = OwedView {
+        published: owing.published.subscribe(),
+        demand: owing.demand.clone(),
+    };
+    process_readiness().track_owed_for_test(O_CHANNEL, owed);
+    let (stop, stopped) = watch::channel(false);
+    let actor = spawn_projecting(
+        &crate::services::tui_o::writer::WriterConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        None,
+        writer,
+        ShadowProvider::Claude,
+        bindings,
+        (
+            stopped,
+            watch::channel(false).0,
+            watch::channel(None).0,
+            owing,
+        ),
+    )
+    .unwrap();
+    drained(O_CHANNEL, WAIT_CAP).await.unwrap();
+
+    let called_at = chrono::Utc::now() - chrono::TimeDelta::seconds(1);
+    let call = |id: &str, name: &str, input: serde_json::Value| {
+        json!({"type": "assistant", "uuid": format!("u-{id}"), "apiBlockIndex": 0,
+            "timestamp": called_at,
+            "isVirtual": name != "REPL", "message": {"id": id, "content": [
+                {"type": "tool_use", "id": id, "name": name, "input": input}]}})
+    };
+    let records = [
+        call("repl", "REPL", json!({"description": "저장소 점검"})),
+        json!({"type": "data-flow-records", "records": [
+            {"tool_use_id": "repl", "inner_call_index": 0, "tool_name": "Bash"}]}),
+        call("inner", "Bash", json!({"command": "git status"})),
+    ];
+    let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
+    append(&transcript, lines.as_bytes());
+
+    let raw = r#"<task-notification><task-id>one</task-id><tool-use-id>inner</tool-use-id><status>completed</status><summary>Background command "git status" completed (exit code 0)</summary></task-notification>"#;
+    let prompt = observed("quick-background-command", raw);
+    let decision = relay_observed_prompt_injected_prompt_decision(raw);
+    let channel = ChannelId::new(O_CHANNEL);
+    let observation = task_notification_prompt::observe(&prompt, channel, decision.injected_class);
+    synthetic_start_wiring::post_passive_prompt_notice(
+        &shared,
+        &prompt,
+        channel,
+        &decision,
+        observation.as_ref(),
+    )
+    .await;
+    halt(stop, actor).await;
+
+    let notices: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let [notice] = notices.as_slice() else {
+        panic!("expected exactly one completion notice: {notices:?}");
+    };
+    let (visible, _) =
+        crate::domain::outbound::alert_origin::strip_operational_alert_origin(notice);
+    assert_eq!(visible, "-# ✅ 끝남 · 저장소 점검");
+    pool.close().await;
+    db.drop().await;
+}
