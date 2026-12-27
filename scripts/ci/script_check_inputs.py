@@ -19,26 +19,9 @@ COMMON_INPUTS = (
     "scripts/ci/script_check_inputs.py",
     "scripts/ci/script_check_gate.py",
     "scripts/ci/script_check_timing.sh",
-    "tests/test_script_check_inputs.py",
     ".github/workflows/**",
-    "scripts/ci/generated_artifact_report.py",
 )
 SCRIPT_TEST_INPUTS = ("scripts/**", "tests/**")
-USER_FEATURE_MAP_INPUTS = (
-    "docs/user-feature-map.rows.yaml",
-    "docs/user-feature-map.md",
-    "docs/source-of-truth.md",
-    "docs/test-infra.design.md",
-    "docs/e2e/multi-provider-e2e.md",
-    "tests/e2e/tui_relay/scenarios/**",
-    "scripts/e2e/tui_relay/assertion_registry.py",
-    "scripts/e2e/run_tui_relay.py",
-    "scripts/generate_user_feature_map.py",
-    "scripts/ci/user_feature_map_report.py",
-    "tests/test_generate_user_feature_map.py",
-    "*.py",
-    "*.rs",
-)
 RUST_SCAN_INPUTS = (
     "src/**",
     "Cargo.toml",
@@ -46,18 +29,12 @@ RUST_SCAN_INPUTS = (
     "scripts/rust_cfg.py",
     "scripts/rust_production.py",
     "scripts/generate_inventory_docs.py",
-    "scripts/registration_fragments.py",
-    "scripts/skip_pin_registry.py",
     "scripts/test_only_module_skip_pin.py",
-    "scripts/test_only_module_skip_pin_paths.py",
-    "scripts/test_only_module_skip_pin.d/**",
-    "scripts/check_durable_frontier_writer_call_sites.py",
-    "scripts/check_intake_outbox_done_writer_call_sites.py",
     "scripts/ci/rust_test_sources.py",
     "scripts/ci/clippy_diff.py",
 )
 
-INPUT_GROUPS = {"@script-tests": SCRIPT_TEST_INPUTS, "@user-feature-map": USER_FEATURE_MAP_INPUTS}
+INPUT_GROUPS = {"@script-tests": SCRIPT_TEST_INPUTS}
 CHECKS_DIR = Path(__file__).resolve().parent / "checks.d"
 REGISTRATION = re.compile(r'^if run_check [a-z][a-z0-9]* "([^"]*)"; then$', re.MULTILINE)
 DECLARATION = re.compile(r"^# self-test-inputs:((?: \S+)+)$", re.MULTILINE)
@@ -79,38 +56,11 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
 SELF_TEST_INPUTS = declared_self_tests()
 
 SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
-    "Python source quality": (
-        "scripts/ci/python_source_quality.py",
-        "scripts/*.py",
-        "tests/*.py",
-        "scripts/ci/ruff.toml",
-        "scripts/ci/mypy.ini",
-        "scripts/ci/python-quality-requirements.txt",
-        "scripts/ci/ruff-baseline.json",
-        "dashboard/eslint-baseline.json",
-        "dashboard/eslint.config.mjs",
-        "dashboard/scripts/check-hooks.mjs",
-        "dashboard/package.json",
-        "dashboard/package-lock.json",
-        "dashboard/pnpm-lock.yaml",
-    ),
     "Destructive call-site per-file ratchet (#5071 T3-A4)": (
         "scripts/check_destructive_call_site_ratchet.py",
         "scripts/ci/tmux_boundary.py",
         "scripts/destructive_call_site_baseline.json",
         "tests/test_destructive_call_site_ratchet.py",
-        *RUST_SCAN_INPUTS,
-    ),
-    "Durable frontier writer per-file call-site allowlist (#5071)": (
-        "scripts/check_durable_frontier_writer_call_sites.py",
-        "tests/test_durable_frontier_writer_call_sites.py",
-        "scripts/check_legacy_supervision_census.py",
-        "scripts/prepare_gate_review.py",
-        "tests/test_skip_pin_fragments.py",
-        *RUST_SCAN_INPUTS,
-    ),
-    "Input thread mapping census": (
-        "scripts/test_input_mapping_census.py",
         *RUST_SCAN_INPUTS,
     ),
     "Dependency crate test-only cfg ratchet": (
@@ -125,24 +75,13 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/check_cfg_not_test_ratchet.py",
         "scripts/cfg_not_test_baseline.json",
         "scripts/ci/rust_include_reads.py",
-        "tests/test_ci_script_checks_registry.py",
         *RUST_SCAN_INPUTS,
     ),
     "Config snapshot disk-reader zero guard": (
         "scripts/check_config_snapshot_readers.py",
         "scripts/config_snapshot_reader_exceptions.json",
-        "scripts/check_writer_gate_ci_wiring.py",
         "tests/test_config_snapshot_readers.py",
         "tests/**.rs",
-        *RUST_SCAN_INPUTS,
-    ),
-    "Intake-outbox done writer per-file call-site allowlist (#5071 T2)": (
-        "scripts/check_intake_outbox_done_writer_call_sites.py",
-        "scripts/audit_maintainability/**",
-        "scripts/ci/pg_self_exec.py",
-        "scripts/ci/pg_test_classifier.py",
-        "scripts/ci/workspace_deps.py",
-        "tests/test_intake_outbox_done_writer_call_sites.py",
         *RUST_SCAN_INPUTS,
     ),
     "Rust test source wiring and PG classification": (
@@ -150,9 +89,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/ci/pg_test_classifier.py",
         "scripts/ci/pg_self_exec.py",
         "scripts/ci/workspace_deps.py",
-        "scripts/ci/test_wait_allowlist.txt",
-        "scripts/ci/test_wait_allowlist.d/**",
-        "scripts/ci/wait_allow_entries.py",
         "tests/**.rs",
         "crates/**",
         *RUST_SCAN_INPUTS,

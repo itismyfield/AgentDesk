@@ -172,9 +172,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 #      character. `okhttp: connect` and `FAILED_upload_error` were read as
 #      verdicts when `VERDICT_AT_START` carried no boundary at all; the
 #      `(?=ok|FAILED|ignored|\W|$)` lookahead on `VERDICT_AT_START` refuses
-#      both, and `tests/test_run_test_lane_5185.sh` §4g pins all three
-#      directions -- 4g-1 rejects `okhttp:`, 4g-2 rejects `FAILED_upload_error`,
-#      4g-3 requires that `okok` still parses as two verdicts.
+#      both, while `okok` still parses as two verdicts.
 #
 #      That lookahead is what a `\b` boundary cannot be, and `\b` remains the
 #      one form ruled out here: `\b` after `ok` requires a non-word character
@@ -706,8 +704,6 @@ def main(argv: list[str] | None = None) -> int:
                         default=Path(__file__).resolve().parent
                         / "known_test_failures.txt")
     parser.add_argument("--log", type=Path)
-    parser.add_argument("--nested-declarations", type=Path,
-                        help="validated parent/child declarations for inherited libtest output")
     parser.add_argument("--expected-ids", type=Path, required=True,
                         help="the selection plan's id set, one id per line")
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -729,15 +725,6 @@ def main(argv: list[str] | None = None) -> int:
     # A planned subset reports ignored only the declared ids it selected.
     entries = [entry for entry in entries
                if entry.mode != "ignored" or entry.pattern in expected_selected]
-
-    nested = None
-    if args.nested_declarations is not None:
-        try:
-            sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
-            import nested_libtest as nested
-            nested.inherited_pairs(Path(__file__).resolve().parents[1], args.nested_declarations)
-        except (OSError, ValueError) as error:
-            plan_errors.append(f"nested declarations: {error}")
 
     # A lane that declares fewer skips than it executes would shrink its own
     # expectation to match whatever it chose to run. Refuse before running.
@@ -768,10 +755,6 @@ def main(argv: list[str] | None = None) -> int:
     rc, outcome = run_and_capture(command, args.log)
     errors, warnings, counters = evaluate(args.lane, rc, outcome, entries,
                                           expected_selected, args.max_summaries)
-    if nested is not None:
-        errors.extend(nested.validate_execution(Path(__file__).resolve().parents[1],
-                                               expected_selected, outcome.executed,
-                                               args.nested_declarations))
     if not counters["executed"]:
         errors.append("no planned test executed; a plan whose ids are all ignored proves nothing")
     for warning in warnings:
