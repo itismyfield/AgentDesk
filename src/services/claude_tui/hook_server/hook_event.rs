@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -56,9 +57,10 @@ pub(super) fn original_context(headers: &axum::http::HeaderMap) -> Option<Bindin
 const KEPT_CALLS: usize = 64;
 
 pub static CHOICE_REQUESTS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+static SEQ: AtomicU64 = AtomicU64::new(1);
 static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(Default::default);
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ChoiceRequest {
     Permission(String, String),
     Question {
@@ -100,6 +102,7 @@ impl ChoiceRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Tool {
     agent: Option<String>,
     agent_type: String,
@@ -111,6 +114,13 @@ impl Tool {
     fn same(&self, other: &Self) -> bool {
         self.agent == other.agent && self.input == other.input && self.detail == other.detail
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptChoice {
+    prompt: Value,
+    id: String,
+    tool: Tool,
 }
 
 #[derive(Default)]
@@ -147,7 +157,6 @@ fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
 pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     use std::hash::BuildHasher;
     static INPUTS: LazyLock<std::hash::RandomState> = LazyLock::new(std::hash::RandomState::new);
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let agent = payload["agent_id"].as_str();
     if !payload["agent_id"].is_null() && agent.is_none_or(str::is_empty) {
         return;
@@ -196,7 +205,7 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
         }
         (HookEventKind::PermissionRequest, _) => {
             let Some(tool) = tool() else { return };
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
             let lost = keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
             execution.overflow.extend(lost.map(|(_, _, t)| t.agent));
         }
@@ -254,6 +263,31 @@ pub fn choice_request(
         && matching.next().is_none()
         && calls.iter().filter(|(known, _)| known == id).count() == 1)
         .then(|| (*seq, id.clone(), asked.detail.clone(), agent))
+}
+
+pub fn keep_choice_request(nonce: &str, id: &str) -> Option<KeptChoice> {
+    let executions = executions();
+    let Execution { prompt, calls, .. } = executions.get(nonce)?;
+    let (_, tool) = calls.iter().find(|(known, _)| known == id)?;
+    Some(KeptChoice {
+        prompt: prompt.clone(),
+        id: id.to_owned(),
+        tool: tool.clone(),
+    })
+}
+
+pub fn restore_choice_request(nonce: &str, kept: KeptChoice) {
+    let KeptChoice { prompt, id, tool } = kept;
+    let mut executions = executions();
+    let execution = executions.entry(nonce.to_owned()).or_default();
+    if execution.prompt.is_null() {
+        execution.prompt = prompt;
+    }
+    if !execution.calls.iter().any(|(known, _)| *known == id) {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        execution.asked.push((seq, Some(id.clone()), tool.clone()));
+        execution.calls.push((id, tool));
+    }
 }
 
 pub fn choice_answer(nonce: &str, seq: u64, id: &str) -> Option<Value> {

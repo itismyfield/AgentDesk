@@ -1236,6 +1236,35 @@ impl Desk<'_> {
         closed.is_some() && closed < next
     }
 
+    async fn renewed(&self, id: u64, old: &Value) -> Value {
+        let mut seen = self.sent.subscribe();
+        let renewed = |(_, at, body): &(Method, u64, Value)| {
+            let now = buttons(body);
+            *at == id && now.iter().any(|button| !button.2) && now != buttons(old)
+        };
+        let log = seen.wait_for(|log| log.last().is_some_and(renewed));
+        drop(await_within(log, WAIT_CAP).await.unwrap());
+        self.shown(id).await
+    }
+
+    async fn restart(
+        &mut self,
+        meanwhile: impl FnOnce(
+            &mut crate::services::session_host::registry::session_core_rig_tests::CoreSession,
+        ),
+    ) {
+        use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
+        self.stop().await;
+        self.hook("Stop", "", None, json!({})).await;
+        CHOICE_WINDOWS.send_modify(|windows| drop(windows.remove(&self.rig.channel.get())));
+        meanwhile(&mut self.core.world().sessions[0]);
+        self.serving = tokio::spawn(super::super::session_choice::follow(
+            Arc::downgrade(&self.rig.shared),
+            ProviderKind::Claude,
+        ));
+        self.tick().await;
+    }
+
     async fn stop(&mut self) {
         if !self.serving.is_finished() {
             self.serving.abort();
@@ -1456,7 +1485,7 @@ fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
 
 #[cfg(unix)]
 #[test]
-fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
+fn a_click_left_by_an_earlier_server_is_sent_once_for_the_same_question_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_006, None), async |desk| {
         desk.bash("t1", "make").await;
@@ -1464,19 +1493,92 @@ fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
         let old = desk.shown(1).await;
         desk.stop().await;
         assert!(desk.press(1, &old, 0).await);
-        desk.serving = tokio::spawn(super::super::session_choice::follow(
-            Arc::downgrade(&desk.rig.shared),
-            ProviderKind::Claude,
-        ));
-        let new = desk.shown(2).await;
-        assert!(desk.order(1, "서버가 다시 시작돼", 2));
-        assert!(desk.keys().is_empty());
-        assert!(!desk.press(1, &old, 0).await);
-        assert!(desk.press(2, &new, 0).await);
+        desk.restart(|_| {}).await;
         desk.used_bash("t1", "make").await;
-        desk.closed_with(2, "<@77>: 이번 한 번 허용했어요").await;
-        assert_eq!(desk.keys(), ["1"]);
+        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+        assert!(!desk.press(1, &old, 0).await);
+        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, parent) in [
+        (HostKind::HerdrCore, 86_030_028, Some(86_030_029)),
+        (HostKind::Rex, 86_030_030, None),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            desk.bash("t1", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let old = desk.shown(1).await;
+            desk.restart(|_| {}).await;
+            let again = desk.renewed(1, &old).await;
+            desk.restart(|_| {}).await;
+            let kept = desk.renewed(1, &again).await;
+            assert!(!desk.press(1, &old, 0).await);
+            assert!(desk.press(1, &kept, 0).await);
+            desk.used_bash("t1", "make").await;
+            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+            assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
+
+            desk.tick().await;
+            let tool = "AskUserQuestion";
+            let mut asked = json!({"tool_input":{"questions":[{"question":"Which color?",
+                "options":[{"label":"Red"},{"label":"Blue"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
+                .await;
+            desk.hook("PermissionRequest", tool, None, asked.clone())
+                .await;
+            desk.ask("question", "answer: Which color? (Red · Blue)")
+                .await;
+            let old = desk.shown(2).await;
+            desk.restart(|_| {}).await;
+            let kept = desk.renewed(2, &old).await;
+            assert!(desk.press(2, &kept, 1).await);
+            await_within(desk.keyed.notified(), WAIT_CAP).await;
+            asked["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+            desk.hook("PostToolUse", tool, Some("q1"), asked).await;
+            desk.closed_with(2, "<@77>: 2. Blue").await;
+            assert_eq!(desk.keys(), ["1", "2"]);
+            assert_eq!(desk.posts(), 2);
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_that_changed_while_the_server_was_down_is_not_answered_by_its_old_card_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id) in [
+        (HostKind::HerdrCore, 86_030_031),
+        (HostKind::Rex, 86_030_032),
+    ] {
+        on_desk(kind, (id, None), async |desk| {
+            desk.bash("t1", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let old = desk.shown(1).await;
+            desk.restart(|session| session.report("idle")).await;
+            desk.closed_with(1, "서버가 다시 시작돼").await;
+            assert!(!desk.press(1, &old, 0).await);
+            assert_eq!(desk.posts(), 1);
+
+            desk.bash("t2", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let old = desk.shown(2).await;
+            desk.restart(|session| {
+                session.report("working");
+                session.ask("permission", "approve Bash: make");
+            })
+            .await;
+            let bare = desk.card(Method::POST, 3, "터미널에서 답해").await;
+            assert!(buttons(&bare).is_empty());
+            assert!(desk.order(2, "서버가 다시 시작돼", 3));
+            assert!(!desk.press(2, &old, 0).await);
+            assert!(desk.keys().is_empty());
+        });
+    }
 }
 
 #[cfg(unix)]
