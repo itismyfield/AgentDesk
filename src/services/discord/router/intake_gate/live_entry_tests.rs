@@ -14,12 +14,13 @@ use axum::response::{IntoResponse, Response};
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
+use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, mailbox_snapshot, router, session_runtime as route};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, pending_queue_item_to_intervention,
-    queued_head::{v2::Fault, v2_types::SnapshotV2},
+    queued_head::v2_types::SnapshotV2,
 };
 
 #[derive(Clone, Default)]
@@ -455,6 +456,18 @@ async fn live_fixture(
     (message, shared)
 }
 
+fn attach_file(message: &mut serenity::Message) {
+    use router::message_handler::attachments::TEST_DOWNLOADS;
+    let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
+    TEST_DOWNLOADS.with(|map| map.borrow_mut().insert(url.into(), b"one".to_vec()));
+    message.attachments.push(
+        serde_json::from_value(json!({
+            "id": "940632600000060", "filename":"one.txt", "size":3, "url": url, "proxy_url":url
+        }))
+        .unwrap(),
+    );
+}
+
 async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let (message, mut shared) = live_fixture(branch, root).await;
     Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
@@ -477,10 +490,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         .unwrap()
         .pending_uploads = vec!["retained-upload".into()];
     match branch {
-        Branch::AllowedBot | Branch::DrainMode => shared
-            .restart
-            .restart_pending
-            .store(true, Ordering::Relaxed),
+        Branch::AllowedBot | Branch::DrainMode => shared.restart.legacy_promotion_fence(),
         Branch::IdleBacklog => {
             let older = serenity::MessageId::new(channel.get() + 3);
             let backlog = Intervention {
@@ -571,14 +581,16 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let event = serenity::FullEvent::Message {
         new_message: message,
     };
-    mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_mut().unwrap();
-            owner.fault = Fault::Before;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    let fail_queue = |step| {
+        Watch::new(
+            &queue_path,
+            Plan {
+                fail: vec![step],
+                ..Default::default()
+            },
+        )
+    };
+    let write_failure = fail_queue(Step::Write);
     let task_data = data.clone();
     let task_ctx = ctx.clone();
     let mut called = tokio::spawn(async move {
@@ -618,15 +630,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
             .collect::<Vec<_>>()
     };
     let durable = read_durable();
-    mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_mut().unwrap();
-            assert!(owner.fault == Fault::Before);
-            owner.fault = Fault::None;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    drop(write_failure);
     let checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
     if matches!(branch, Branch::IdleBacklog) {
         assert_eq!(transport.channel_reads(channel), 1, "live restore");
@@ -634,11 +638,31 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let http = transport.calls.lock().unwrap().clone();
     let logs = String::from_utf8(trace.0.lock().unwrap().clone()).unwrap();
     let mut later = new_message.clone();
-    later.id = serenity::MessageId::new(message_id.get() + 1);
-    if matches!(branch, Branch::AllowedBot) {
-        later.content = format!("DISPATCH: later-{} - follow-up input", later.id);
-    } else {
-        later.content.push_str(" later");
+    let later_id = serenity::MessageId::new(message_id.get() + 1);
+    later.id = later_id;
+    match branch {
+        Branch::AllowedBot => {
+            use crate::services::discord::{
+                shared_state::RestartWork, turn_view_reconciler::TurnViewDelivery,
+            };
+            shared.register_restart_recovery([(channel, RestartWork::History)]);
+            shared
+                .turn_view_reconciler
+                .record_test_reactions(ctx.http.clone());
+            shared
+                .turn_view_reconciler
+                .queue_test_deliveries(vec![TurnViewDelivery::Failed]);
+            later.content = format!("DISPATCH: later-{} - follow-up input", later.id);
+        }
+        Branch::DrainMode => {
+            shared.restart.legacy_sigterm();
+            later.kind = serenity::MessageType::InlineReply;
+            later.message_reference = Some((&new_message).into());
+            later.referenced_message = Some(Box::new(new_message.clone()));
+            later.content.clear();
+            attach_file(&mut later);
+        }
+        Branch::IdleBacklog => later.content.push_str(" later"),
     }
     let later_event = serenity::FullEvent::Message { new_message: later };
     for _ in 0..2 {
@@ -646,7 +670,6 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
             .await
             .expect("later input and its duplicate succeed");
     }
-    let followup_checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
     let saved = read_durable();
     assert!(
         saved.iter().all(
@@ -654,6 +677,20 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         ),
         "failed input is absent even after a later input is saved"
     );
+    if !matches!(branch, Branch::IdleBacklog) {
+        verify_queued_followup(&data, branch, later_id, &saved);
+    }
+    if matches!(branch, Branch::DrainMode) {
+        let _unconfirmed = fail_queue(Step::ParentSync);
+        let mut pending = new_message;
+        let pending_id = serenity::MessageId::new(later_id.get() + 1);
+        pending.id = pending_id;
+        pending.content = "awaiting storage confirmation".into();
+        transport.send(&data, pending).await;
+        let ids: Vec<_> = read_durable().iter().map(|row| row.message_id).collect();
+        assert_eq!(ids, [later_id, pending_id]);
+    }
+    let followup_checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
     let notices = transport.notices.lock().unwrap().clone();
     shared.mailboxes.remove_fixture_for_test(channel);
     transport.http.abort();
@@ -671,6 +708,55 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         notices,
         followup_checkpoint,
         logs,
+    }
+}
+
+fn verify_queued_followup(
+    data: &Data,
+    branch: Branch,
+    later_id: serenity::MessageId,
+    saved: &[Intervention],
+) {
+    let [row] = saved else {
+        panic!("expected one durable follow-up")
+    };
+    assert_eq!(row.message_id, later_id);
+    assert_eq!(row.source_message_ids, [later_id]);
+    let bot = matches!(branch, Branch::AllowedBot);
+    assert_eq!(row.author_is_bot, bot);
+    assert_eq!(row.verified_human_origin(), !bot);
+    if bot {
+        use crate::services::discord::outbound::reaction_control::{
+            ReactionControlReplyReason, take_test_reply_deliveries,
+        };
+        assert!(
+            data.shared
+                .turn_view_reconciler
+                .ops()
+                .iter()
+                .any(|op| op.target.message_id == later_id && op.add && op.emoji == '🔄')
+        );
+        assert_eq!(
+            take_test_reply_deliveries(),
+            [ReactionControlReplyReason::QueueReactionFailed]
+        );
+    } else {
+        use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+        assert!(row.text.is_empty() && row.has_reply_boundary);
+        assert_eq!(row.pending_uploads.len(), 1);
+        assert!(row.pending_uploads[0].history_record().contains("one.txt"));
+        let context = RetryPromptContext::restore(row.reply_context.clone());
+        assert!(context.may_select());
+        let quote = context.raw.unwrap();
+        assert_eq!(quote.matches("\nContent: original live input\n").count(), 1);
+        let path = crate::services::discord::runtime_store::last_message_root()
+            .unwrap()
+            .join(data.provider.as_str())
+            .join(format!("{}.txt", branch.channel()));
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap().trim(),
+            later_id.to_string()
+        );
     }
 }
 
@@ -784,7 +870,7 @@ fn verify_save_failure(
                 .filter(|text| text.contains(notice))
                 .count(),
             1,
-            "{branch:?}: exactly one save-failure notice, including later duplicate replay"
+            "{branch:?}: only the lost input needs a resend, even after duplicate or pending intake"
         );
         let warned = format!("message_id={}", outcome.message);
         assert!(
@@ -821,7 +907,7 @@ fn verify_save_failure(
         assert_eq!(
             outcome.followup_checkpoint,
             Some(outcome.message.get() + 1),
-            "the failure notice remains observable after a later input advances checkpoint"
+            "the checkpoint stops at the last confirmed input"
         );
         assert!(
             !outcome
@@ -837,7 +923,6 @@ fn verify_save_failure(
 fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
     use crate::services::cluster::intake_turn::IntakeExecution;
     use crate::services::discord::shared_state::RestartWork;
-    use router::message_handler::attachments::TEST_DOWNLOADS;
     let branch = Branch::IdleBacklog;
     with_gateway(
         "unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload",
@@ -846,52 +931,80 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             let _timing =
                 tracing::subscriber::set_default(crate::logging::test_capture::intake_subscriber());
             runtime.block_on(async {
-            let (mut message, shared) = live_fixture(branch, root).await;
-            let channel = message.channel_id;
-            let other = serenity::ChannelId::new(channel.get()+10);
-            shared.restart.reconcile_done.store(false, Ordering::Release);
-            assert!(shared.channel_restart_recovery_pending(channel));
-            shared.register_restart_recovery([(other, RestartWork::History)]);
-            let transport = Transport::start().await;
-            assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
-            shared.http.cached_bot_token.set("test-token".into()).unwrap();
-            let data = Arc::new(Data { shared: shared.clone(), token: "test-token".into(), provider: ProviderKind::Claude });
-            let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let seen = delivered.clone();
-            let _probe = router::boot_probe::install_final_local_probe(move |submission| {
-                let id = submission.request.user_msg_id;
-                assert!(crate::logging::intake_timing::span_for(id.get()).id().is_some());
-                seen.borrow_mut().push((id, submission.preloaded_uploads.clone()));
-                Ok(IntakeExecution::Executed)
-            });
-            let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
-            let first = message.id;
-            let second = serenity::MessageId::new(first.get()+1);
-            for (started, id) in [first, second].into_iter().enumerate() {
-                if id == second {
-                    message.content = "with one file".into();
-                    message.id = id;
-                    TEST_DOWNLOADS.with(|map| map.borrow_mut().insert(url.into(), b"one".to_vec()));
-                    message.attachments.push(serde_json::from_value(json!({
-                        "id": "940632600000060", "filename":"one.txt", "size":3, "url": url, "proxy_url":url
-                    })).unwrap());
+                let (mut message, shared) = live_fixture(branch, root).await;
+                let channel = message.channel_id;
+                let other = serenity::ChannelId::new(channel.get() + 10);
+                shared
+                    .restart
+                    .reconcile_done
+                    .store(false, Ordering::Release);
+                assert!(shared.channel_restart_recovery_pending(channel));
+                shared.register_restart_recovery([(other, RestartWork::History)]);
+                let transport = Transport::start().await;
+                assert!(
+                    shared
+                        .http
+                        .cached_serenity_ctx
+                        .set(transport.ctx.clone())
+                        .is_ok()
+                );
+                shared
+                    .http
+                    .cached_bot_token
+                    .set("test-token".into())
+                    .unwrap();
+                let data = Arc::new(Data {
+                    shared: shared.clone(),
+                    token: "test-token".into(),
+                    provider: ProviderKind::Claude,
+                });
+                let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let seen = delivered.clone();
+                let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                    let id = submission.request.user_msg_id;
+                    assert!(
+                        crate::logging::intake_timing::span_for(id.get())
+                            .id()
+                            .is_some()
+                    );
+                    seen.borrow_mut()
+                        .push((id, submission.preloaded_uploads.clone()));
+                    Ok(IntakeExecution::Executed)
+                });
+                let first = message.id;
+                let second = serenity::MessageId::new(first.get() + 1);
+                for (started, id) in [first, second].into_iter().enumerate() {
+                    if id == second {
+                        message.content = "with one file".into();
+                        message.id = id;
+                        attach_file(&mut message);
+                    }
+                    let event = serenity::FullEvent::Message {
+                        new_message: message.clone(),
+                    };
+                    Box::pin(router::handle_event(&transport.ctx, &event, &data))
+                        .await
+                        .unwrap();
+                    wait_started(&delivered, started + 1).await;
+                    assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+                    assert!(shared.channel_restart_recovery_pending(other));
                 }
-                let event = serenity::FullEvent::Message { new_message: message.clone() };
-                Box::pin(router::handle_event(&transport.ctx,&event,&data)).await.unwrap();
-                wait_started(&delivered, started + 1).await;
-                assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
-                assert!(shared.channel_restart_recovery_pending(other));
-            }
-            TEST_DOWNLOADS.with(|map| map.borrow_mut().remove(url));
-            let rows = delivered.borrow();
-            assert_eq!(rows.len(),2);
-            assert_eq!(rows[0].0, first);
-            assert!(rows[0].1.is_empty());
-            assert_eq!(rows[1].0, second);
-            assert_eq!(rows[1].1.len(),1);
-            assert!(rows[1].1[0].history_record().contains("one.txt"));
-            assert!(!transport.notices.lock().unwrap().iter().any(|text|text.contains("큐에 들어갔습니다")));
-        });
+                let rows = delivered.borrow();
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].0, first);
+                assert!(rows[0].1.is_empty());
+                assert_eq!(rows[1].0, second);
+                assert_eq!(rows[1].1.len(), 1);
+                assert!(rows[1].1[0].history_record().contains("one.txt"));
+                assert!(
+                    !transport
+                        .notices
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|text| text.contains("큐에 들어갔습니다"))
+                );
+            });
         },
     );
 }

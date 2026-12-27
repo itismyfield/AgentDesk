@@ -1,9 +1,12 @@
-mod queue_payload;
+use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
-use super::super::{Intervention, MailboxEnqueueOutcome};
+use super::super::{
+    Data, Error, Intervention, advance_last_message_checkpoint, bot_runtime,
+    mailbox_enqueue_intervention, queue_reactions, rate_limit_wait,
+};
+use super::intake_gate::queue_effects;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
 enum_labels!(
@@ -15,158 +18,33 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueuePendingReactionPolicy {
-    QueueState,
-    Static(char),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PendingReactionRepair {
-    pub(super) emoji: char,
-    pub(super) delivered: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct IntakeQueueCommitOptions {
-    pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
-    pub(super) advance_checkpoint: bool,
-}
-
-impl Default for IntakeQueueCommitOptions {
-    fn default() -> Self {
-        Self {
-            pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
-            advance_checkpoint: true,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct SoftInterventionSpec {
-    pub(super) channel_id: serenity::ChannelId,
-    pub(super) author_id: serenity::UserId,
-    pub(super) author_is_bot: bool,
-    pub(super) verified_human_origin: bool,
-    pub(super) message_id: serenity::MessageId,
-    pub(super) text: String,
-    pub(super) reply_context: Option<String>,
-    pub(super) has_reply_boundary: bool,
-    pub(super) merge_consecutive: bool,
-    pub(super) pending_uploads:
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-}
-
-impl SoftInterventionSpec {
-    pub(super) fn into_intervention(self) -> Intervention {
-        let mut intervention = super::response_format::build_race_requeued_intervention(
-            self.author_id,
-            self.message_id,
-            self.text,
-            false,
-            self.reply_context,
-            self.has_reply_boundary,
-            self.merge_consecutive,
-            self.pending_uploads,
-        );
-        intervention.author_is_bot = self.author_is_bot;
-        intervention.with_verified_human_origin(self.verified_human_origin)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct SoftInterventionCommitRequest {
-    pub(super) source: IntakeQueueCommitSource,
-    pub(super) intervention: SoftInterventionSpec,
-    pub(super) options: IntakeQueueCommitOptions,
-}
-
-impl SoftInterventionCommitRequest {
-    fn channel_id(&self) -> serenity::ChannelId {
-        self.intervention.channel_id
-    }
-
-    fn message_id(&self) -> serenity::MessageId {
-        self.intervention.message_id
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct IntakeQueueCommitOutcome {
-    pub(super) channel_id: serenity::ChannelId,
-    pub(super) message_id: serenity::MessageId,
-    pub(super) mailbox_outcome: MailboxEnqueueOutcome,
-    checkpoint_advanced_to: Option<u64>,
-}
-
-impl IntakeQueueCommitOutcome {
-    pub(super) fn accepted(&self) -> bool {
-        self.mailbox_outcome.enqueued && !self.failed()
-    }
-
-    pub(super) fn failed(&self) -> bool {
-        self.mailbox_outcome.persistence_error.is_some()
-    }
-
-    pub(super) fn checkpoint_advanced(&self) -> bool {
-        self.checkpoint_advanced_to.is_some()
-    }
-}
-
-pub(super) trait IntakeQueueCommitEffects {
-    fn enqueue_soft_intervention(
-        &mut self,
-        intervention: SoftInterventionSpec,
-    ) -> BoxFuture<'_, MailboxEnqueueOutcome>;
-
-    fn repair_queued_source_pending_reaction(
-        &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
-        policy: IntakeQueuePendingReactionPolicy,
-    ) -> BoxFuture<'_, Option<PendingReactionRepair>>;
-
-    fn notify_pending_reaction_failure(
-        &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
-    ) -> BoxFuture<'_, ()>;
-
-    fn advance_checkpoint(
-        &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
-    ) -> u64;
-}
-
-pub(super) async fn commit_soft_intervention_transaction<E>(
-    effects: &mut E,
-    request: SoftInterventionCommitRequest,
-) -> IntakeQueueCommitOutcome
-where
-    E: IntakeQueueCommitEffects,
-{
-    let channel_id = request.channel_id();
-    let message_id = request.message_id();
-    let source = request.source;
-    let options = request.options;
-    let intervention = request.intervention.mark_raw();
+pub(super) async fn commit_soft_intervention_transaction(
+    http: &Arc<serenity::Http>,
+    data: &Data,
+    channel_id: serenity::ChannelId,
+    original: Intervention,
+    source: IntakeQueueCommitSource,
+) -> Result<(), Error> {
+    let shared = &data.shared;
+    let shutting_down = source == IntakeQueueCommitSource::DrainMode
+        && shared
+            .restart
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Relaxed);
+    let message_id = original.message_id;
+    let human = !original.author_is_bot;
     let save = crate::logging::intake_stage::Span::start(message_id.get(), "queue_commit");
-    let mailbox_outcome = effects.enqueue_soft_intervention(intervention).await;
-    let mut outcome = IntakeQueueCommitOutcome {
-        channel_id,
-        message_id,
-        mailbox_outcome,
-        checkpoint_advanced_to: None,
-    };
-    let accepted = outcome.accepted();
-    let failed = outcome.failed();
-    let refusal_reason = outcome.mailbox_outcome.refusal_reason;
-    let duplicate = refusal_reason == Some(EnqueueRefusalReason::SourceIdAlreadyQueued);
-    let merged = outcome.mailbox_outcome.merged;
+    let outcome = mailbox_enqueue_intervention(shared, &data.provider, channel_id, original).await;
+    let failed = outcome.persistence_error.is_some();
+    let accepted = outcome.enqueued && !failed;
+    if human && accepted {
+        shared.note_live_history(channel_id);
+    }
+    let duplicate =
+        !failed && outcome.refusal_reason == Some(EnqueueRefusalReason::SourceIdAlreadyQueued);
     let (status, stage) = if failed {
         ("failed", "storage_failed")
-    } else if accepted && merged {
+    } else if accepted && outcome.merged {
         ("enqueued", "merged")
     } else if accepted {
         ("enqueued", "enqueued")
@@ -178,38 +56,29 @@ where
     save.finish(stage);
 
     let mut steps = Vec::new();
-    if outcome.mailbox_outcome.enqueued {
+    if outcome.enqueued {
         steps.push("mailbox_enqueued");
     }
-    let repair = if accepted || (!failed && duplicate) {
-        effects
-            .repair_queued_source_pending_reaction(channel_id, message_id, options.pending_reaction)
-            .await
+    let emoji = match source {
+        IntakeQueueCommitSource::ReconcileGate => queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
+        IntakeQueueCommitSource::DrainMode => queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
+    };
+    let repair = if accepted || duplicate {
+        queue_effects::repair_pending_reaction(shared, http, channel_id, message_id, emoji).await
     } else {
         None
     };
     let pending_reaction = match repair {
-        Some(PendingReactionRepair {
-            emoji,
-            delivered: true,
-        }) => {
+        Some(true) => {
             steps.push("pending_reaction_applied");
             format!("apply:{emoji}")
         }
-        Some(PendingReactionRepair {
-            delivered: false, ..
-        }) => {
-            effects
-                .notify_pending_reaction_failure(channel_id, message_id)
-                .await;
-            "skip:failed".to_string()
-        }
-        None if failed => "skip:failed".to_string(),
-        None => "skip:refused".to_string(),
+        None if !failed => "skip:refused".to_string(),
+        _ => "skip:failed".to_string(),
     };
 
-    if accepted && options.advance_checkpoint {
-        outcome.checkpoint_advanced_to = Some(effects.advance_checkpoint(channel_id, message_id));
+    if accepted {
+        advance_last_message_checkpoint(shared, &data.provider, channel_id, message_id);
         steps.push("checkpoint_advanced");
     }
     let committed_steps = if steps.is_empty() {
@@ -218,17 +87,14 @@ where
         steps.join(",")
     };
     let refusal_reason = if !failed && !accepted {
-        refusal_reason
+        outcome
+            .refusal_reason
             .map(EnqueueRefusalReason::as_str)
             .unwrap_or("none")
     } else {
         "none"
     };
-    let persistence_error = outcome
-        .mailbox_outcome
-        .persistence_error
-        .as_deref()
-        .unwrap_or("none");
+    let persistence_error = outcome.persistence_error.as_deref().unwrap_or("none");
     macro_rules! log_commit {
         ($level:ident, $message:literal) => {
             tracing::$level!(
@@ -252,241 +118,44 @@ where
     } else {
         log_commit!(info, "discord intake queue transaction committed");
     }
-    outcome
-}
 
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-
-    struct FakeEffects {
-        enqueue_outcome: MailboxEnqueueOutcome,
-        reactions: Vec<(serenity::ChannelId, serenity::MessageId, char)>,
-        reaction_succeeds: bool,
-        repair_reaction: Option<char>,
-        fallback_notices: Vec<(serenity::ChannelId, serenity::MessageId)>,
-        checkpoints: Vec<(serenity::ChannelId, serenity::MessageId)>,
-        operations: Vec<&'static str>,
-    }
-
-    impl Default for FakeEffects {
-        fn default() -> Self {
-            Self {
-                enqueue_outcome: MailboxEnqueueOutcome::default(),
-                reactions: Vec::new(),
-                reaction_succeeds: true,
-                repair_reaction: None,
-                fallback_notices: Vec::new(),
-                checkpoints: Vec::new(),
-                operations: Vec::new(),
+    match source {
+        IntakeQueueCommitSource::ReconcileGate if failed => {
+            rate_limit_wait(shared, channel_id).await;
+            let _ = crate::services::discord::http::send_channel_message(
+                http,
+                channel_id,
+                "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
+            )
+            .await;
+            return Err(format!(
+                "message queue save failed in channel {channel_id} for message {message_id}"
+            )
+            .into());
+        }
+        IntakeQueueCommitSource::ReconcileGate => {}
+        IntakeQueueCommitSource::DrainMode if !accepted => {
+            super::enqueue_loss::notify_if_lost(
+                http,
+                shared,
+                (channel_id, message_id),
+                &outcome,
+                source.as_str(),
+            )
+            .await;
+        }
+        IntakeQueueCommitSource::DrainMode => {
+            tracing::info!(
+                channel_id = channel_id.get(),
+                message_id = message_id.get(),
+                shutting_down,
+                global_stop = shared.restart.input_grants.stopped(),
+                "restart drain retained queued input"
+            );
+            if shutting_down {
+                bot_runtime::persist_last_message_checkpoints(shared, &data.provider);
             }
         }
     }
-
-    impl IntakeQueueCommitEffects for FakeEffects {
-        fn enqueue_soft_intervention(
-            &mut self,
-            intervention: SoftInterventionSpec,
-        ) -> BoxFuture<'_, MailboxEnqueueOutcome> {
-            Box::pin(async move {
-                self.operations.push("enqueue");
-                let outcome = self.enqueue_outcome.clone();
-                drop(intervention);
-                outcome
-            })
-        }
-
-        fn repair_queued_source_pending_reaction(
-            &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
-            policy: IntakeQueuePendingReactionPolicy,
-        ) -> BoxFuture<'_, Option<PendingReactionRepair>> {
-            Box::pin(async move {
-                let emoji = match policy {
-                    IntakeQueuePendingReactionPolicy::QueueState => self.repair_reaction?,
-                    IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
-                };
-                self.operations.push("repair");
-                self.reactions.push((channel_id, message_id, emoji));
-                Some(PendingReactionRepair {
-                    emoji,
-                    delivered: self.reaction_succeeds,
-                })
-            })
-        }
-
-        fn notify_pending_reaction_failure(
-            &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
-        ) -> BoxFuture<'_, ()> {
-            Box::pin(async move {
-                self.operations.push("notice");
-                self.fallback_notices.push((channel_id, message_id));
-            })
-        }
-
-        fn advance_checkpoint(
-            &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
-        ) -> u64 {
-            self.operations.push("checkpoint");
-            self.checkpoints.push((channel_id, message_id));
-            message_id.get()
-        }
-    }
-
-    fn request(options: IntakeQueueCommitOptions) -> SoftInterventionCommitRequest {
-        SoftInterventionCommitRequest {
-            source: IntakeQueueCommitSource::DrainMode,
-            intervention: SoftInterventionSpec {
-                channel_id: serenity::ChannelId::new(42),
-                author_id: serenity::UserId::new(7),
-                author_is_bot: false,
-                verified_human_origin: false,
-                message_id: serenity::MessageId::new(100),
-                text: "hello".to_string(),
-                reply_context: None,
-                has_reply_boundary: false,
-                merge_consecutive: true,
-                pending_uploads: Vec::new(),
-            },
-            options,
-        }
-    }
-
-    #[tokio::test]
-    async fn accepted_commit_applies_reaction_and_advances_checkpoint() {
-        let queue = IntakeQueueCommitOptions::default();
-        let fixed = IntakeQueueCommitOptions {
-            pending_reaction: IntakeQueuePendingReactionPolicy::Static('🔄'),
-            ..queue
-        };
-        let channel = serenity::ChannelId::new(42);
-        let message = serenity::MessageId::new(100);
-        let queued = (channel, message, '📬');
-        let custom = (channel, message, '🔄');
-
-        for (options, merged, reaction_succeeds, reactions) in [
-            (queue, false, true, vec![queued]),
-            (queue, true, true, vec![queued]),
-            (fixed, false, true, vec![custom]),
-            (queue, false, false, vec![queued]),
-            (fixed, true, false, vec![custom]),
-        ] {
-            let mut effects = FakeEffects {
-                enqueue_outcome: MailboxEnqueueOutcome {
-                    enqueued: true,
-                    merged,
-                    ..Default::default()
-                },
-                reaction_succeeds,
-                repair_reaction: Some('📬'),
-                ..Default::default()
-            };
-            let outcome =
-                commit_soft_intervention_transaction(&mut effects, request(options)).await;
-
-            let (notices, operations) = if reaction_succeeds {
-                (vec![], vec!["enqueue", "repair", "checkpoint"])
-            } else {
-                (
-                    vec![(channel, message)],
-                    vec!["enqueue", "repair", "notice", "checkpoint"],
-                )
-            };
-            assert!(outcome.accepted());
-            assert_eq!(outcome.mailbox_outcome.merged, merged);
-            assert_eq!(effects.reactions, reactions);
-            assert_eq!(effects.fallback_notices, notices);
-            assert_eq!(effects.checkpoints, [(channel, message)]);
-            assert_eq!(outcome.checkpoint_advanced_to, Some(message.get()));
-            assert_eq!(effects.operations, operations);
-        }
-    }
-
-    #[tokio::test]
-    async fn persistence_failure_does_not_emit_misleading_reaction_or_checkpoint() {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: true,
-                merged: false,
-                refusal_reason: None,
-                persistence_error: Some("disk unavailable".to_string()),
-                owner_pending: false,
-            },
-            ..FakeEffects::default()
-        };
-
-        let outcome =
-            commit_soft_intervention_transaction(&mut effects, request(Default::default())).await;
-
-        assert!(outcome.failed());
-        assert!(effects.reactions.is_empty());
-        assert!(
-            effects.fallback_notices.is_empty(),
-            "an intervention that was not durably queued must not claim queue admission"
-        );
-        assert!(effects.checkpoints.is_empty());
-        assert!(outcome.mailbox_outcome.enqueued);
-        assert!(!outcome.checkpoint_advanced());
-        assert_eq!(effects.operations, ["enqueue"]);
-    }
-
-    #[tokio::test]
-    async fn queued_duplicate_repairs_reaction_without_advancing_checkpoint() {
-        for delivered in [true, false] {
-            let mut effects = FakeEffects {
-                enqueue_outcome: MailboxEnqueueOutcome {
-                    refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
-                    ..Default::default()
-                },
-                reaction_succeeds: delivered,
-                repair_reaction: Some('📬'),
-                ..Default::default()
-            };
-            let outcome = commit_soft_intervention_transaction(
-                &mut effects,
-                request(IntakeQueueCommitOptions::default()),
-            )
-            .await;
-            assert!(!outcome.accepted());
-            assert!(!outcome.failed());
-            assert!(!outcome.checkpoint_advanced());
-            assert_eq!(
-                effects.reactions,
-                [(
-                    serenity::ChannelId::new(42),
-                    serenity::MessageId::new(100),
-                    '📬'
-                )]
-            );
-            assert!(effects.checkpoints.is_empty());
-            assert_eq!(effects.fallback_notices.len(), usize::from(!delivered));
-            assert_eq!(
-                effects.operations,
-                if delivered {
-                    vec!["enqueue", "repair"]
-                } else {
-                    vec!["enqueue", "repair", "notice"]
-                }
-            );
-        }
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                persistence_error: Some("disk unavailable".to_string()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let outcome = commit_soft_intervention_transaction(
-            &mut effects,
-            request(IntakeQueueCommitOptions::default()),
-        )
-        .await;
-        assert!(outcome.failed());
-        assert_eq!(effects.operations, ["enqueue"]);
-    }
+    Ok(())
 }
