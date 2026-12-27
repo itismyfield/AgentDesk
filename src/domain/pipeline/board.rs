@@ -5,7 +5,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::definition::{Definition, Stage, Tool, digest, elements, same_level};
-use super::run::{Draft, Input, Outcome, Ref, Run, Spec, State};
+use super::run::{Draft, Executor, Input, Outcome, Ref, Run, Spec, State};
 
 #[derive(Clone, Debug)]
 pub struct Case {
@@ -57,12 +57,15 @@ impl Board {
 impl Case {
     pub(super) fn outside_level(&self, stage: &Stage) -> bool {
         let excluded = |by: &Stage| {
-            let started = |run: &&Run| run.worked() || run.started_at.is_some();
-            let mut begun = self.runs.iter().filter(started).map(|run| &run.stage_id);
+            let holds = |run: &&Run| {
+                let asking = run.open() && run.executor == Executor::Decision;
+                asking || run.worked() || run.started_at.is_some()
+            };
+            let mut held = self.runs.iter().filter(holds).map(|run| &run.stage_id);
             by.level.is_some()
-                && !begun.clone().any(|id| id == &by.id)
+                && !held.clone().any(|id| id == &by.id)
                 && (!same_level(&by.level, self.level.as_deref())
-                    || begun.any(|id| by.successors.contains(id)))
+                    || held.any(|id| by.successors.contains(id)))
         };
         let judged = stage.judges().and_then(|id| self.definition.stage(id));
         excluded(stage) || judged.is_some_and(excluded)
