@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::intent::{Intent, Step, cancel_pending, record, stored};
+use super::intent::{Step, cancel_pending};
 use super::{notice, witness};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
+use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
 pub(in crate::services::discord) async fn resume_owed(
@@ -58,11 +59,6 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         tracing::warn!(channel_id = channel.get(), %error, "owed effort continuation not admitted");
     }
     false
-}
-
-pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: ChannelId) {
-    let shared = shared.clone();
-    tokio::spawn(async move { resume_owed(&shared, channel).await });
 }
 
 pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Option<Intent>, bool) {

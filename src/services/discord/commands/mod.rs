@@ -106,10 +106,10 @@ pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
-    build_model_picker_embed_from_snapshot, channel_effort_level, channel_fast_mode_setting,
-    clear_model_picker_pending, current_working_dir, effective_model_snapshot,
-    model_grade_replaces_configured_effort, model_picker_pending_to_override,
-    parse_model_picker_custom_id, turn_launch_settings, update_channel_model_override,
+    build_model_picker_embed_from_snapshot, channel_effort_level, clear_model_picker_pending,
+    current_working_dir, effective_model_snapshot, model_grade_replaces_configured_effort,
+    model_picker_pending_to_override, parse_model_picker_custom_id, turn_launch_settings,
+    update_channel_model_override,
 };
 #[cfg(test)]
 pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};
@@ -118,7 +118,7 @@ pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
-pub(in crate::services::discord) use control::{ResetStart, reset_provider_session_if_pending};
+pub(in crate::services::discord) use control::reset_provider_session_if_pending;
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};

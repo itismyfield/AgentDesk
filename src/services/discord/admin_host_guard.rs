@@ -78,31 +78,6 @@ impl ManagedReset {
     }
 }
 
-pub(crate) async fn return_intake_input(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    (uploads, was_cleared): (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Option<bool>,
-    ),
-) -> bool {
-    let mut data = shared.core.lock().await;
-    let Some(session) = data.sessions.get_mut(&channel_id) else {
-        let (channel_id, lost) = (channel_id.get(), uploads.len());
-        tracing::warn!(
-            channel_id,
-            lost,
-            "no session to return a refused intake's input to"
-        );
-        return false;
-    };
-    session.pending_uploads.splice(0..0, uploads);
-    if let Some(cleared) = was_cleared {
-        session.cleared = cleared;
-    }
-    true
-}
-
 pub(super) async fn managed_reset_refusal(
     shared: &SharedData,
     provider: &ProviderKind,

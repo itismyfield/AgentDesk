@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 use std::sync::Arc;
 
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::admin_host_guard::{ManagedReset, host_decision_of};
@@ -11,6 +11,7 @@ use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backl
 use super::super::queue_io::{mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message};
 use super::super::session_transition::SessionTransitionLease;
 use super::config::provider_settings::feature_settings_parent;
+use crate::services::turn_orchestrator::ResetStart;
 use cancel_queued::autocomplete_cancel_queued;
 mod cancel_queued;
 use super::super::settings::save_bot_settings;
@@ -75,11 +76,6 @@ pub(in crate::services::discord) mod codex_clear_relaunch_tests;
 #[allow(clippy::too_many_arguments)]
 mod provider_reset;
 pub(in crate::services::discord) use provider_reset::reset_channel_provider_state;
-
-pub(in crate::services::discord) type ResetStart<'a> = (
-    &'a tokio::sync::OwnedMutexGuard<()>,
-    Option<&'a Arc<CancelToken>>,
-);
 
 fn provider_reset_transition<'a>(
     shared: &'a SharedData,

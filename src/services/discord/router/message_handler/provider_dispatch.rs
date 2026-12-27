@@ -205,8 +205,8 @@ mod herdr {
     };
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
     use crate::services::codex::hosted_turn::{CodexHostedPorts, CodexHostedTurn};
-    use crate::services::discord::commands::effort_restart::intent;
     use crate::services::discord::official_range;
+    use crate::services::discord::queue_io::resume_intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::tui_prompt_relay::hosted_source::{
@@ -405,14 +405,16 @@ mod herdr {
         ) -> Result<String, String> {
             let shared = self.shared.ok_or("no Codex restart owner")?;
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
-            Handle::current().block_on(intent::record_hosted(shared, channel, record, native, None))
+            Handle::current().block_on(resume_intent::record_hosted(
+                shared, channel, record, native, None,
+            ))
         }
 
         fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
             let shared = self.shared.ok_or("no Codex restart owner")?;
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
             Handle::current()
-                .block_on(intent::cancel(shared, channel, operation))
+                .block_on(resume_intent::cancel(shared, channel, operation))
                 .map(drop)
         }
 
@@ -421,7 +423,7 @@ mod herdr {
                 return Ok(None);
             };
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
-            Handle::current().block_on(intent::hosted_resume(shared, channel))
+            Handle::current().block_on(resume_intent::hosted_resume(shared, channel))
         }
 
         fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {

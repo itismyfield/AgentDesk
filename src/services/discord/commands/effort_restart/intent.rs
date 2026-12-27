@@ -2,63 +2,9 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-pub(in crate::services::discord) use crate::services::discord::queue_io::resume_intent::{
-    record, record_hosted,
-};
-use crate::services::turn_orchestrator::effort_intent::EffortRestart;
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
-
-pub(super) type Intent = EffortRestart<PendingQueueItem>;
-
-pub(super) async fn stored(shared: &SharedData, channel: ChannelId) -> Option<Intent> {
-    read(&shared.mailbox_peek(channel)?).await.ok().flatten()
-}
-
-async fn read(mailbox: &ChannelMailboxHandle) -> Result<Option<Intent>, String> {
-    mailbox
-        .v2_request(|slot| match slot {
-            Some(owner) => owner.stored_effort(),
-            None => Ok(None),
-        })
-        .await
-}
-
-pub(in crate::services::discord) async fn cancel(
-    shared: &SharedData,
-    channel: ChannelId,
-    operation: String,
-) -> Result<bool, String> {
-    shared
-        .mailbox(channel)
-        .v2_request(move |slot| {
-            slot.as_mut()
-                .ok_or("owner not adopted")?
-                .cancel_effort(&operation)
-        })
-        .await
-}
-
-pub(in crate::services::discord) async fn hosted_resume(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> Result<Option<EffortResume>, String> {
-    let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider);
-    mailbox.v2_adopt_kept_file(&persistence, channel).await?;
-    Ok(read(&mailbox).await?.and_then(|intent| {
-        let retired_nonce = intent.cut.as_ref()?.hosted.clone()?;
-        (!intent.cancelled).then(|| EffortResume {
-            original: None,
-            required: intent.pending().is_some(),
-            operation: intent.operation,
-            native_session: intent.native_session,
-            retired_nonce,
-        })
-    }))
-}
+use crate::services::discord::queue_io::resume_intent::cancel;
 
 pub(super) async fn owner_takes(
     shared: &Arc<SharedData>,
