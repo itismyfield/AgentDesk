@@ -819,14 +819,12 @@ function weeklyReset(provider: RLProvider, now: number): number {
   return week.resetAtMs;
 }
 
-export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, resetOrderAt?: number): UsageRow[] {
+export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, now = Date.now()): UsageRow[] {
   const sourceOf = (copy: RawUsageProvider) => raw.find((known) => known !== copy && known.buckets.length > 0 && known.provider === copy.provider && known.profile_id === copy.source_profile_id);
   const inUse = new Set(raw.map((copy) => copy.source_profile_id && sourceOf(copy)));
   const providers = raw.filter((copy) => !copy.source_profile_id || !sourceOf(copy))
     .flatMap((source) => transformRLProviders([source], { nowMs: coerceTimestampMs(source.fetched_at ?? null) ?? undefined }).map((provider) => ({ source, provider })));
-  if (resetOrderAt !== undefined) {
-    providers.sort((a, b) => weeklyReset(a.provider, resetOrderAt) - weeklyReset(b.provider, resetOrderAt));
-  }
+  providers.sort((a, b) => weeklyReset(a.provider, now) - weeklyReset(b.provider, now));
   return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
     const alone = provider.profileId === "default" && !providers.some(({ provider: other }) => other !== provider && other.provider === provider.provider && other.buckets.length > 0);
