@@ -211,7 +211,7 @@ async fn drain_notices(
         return Ok(false);
     };
     if let Some(owner) = owner {
-        let ended = active_supply::recover_ended(shared, channel, owner, None);
+        let ended = active_supply::recover_ended(shared, channel, owner, None, None);
         let recovery = Box::pin(ended).await;
         if let Err(detail) = &recovery {
             tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");

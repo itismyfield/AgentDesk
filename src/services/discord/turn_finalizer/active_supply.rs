@@ -367,15 +367,6 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     result
 }
 
-pub async fn recover_ended(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    owner: &ChannelOwner,
-    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-) -> Result<Option<HashSet<AttemptId>>, String> {
-    recover_channel(shared, channel, owner, clear, None).await
-}
-
 pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce: &str) -> bool {
     let token = shared.mailbox(channel).cancel_token().await.ok().flatten();
     let turn = token.as_ref().and_then(|t| t.turn_nonce());
@@ -421,7 +412,7 @@ fn active_hosted(
         .collect()
 }
 
-async fn recover_channel(
+pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
@@ -1119,8 +1110,14 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        let deferred = match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None)
-            .await
+        let deferred = match recover_ended(
+            &self.shared,
+            ChannelId::new(self.channel),
+            &owner,
+            None,
+            None,
+        )
+        .await
         {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
@@ -1238,7 +1235,7 @@ impl Port {
                 if no_debt(channel.get(), &sources).await.is_err() {
                     return;
                 }
-                recover_channel(&shared, channel, &owner, None, seen.as_ref()).await
+                recover_ended(&shared, channel, &owner, None, seen.as_ref()).await
             };
             match checked {
                 Ok(None) => return,
