@@ -6,10 +6,12 @@ from http.client import HTTPConnection
 from urllib.parse import urlsplit
 
 
+url = urlsplit(os.environ["VOICE_TRANSCRIBE_URL"])
+if url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port or url.username or url.query:
+    raise ValueError("local transcription endpoint required")
+
+
 def transcribe(pcm, submitted=None):
-    url = urlsplit(os.environ["VOICE_TRANSCRIBE_URL"])
-    if url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port or url.username or url.query:
-        raise ValueError("local transcription endpoint required")
     data = io.BytesIO()
     with wave.open(data, "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", ""))

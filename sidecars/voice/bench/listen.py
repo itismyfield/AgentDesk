@@ -13,7 +13,6 @@ import numpy as np
 import soundfile as sf
 
 from models.endpoint import load_endpoint
-from models.transcribe import transcribe
 
 
 def clean(text):
@@ -77,7 +76,7 @@ def measure(recognize):
             submitted = Event()
             long_clip = (pcm * (9600000 // len(pcm) + 1))[:9600000]
             with ThreadPoolExecutor(1) as pool:
-                long_job = pool.submit(transcribe, long_clip, submitted)
+                long_job = pool.submit(recognize, long_clip, submitted)
                 if not submitted.wait(15):
                     raise TimeoutError("long recording not submitted")
                 start = perf_counter()
@@ -107,4 +106,5 @@ def measure(recognize):
 
 
 if __name__ == "__main__":
+    from models.transcribe import transcribe
     measure(transcribe)

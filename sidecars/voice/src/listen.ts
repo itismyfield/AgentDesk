@@ -4,11 +4,7 @@ import type { VoiceEvent } from './events.ts'
 
 export type Transcript = { text: string; confidence: number | null }
 type Turn = Transcript & { userId: string; generation: number; utterance: number }
-type Models = {
-  end(pcm: Buffer): Promise<boolean>
-  transcribe(pcm: Buffer): Promise<Transcript>
-  close(): void
-}
+type Models = ReturnType<typeof localModels>
 
 function worker<T>(name: string) {
   const { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN } = process.env
@@ -17,10 +13,9 @@ function worker<T>(name: string) {
     env: { PATH, VOICE_TRANSCRIBE_URL, VOICE_SMART_TURN, HF_HUB_OFFLINE: '1' },
   })
   const pending: PromiseWithResolvers<T>[] = []
-  let closed = false
+  let deadline: NodeJS.Timeout
   function close() {
-    if (closed) return
-    closed = true
+    clearTimeout(deadline)
     child.kill()
     for (const job of pending.splice(0)) job.reject(new Error('voice model unavailable'))
   }
@@ -29,48 +24,48 @@ function worker<T>(name: string) {
   createInterface({ input: child.stdout }).on('error', close).on('line', line => {
     try {
       const value = JSON.parse(line)
-      pending.shift()!.resolve(value)
+      const job = pending.shift()!
+      if (value === null) job.reject(new Error('voice request failed'))
+      else job.resolve(value)
+      if (pending.length) deadline.refresh()
+      else clearTimeout(deadline)
     } catch { close() }
   })
   return {
     close,
     async run(pcm: Buffer) {
-      if (closed || pending.length >= 12) throw new Error('voice model unavailable')
+      if (child.killed || child.exitCode !== null || pending.length >= 12) throw new Error('voice model unavailable')
       const job = Promise.withResolvers<T>()
-      pending.push(job)
-      const timeout = setTimeout(close, 20_000)
+      if (pending.push(job) === 1) deadline = setTimeout(close, 20_000)
       child.stdin.write(pcm.toString('base64') + '\n')
-      return job.promise.finally(() => clearTimeout(timeout))
+      return job.promise
     },
   }
 }
 
-function localModels(): Models {
+function localModels() {
   const turn = worker<boolean>('end')
   const asr = worker<Transcript>('transcribe')
-  return {
-    end: turn.run, transcribe: asr.run,
-    close() { turn.close(); asr.close() },
-  }
+  return { end: turn.run, transcribe: asr.run, close() { turn.close(); asr.close() } }
 }
 
-function echo(text: string, playing: string) {
+function echo(text: string, history: string[], playing: string) {
   const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-  const a = normalize(text), b = normalize(playing)
-  if (b.includes(a)) return true
-  if (!b) return false
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  const a = normalize(text)
+  const b = normalize(history.join('') + (history.at(-1) === playing ? '' : playing))
+  if (a.length < 3) return !a || a === b
+  let row = new Array<number>(b.length + 1).fill(0)
   for (let i = 0; i < a.length; i++) {
     const next = [i + 1]
     for (let j = 0; j < b.length; j++)
       next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + Number(a[i] !== b[j])))
     row = next
   }
-  return row[b.length] <= Math.max(a.length, b.length) * 0.2
+  return row.some(distance => distance <= a.length * 0.2)
 }
 
 type Speech = {
-  chunks: Buffer[]; bytes: number; voiced: number; playing: string; utterance: number
+  chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
   timer?: NodeJS.Timeout
 }
 
@@ -95,46 +90,47 @@ export function listen<T>(owner: string, hooks: {
     models = undefined
   }
 
+  async function classify(text: string) {
+    try { return await hooks.classify(text) } catch { return null }
+  }
+
   async function pause(userId: string, s: Speech, local: Models) {
     const utterance = s.utterance = ++serial
-    const current = () => active.get(userId)?.utterance === utterance
+    const source = generation
+    const current = () => models === local && source === generation && s.utterance === utterance
     try {
       await ready
       if (!current()) return
-      if (s.bytes > 960_000) {
-        active.delete(userId)
-        return
-      }
+      if (s.bytes > 960_000) throw new Error('speech too long')
       const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
       const isOwner = !!owner && userId === owner
-      const [complete, result] = await Promise.all([
-        local.end(pcm).then(ended => {
-          if (!ended && current()) {
-            s.utterance = 0
-            s.timer = setTimeout(() => active.delete(userId), 2000)
-          }
-          return ended
+      let incomplete = false
+      const [, result] = await Promise.all([
+        local.end(pcm).then(async ended => {
+          incomplete = !ended
+          if (incomplete && current()) await new Promise<void>(resolve => { s.timer = setTimeout(resolve, 2000) })
+          if (current()) active.delete(userId)
         }),
-        local.transcribe(pcm).then(async transcript => {
-          if (!current() || echo(transcript.text, s.playing) || echo(transcript.text, hooks.playing())) return
+        local.transcribe(pcm).then(transcript => {
+          if (!current() || echo(transcript.text, s.playing, hooks.playing())) return
           const turn = { ...transcript, userId, generation, utterance }
-          const confident = turn.confidence !== null && turn.confidence >= 0.8
-          const intent = isOwner && confident ? await hooks.classify(turn.text) : undefined
+          const intent = isOwner && !incomplete && (turn.confidence ?? 0) >= 0.8 ? classify(turn.text) : undefined
           return { turn, intent }
         }),
       ])
-      if (!current() || !complete) return
-      active.delete(userId)
-      if (!result) return
+      if (!current() || !result) return
       hooks.record(result.turn)
       if (!isOwner) return
-      if (result.intent === undefined) hooks.clarify(result.turn)
-      else hooks.accept(result.turn, result.intent)
+      if (incomplete || !result.intent) return hooks.clarify(result.turn)
+      const intent = await result.intent
+      if (!current()) return
+      if (intent === null) return hooks.failed()
+      hooks.accept(result.turn, intent)
     } catch {
-      if (current()) {
-        active.delete(userId)
-        hooks.failed()
-      }
+      if (!current()) return
+      if (active.get(userId) === s) active.delete(userId)
+      s.utterance = 0
+      hooks.failed()
     }
   }
 
@@ -164,12 +160,12 @@ export function listen<T>(owner: string, hooks: {
     for (let i = 0; i + 1 < pcm16.length; i += 2) energy += pcm16.readInt16LE(i) ** 2
     const voiced = energy > 300 ** 2 * pcm16.length / 2
     let s = active.get(userId)
-    if (!s) {
-      if (!voiced) return
-      s = { chunks: [], bytes: 0, voiced: 0, playing: hooks.playing(), utterance: 0 }
-      active.set(userId, s)
-      hooks.speech(userId)
-    }
+    if (!s && !voiced) return
+    s ??= { chunks: [], bytes: 0, voiced: 0, playing: [], utterance: 0 }
+    active.set(userId, s)
+    const playing = hooks.playing()
+    if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
+    if (voiced && (!s.bytes || s.utterance)) hooks.speech(userId)
     if (!voiced && s.chunks.length - s.voiced >= 15) return
     s.bytes += pcm16.length
     if (s.bytes <= 960_000) s.chunks.push(pcm16)

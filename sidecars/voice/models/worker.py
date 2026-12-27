@@ -9,4 +9,8 @@ else:
     from .transcribe import transcribe as process
 
 for line in sys.stdin.buffer:
-    print(json.dumps(process(base64.b64decode(line)), allow_nan=False), flush=True)
+    try:
+        reply = json.dumps(process(base64.b64decode(line)), allow_nan=False)
+    except Exception:
+        reply = "null"
+    print(reply, flush=True)
