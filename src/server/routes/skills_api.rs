@@ -15,15 +15,13 @@ use std::{
 use super::{
     AppState,
     respond::require_db_pool,
-    skill_usage_analytics::{
-        SkillUsageSummary, UsageAggregate, UsageScope, collect_skill_usage_summary_pg,
-    },
+    skill_usage_analytics::{UsageAggregate, collect_skill_usage_summary_pg},
 };
 use crate::error::{AppError, AppResult};
 use crate::services::discord::formatting::skill_description;
 use crate::services::skills_manifest_audit::{SkillRootKind, skill_roots};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize)]
 struct DiscoveredSkill {
     id: String,
     description: String,
@@ -45,11 +43,9 @@ fn discover_skills_from_disk() -> DiscoveryResult {
     }
     let mut discovery = DiscoveryResult::default();
     for (root, kind) in skill_roots(runtime_root, dirs::home_dir()) {
-        if !root.is_dir() {
-            continue;
-        }
         let entries = match fs::read_dir(&root) {
             Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => {
                 tracing::warn!(
                     root = %root.display(),
@@ -61,7 +57,11 @@ fn discover_skills_from_disk() -> DiscoveryResult {
             }
         };
 
-        for entry in entries.filter_map(|e| e.ok()) {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                discovery.any_root_errored = true;
+                continue;
+            };
             let path = entry.path();
             let skill_path = match kind {
                 SkillRootKind::MarkdownFile => {
@@ -135,55 +135,36 @@ pub(super) async fn sync_skills_from_disk_pg(
     pool: &PgPool,
 ) -> Result<HashSet<String>, sqlx::Error> {
     let discovery = discover_skills_from_disk();
-    for skill in discovery.skills {
-        sqlx::query(
-            "INSERT INTO skills (id, name, description, source_path, trigger_patterns, updated_at, deleted_at)
-             VALUES ($1, $2, $3, $4, NULL, $5::TIMESTAMPTZ, NULL)
-             ON CONFLICT(id) DO UPDATE SET
-               name = EXCLUDED.name,
-               description = EXCLUDED.description,
-               source_path = EXCLUDED.source_path,
-               updated_at = EXCLUDED.updated_at,
-               deleted_at = NULL",
-        )
-        .bind(&skill.id)
-        .bind(&skill.id)
-        .bind(&skill.description)
-        .bind(&skill.source_path)
-        .bind(skill.updated_at.as_deref())
-        .execute(pool)
-        .await?;
-    }
-
-    if discovery.any_root_errored {
-        tracing::warn!(
-            "sync_skills_from_disk: pruning skipped due to partial disk failure \
-             (at least one skill root failed to enumerate)"
-        );
-    } else {
-        prune_missing_skills_pg(pool, &discovery.seen_ids).await?;
-    }
-
+    sqlx::query(
+        "WITH disk AS (
+             SELECT * FROM jsonb_to_recordset($1) AS d(
+                 id text, description text, source_path text, updated_at timestamptz)
+         ), pruned AS (
+             UPDATE skills SET deleted_at = $2
+             WHERE $3 AND deleted_at IS NULL
+               AND NOT EXISTS (SELECT FROM disk WHERE disk.id = skills.id)
+         )
+         INSERT INTO skills (id, name, description, source_path, updated_at)
+         SELECT d.id, d.id, d.description, d.source_path, d.updated_at
+         FROM disk d LEFT JOIN skills s ON s.id = d.id
+         WHERE s.id IS NULL OR s.deleted_at IS NOT NULL OR
+               (s.name, s.description, s.source_path, s.updated_at)
+               IS DISTINCT FROM (d.id, d.description, d.source_path, d.updated_at)
+         ORDER BY d.id
+         ON CONFLICT(id) DO UPDATE SET
+             name = EXCLUDED.name, description = EXCLUDED.description,
+             source_path = EXCLUDED.source_path, updated_at = EXCLUDED.updated_at,
+             deleted_at = NULL
+         WHERE skills.deleted_at IS NOT NULL OR
+               (skills.name, skills.description, skills.source_path, skills.updated_at)
+               IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.description, EXCLUDED.source_path, EXCLUDED.updated_at)",
+    )
+    .bind(sqlx::types::Json(discovery.skills))
+    .bind(Utc::now().timestamp())
+    .bind(!discovery.any_root_errored)
+    .execute(pool)
+    .await?;
     Ok(discovery.seen_ids)
-}
-
-async fn prune_missing_skills_pg(pool: &PgPool, seen: &HashSet<String>) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query("SELECT id FROM skills WHERE deleted_at IS NULL")
-        .fetch_all(pool)
-        .await?;
-    let now_secs = Utc::now().timestamp();
-    for row in rows {
-        let skill_id = row.try_get::<String, _>("id").unwrap_or_default();
-        if seen.contains(&skill_id) {
-            continue;
-        }
-        sqlx::query("UPDATE skills SET deleted_at = $2 WHERE id = $1 AND deleted_at IS NULL")
-            .bind(skill_id)
-            .bind(now_secs)
-            .execute(pool)
-            .await?;
-    }
-    Ok(())
 }
 
 async fn load_skill_metadata_pg(pool: &PgPool) -> AppResult<HashMap<String, SkillMetadata>> {
@@ -314,15 +295,11 @@ impl From<SkillRankingOverallRow> for SkillCatalogEntry {
 
 fn overall_rows(
     metadata: &mut HashMap<String, SkillMetadata>,
-    usage: Vec<SkillUsageSummary>,
+    mut totals: HashMap<String, UsageAggregate>,
     disk_skill_ids: &HashSet<String>,
     include_stale: bool,
     catalog: bool,
 ) -> Vec<SkillRankingOverallRow> {
-    let mut totals: HashMap<_, _> = usage
-        .into_iter()
-        .map(|summary| (summary.skill_id, summary.aggregate))
-        .collect();
     let mut rows = Vec::new();
     if catalog {
         rows.extend(metadata.drain().map(|(skill_id, metadata)| {
@@ -360,11 +337,11 @@ pub async fn catalog(
     let include_stale = params.include_stale.unwrap_or(false);
     let (metadata_result, usage_result) = tokio::join!(
         load_skill_metadata_pg(pool),
-        collect_skill_usage_summary_pg(pool, None, UsageScope::Overall),
+        collect_skill_usage_summary_pg(pool, None, false),
     );
     let catalog = overall_rows(
         &mut metadata_result?,
-        usage_result?,
+        usage_result?.overall,
         &disk_skill_ids,
         include_stale,
         true,
@@ -401,33 +378,36 @@ pub async fn ranking(
     let limit = params.limit.unwrap_or(20);
     let include_stale = params.include_stale.unwrap_or(false);
     let days = ranking_days(window);
-    let (metadata_result, usage_result, by_agent_usage_result) = tokio::join!(
+    let (metadata_result, usage_result) = tokio::join!(
         load_skill_metadata_pg(pool),
-        collect_skill_usage_summary_pg(pool, days, UsageScope::Overall),
-        collect_skill_usage_summary_pg(pool, days, UsageScope::Agent),
+        collect_skill_usage_summary_pg(pool, days, true),
     );
     let mut metadata = metadata_result?;
     let usage = usage_result?;
-    let by_agent_usage = by_agent_usage_result?;
-    let mut overall = overall_rows(&mut metadata, usage, &disk_skill_ids, include_stale, false);
+    let mut overall = overall_rows(
+        &mut metadata,
+        usage.overall,
+        &disk_skill_ids,
+        include_stale,
+        false,
+    );
     overall.truncate(limit.max(0) as usize);
 
-    let mut by_agent = by_agent_usage
+    let mut by_agent = usage
+        .by_agent
         .into_iter()
-        .filter_map(|summary| {
-            let agent_role_id = summary.agent_id?;
-            let agent_name = summary.agent_name.unwrap_or_else(|| agent_role_id.clone());
-            Some(SkillRankingByAgentRow {
+        .map(
+            |((skill_id, agent_role_id, agent_name), aggregate)| SkillRankingByAgentRow {
                 agent_role_id,
                 agent_name,
                 skill: SkillRankingOverallRow::new(
-                    &summary.skill_id,
-                    metadata.get(&summary.skill_id).cloned(),
-                    summary.aggregate,
-                    disk_skill_ids.contains(&summary.skill_id),
+                    &skill_id,
+                    metadata.get(&skill_id).cloned(),
+                    aggregate,
+                    disk_skill_ids.contains(&skill_id),
                 ),
-            })
-        })
+            },
+        )
         .collect::<Vec<_>>();
     if !include_stale {
         by_agent.retain(|entry| entry.skill.disk_present);
