@@ -124,6 +124,21 @@ fn attempt(
 }
 
 #[test]
+fn codex_approval_holds_the_followup_until_work_resumes() {
+    let rig = rig();
+    rig.rig.world().sessions[0].ask("permission", "Approve?");
+    assert_eq!(
+        attempt(&rig, 210, &Registered).0,
+        Outcome::NotSent(Veto::Modal)
+    );
+    assert!(rig.rig.world().sessions[0].typed.is_empty());
+
+    rig.rig.world().sessions[0].report("working");
+    assert_eq!(attempt(&rig, 210, &Registered).0, Outcome::Injected);
+    assert_eq!(rig.rig.world().sessions[0].typed.len(), 1);
+}
+
+#[test]
 fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
     use crate::services::codex_tui::busy_inject::Ledger;
     use std::cell::Cell;
