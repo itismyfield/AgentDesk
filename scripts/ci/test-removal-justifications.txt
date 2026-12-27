@@ -91,7 +91,6 @@ adk-runtime services::session_backend::stream_tail_guard_tests::incident_shape_t
 adk-runtime services::session_backend::stream_tail_guard_tests::ordinary_read_failure_preserves_followup_watcher_fallback | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::read_output_file_until_result_buffers_split_jsonl_line | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::session_backend::stream_tail_guard_tests::tool_use_only_turn_forwards_messages_without_text_bytes | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
-adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct | removed | #7583 Herdr user_default 생성 허가와 전용 응답 분류를 담당한 create_herdr를 삭제했다.
 adk-runtime services::tui_o::alarm::tests::* | removed | #11789 경보 재시도 슬롯의 내부 상태와 시도별 호출 시각·횟수를 고정한다. 동시 등록과 재시작 중복은 남긴다.
 adk-runtime services::tui_o::alarm::tests::a_pause_ends_on_gateway_return_while_blocked_and_history_stay | removed | [platform=windows] #9307: 실제 전송 함수를 거치게 바꾸면서 unix 전용 시험 도구(writer::test_support)를 쓴다. unix 시험은 그대로 둔다.
 adk-runtime services::tui_o::ownership::tests::* | removed | #11789 시험용 게이트 해제 도우미 안에서 닫기와 콜백 순서만 확인한다.
@@ -118,9 +117,6 @@ agentdesk server::routes::discord::tests::* | removed | #11789 내부 응답 변
 agentdesk server::routes::docs::* | removed | #11789 안내문 표현과 분류 목록, 제거한 부서 경로를 대조한다.
 agentdesk server::routes::github::tests::* | removed | #11789 예약 필드 안내와 요청 오류 본문을 값만 바꿔 반복한다.
 agentdesk server::routes::health_api::* | removed | #11789 내부 분류·공개 상태 사유 문자열과 표시 필드 조합을 고정한다.
-agentdesk server::routes::health_api::runtime_profile::tests::health_exposes_user_default_proof_refusal_without_server_or_file_io | removed | #7583 Herdr user_default의 시작 증명과 정책 거절 진단이 함께 사라졌다.
-agentdesk server::routes::health_api::runtime_profile::tests::health_projects_the_boot_session_hosts_and_admission | removed | #7583 Herdr 전용 endpoint 정책 표시를 삭제했다. 부팅 설정과 admission 및 재시작 판정은 health_publishes_resolved_default_and_explicit_channel_bindings에서 검증한다.
-agentdesk server::routes::health_api::runtime_profile::tests::herdr_health_publishes_resolved_default_and_explicit_channel_bindings | removed | #7583 기본 및 명시적 채널 연결을 rex로 옮겨 health_publishes_resolved_default_and_explicit_channel_bindings에서 검증한다.
 agentdesk server::routes::memory_api::request_body_tests::* | removed | #11789 이름 추출과 이미 끝난 테이블 전환을 반복한다. 기존 행 복구는 남긴다.
 agentdesk server::routes::onboarding::join_tests::* | removed | #11789 가입 안내에 표시할 주소 조합을 별도로 확인한다.
 agentdesk server::routes::projects::tests::* | removed | #11789 쿼리 수와 표시 필드, 오류 설명과 같은 단계 진행 사례를 반복한다.
@@ -144,3 +140,7 @@ agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::* 
 agentdesk services::discord::router::intake_dispatch::queued::decision_tests::held_input_wakes_when_its_blocked_route_changes_pg | removed | [platform=windows] #9307: TEST_WHY held_input_wakes_when_its_blocked_route_changes_pg keep: 막힌 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
 agentdesk services::discord::tui_prompt_relay::* | removed | #11789 명령 분류와 출력 코드블록의 문구만 대조한다. 안내 중복과 멘션 차단 시험은 남긴다.
+adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct | removed | #7583: Herdr create permit and reply protocol retired.
+agentdesk server::routes::health_api::runtime_profile::tests::health_exposes_user_default_proof_refusal_without_server_or_file_io | removed | #7583: Retired user-default proof probe removed with the terminal.
+agentdesk server::routes::health_api::runtime_profile::tests::health_projects_the_boot_session_hosts_and_admission | removed | #7583: Herdr admission and boot health fields retired.
+agentdesk server::routes::health_api::runtime_profile::tests::herdr_health_publishes_resolved_default_and_explicit_channel_bindings | removed | #7583: Host-neutral coverage now lives in health_publishes_resolved_default_and_explicit_channel_bindings.
