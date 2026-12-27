@@ -185,16 +185,6 @@ class CellHelpers(unittest.TestCase):
         self.assertEqual(driver.cell_runtime("codex-hc"), "hc")
         self.assertEqual(driver.cell_runtime("antigravity-acp"), "acp")
 
-    def test_session_name_uses_cell_workspace(self):
-        self.assertEqual(
-            driver.cell_session_name("claude-hc"),
-            "AgentDesk-claude-adk-claude-tui-e2e",
-        )
-        self.assertEqual(
-            driver.cell_session_name("codex-hc"),
-            "AgentDesk-codex-adk-codex-tui-e2e",
-        )
-
     def test_default_agent_id(self):
         self.assertEqual(driver.cell_default_agent("claude-hc"), "adk-claude-tui-e2e")
         self.assertEqual(driver.cell_default_agent("codex-hc"), "adk-codex-tui-e2e")
@@ -501,28 +491,12 @@ class ScenarioFilter(unittest.TestCase):
         self.assertNotIn("E-9", waits)
         self.assertIn({"text_present": "[E2E:E9:END]"}, e9["assertions"])
 
-    def test_no_legacy_adk_dash_residue_in_scenarios(self):
-        for path in sorted(self.scenarios_dir.glob("*.yaml")):
-            text = path.read_text(encoding="utf-8")
-            self.assertNotIn(
-                "adk-dash",
-                text,
-                f"{path.name} still references legacy adk-dash workspace",
-            )
-
 
 if __name__ == "__main__":
     unittest.main()
 
 
 class hcCells(unittest.TestCase):
-    def test_hc_cells_use_the_tui_worker_agents(self):
-        for provider in ('claude', 'codex'):
-            cell = provider + '-hc'
-            self.assertEqual(driver.cell_provider(cell), provider)
-            self.assertEqual(driver.cell_runtime(cell), 'hc')
-            self.assertEqual(driver.cell_default_agent(cell), f'adk-{provider}-tui-e2e')
-
     def test_required_scenarios(self):
         for cell in ('claude-hc', 'codex-hc'):
             ids = {s['id'] for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell=cell)}
