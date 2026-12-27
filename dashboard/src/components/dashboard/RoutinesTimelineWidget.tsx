@@ -239,7 +239,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
           t={t} localeTag={localeTag} language={language} now={now}
           agentName={selectedRoutine.agent_id ? resolveRoutineAgent(selectedRoutine.agent_id, language, workspaceAgents).name : undefined}
           action={<>
-            {canEdit && <Button size="sm" variant="secondary" onClick={() => setEditing(selectedRoutine.id)}>{m("이름과 설명 수정", "Edit name and description")}</Button>}
+            {canEdit && <Button size="sm" variant="secondary" onClick={() => setEditing(selectedRoutine.id)}>{m("루틴 수정", "Edit routine")}</Button>}
             {!archive && (
             <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
               {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
