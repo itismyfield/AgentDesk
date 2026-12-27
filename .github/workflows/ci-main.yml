@@ -878,13 +878,6 @@ jobs:
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
-      - name: Upload statechart index
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: statechart-index-main-${{ github.run_attempt }}
-          path: target/generated-contracts/statechart-index/
-          if-no-files-found: error
-          retention-days: 14
       - name: Upload user feature map
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
