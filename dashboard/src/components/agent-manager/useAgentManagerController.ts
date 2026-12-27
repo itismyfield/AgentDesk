@@ -15,16 +15,15 @@ import {
 
 export type { AgentSortMode };
 
-const agentToForm = (agent: Agent | null): FormData => ({
-  ...BLANK,
-  name: agent?.name ?? "",
-  name_ko: agent?.name_ko ?? "",
-  name_ja: agent?.name_ja ?? "",
-  name_zh: agent?.name_zh ?? "",
-  cli_provider: agent?.cli_provider ?? "claude",
-  avatar_emoji: agent?.avatar_emoji ?? "🤖",
-  personality: agent?.personality ?? "",
-  prompt_content: agent?.prompt_content ?? "",
+const agentToForm = (agent: Agent): FormData => ({
+  name: agent.name ?? "",
+  name_ko: agent.name_ko ?? "",
+  name_ja: agent.name_ja ?? "",
+  name_zh: agent.name_zh ?? "",
+  cli_provider: agent.cli_provider ?? "claude",
+  avatar_emoji: agent.avatar_emoji ?? "🤖",
+  personality: agent.personality ?? "",
+  prompt_content: agent.prompt_content ?? "",
   auto_commit: false,
 });
 
@@ -75,7 +74,7 @@ export function useAgentManagerController({
     editAgent: Agent | null;
     pending?: DetailPending;
   }>({ open: false, editAgent: null });
-  const form = useMemo(() => agentToForm(agentModal.editAgent), [agentModal.editAgent]);
+  const form = useMemo(() => agentModal.editAgent ? agentToForm(agentModal.editAgent) : BLANK, [agentModal.editAgent]);
   const [setupWizard, setSetupWizard] = useState<{
     open: boolean;
     mode: "create" | "duplicate";
@@ -106,9 +105,10 @@ export function useAgentManagerController({
   }, []);
 
   const handleSaveAgent = useCallback(async (values: FormData) => {
+    if (!agentModal.editAgent) return;
     setSaving(true);
     try {
-      const payload: Record<string, unknown> = {
+      await api.updateAgent(agentModal.editAgent.id, {
         name: values.name.trim(),
         name_ko: values.name_ko.trim() || values.name.trim(),
         name_ja: values.name_ja.trim() || undefined,
@@ -116,15 +116,9 @@ export function useAgentManagerController({
         cli_provider: values.cli_provider,
         avatar_emoji: values.avatar_emoji,
         personality: values.personality.trim() || null,
-        ...(agentModal.editAgent && values.prompt_content === form.prompt_content ? {} : { prompt_content: values.prompt_content }),
+        ...(values.prompt_content === form.prompt_content ? {} : { prompt_content: values.prompt_content }),
         auto_commit: values.auto_commit,
-      };
-
-      if (agentModal.editAgent) {
-        await api.updateAgent(agentModal.editAgent.id, payload);
-      } else {
-        await api.createAgent(payload);
-      }
+      });
 
       setAgentModal({ open: false, editAgent: null });
       onAgentsChange();

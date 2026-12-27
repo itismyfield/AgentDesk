@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useRef, type KeyboardEvent } from "react";
 import type * as api from "../../api";
 import { getProviderAccent, getProviderLabel } from "../../app/providerTheme";
 import {
@@ -62,17 +62,10 @@ export function resolveTranscriptCallStatus(
   if (event.is_error || result?.is_error || event.kind === "error") {
     return "failed";
   }
-  if (result) {
-    const resRaw = (result.status ?? "").toLowerCase();
-    if (CALL_ERROR_RE.test(resRaw)) return "failed";
-    if (CALL_WAIT_RE.test(resRaw)) return "waiting";
-    if (CALL_RUN_RE.test(resRaw)) return options?.settled ? "done" : "running";
-    return "done";
-  }
-  const evRaw = (event.status ?? "").toLowerCase();
-  if (CALL_ERROR_RE.test(evRaw)) return "failed";
-  if (CALL_WAIT_RE.test(evRaw)) return "waiting";
-  if (CALL_RUN_RE.test(evRaw)) return options?.settled ? "done" : "running";
+  const status = ((result ?? event).status ?? "").toLowerCase();
+  if (CALL_ERROR_RE.test(status)) return "failed";
+  if (CALL_WAIT_RE.test(status)) return "waiting";
+  if (CALL_RUN_RE.test(status) && !options?.settled) return "running";
   return "done";
 }
 
@@ -83,42 +76,18 @@ export function pairTranscriptToolEvents(events: api.SessionTranscriptEvent[]): 
   const n = events.length;
   const pairedResultForUse = new Int32Array(n).fill(-1);
   const usedResult = new Uint8Array(n);
-  const prevOpen = new Int32Array(n).fill(-1);
-  const nextOpen = new Int32Array(n).fill(-1);
-  let openHead = -1;
-  let openTail = -1;
   const openByName = new Map<string | null | undefined, number>();
-
-  const appendOpen = (idx: number) => {
-    prevOpen[idx] = openTail;
-    nextOpen[idx] = -1;
-    if (openTail !== -1) nextOpen[openTail] = idx;
-    else openHead = idx;
-    openTail = idx;
-  };
-
-  const removeOpen = (idx: number) => {
-    const p = prevOpen[idx];
-    const nx = nextOpen[idx];
-    if (p !== -1) nextOpen[p] = nx;
-    else openHead = nx;
-    if (nx !== -1) prevOpen[nx] = p;
-    else openTail = p;
-    prevOpen[idx] = -1;
-    nextOpen[idx] = -1;
-  };
+  let oldest = 0;
 
   for (let i = 0; i < n; i += 1) {
     const event = events[i];
     if (event.kind === "tool_use") {
-      const prevIdx = openByName.get(event.tool_name);
-      if (prevIdx !== undefined) removeOpen(prevIdx);
       openByName.set(event.tool_name, i);
-      appendOpen(i);
     } else if (event.kind === "tool_result") {
       let matchedIdx = -1;
       if (!event.tool_name) {
-        matchedIdx = openHead;
+        while (oldest < i && openByName.get(events[oldest].tool_name) !== oldest) oldest += 1;
+        if (oldest < i) matchedIdx = oldest;
       } else {
         for (const key of [event.tool_name, null, undefined, ""] as const) {
           const candidateIdx = openByName.get(key);
@@ -134,7 +103,6 @@ export function pairTranscriptToolEvents(events: api.SessionTranscriptEvent[]): 
         pairedResultForUse[matchedIdx] = i;
         usedResult[i] = 1;
         openByName.delete(events[matchedIdx].tool_name);
-        removeOpen(matchedIdx);
       }
     }
   }
@@ -181,11 +149,7 @@ export function buildTurnTokenBudget(
   const runs: BudgetRun[] = recentChronological.map(({ transcript }) => {
     const providerMeta = normalizeBudgetProvider(transcript.provider);
     if (providerMeta && !modelMap.has(providerMeta.id)) {
-      modelMap.set(providerMeta.id, {
-        id: providerMeta.id,
-        name: providerMeta.name,
-        color: providerMeta.color,
-      });
+      modelMap.set(providerMeta.id, providerMeta);
     }
     return {
       id: transcript.turn_id,
@@ -263,9 +227,8 @@ export interface TurnTraceViewsSectionProps {
   timing: { actors: TimingActor[]; spans: TimingSpan[]; duration: number } | null;
   toolCalls: TurnToolCall[];
   tr: TranscriptTranslator;
-  view?: TranscriptTraceViewMode;
-  defaultView?: TranscriptTraceViewMode;
-  onViewChange?: (next: TranscriptTraceViewMode) => void;
+  view: TranscriptTraceViewMode;
+  onViewChange: (next: TranscriptTraceViewMode) => void;
 }
 
 export function TurnTraceViewsSection({
@@ -273,16 +236,9 @@ export function TurnTraceViewsSection({
   timing,
   toolCalls,
   tr,
-  view: viewProp,
-  defaultView = "timing",
+  view,
   onViewChange,
 }: TurnTraceViewsSectionProps) {
-  const [innerView, setInnerView] = useState<TranscriptTraceViewMode>(defaultView);
-  const view = viewProp ?? innerView;
-  const setView = (next: TranscriptTraceViewMode) => {
-    if (viewProp === undefined) setInnerView(next);
-    onViewChange?.(next);
-  };
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const baseId = useId();
   const panelId = `${baseId}-panel`;
@@ -302,7 +258,7 @@ export function TurnTraceViewsSection({
     else if (event.key === "End") nextIdx = tabs.length - 1;
     if (nextIdx !== null) {
       event.preventDefault();
-      setView(tabs[nextIdx].mode);
+      onViewChange(tabs[nextIdx].mode);
       tabRefs.current[nextIdx]?.focus();
     }
   };
@@ -331,7 +287,7 @@ export function TurnTraceViewsSection({
               tabIndex={active ? 0 : -1}
               data-trace-view={tab.mode}
               data-testid={`turn-transcript-trace-tab-${tab.mode}`}
-              onClick={() => setView(tab.mode)}
+              onClick={() => onViewChange(tab.mode)}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
               className={cn(
                 "-mb-px inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 border-0 border-b-2 bg-transparent px-0.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]",

@@ -20,7 +20,7 @@ usageDetail,
 type RawUsageProvider,
 type Tr
 } from "./homeModel";
-import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, NO_TOPICS, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
+import { loadHomeRoutines, loadHomeUsage, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
 
 const UsageMeter = lazyRoute(() => import("../../kit/pro/usage-meter").then(({ UsageMeter }) => ({ default: UsageMeter })));
 const PROJECT_ROWS = 4;
@@ -151,19 +151,17 @@ export function HomeUsageCard({
   tr,
   isKo,
   usageState,
-  runtimeState,
+  runtimeState: runtime,
   className,
 }: {
   tr: Tr;
   isKo: boolean;
   usageState?: Loaded<RawUsageProvider[]>;
-  runtimeState?: Loaded<RuntimeConfigResponse>;
+  runtimeState: Loaded<RuntimeConfigResponse>;
   className?: string;
 }) {
   const internalUsage = useLiveRead(loadHomeUsage, TURN_TOPICS, usageState === undefined);
-  const internalRuntime = useLiveRead(loadRuntimeConfig, NO_TOPICS, runtimeState === undefined);
   const usage = usageState ?? internalUsage;
-  const runtime = runtimeState ?? internalRuntime;
   const [showUnused, setShowUnused] = useState(false);
   const [byReset, setByReset] = useState(false);
   const now = useNow(60_000, byReset);

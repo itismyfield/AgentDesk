@@ -1,4 +1,5 @@
 import type { ReactNode, RefObject } from "react";
+import type { OnboardingCompletionChecklistItem as ChecklistItem } from "../../api/generated/dashboardResponses";
 import { Tip } from "../common/Tip";
 import { useI18n } from "../../i18n";
 import { Cap, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
@@ -16,15 +17,7 @@ export const actionRow = "flex flex-wrap items-center justify-end gap-2";
 export const borderLight = "var(--line-soft)";
 export const borderInput = "var(--th-input-border)";
 
-export interface ChecklistItem {
-  key: string;
-  label: string;
-  ok: boolean;
-  detail: string;
-}
-
-export type { OnboardingCompletionChecklistItem as CompletionChecklistItem } from "../../api/generated/dashboardResponses";
-import type { OnboardingCompletionChecklistItem as CompletionChecklistItem } from "../../api/generated/dashboardResponses";
+export type { ChecklistItem, ChecklistItem as CompletionChecklistItem };
 
 export interface StepStatusItem {
   step: number;
@@ -80,7 +73,7 @@ export function StatusRow({ tone, name, note, label, state, lines = [], children
 
 export const STATUS_LIST = "m-0 list-none border-t border-[var(--line-soft)] p-0";
 
-export function ChecklistPanel({ title, items, verbose = false }: { title: string; items: ChecklistItem[] | CompletionChecklistItem[]; verbose?: boolean }) {
+export function ChecklistPanel({ title, items, verbose = false }: { title: string; items: ChecklistItem[]; verbose?: boolean }) {
   const { t } = useI18n();
   return (
     <section aria-label={title} className="min-w-0 border-t border-[var(--line-soft)] pt-4">

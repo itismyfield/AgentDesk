@@ -118,6 +118,7 @@ test('voice_gateway_roundtrip', async t => {
   await setImmediate()
   const frames = f.events.filter(e => e.type === 'frame')
   assert.deepEqual(frames.map(e => e.userId), ['one', 'two'])
+  assert.deepEqual(f.events.flatMap(e => e.type === 'speechStart' ? [e.userId] : []), ['one', 'two'])
   assert.equal(frames[0].pcm16.length, 640)
   assert.ok(frames[0].pcm16.some(Boolean))
   assert.deepEqual(frames[1].pcm16, Buffer.from(new Decoder({ channels: 1, sample_rate: 16000 }).decode(other)))
@@ -130,6 +131,7 @@ test('voice_gateway_roundtrip', async t => {
   assert.equal(output.byteLength, 3840)
   assert.ok(output.some(Boolean))
   assert.ok(f.events.some(e => e.type === 'playbackStopped' && e.userId === 'one' && e.reason === 'finished'))
+  assert.deepEqual(f.events.filter(e => e.type === 'playbackProgress').map(e => e.acceptedBytes), [640])
   call.play(frames[0])
   call.stopPlayback()
   const count = f.sent.length
@@ -151,6 +153,7 @@ test('voice_gateway_probe_reports_only_aggregate_send_failure', async t => {
     sent: false, latencyMs: null, errors: { negotiation: 0, receive: 0, send: 1, reconnect: 0 },
   }])
   assert.equal(f.requests.at(-1), null)
+  assert.equal(f.events.filter(e => e.type === 'playbackProgress').length, 0)
 })
 
 test('voice_gateway_stalled_dave_rejoins_three_times_without_identifying_again', async t => {
