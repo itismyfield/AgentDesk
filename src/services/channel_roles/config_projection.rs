@@ -120,6 +120,19 @@ pub fn find_channel_binding<'a>(
     best.map(|(agent, provider_key, channel, _)| (agent, provider_key, channel))
 }
 
+pub fn channel_owner(
+    config: Option<&Config>,
+    channel: u64,
+    thread_parent: Option<u64>,
+) -> Option<u64> {
+    let bound_owner = |channel| {
+        find_channel_binding(config?, ChannelId::new(channel), None)?
+            .2
+            .owner_id
+    };
+    bound_owner(channel).or_else(|| thread_parent.and_then(bound_owner))
+}
+
 pub fn channel_has_agent_binding(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
     let Some(config) = crate::config::runtime_config_optional() else {
         return false;

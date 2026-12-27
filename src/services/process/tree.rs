@@ -4,13 +4,15 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::identity::{ProcessIdentity, ProcessIdentityProbe, pid_is_zombie};
 use super::reaping::output_within;
 
-pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
-    let unreadable = || io::Error::other("process list is unreadable");
+fn unreadable() -> io::Error {
+    io::Error::other("process list is unreadable")
+}
+
+fn listed(columns: &str) -> io::Result<String> {
     let child = Command::new("/bin/ps")
-        .args(["-eo", "pid=,ppid="])
+        .args(["-eo", columns])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
@@ -22,7 +24,11 @@ pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
     if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         return Err(unreadable());
     }
-    let processes = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
+    String::from_utf8(output.stdout).map_err(|_| unreadable())
+}
+
+pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
+    let processes = listed("pid=,ppid=")?;
     let mut parents = HashMap::new();
     for line in processes.lines() {
         let mut fields = line.split_whitespace().map(str::parse::<u32>);
@@ -37,97 +43,42 @@ pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
     Ok(parents)
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct Tool(u32, ProcessIdentity);
-
-impl Tool {
-    fn runs(&self) -> bool {
-        self.1.probe(self.0) != ProcessIdentityProbe::GoneOrReused && !pid_is_zombie(self.0)
-    }
-
-    fn signal(&self, force: bool) -> bool {
-        self.1.probe(self.0) == ProcessIdentityProbe::Same
-            && unsafe { libc::kill(self.0 as i32, ending(force)) } == 0
-    }
-}
-
-fn ending(force: bool) -> i32 {
-    if force { libc::SIGKILL } else { libc::SIGTERM }
-}
-
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Owned {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct OwnedGroup {
     group: i32,
     session: i32,
-    tools: Vec<Tool>,
 }
 
-impl Owned {
-    pub(crate) fn of(agent: u32) -> Self {
+impl OwnedGroup {
+    pub(crate) fn of(leader: u32) -> Self {
         Self {
-            group: agent as i32,
+            group: leader as i32,
             session: unsafe { libc::getsid(0) },
-            tools: Vec::new(),
         }
     }
 
-    fn holds(&self, pid: u32) -> bool {
-        let pid = pid as i32;
-        self.group > 1
-            && (pid == self.group || unsafe { libc::getpgid(pid) } == self.group)
-            && unsafe { libc::getsid(pid) } == self.session
-    }
-
-    pub(crate) fn follow(&mut self) -> io::Result<bool> {
-        let parents = parents()?;
-        let known = self.tools.len();
-        self.tools.retain(Tool::runs);
-        let kept = self.tools.len();
-        let mut owned: Vec<u32> = parents.keys().copied().collect();
-        owned.retain(|pid| self.holds(*pid));
-        owned.extend(self.tools.iter().map(|tool| tool.0));
-        let mut read = 0;
-        while let Some(&parent) = owned.get(read) {
-            for (&pid, _) in parents.iter().filter(|(_, of)| **of == parent) {
-                if !owned.contains(&pid) {
-                    owned.push(pid);
-                    let tool = Tool(pid, ProcessIdentity::capture(pid));
-                    if tool.1.has_baseline() && tool.runs() {
-                        self.tools.push(tool);
-                    }
-                }
-            }
-            read += 1;
-        }
-        Ok(kept != known || self.tools.len() != kept)
-    }
-
-    pub(crate) fn signal_tools(&self, force: bool) -> bool {
-        self.tools.iter().filter(|tool| tool.signal(force)).count() != 0
-    }
-
-    pub(crate) fn tools_run(&self) -> bool {
-        self.tools.iter().any(Tool::runs)
-    }
-
-    pub(crate) fn end(&mut self) -> io::Result<bool> {
-        for force in [false, true] {
-            self.follow()?;
-            let grouped = self.group_runs()?;
-            if !grouped && !self.tools_run() {
+    pub(crate) fn end(&self) -> io::Result<bool> {
+        for signal in [libc::SIGTERM, libc::SIGKILL] {
+            if !self.runs()? {
                 return Ok(true);
             }
-            if grouped {
-                unsafe { libc::kill(-self.group, ending(force)) };
-            }
-            self.signal_tools(force);
+            unsafe { libc::kill(-self.group, signal) };
             std::thread::sleep(Duration::from_secs(1));
         }
-        Ok(!self.group_runs()? && !self.tools_run())
+        self.runs().map(|runs| !runs)
     }
 
-    fn group_runs(&self) -> io::Result<bool> {
-        let runs = |pid: &u32| self.holds(*pid) && !pid_is_zombie(*pid);
-        parents().map(|parents| parents.keys().any(runs))
+    fn runs(&self) -> io::Result<bool> {
+        let member = |line: &str| {
+            let mut fields = line.split_whitespace();
+            let mut id = || fields.next()?.parse::<i32>().ok();
+            let (Some(pid), Some(group)) = (id(), id()) else {
+                return false;
+            };
+            group == self.group
+                && fields.next().is_some_and(|state| !state.starts_with('Z'))
+                && unsafe { libc::getsid(pid) } == self.session
+        };
+        Ok(self.group > 1 && listed("pid=,pgid=,stat=")?.lines().any(member))
     }
 }

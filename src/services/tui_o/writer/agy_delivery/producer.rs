@@ -919,6 +919,10 @@ impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
         Ok(())
     }
 
+    async fn ready(&mut self) -> Result<(), String> {
+        self.projection.conversation_ready(&self.record).await
+    }
+
     async fn observed(&mut self, _: &RecordedPrompt) -> Result<(), String> {
         Err("agy opening sent no prompt".into())
     }
@@ -985,6 +989,10 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
 
     async fn bind(&mut self, session: &str) -> Result<(), String> {
         self.selected.bind(session).await
+    }
+
+    async fn ready(&mut self) -> Result<(), String> {
+        self.selected.ready().await
     }
 
     fn heartbeat_interval(&self) -> std::time::Duration {

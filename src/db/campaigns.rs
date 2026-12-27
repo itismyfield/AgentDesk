@@ -239,6 +239,12 @@ pub enum CampaignError {
     Unprocessable(String),
     #[error("campaign not found")]
     NotFound,
+    #[error("campaign node not found")]
+    NodeNotFound,
+    #[error("invalid stored campaign node")]
+    InvalidStoredNode,
+    #[error("active campaign or unresolved deploy verification cannot be deleted")]
+    DeleteConflict,
     #[error("campaign revision conflict; reload before retrying")]
     Conflict,
     #[error(transparent)]
@@ -591,45 +597,6 @@ pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> Result<Vec<Campaign
     Ok(rows.into_iter().map(|v| v.0).collect())
 }
 
-const SUMMARY_SQL: &str = concat!(
-    "WITH page AS MATERIALIZED (",
-    campaign_page_sql!("id, updated_at, document"),
-    r#")
-        SELECT ((document - 'node_limit_warned_at') || jsonb_build_object(
-            'nodes', COALESCE((
-                SELECT jsonb_agg(node - $3::TEXT[] ORDER BY ordinal)
-                FROM jsonb_array_elements(document->'nodes') WITH ORDINALITY AS nodes(node, ordinal)
-            ), '[]'::jsonb),
-            'nodes_partial', true
-        ))::TEXT
-        FROM page "#,
-    campaign_page_sql!(@order),
-);
-
-pub async fn list_summary(
-    pool: &PgPool,
-    limit: i64,
-    offset: i64,
-    omitted_node_fields: &[&str],
-) -> Result<Vec<(Campaign, Box<serde_json::value::RawValue>)>, CampaignError> {
-    let rows: Vec<String> = sqlx::query_scalar(SUMMARY_SQL)
-        .bind(limit)
-        .bind(offset)
-        .bind(omitted_node_fields)
-        .fetch_all(pool)
-        .await?;
-    rows.into_iter()
-        .map(|document| -> Result<_, serde_json::Error> {
-            let campaign: Campaign = serde_json::from_str(&document)?;
-            Ok((
-                campaign,
-                serde_json::value::RawValue::from_string(document)?,
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| CampaignError::Database(sqlx::Error::Decode(Box::new(error))))
-}
-
 pub async fn get(pool: &PgPool, id: &str) -> Result<Campaign, CampaignError> {
     sqlx::query_scalar::<_, Json<Campaign>>("SELECT document FROM campaigns WHERE id = $1")
         .bind(id)
@@ -827,6 +794,60 @@ pub async fn create_with_warning(
     })
 }
 
+pub async fn patch_node(
+    pool: &PgPool,
+    id: &str,
+    node_id: &str,
+    expected_revision: i64,
+    fields: serde_json::Map<String, serde_json::Value>,
+    targets: &deploy_checks::Targets,
+) -> Result<CampaignWrite, CampaignError> {
+    let mut campaign = get(pool, id).await?;
+    if campaign.revision != expected_revision {
+        return Err(CampaignError::Conflict);
+    }
+    let node = campaign
+        .nodes
+        .iter_mut()
+        .find(|node| node.input.id == node_id)
+        .ok_or(CampaignError::NodeNotFound)?;
+    let serde_json::Value::Object(mut merged) = serde_json::json!(&node.input) else {
+        return Err(CampaignError::InvalidStoredNode);
+    };
+    for (field, value) in fields {
+        if matches!(
+            field.as_str(),
+            "deploy_verification" | "launch_order" | "priority_stall" | "phase_entered_at"
+        ) {
+            let message = format!("read-only node field: {field}");
+            return Err(CampaignError::Unprocessable(message));
+        }
+        let priority_field = priority::is_field(&field);
+        if field == "id"
+            || (!priority_field && field != "deploy_target" && !merged.contains_key(&field))
+        {
+            let message = format!("unknown or read-only node field: {field}");
+            return Err(invalid(message));
+        }
+        if value.is_null() && !priority_field {
+            merged.remove(&field);
+        } else {
+            merged.insert(field, value);
+        }
+    }
+    node.input = serde_json::from_value(serde_json::Value::Object(merged))
+        .map_err(|error| invalid(format!("invalid node patch: {error}")))?;
+    let input = CampaignInput {
+        title: campaign.title,
+        description: campaign.description,
+        status: campaign.status,
+        round: campaign.round,
+        auto_queue: Some(campaign.auto_queue),
+        nodes: campaign.nodes.into_iter().map(|node| node.input).collect(),
+    };
+    replace_with_warning(pool, id, expected_revision, input, targets).await
+}
+
 pub async fn replace(
     pool: &PgPool,
     id: &str,
@@ -893,7 +914,7 @@ pub async fn delete(pool: &PgPool, id: &str) -> Result<u64, CampaignError> {
                 .is_some_and(deploy_checks::Verification::outstanding)
         })
     {
-        return Err(CampaignError::Conflict);
+        return Err(CampaignError::DeleteConflict);
     }
     let revisions = sqlx::query("DELETE FROM campaign_revisions WHERE campaign_id = $1")
         .bind(id)
