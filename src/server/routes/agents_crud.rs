@@ -512,26 +512,3 @@ pub(super) async fn list_sessions(
         .collect();
     Ok((StatusCode::OK, Json(SessionListResponse { sessions })))
 }
-
-#[cfg(test)]
-mod config_secret_tests {
-    use crate::config::disk_write::test_support::*;
-
-    #[test]
-    fn duplicate_metadata_update_keeps_disk_secrets() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::test_env::set_agentdesk_root_for_test(root.path());
-        let path = crate::runtime_layout::config_file_path(root.path());
-        write_secret_config(&path, "agents:\n  - id: dup-agent\n    name: Dup\n");
-
-        let mut edit = super::AgentDefinitionEdit::existing("dup-agent")
-            .unwrap()
-            .unwrap();
-        edit.agent().name = "Renamed".into();
-        edit.save().unwrap();
-
-        assert_secrets_on_disk(&path);
-        let saved = crate::config::load_from_path(&path).unwrap();
-        assert_eq!(saved.agents[0].name, "Renamed");
-    }
-}

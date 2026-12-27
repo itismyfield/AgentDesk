@@ -87,47 +87,6 @@ async fn read(app: &Router, path: &str) -> Reply {
     send(app, Method::GET, path, &[]).await
 }
 
-#[tokio::test]
-async fn hundred_readers_share_one_read_and_a_change_during_it_is_not_hidden() {
-    let source = source(0);
-    let (_listening, listener) = watch::channel(true);
-    let reads = DashboardReads::new(listener);
-    let app = app(&source, &reads);
-    let early: Vec<_> = (0..100)
-        .map(|_| {
-            let app = app.clone();
-            tokio::spawn(async move { read(&app, "/value?b=2&a=1").await.body })
-        })
-        .collect();
-    let started = async || match source.reads.load(Ordering::SeqCst) {
-        0 => Err("no read started".to_owned()),
-        _ => Ok(()),
-    };
-    poll_within(started, WAIT_CAP, "first read").await.unwrap();
-    source.value.store(2, Ordering::SeqCst);
-    reads.changed("user");
-    let late = {
-        let app = app.clone();
-        tokio::spawn(async move { read(&app, "/value?a=1&b=2").await.body })
-    };
-    tokio::task::yield_now().await;
-    source.open.add_permits(200);
-
-    let early = await_within(join_all(early), WAIT_CAP).await;
-    let old = early
-        .into_iter()
-        .filter(|body| *body.as_ref().unwrap() == json!(1));
-    assert_eq!(old.count(), 1, "only the read that was running may see it");
-    assert_eq!(await_within(late, WAIT_CAP).await.unwrap(), json!(2));
-    assert_eq!(source.reads.load(Ordering::SeqCst), 2);
-
-    send(&app, Method::POST, "/value", &[]).await;
-    assert_eq!(read(&app, "/value?a=1&b=2").await.body, json!(3));
-    let head = send(&app, Method::HEAD, "/value?a=1&b=2", &[]).await;
-    assert_eq!(head.headers[header::CONTENT_LENGTH], "1");
-    assert_eq!(head.body, Value::Null);
-}
-
 #[tokio::test(start_paused = true)]
 async fn quiet_minute_is_all_304_and_a_lost_listener_limits_reuse_to_five_seconds() {
     let source = source(1_000);

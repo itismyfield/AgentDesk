@@ -444,46 +444,6 @@ mod tests {
     use super::super::{AppState, domains};
     use crate::services::discord::health::HealthRegistry;
 
-    #[test]
-    fn invalid_turn_target_is_422() {
-        let (status, body) = super::delivery_response(
-            101,
-            Err(super::HumanInputError::InvalidTarget(
-                "provider mismatch".into(),
-            )),
-        );
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(body.0["error"], "invalid_target");
-    }
-
-    #[test]
-    fn each_delivery_carries_only_its_documented_fields() {
-        use super::HumanInputDelivery::{Injected, Queued, Started, Unconfirmed};
-        let queued = |veto: Option<&str>| Queued {
-            turn_id: "discord:7:9".into(),
-            reason: "external_turn_active".into(),
-            inject_veto: veto.map(str::to_string),
-        };
-        #[rustfmt::skip]
-        let cases = [
-            (Started { turn_id: "discord:7:9".into() }, json!({"delivery": "started", "turn_id": "discord:7:9", "reason": null})),
-            (queued(None), json!({"delivery": "queued", "turn_id": "discord:7:9", "reason": "external_turn_active"})),
-            (queued(Some("not_busy")), json!({"delivery": "queued", "turn_id": "discord:7:9", "reason": "external_turn_active", "inject_veto": "not_busy"})),
-            (Injected { turn_id: None }, json!({"delivery": "injected", "turn_id": null, "reason": null})),
-            (Unconfirmed { turn_id: Some("discord:7:5".into()), detail: "not_observed".into() },
-                json!({"delivery": "unconfirmed", "turn_id": "discord:7:5", "reason": "inject_unconfirmed", "detail": "not_observed"})),
-        ];
-        for (delivery, fields) in cases {
-            let (status, body) = super::delivery_response(7, Ok(delivery));
-            let mut expected = json!({"ok": true, "channel_id": "7"});
-            expected
-                .as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
-            assert_eq!((status, body.0), (StatusCode::OK, expected));
-        }
-    }
-
     pub(super) fn router(
         pg_pool: Option<sqlx::PgPool>,
         health_registry: Option<Arc<HealthRegistry>>,

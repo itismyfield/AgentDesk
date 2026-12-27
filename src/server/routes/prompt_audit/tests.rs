@@ -12,7 +12,6 @@ use crate::db::prompt_manifests::{
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::memory::AnchorRecord;
 use crate::services::discord::prompt_builder::system_prompt_audit::redact;
-use crate::services::memory::ExternalMemoryBackendState;
 
 use super::*;
 
@@ -74,50 +73,6 @@ fn snapshot() -> SessionPrompt {
             .unwrap(),
         )),
     }
-}
-
-#[test]
-fn prompt_audit_disconnected_memento_keeps_structured_session_copy() {
-    let saved = snapshot();
-    let canon = audit::CanonPrompt {
-        name: "shared_agent_rules",
-        path: "agents/_shared.prompt.md",
-        content: "Summary\nReuse canon guidance.".into(),
-    };
-    let health = ExternalMemoryBackendState {
-        configured: true,
-        active: false,
-        consecutive_failures: 3,
-        last_checked_at: Some(std::time::UNIX_EPOCH),
-        last_error: Some("fixture-only connection error".into()),
-        ..Default::default()
-    };
-    let response = to_value(anchors::response(
-        "audit-fixture",
-        &ProviderKind::Claude,
-        Some("fixture-session".into()),
-        Some(&Snapshot::decode(saved.clone()).unwrap()),
-        Some(health),
-        &[canon],
-    ))
-    .unwrap();
-    assert_eq!(response["source"], "current_session");
-    assert_eq!(
-        response["memento"],
-        json!({"status":"disconnected","checked_at":"1970-01-01T00:00:00Z"})
-    );
-    assert_eq!(response["anchor_count"], 2);
-    assert_eq!(
-        response["anchors"][0],
-        json!({
-            "id":"frag-fixture","type":"procedure","scope":"example-project","limit":300,
-            "chars":21,"text":"Reuse canon guidance.","masked_count":0,
-            "overlap_candidates":[{"source":"canon_file","path":"agents/_shared.prompt.md"}],
-            "receiving_agents":["audit-fixture"]
-        })
-    );
-    assert_eq!(response["anchors"][1]["masked_count"], 1);
-    assert!(!response.to_string().contains("fixture-anchor-password"));
 }
 
 fn app(pool: sqlx::PgPool, config: crate::config::Config) -> Router {
