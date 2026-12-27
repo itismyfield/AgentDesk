@@ -1132,7 +1132,7 @@ fn codex_async_question_waits_after_the_turn_ends_and_yields_to_the_next_input_p
             assert_eq!(shown(), "blocked");
             now += LiveSupervisor::SUPERVISOR_TICK;
 
-            write(&path, &[codex("task_started", "b"), answer]);
+            write(&path, &[codex("task_started", "b"), answer.clone()]);
             core.world().sessions[0].report("working");
             restarted.tick_at(now).await;
             assert_eq!(shown(), "working");
@@ -1143,10 +1143,23 @@ fn codex_async_question_waits_after_the_turn_ends_and_yields_to_the_next_input_p
             assert_eq!(shown(), "done");
             now += LiveSupervisor::SUPERVISOR_TICK;
 
-            write(&path, &[codex("task_started", "c"), question, codex("task_complete", "c")]);
-            restarted.tick_at(now).await;
-            assert_eq!(shown(), "blocked");
-            now += LiveSupervisor::SUPERVISOR_TICK;
+            let multiple = json!([{"title":"Choice?"}, {"title":"Why?", "options":null}]);
+            let developer = json!([{"type":"Text", "text":"Pick the storage"}]);
+            let mut seen = Vec::new();
+            for (turn, changed) in [
+                ("c", json!({"phase":"commentary"})),
+                ("d", json!({"questions":[{"title":"Choice?"}], "content":developer})),
+                ("e", json!({"questions":multiple, "content":null})),
+            ] {
+                let mut asked = question.clone();
+                let item = asked["payload"]["item"].as_object_mut().unwrap();
+                item.extend(changed.as_object().unwrap().clone());
+                write(&path, &[codex("task_started", turn), answer.clone(), asked, codex("task_complete", turn)]);
+                restarted.tick_at(now).await;
+                seen.push(shown());
+                now += LiveSupervisor::SUPERVISOR_TICK;
+            }
+            assert_eq!(seen, ["done", "blocked", "blocked"]);
             core.world().sessions[0].end(Some(0));
             restarted.tick_at(now).await;
             assert_ne!(shown(), "blocked");
