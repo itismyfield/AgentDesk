@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
@@ -6,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardDispatchedSession } from "../src/api/generated/dashboardResponses";
 import { getDispatchedSessions } from "../src/api/agentActivity";
 import { beginAuthentication, getAuthSnapshot, resolveAuthentication } from "../src/api/authState";
-import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
+import AgentInfoCard, { AgentDetailBody } from "../src/components/agent-manager/AgentInfoCard";
 import { workingSessions } from "../src/components/agent-manager/agentConversationModel";
 import { useAgentSessions } from "../src/components/agent-manager/useAgentDetailData";
 import type { Agent, DispatchedSession } from "../src/types";
@@ -142,6 +143,12 @@ function installControlledFetch() {
         queues.set(url, list);
       });
     }
+    if (url.endsWith("/transcripts/live")) {
+      return Promise.resolve(jsonResponse({ turns: [], sources: { session_node: { status: "ok" } } }));
+    }
+    if (url.includes("/transcripts?")) {
+      return Promise.resolve(jsonResponse({ transcripts: [], next_before: null }));
+    }
     if (url.endsWith("/skills")) {
       return Promise.resolve(jsonResponse({ skills: [], sharedSkills: [] }));
     }
@@ -229,6 +236,38 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     expect(container.textContent).toBe(ALPHA_MAIN_KEY);
   });
 
+  it("keeps a live thread across a detail tab round trip without restarting either session GET", async () => {
+    const net = installControlledFetch();
+    const select = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <AgentInfoCard agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} onClose={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    act(() => select("Conversation"));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(document.querySelector('[data-testid="agent-conversation"]')).toBeTruthy();
+    const thread = makeSession({
+      id: "new-thread", session_key: ALPHA_THREAD_KEY, linked_agent_id: AGENT_ALPHA.id, thread_channel_id: "1000000000000000002",
+      status: "turn_active", session_info: "New thread request", last_seen_at: NOW,
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "dispatched_session_new", payload: thread } }));
+      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [] });
+      net.pendingFor(GLOBAL_URL)[0].resolveJson(globalSessions());
+    });
+    await act(async () => select("Info"));
+    expect(net.countFor(ALPHA_URL)).toBe(1);
+    expect(net.countFor(GLOBAL_URL)).toBe(1);
+    expect(document.querySelector('[data-testid="agent-now-session-row"]')?.textContent).toContain("New thread request");
+  });
+
   it("Scenario 1: R1 -> WS dispatched_session_new -> focus R2 -> stale R1 resolves does NOT wipe out the newer WS thread session", async () => {
     const net = installControlledFetch();
 
@@ -240,7 +279,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
+          <AgentDetailBody agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
         </MemoryRouter>,
       );
     });
@@ -345,10 +384,10 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
         <MemoryRouter>
           <div>
             <div data-testid="alpha-pane">
-              <AgentInfoCardContent agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
+              <AgentDetailBody agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
             </div>
             <div data-testid="beta-pane">
-              <AgentInfoCardContent agent={AGENT_BETA} isKo={false} locale="en" tr={en} />
+              <AgentDetailBody agent={AGENT_BETA} isKo={false} locale="en" tr={en} />
             </div>
           </div>
         </MemoryRouter>,
@@ -479,7 +518,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
+          <AgentDetailBody agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
         </MemoryRouter>,
       );
     });

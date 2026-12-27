@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/api";
-import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
+import { AgentDetailBody } from "../src/components/agent-manager/AgentInfoCard";
 import { buildHomeAgents, classifyAgents, type HomeTurn } from "../src/components/home/homeModel";
 import {
   applySessionOverlay,
@@ -186,7 +186,7 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent
+          <AgentDetailBody
             agent={{ ...AGENT_ALPHA, status: "working" }}
             state="working"
             isKo
@@ -373,10 +373,10 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
         <MemoryRouter>
           <div>
             <div data-testid="alpha-detail">
-              <AgentInfoCardContent agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
+              <AgentDetailBody agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
             </div>
             <div data-testid="beta-detail">
-              <AgentInfoCardContent agent={AGENT_BETA} isKo={false} locale="en" tr={en} />
+              <AgentDetailBody agent={AGENT_BETA} isKo={false} locale="en" tr={en} />
             </div>
           </div>
         </MemoryRouter>,
@@ -429,7 +429,7 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
+          <AgentDetailBody agent={AGENT_ALPHA} isKo={false} locale="en" tr={en} />
         </MemoryRouter>,
       );
     });
@@ -532,7 +532,7 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent
+          <AgentDetailBody
             agent={{ ...AGENT_ALPHA, status: "working" }}
             state="working"
             isKo
@@ -650,7 +650,7 @@ describe("Agent Detail duplicate avatar removal & Discord thread session surfaci
     act(() => {
       root.render(
         <MemoryRouter>
-          <AgentInfoCardContent
+          <AgentDetailBody
             agent={AGENT_ALPHA}
             isKo={false}
             locale="en"
