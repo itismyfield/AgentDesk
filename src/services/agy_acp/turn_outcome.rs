@@ -14,6 +14,7 @@ use crate::domain::provider_error::FailureCause;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const ERROR_STEP_TYPE: i64 = 17;
@@ -390,7 +391,7 @@ pub fn turn_failure(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct PromptBaseline {
     path: PathBuf,
     session: String,
