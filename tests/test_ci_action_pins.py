@@ -160,5 +160,4 @@ jobs:
             ("main-ci-triage.yml", "triage"): {"issues"},
             ("main-ci-triage.yml", "nightly"): {"issues"},
             ("release.yml", "publish"): {"contents"},
-            ("statecharts-tlc.yml", "report"): {"issues"},
         })
