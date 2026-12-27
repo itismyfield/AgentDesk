@@ -93,6 +93,72 @@ fn claude_api_quota_surfaces_in_the_failed_footer_not_in_quoted_answers() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_footer_distinguishes_ultra_launch_from_plain_xhigh() {
+    use crate::services::claude_tui::hook_bundle::{
+        HookBundleConfig, statusline, write_claude_launch_settings,
+    };
+    use crate::services::claude_tui::session::LaunchEffort;
+    use chrono::{Duration, Utc};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let launch = dir.path().join("launch.json");
+    let model = "claude-opus-5-6";
+    for (level, expected) in [
+        ("ultra", "Opus 5.6 (xhigh, ultra 설정)"),
+        ("xhigh", "Opus 5.6 (xhigh)"),
+    ] {
+        let session = uuid::Uuid::new_v4().to_string();
+        let config = HookBundleConfig {
+            endpoint: "http://127.0.0.1:1".into(),
+            provider: "claude".into(),
+            session_id: session.clone(),
+            agentdesk_exe: "/fixture/agentdesk".into(),
+        };
+        let effort = LaunchEffort::parse(Some(level)).unwrap();
+        write_claude_launch_settings(&launch, &config, None, effort.ultracode(), None).unwrap();
+        let settings: Value = serde_json::from_slice(&std::fs::read(&launch).unwrap()).unwrap();
+        assert_eq!(settings["ultracode"], level == "ultra");
+        let start = Utc::now() - Duration::seconds(2);
+        let mut child = Command::new("sh")
+            .args(["-c", settings["statusLine"]["command"].as_str().unwrap()])
+            .env("CLAUDE_CONFIG_DIR", dir.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let sample = json!({"session_id":session,"model":{"id":model},"effort":{"level":"xhigh"}});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(sample.to_string().as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+
+        let mut derive = enabled(ShadowProvider::Claude, inputs(None));
+        derive.derive(&record(
+            json!({"type":"user","sessionId":session,"timestamp":start,
+            "message":{"content":"request"}}),
+        ));
+        derive.derive(&record(
+            json!({"type":"assistant","sessionId":session,"uuid":"answer",
+            "timestamp":start + Duration::seconds(1),"apiBlockIndex":0,"effort":"xhigh",
+            "message":{"id":"answer","model":model,"content":[{"type":"text","text":"ok"}]}}),
+        ));
+        let work = derive.derive(&record(
+            json!({"type":"system","subtype":"stop_hook_summary",
+            "sessionId":session,"timestamp":Utc::now()}),
+        ));
+        std::fs::remove_file(statusline::record_path(&statusline::record_dir(), &session)).unwrap();
+        let footer = &summaries(&work)[0].payload;
+        assert!(footer.ends_with(expected), "{level}: {footer}");
+    }
+}
+
 #[test]
 fn short_claude_turns_use_the_answer_model_and_effort_at_close() {
     use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
