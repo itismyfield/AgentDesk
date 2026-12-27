@@ -29,6 +29,7 @@ adk-discord services::discord::queue_io::presleep_tests::* | removed | [platform
 adk-discord services::discord::queue_io::presleep_tests::deferred_kickoff_* | removed | #11789 예약 목록과 내부 깨우기 횟수를 고정한다. 해제 후 한 번 전달되는 시험은 남긴다.
 adk-discord services::discord::queue_io::transport::tests::a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once | removed | [platform=windows] #9307: TEST_WHY a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once keep: 전체 정지 뒤 기다리던 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 adk-discord services::discord::queue_io::turn_admission::tests::* | removed | #11789 시험 전용 복구 경로로 내부 완료 신호를 설정하고 대기 시간으로 다시 확인한다.
+adk-discord services::discord::session_canonical_identity::tests::sanitize_and_truncate_collisions_do_not_change_canonical_dimensions | removed | #9307 #11789 이름 변환 표본과 서로 다른 채널 상수만 비교하는 부분을 삭제하고 실제 세션 키 검증은 제공자·토큰 시험에 합쳤다.
 adk-discord services::discord::turn_finalizer::transcript_lines::tests::process_watcher_lines_* | removed | #11789 응답 앞 문구와 줄바꿈, 옛 래퍼의 사용량 수치와 대체값을 반복 대조한다.
 adk-discord services::discord::turn_presence::activity::tests::local_control::* | removed | #11789 수동 압축 기록 일부를 잘라 이미 확인한 완료 전후 판정을 반복한다.
 adk-discord services::discord::turn_presence::activity::unbound::hold_leaf::log_tests::* | removed | #11789 보류 사유 로그의 필드와 출력 순서를 고정한다. 로그 폭증 회귀는 남긴다.
