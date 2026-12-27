@@ -68,27 +68,52 @@ pub(super) fn closed_handle() -> ChannelMailboxHandle {
     }
 }
 
-pub(super) fn make_intervention(
+pub fn queue_input(
     message_id: u64,
-    text: &str,
-    created_at: std::time::Instant,
+    author_id: u64,
+    generation: u64,
+    text: impl Into<String>,
+    created_at: impl FnOnce() -> std::time::Instant,
 ) -> Intervention {
     Intervention {
-        author_id: UserId::new(1),
+        author_id: UserId::new(author_id),
         author_is_bot: false,
         message_id: MessageId::new(message_id),
-        queued_generation: 1,
+        queued_generation: generation,
         source_message_ids: vec![MessageId::new(message_id)],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
-        text: text.to_string(),
+        text: text.into(),
         mode: InterventionMode::Soft,
-        created_at,
+        created_at: created_at(),
         reply_context: None,
         has_reply_boundary: false,
         merge_consecutive: false,
         pending_uploads: Vec::new(),
     }
+}
+
+pub(super) fn make_intervention(
+    message_id: u64,
+    text: &str,
+    created_at: std::time::Instant,
+) -> Intervention {
+    queue_input(message_id, 1, 1, text, || created_at)
+}
+
+pub fn queue_item(
+    channel: u64,
+    id: u64,
+    author: u64,
+    generation: u64,
+    text: impl Into<String>,
+) -> super::PendingQueueItem {
+    let text: String = text.into();
+    serde_json::from_value(serde_json::json!({
+        "author_id":author,"message_id":id,"channel_id":channel,
+        "source_message_ids":[id],"queued_generation":generation,"text":text
+    }))
+    .unwrap()
 }
 
 pub(super) enum TurnFixture {

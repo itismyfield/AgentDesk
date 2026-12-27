@@ -3,22 +3,8 @@ use super::super::*;
 use crate::services::tui_prompt_dedupe::terminal_sources::{self as disposition, InjectionOutcome};
 
 fn item(id: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("input {id}"),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+    use crate::services::turn_orchestrator::test_support::queue_input;
+    queue_input(id, 7, 1, format!("input {id}"), Instant::now)
 }
 
 fn context() -> QueuePersistenceContext {
