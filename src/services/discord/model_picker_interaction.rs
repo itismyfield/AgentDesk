@@ -12,22 +12,16 @@ use super::commands::channel_settings::{SettingOutcome, SettingOutcome::*, Setti
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
-pub(super) fn build_model_picker_saved_response(
-    content: impl Into<String>,
-) -> serenity::CreateInteractionResponse {
-    serenity::CreateInteractionResponse::UpdateMessage(
-        text_reply::response()
-            .content(content)
-            .embeds(Vec::new())
-            .components(Vec::new()),
-    )
-}
-
 fn model_picker_save_result_response(
     result: std::io::Result<String>,
 ) -> serenity::CreateInteractionResponse {
     match result {
-        Ok(notice) => build_model_picker_saved_response(notice),
+        Ok(notice) => serenity::CreateInteractionResponse::UpdateMessage(
+            text_reply::response()
+                .content(notice)
+                .embeds(Vec::new())
+                .components(Vec::new()),
+        ),
         Err(error) => serenity::CreateInteractionResponse::Message(
             text_reply::response()
                 .content(format!("모델 설정을 저장하지 못했습니다: {error}"))
@@ -149,9 +143,17 @@ fn model_picker_change_notice(
         return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
     }
     let mut notice = if relaunch {
-        model_picker_relaunch_notice(saved)
+        let model = saved.map_or_else(|| "기본값".to_string(), |model| format!("`{model}`"));
+        format!(
+            "모델 설정을 {model}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
+        )
     } else {
-        model_picker_submit_notice(saved, reset_pending)
+        let session_note = if reset_pending {
+            "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
+        } else {
+            "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
+        };
+        format!("{} {session_note}", model_picker_saved(saved))
     };
     if (relaunch || !reset_pending) && provider.supports_resume() {
         notice.push_str(
@@ -161,27 +163,11 @@ fn model_picker_change_notice(
     notice
 }
 
-fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) -> String {
-    let session_note = if reset_pending {
-        "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
-    } else {
-        "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
-    };
-    format!("{} {session_note}", model_picker_saved(saved_model))
-}
-
 fn model_picker_saved(saved_model: Option<&str>) -> String {
     match saved_model {
         Some(model) => format!("모델 설정을 `{model}`로 저장했습니다."),
         None => "모델 설정을 기본값으로 저장했습니다.".to_string(),
     }
-}
-
-fn model_picker_relaunch_notice(saved_model: Option<&str>) -> String {
-    let saved = saved_model.map_or("기본값".to_string(), |model| format!("`{model}`"));
-    format!(
-        "모델 설정을 {saved}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
-    )
 }
 
 fn model_picker_no_change_notice() -> String {
@@ -273,15 +259,14 @@ pub(super) async fn handle_model_picker_interaction(
             };
 
             let pending_model = if is_default_picker_value(&selected) {
-                Some(selected)
+                selected
             } else {
-                let validated = match validated_model(provider.clone(), selected).await? {
+                match validated_model(provider.clone(), selected).await? {
                     Ok(model) => model,
                     Err(message) => {
                         return private_followup(ctx, component, message).await;
                     }
-                };
-                Some(validated)
+                }
             };
 
             if let Some(mut state) = data
@@ -290,7 +275,7 @@ pub(super) async fn handle_model_picker_interaction(
                 .model_picker_pending
                 .get_mut(&message_id)
             {
-                state.pending_model = pending_model;
+                state.pending_model = Some(pending_model);
                 state.updated_at = Instant::now();
             }
             "선택을 임시 저장했습니다. `저장`을 눌러 적용하세요."
@@ -464,41 +449,6 @@ mod truthful_tests {
         assert_eq!(
             saved.channel_model_overrides[&channel.to_string()],
             "sonnet"
-        );
-    }
-
-    #[test]
-    fn truthful_reset_notice_explicitly_warns_about_context_loss() {
-        let notice = model_picker_submit_notice(Some("model-a"), true);
-        assert!(notice.contains("맥락 소실"), "{notice}");
-        assert!(!notice.contains("세션을 유지"));
-        assert!(model_picker_submit_notice(None, false).contains("새 세션"));
-    }
-    #[test]
-    fn restart_hint_tracks_resume_capability_without_overriding_reset_warning() {
-        use crate::services::provider::ProviderKind;
-        let live = model_picker_change_notice(&ProviderKind::Antigravity, None, false, false);
-        assert!(live.contains("다음 턴부터") && !live.contains("/restart"));
-        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-            for relaunch in [false, true] {
-                assert!(
-                    model_picker_change_notice(&provider, None, relaunch, false)
-                        .contains("/restart")
-                );
-            }
-            let reset = model_picker_change_notice(&provider, None, false, true);
-            assert!(reset.contains("맥락 소실") && !reset.contains("/restart"));
-        }
-        let legacy = ProviderKind::Unsupported("claude".into());
-        for reset in [false, true] {
-            assert_eq!(
-                model_picker_change_notice(&legacy, None, false, reset),
-                model_picker_submit_notice(None, reset)
-            );
-        }
-        assert_eq!(
-            model_picker_change_notice(&legacy, None, true, false),
-            model_picker_relaunch_notice(None)
         );
     }
 

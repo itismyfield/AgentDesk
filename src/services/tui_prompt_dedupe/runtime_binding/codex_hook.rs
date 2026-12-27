@@ -2,7 +2,7 @@ use super::*;
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
 #[cfg(all(test, unix))]
-#[path = "codex_hook/herdr_resume_tests.rs"]
+#[path = "codex_hook/hosted_resume_tests.rs"]
 mod hosted_resume_tests;
 
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {

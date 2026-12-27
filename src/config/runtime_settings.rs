@@ -31,14 +31,10 @@ pub struct RuntimeSettingsConfig {
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_turn_enabled: (),
-    #[serde(skip_serializing, deserialize_with = "ignore_retired")]
-    pub herdr_codex_turn_enabled: (),
-    #[serde(skip_serializing)]
-    pub herdr_cancel_enabled: Option<bool>,
-    #[serde(skip_serializing)]
-    pub herdr_terminate_enabled: Option<bool>,
+    #[serde(rename = "herdr_cancel_enabled", skip_serializing)]
+    pub retired_cancel: Option<bool>,
+    #[serde(rename = "herdr_terminate_enabled", skip_serializing)]
+    pub retired_terminate: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_cancel_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,12 +53,10 @@ pub(super) fn read<'de, D: serde::Deserializer<'de>>(
         }
         old.take().filter(|enabled| !enabled)
     };
-    r.session_cancel_enabled = r
-        .session_cancel_enabled
-        .or(veto(&mut r.herdr_cancel_enabled));
+    r.session_cancel_enabled = r.session_cancel_enabled.or(veto(&mut r.retired_cancel));
     r.session_terminate_enabled = r
         .session_terminate_enabled
-        .or(veto(&mut r.herdr_terminate_enabled));
+        .or(veto(&mut r.retired_terminate));
     Ok(r)
 }
 
