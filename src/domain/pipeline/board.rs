@@ -68,7 +68,7 @@ impl Case {
         excluded(stage) || judged.is_some_and(excluded)
     }
 
-    pub(crate) fn skipped(&self, stage: &Stage) -> bool {
+    pub fn skipped(&self, stage: &Stage) -> bool {
         let maker = self.definition.made_by(stage);
         let optional = maker.filter(|maker| maker.optional());
         optional.is_some_and(|maker| self.spec.skip.contains(&maker.id))
