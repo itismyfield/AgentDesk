@@ -502,6 +502,30 @@ struct TerminateScope<'a> {
     transition: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
+async fn lock_transition(
+    shared: &SharedData,
+    channel: ChannelId,
+    record: &HostedExecution,
+    turn_active: bool,
+    transition: Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, TerminationResult> {
+    use TerminationResult::Refused;
+    match transition {
+        Some(guard) => {
+            if turn_active {
+                return Err(Refused("resume channel is busy or unverified".into()));
+            }
+            require_resume_idle(shared, channel, &record.execution_nonce).await?;
+            Ok(guard)
+        }
+        None => shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| Refused("transition busy".into())),
+    }
+}
+
 pub async fn require_resume_idle(
     shared: &SharedData,
     channel: ChannelId,
@@ -574,20 +598,7 @@ async fn terminate_with_scope(
     }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CAPTURE).await;
-    let transition = match transition {
-        Some(guard) => {
-            if turn.is_some() {
-                return Err(Refused("resume channel is busy or unverified".into()));
-            }
-            require_resume_idle(&shared, channel, &record.execution_nonce).await?;
-            guard
-        }
-        None => shared
-            .session_transition_locks
-            .acquire(channel)
-            .await
-            .map_err(|_| Refused("transition busy".into()))?,
-    };
+    let transition = lock_transition(&shared, channel, record, turn.is_some(), transition).await?;
     let actor = shared.mailbox_peek(channel);
     if !same_turn(turn.as_ref(), actor.as_ref()).await {
         return Err(Refused("turn changed under transition".into()));
@@ -1309,6 +1320,10 @@ fn row_runtime(row: &HostedObservation) -> Result<(ProviderKind, ChannelId), Ter
     let HostedRecord::Known(record) = &row.record else {
         return Err(TerminationResult::Refused("unknown execution".into()));
     };
+    owner_runtime(record)
+}
+
+fn owner_runtime(record: &HostedExecution) -> Result<(ProviderKind, ChannelId), TerminationResult> {
     let provider = ProviderKind::from_str(&record.owner.provider)
         .ok_or_else(|| TerminationResult::Refused("unknown provider".into()))?;
     let channel = record

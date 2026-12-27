@@ -14,16 +14,7 @@ pub async fn expected_for_restart(
     record: &HostedExecution,
     dispatch: Option<String>,
 ) -> Result<Expected, TerminationResult> {
-    let provider = ProviderKind::from_str(&record.owner.provider)
-        .ok_or_else(|| TerminationResult::Refused("unknown provider".into()))?;
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .map(ChannelId::new)
-        .ok_or_else(|| TerminationResult::Refused("unknown channel".into()))?;
+    let (provider, channel) = owner_runtime(record)?;
     capture_turn(shared, &provider, channel)
         .await
         .map_err(TerminationResult::Refused)?;
@@ -70,16 +61,7 @@ pub async fn recover_ended_with_transition(
     {
         return Err(Refused("restart execution identity differs".into()));
     }
-    let provider = ProviderKind::from_str(&record.owner.provider)
-        .ok_or_else(|| Refused("unknown provider".into()))?;
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .map(ChannelId::new)
-        .ok_or_else(|| Refused("unknown channel".into()))?;
+    let (provider, channel) = owner_runtime(record)?;
     let retired = record.state == HostedState::Retired;
     match execution_end((**record).clone()).await {
         ExecutionEnd::Ended => {}
@@ -95,20 +77,8 @@ pub async fn recover_ended_with_transition(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
-    let transition = match transition.take() {
-        Some(guard) => {
-            if turn.is_some() {
-                return Err(Refused("resume channel is busy or unverified".into()));
-            }
-            require_resume_idle(&shared, channel, &record.execution_nonce).await?;
-            guard
-        }
-        None => shared
-            .session_transition_locks
-            .acquire(channel)
-            .await
-            .map_err(|_| Refused("transition busy".into()))?,
-    };
+    let transition =
+        lock_transition(&shared, channel, record, turn.is_some(), transition.take()).await?;
     let actor = shared.mailbox_peek(channel);
     if !same_turn(turn.as_ref(), actor.as_ref()).await
         || expected.captured_dispatch && expected.dispatch.is_some() && turn.is_some()
