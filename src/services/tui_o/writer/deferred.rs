@@ -117,7 +117,7 @@ pub(super) async fn attempt<I: HostIo>(
         #[cfg(any(test, feature = "test-support"))]
         activation::test_hook::run(channel, activation::test_hook::Step::AfterFence)
             .map_err(Refused::retry)?;
-        if let Some(detail) = facts.final_blocker() {
+        if let Some(detail) = facts.final_blocker(waiting.candidate) {
             return Err(Refused::new(Hold::Final, detail));
         }
         if queued_bodies != 0 {

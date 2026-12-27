@@ -120,7 +120,7 @@ pub async fn activate<I: HostIo>(
                     continue;
                 }
                 if let Ok(facts) = facts {
-                    if let Some(detail) = facts.final_blocker() {
+                    if let Some(detail) = facts.final_blocker(candidate) {
                         candidate.observe_late_adoption_reason(claude::safe_reason(
                             &detail,
                             "Claude takeover blocked",
