@@ -206,23 +206,20 @@ struct StatusPanelOrphanEntry {
     kind: StatusPanelOrphanKind,
 }
 
-fn load_channel_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-) -> Vec<StatusPanelOrphanEntry> {
-    load_channel_checked_in_root(root, provider, token_hash, channel_id).unwrap_or_default()
+fn load_channel(path: &Path) -> Option<Vec<StatusPanelOrphanEntry>> {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
 }
 
-fn save_channel_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    entries: &[StatusPanelOrphanEntry],
-) {
-    let _ = save_channel_checked_in_root(root, provider, token_hash, channel_id, entries);
+fn save_channel(path: &Path, entries: &[StatusPanelOrphanEntry]) {
+    if entries.is_empty() {
+        let _ = fs::remove_file(path);
+    } else if let Ok(json) = serde_json::to_string_pretty(entries) {
+        let _ = runtime_store::atomic_write(path, &json);
+    }
 }
 
 fn upsert_entry_in_root(
@@ -231,16 +228,19 @@ fn upsert_entry_in_root(
     token_hash: &str,
     channel_id: u64,
     entry: StatusPanelOrphanEntry,
-) -> Result<(), OrphanStoreError> {
+) {
     if channel_id == 0 || entry.id == 0 {
-        return Err(OrphanStoreError::Write);
+        return;
     }
     let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_checked_in_root(root, provider, token_hash, channel_id)?;
+    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
+    let Some(mut entries) = load_channel(&path) else {
+        return;
+    };
     if !entries.iter().any(|existing| existing.id == entry.id) {
         entries.push(entry);
     }
-    save_channel_checked_in_root(root, provider, token_hash, channel_id, &entries)
+    save_channel(&path, &entries);
 }
 
 fn remove_in_root(
@@ -251,55 +251,15 @@ fn remove_in_root(
     panel_msg_id: u64,
 ) {
     let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
+    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
+    let Some(mut entries) = load_channel(&path) else {
+        return;
+    };
     let before = entries.len();
     entries.retain(|entry| entry.id != panel_msg_id);
     if entries.len() != before {
-        save_channel_in_root(root, provider, token_hash, channel_id, &entries);
+        save_channel(&path, &entries);
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum OrphanStoreError {
-    Read,
-    Parse,
-    Write,
-}
-
-fn load_channel_checked_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-) -> Result<Vec<StatusPanelOrphanEntry>, OrphanStoreError> {
-    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(OrphanStoreError::Read),
-    };
-    serde_json::from_str(&raw).map_err(|_| OrphanStoreError::Parse)
-}
-
-fn save_channel_checked_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    entries: &[StatusPanelOrphanEntry],
-) -> Result<(), OrphanStoreError> {
-    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
-    let saved = if entries.is_empty() {
-        fs::remove_file(&path).or_else(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(error.to_string()),
-        })
-    } else {
-        serde_json::to_string_pretty(entries)
-            .map_err(|error| error.to_string())
-            .and_then(|json| runtime_store::atomic_write(&path, &json))
-    };
-    saved.map_err(|_| OrphanStoreError::Write)
 }
 
 fn load_pending_entries_in_root(
@@ -309,7 +269,8 @@ fn load_pending_entries_in_root(
 ) -> Vec<(u64, StatusPanelOrphanEntry)> {
     let dir = provider_dir_in_root(root, provider, token_hash);
     runtime_store::collect_pending_channels(&dir, |channel_id| {
-        load_channel_in_root(root, provider, token_hash, channel_id)
+        let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
+        load_channel(&path).unwrap_or_default()
     })
 }
 
@@ -437,9 +398,9 @@ impl RecordedCard {
         let first = if state.origin.is_none() {
             let root =
                 runtime_store::discord_status_panel_orphans_root().ok_or(LookupFailure::Retry)?;
-            let entries =
-                load_channel_checked_in_root(&root, &ProviderKind::Claude, &self.key.0, self.key.1)
-                    .map_err(|_| LookupFailure::Retry)?;
+            let path =
+                channel_file_path_in_root(&root, &ProviderKind::Claude, &self.key.0, self.key.1);
+            let entries = load_channel(&path).ok_or(LookupFailure::Retry)?;
             if !entries
                 .iter()
                 .any(|e| e.id == self.key.2 && e.subagent == self.source)
@@ -583,7 +544,7 @@ pub fn record_subagent_card(
             id: message,
             kind: StatusPanelOrphanKind::SubagentCard,
         };
-        let _ = upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
+        upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
     }
 }
 
