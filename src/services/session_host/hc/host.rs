@@ -87,7 +87,11 @@ impl InteractiveSessionHost for HcHost {
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
         labels.insert(OPERATION_LABEL, spec.idempotency_key);
-        labels.insert("adk_name", spec.host_name);
+        if spec.host_name.chars().any(char::is_control) {
+            labels.remove("where");
+        } else {
+            labels.insert("where", spec.host_name);
+        }
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
         let params = json!({
             "argv": spec.argv, "cwd": spec.cwd, "env": env, "name": self.available_name(spec.host_name),
