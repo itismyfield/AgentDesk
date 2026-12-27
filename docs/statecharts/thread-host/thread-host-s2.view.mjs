@@ -17,7 +17,7 @@ export const group = (v) =>
 export const colors = { hc: "teal", rex: "green", None: "blue", Refused: "pink" };
 const steps = {
   Launch: "a queued input starts the thread's session (turn host judges the host)",
-  Create: "Bound parent → ParentTab, unbound parent → Workspace (reply may be lost)",
+  Create: "the host creates a session for the thread (reply may be lost)",
   Bind: "own SessionStart and source checked: the row binds",
   OrdinaryReady: "an ordinary adoption's writer becomes ready",
   GateRefused: "a gate refuses the unverified thread",
@@ -27,8 +27,8 @@ const steps = {
   Reserve: "the output reservation is made durable before the first key",
   DispatchReset: "the dispatch resets the provider before its turn",
   BootNoGate: "boot starts consumers without a seed gate",
-  BootRetireDead: "boot retires the row whose pane is gone, then starts consumers",
-  RelayRetire: "the relay's rehydrate pass retires the row whose pane is gone",
+  BootRetireDead: "boot retires the row whose session is gone, then starts consumers",
+  RelayRetire: "the relay's rehydrate pass retires the row whose session is gone",
   OtherServe: "another channel's queued work runs",
   CmdRestartVacant: "/restart seeds the vacant thread",
   Rejudge: "the replayed input meets the unresolved Pending row",
@@ -37,7 +37,7 @@ const steps = {
   ReplaceUnprompted: "after a restart the core session without a prompt is closed for a new one",
   SubmitCore: "the first input began a turn of the core session",
   LoseFirst: "the first input began no turn: the core session is closed, the input stays queued",
-  ParentMoves: "/terminal moves the parent to a session core",
+  ParentMoves: "/terminal moves the parent from hc to rex",
   JudgedByParent: "the running thread is judged by its parent's new host",
   Restart2: "AgentDesk restarts",
   Idle: "the turn ends and the thread reaches its idle threshold",

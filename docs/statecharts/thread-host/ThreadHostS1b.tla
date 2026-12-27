@@ -343,7 +343,7 @@ EligibleInputResolves == <>(submits >= 1 \/ inq = "Held")
 ThreadHostOnly == /\ (inq = "Held" <=> entry \in {"UnconfiguredParent", "ParentReadFailed"})
                   /\ (inq = "Held" => tabs = 0 /\ submits = 0 /\ exec = "None")
 NewThreadFollowsParent == submits > 0 => made = "Session" /\ exec \notin {"None", "Unread", "Pending"}
-RetiredFollowsHerdr == entry = "RetiredNative" /\ submits > 0 => made = "Session"
+RetiredFollowsParent == entry = "RetiredNative" /\ submits > 0 => made = "Session"
 ChildPlacement == /\ (tabs > 0 => made # "None")
                   /\ made \in {"None", "Session"}
 \* A first input that began no turn is never delivered (N2).
@@ -382,7 +382,7 @@ UnknownRunsNoHost == relationState.phase = "Judged" /\ entry = "ParentReadFailed
                         relationState.restart = "Hold" /\ relationState.admission = "NoStart"
 UnconfiguredRunsNoHost == relationState.phase = "Judged" /\ entry = "UnconfiguredParent" =>
                              relationState.restart = "Refused" /\ relationState.admission = "NoStart"
-HerdrInputUnderConsent == relationState.phase = "Judged" /\ entry = "ConfiguredVacant" =>
+HostedInputUnderConsent == relationState.phase = "Judged" /\ entry = "ConfiguredVacant" =>
     ((relationState.admission = "Admitted") <=> relationState.proof = "Verified")
 BoundUsesItsExecution == relationState.phase = "Judged" /\ entry = "KnownBound" =>
                             relationState.restart = "Hosted" /\ relationState.admission = "VerifiedBound"
