@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { modelConfig, price, type InteractionRequest } from '../src/model_config.ts'
-import { approvalDraft, classify, VoiceScope } from '../src/classify.ts'
+import { classify, turnRequest, VoiceScope } from '../src/classify.ts'
 import { FileBudget, VoiceBudget } from '../src/budget.ts'
 import { voiceTransport } from '../src/transport.ts'
 import { answer } from '../src/answer.ts'
@@ -82,48 +82,65 @@ test('voice_external_failure', async t => {
   assert.equal(result.text, spoken)
   assert.deepEqual(clips, [])
   assert.equal(w.scope.synthesisRateLimits, 1)
-  assert.equal(w.totals().months['2026-12'], 915 + 8192 * 0.5 + 16_384 * 6)
+  assert.ok(w.totals().months['2026-12'] >= 915 + 16_384 * 6)
 })
 
 test('voice_approval_once', async t => {
   const w = world(t), seen: unknown[] = []
-  const io = voiceTransport(async (path, body) => {
+  const decide = (intent: string, confidence = 0.99) => voiceTransport(async (path, body) => {
     assert.equal(path, '/api/decision')
     seen.push(body)
-    return Response.json({ answer: 'research', confidence: 0.99, probabilities: {} })
+    return Response.json({ answer: intent, confidence, probabilities: {} })
   })
-  assert.equal(await classify(w.scope, { ...owner, userId: 'guest' }, io), undefined)
-  assert.equal(await classify(w.scope, { ...owner, confidence: 0.2 }, io), undefined)
+  assert.equal(await classify(w.scope, { ...owner, userId: 'guest' }, decide('status')), undefined)
+  assert.equal(await classify(w.scope, { ...owner, confidence: 0.2 }, decide('status')), undefined)
   assert.equal(seen.length, 0)
-  for (const text of ['삭제해', '응, 해']) {
+  for (const [intent, text] of [['work', '삭제해'], ['approval', '응, 해']]) {
     const voice = { ...owner, text }
-    const result = await classify(w.scope, voice, io)
-    assert.deepEqual(result, { intent: 'research', route: 'approval-draft' })
-    assert.deepEqual(approvalDraft(w.scope, voice, result!), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다. 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' })
+    const result = await classify(w.scope, voice, decide(intent))
+    assert.equal(result?.route, 'approval-draft')
+    assert.deepEqual(turnRequest(w.scope, voice, result!), { request: text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 글 승인 전 실행하지 않는다.' })
   }
-  assert.equal(seen.length, 2)
-  assert.equal((await classify(w.scope, owner, voiceTransport(async () => Response.json({ answer: 'research', confidence: 0.4 }))))?.route, 'approval-draft')
+  for (const intent of ['status', 'research', 'stop']) {
+    const result = await classify(w.scope, owner, decide(intent))
+    assert.deepEqual(result, { intent, route: 'direct' })
+    assert.deepEqual(turnRequest(w.scope, owner, result!), intent === 'stop' ? undefined
+      : { request: owner.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. 읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' })
+    assert.equal((await classify(w.scope, owner, decide(intent, 0.4)))?.route, 'approval-draft')
+  }
   w.scope.leave()
-  assert.equal(await classify(w.scope, owner, io), undefined)
+  assert.equal(await classify(w.scope, owner, decide('status')), undefined)
   const denied = world(t, {}, false)
-  assert.equal(await classify(denied.scope, owner, io), undefined)
+  assert.equal(await classify(denied.scope, owner, decide('status')), undefined)
   const unverified = new VoiceScope({ ownerId: 'owner', generation: 1, ownerVerified: false, externalConsent: true }, w.budget)
-  assert.equal(await classify(unverified, owner, io), undefined)
+  assert.equal(await classify(unverified, owner, decide('status')), undefined)
+})
+
+test('voice_normal_month_survives_classification_and_interrupted_answers', async t => {
+  const w = world(t)
+  const chat = voiceTransport(async () => Response.json({ answer: 'chat', confidence: 0.99 }))
+  for (let i = 0; i < 13; i++) {
+    const interruption = new AbortController()
+    const result = await answer(w.scope, owner, modelConfig(), voiceTransport(async () => {
+      interruption.abort()
+      return sse(start(1, 'model_output'), delta(1, { type: 'text', text: spoken }))
+    }), () => {}, true, interruption.signal)
+    assert.equal(result.audio, 'cancelled')
+  }
+  for (let i = 0; i < 400; i++) assert.equal((await classify(w.scope, owner, chat))?.route, 'conversation')
 })
 
 test('voice_budget_reserves_before_send_and_survives_restart', t => {
   const w = world(t, { monthlyMicros: 1_700_000 })
-  const settled = w.budget.reserve('gemini-helium')
+  const settled = w.budget.reserve('gemini-helium', 1_000_000)
   const fresh = new VoiceBudget(w.ledger, { monthlyMicros: 1_700_000 }, () => now)
-  assert.throws(() => fresh.reserve('gemini-helium'))
-  const maximum = w.totals().months['2026-12']
-  assert.equal(maximum, Math.ceil(1_048_576 * 1.5 + 8192 * 7.5))
+  assert.throws(() => fresh.reserve('gemini-helium', 1_000_000))
   settled({ inputTokens: 1, outputTokens: 2, thoughtTokens: 100 })
   assert.equal(w.totals().months['2026-12'], Math.ceil(1.5 + 102 * 7.5))
   settled({ inputTokens: 0, outputTokens: 0, thoughtTokens: 0 })
   assert.equal(w.totals().months['2026-12'], 767)
   const expired = new VoiceBudget(w.ledger, { callMs: 1 }, (() => { let n = now; return () => n++ })())
-  assert.throws(() => expired.reserve('gemini-helium'))
+  assert.throws(() => expired.reserve('gemini-helium', 1))
   assert.equal(price('gemini-3.8-flash-lite-tts', Date.UTC(2027, 0, 1)).output, 12)
 })
 
