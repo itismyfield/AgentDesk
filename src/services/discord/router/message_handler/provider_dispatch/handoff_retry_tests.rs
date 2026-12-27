@@ -414,7 +414,7 @@ mod held_once_tests {
                         frame: front.1.text.clone(),
                         sources: vec![],
                         attempt: json!({"nonce":nonce,"provider":"claude",
-                            "target":{"host":"herdr","owner":nonce,"root":"/typed-hold",
+                            "target":{"host":"herdr_core","owner":nonce,"root":"/typed-hold",
                                 "execution_nonce":nonce},
                             "source":{"kind":"pre_source","expected_session_id":null,
                                 "expected_transcript":null,"binding_watermark":null}}),

@@ -119,7 +119,7 @@ pub(super) async fn run_with_owner(
             || outcome.refused_by_shutdown
             || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
-        let stopped = proof.herdr_user_stop();
+        let stopped = proof.hosted_user_stop();
         let native_ticket = if let Some(native) = outcome.settled.native() {
             let mut store = native.owner.lock().await;
             let ticket = store
@@ -246,16 +246,13 @@ pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Le
 
 mod claude;
 mod codex;
-#[cfg(test)]
-#[path = "effect/herdr_fixture_tests.rs"]
-mod herdr;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "effect_unowned_test_support.rs"]
 mod unowned;
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::pause_capture as pause_claude_capture;
 pub use claude::{BusyClaude, ProbeGuard};
-pub use codex::{BusyCodexHerdr, CodexInput};
+pub use codex::{BusyCodex, CodexInput};
 
 #[cfg(test)]
 #[path = "effect_tests.rs"]

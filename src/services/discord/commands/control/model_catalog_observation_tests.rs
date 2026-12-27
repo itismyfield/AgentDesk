@@ -50,7 +50,7 @@ fn apply(
         file.metadata().unwrap().len(),
         SourceFileIdentity::from_open_file(&file),
     );
-    if let Some(answer) = crate::services::claude::herdr_turn::first_model_answer_for_test(
+    if let Some(answer) = crate::services::claude::hosted_turn::first_model_answer_for_test(
         &transcript,
         SESSION,
         witness,
@@ -209,7 +209,7 @@ async fn model_catalog_observation_gateway_limit_keeps_new_full_id() {
 }
 
 #[test]
-fn model_catalog_new_model_save_refuses_a_predecessors_herdr_observation() {
+fn model_catalog_new_model_save_refuses_a_predecessors_hosted_observation() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(CHANNEL);

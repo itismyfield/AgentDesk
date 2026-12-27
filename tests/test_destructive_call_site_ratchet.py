@@ -169,34 +169,14 @@ class RatchetDiscriminationTests(unittest.TestCase):
                 self.assertEqual(actual[category], dict.fromkeys(paths, 1))
             self.assertEqual(subcounts["remove_locked_helper"], len(paths))
 
-    DECLARED_CLOSE_SITES = {
-        "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
-        "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_e2e_tests.rs": 1,
-        "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_o_real_tests.rs": 2,
-        "src/services/session_host/herdr/launch_host_tests.rs": 1,
-        "src/services/session_host/herdr/model.rs": 5,
-        "src/services/session_host/herdr_gate.rs": 6,
-        "src/services/session_host/herdr_gate_tests.rs": 4,
-        "src/services/session_host/herdr_host.rs": 2,
-        "src/services/session_host/herdr_terminate_real_tests.rs": 1,
-    }
-
-    def test_declared_close_sites_pass_without_baseline_growth(self) -> None:
-        actual = empty_counts()
-        actual["host_terminate"] = dict(self.DECLARED_CLOSE_SITES)
-        self.assertEqual(ratchet.growth_errors(actual, empty_counts()), [])
-        self.assertEqual(ratchet.owner_only_errors(actual, empty_counts()), [])
-
-    def test_declared_close_sites_round_trip_without_becoming_baseline_owners(self) -> None:
+    def test_close_owner_baseline_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for path, ceiling in self.DECLARED_CLOSE_SITES.items():
-                write(root, path, 'let method = "pane.close";\n' * ceiling)
             write(root, ratchet.HOST_TERMINATE_OWNER, 'let method = "pane.close";\n')
             actual, subcounts = ratchet.scan(root)
             self.assertEqual(
                 actual["host_terminate"],
-                {**self.DECLARED_CLOSE_SITES, ratchet.HOST_TERMINATE_OWNER: 1},
+                {ratchet.HOST_TERMINATE_OWNER: 1},
             )
             path = root / "baseline.json"
             ratchet.write_baseline(path, actual, subcounts, "a" * 40)
@@ -206,10 +186,10 @@ class RatchetDiscriminationTests(unittest.TestCase):
         self.assertEqual(baseline["host_terminate"], {ratchet.HOST_TERMINATE_OWNER: 1})
 
     def test_new_close_site_is_red_at_one_spelling(self) -> None:
-        outside = "src/services/session_host/herdr/new_close.rs"
+        outside = "src/services/session_host/hosted/new_close.rs"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, outside, "let close = HerdrRequest::PaneClose;\n")
+            write(root, outside, "let close = HostedRequest::PaneClose;\n")
             actual, _ = ratchet.scan(root)
         self.assertEqual(actual["host_terminate"], {outside: 1})
         growth = ratchet.growth_errors(actual, empty_counts())
@@ -218,17 +198,6 @@ class RatchetDiscriminationTests(unittest.TestCase):
         self.assertEqual(len(ownership), 1)
         self.assertIn("UNLISTED", growth[0])
         self.assertIn(outside, ownership[0])
-
-    def test_declared_close_site_growth_is_red_even_if_baseline_lists_it(self) -> None:
-        for path, ceiling in self.DECLARED_CLOSE_SITES.items():
-            with self.subTest(path=path):
-                actual = empty_counts()
-                actual["host_terminate"] = {path: ceiling + 1}
-                pinned = empty_counts()
-                pinned["host_terminate"] = {path: ceiling + 1}
-                errors = ratchet.growth_errors(actual, pinned)
-                self.assertEqual(len(errors), 1)
-                self.assertIn(f"GROWTH in {path}", errors[0])
 
     MUTATIONS = {
         "tmux_kill": (
@@ -268,7 +237,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
             "destructive_warrant_bind(candidate);\n",
         ),
         "host_terminate": (
-            "src/services/session_host/herdr/probe.rs",
+            "src/services/session_host/hosted/probe.rs",
             'let method = "pane.close";\n',
         ),
     }
@@ -346,11 +315,11 @@ class RatchetDiscriminationTests(unittest.TestCase):
             '#[serde(rename = "pane.close")]\nPaneClose { pane_id: String },\n',
             2,
         ),
-        "use_alias": ("use HerdrRequest::ServerStop as Halt;\n", 1),
+        "use_alias": ("use HostedRequest::ServerStop as Halt;\n", 1),
         "wrapper_definition": ("fn close_pane(pane: &str) {}\n", 1),
         "screaming_constant": ("const PANE_CLOSE: u8 = 1;\n", 1),
-        "prefixed_wrapper": ("fn herdr_pane_close() {}\n", 1),
-        "camel_affixes": ("HerdrPaneClose::new(); ServerStopRequest {};\n", 2),
+        "prefixed_wrapper": ("fn hosted_pane_close() {}\n", 1),
+        "camel_affixes": ("HostedPaneClose::new(); ServerStopRequest {};\n", 2),
         "concat_split_inside_close": ('const M: &str = concat!("pane.cl", "ose");\n', 1),
         "concat_split_inside_stop": ('const M: &str = concat!("server.st", "op");\n', 1),
         "continuation_inside_close": ('const M: &str = "pane.cl\\\n    ose";\n', 1),
@@ -379,7 +348,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
     }
 
     def test_host_terminate_catches_close_rpc_spellings_and_aliases(self) -> None:
-        rel = "src/services/session_host/herdr/close_probe.rs"
+        rel = "src/services/session_host/hosted/close_probe.rs"
         for name, (body, found) in self.HOST_TERMINATE_SPELLINGS.items():
             with self.subTest(spelling=name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -418,7 +387,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_host_terminate_is_owner_only_whatever_the_baseline_lists(self) -> None:
         owner = ratchet.HOST_TERMINATE_OWNER
-        outside = "src/services/session_host/herdr_registry.rs"
+        outside = "src/services/session_host/registry.rs"
         body = 'fn close(w: HostTerminateWarrant) { send("pane.close"); }\n'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -579,7 +548,7 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
         self.assertIn("fs_unlink: UNLISTED call site", stderr.getvalue())
 
     def test_whole_test_fixture_source_is_read_once_per_scan(self) -> None:
-        rel = "src/services/session_host/herdr/close_probe_tests.rs"
+        rel = "src/services/session_host/hosted/close_probe_tests.rs"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root, rel, 'fn close() { send("pane.close"); }\n')

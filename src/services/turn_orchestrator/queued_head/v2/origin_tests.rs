@@ -347,7 +347,7 @@ async fn an_original_answered_before_is_told_once_and_a_clear_ends_it_after_a_re
                 nonce: "answered".into(),
                 provider: "claude".into(),
                 target: TargetIdentity {
-                    host: "herdr".into(),
+                    host: "herdr_core".into(),
                     owner: "answered".into(),
                     root: "/test".into(),
                     execution_nonce: "run".into(),

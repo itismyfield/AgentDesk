@@ -169,7 +169,7 @@ async fn send_held(
         nonce: format!("sent-{provider}"),
         provider: provider.into(),
         target: TargetIdentity {
-            host: "herdr".into(),
+            host: "herdr_core".into(),
             owner: "pane".into(),
             root: "/test".into(),
             execution_nonce: "run".into(),

@@ -18,15 +18,15 @@ fn synthetic_id(channel: u64) -> u64 {
 }
 
 #[test]
-fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement() {
+fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement() {
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::claude_tui::{guarded_outcome::SubmissionError, input::PreparationHold};
     use crate::services::discord::queue_io::input_owner::ingress::Hold;
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::provider::{
-        cancel_token_claude_interrupt::HerdrSubmission, herdr_before_start,
+        cancel_token_claude_interrupt::HostedSubmission, hosted_before_start,
     };
-    use crate::services::turn_host::HerdrTurnPlan;
+    use crate::services::turn_host::HostedTurnPlan;
     use crate::services::turn_orchestrator::pending_queue_file_path;
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -42,13 +42,13 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     let entered = runtime.enter();
     let provider = ProviderKind::Claude;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
-        host: crate::services::session_host::HostKind::Herdr,
-        endpoint: HerdrLaunchEndpoint {
+    let host = TurnHost::Hosted(Box::new(HostedTurnPlan {
+        host: crate::services::session_host::HostKind::HerdrCore,
+        endpoint: HostedLaunchEndpoint {
             execution_node: "fixture".into(),
             config_key: "fixture".into(),
             socket_addr: "fixture.sock".into(),
-            herdr_session: "fixture".into(),
+            session_name: "fixture".into(),
         },
         row: None,
         bootstrap: false,
@@ -101,7 +101,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         owner.native = Some(native_input::tests::owned_for_test(&shared, &claim));
         let turn =
             StreamingTurn::test_fixture(None, &provider, &host, channel, Some(&name), PROMPT);
-        let state = turn.cancel.prepare_herdr_interrupt(
+        let state = turn.cancel.prepare_hosted_interrupt(
             provider.clone(),
             &HostedOwner {
                 provider: "claude".into(),
@@ -130,7 +130,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                     assert_eq!(frame, PROMPT);
                     let mut input = state.submission.lock().unwrap();
                     assert!(state.prepare_input(&mut input));
-                    state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
+                    state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
                     scope::vetoed("no start signal, with no key sent");
                     let hold = PreparationHold::before_for_test(
                         &logical,
@@ -146,7 +146,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                     Some("fixture.sock#pane".into()),
                     submit,
                 );
-                assert!(herdr_before_start::ended_untouched(&turn.cancel));
+                assert!(hosted_before_start::ended_untouched(&turn.cancel));
                 assert_eq!(
                     answer.try_recv(),
                     Err(tokio::sync::oneshot::error::TryRecvError::Empty)
