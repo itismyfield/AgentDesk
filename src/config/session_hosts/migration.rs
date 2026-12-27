@@ -237,22 +237,20 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
     rows: &R,
     read_only: bool,
 ) -> HostsBootSelection {
+    const UNVERIFIED: &str = "session_hosts_migration_unverified";
+    const NOT_DURABLE: &str = "approval_snapshot_not_durable";
     let (approved, warning) =
         match store.load() {
             Loaded::Missing => {
                 let selection = HostsBootSelection::new(candidate.clone(), &candidate);
                 if !read_only && let Err(error) = store.save(&candidate) {
-                    return selection.diagnose(
-                        "approval_snapshot_not_durable",
-                        &BTreeSet::new(),
-                        vec![error],
-                    );
+                    return selection.diagnose(NOT_DURABLE, &BTreeSet::new(), vec![error]);
                 }
                 return if rows.available() {
                     selection
                 } else {
                     selection.diagnose(
-                        "session_hosts_migration_unverified",
+                        UNVERIFIED,
                         &BTreeSet::new(),
                         vec!["postgres pool unavailable".into()],
                     )
@@ -270,7 +268,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
     let changes = affected(&approved, &candidate);
     let applied = if unchanged { &candidate } else { &approved };
     let mut selection = HostsBootSelection::new(applied.clone(), &candidate);
-    let recovering = warning == Some("approval_snapshot_not_durable");
+    let recovering = warning == Some(NOT_DURABLE);
     if let Some(reason) = warning.filter(|_| !recovering) {
         return selection.diagnose(reason, &changes, vec![]);
     }
@@ -290,11 +288,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
         let live = match rows.rows(&changes, &moved).await {
             Ok(live) => live,
             Err(error) => {
-                return selection.diagnose(
-                    "session_hosts_migration_unverified",
-                    &changes,
-                    vec![error],
-                );
+                return selection.diagnose(UNVERIFIED, &changes, vec![error]);
             }
         };
         let needs_move = |row: &MigrationRow| {
@@ -327,7 +321,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
         }
     }
     if let Err(error) = store.save(&next) {
-        return selection.diagnose("approval_snapshot_not_durable", &changes, vec![error]);
+        return selection.diagnose(NOT_DURABLE, &changes, vec![error]);
     }
     selection.hosts = next;
     selection
