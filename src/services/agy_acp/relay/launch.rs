@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::journal::{check_socket, create_directory, invalid, open_private};
-use super::{Controller, Header, Relay};
+use super::{Controller, Header, Prefix, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::hosted_launch::HostedLaunchEndpoint;
@@ -39,6 +39,12 @@ pub(crate) struct Spec {
     cwd: PathBuf,
     env: Vec<(String, String)>,
     unset_env: Vec<String>,
+}
+
+impl Spec {
+    pub(crate) fn recorded(&self) -> bool {
+        Prefix::header(&self.dir, self.header.log_id).is_ok_and(|header| header == self.header)
+    }
 }
 
 #[derive(Debug)]
@@ -275,7 +281,7 @@ impl RelayLaunch {
             return Err(invalid("relay source belongs to another runtime"));
         }
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
-        let header = super::Prefix::header(&dir, id)?;
+        let header = Prefix::header(&dir, id)?;
         let differing = [
             ("header", header != spec.header),
             ("dir", spec.dir != dir),
@@ -388,8 +394,9 @@ impl RelayLaunch {
 }
 
 fn identity_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    use crate::services::agy_acp::{AUTO_COMPACT_ENV, CODE_MODE_ENV};
     env.iter()
-        .filter(|(key, _)| key != crate::services::agy_acp::AUTO_COMPACT_ENV)
+        .filter(|(key, _)| ![AUTO_COMPACT_ENV, CODE_MODE_ENV].contains(&key.as_str()))
 }
 
 fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
@@ -433,6 +440,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     }
     #[cfg(unix)]
     command.env_remove(RELAY_ENV);
+    command.env_remove(CONTEXT_ENV);
     command.envs(
         spec.env
             .into_iter()
@@ -468,7 +476,17 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     }
     #[cfg(unix)]
     match command.spawn_reaping() {
-        Ok(child) => relay.run_reaping(child).await,
+        Ok(child) => {
+            let recorded = super::journal::replace_json(
+                &base.join(super::CHILD),
+                &crate::services::process::tree::Owned::of(child.id()),
+            );
+            if recorded.is_err() {
+                relay.state.with(|state| Ok(state.retire())).await?;
+            }
+            let ended = relay.run_reaping(child).await;
+            recorded.and(ended)
+        }
         Err(error) => relay.fail_before_spawn(error).await,
     }
 }
@@ -664,6 +682,7 @@ mod recorded_tests {
                 system: None,
                 model: None,
                 effort: None,
+                fast: None,
                 resume: None,
                 cancel,
                 budget: WAIT_CAP,

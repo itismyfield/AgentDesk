@@ -117,8 +117,9 @@ async fn save_model(
         .await
         .channel_relaunch_pending
         .contains(&key);
+    let relayed = crate::services::session_host::surface_policy::uses_relay;
     let mut notice = model_picker_change_notice(
-        provider,
+        (provider, relayed(provider, channel.get())),
         saved,
         relaunch,
         shared
@@ -140,12 +141,12 @@ async fn save_model(
 }
 
 fn model_picker_change_notice(
-    provider: &crate::services::provider::ProviderKind,
+    (provider, relayed): (&crate::services::provider::ProviderKind, bool),
     saved: Option<&str>,
     relaunch: bool,
     reset_pending: bool,
 ) -> String {
-    if *provider == ProviderKind::Antigravity && !reset_pending {
+    if relayed && !reset_pending {
         return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
     }
     let mut notice = if relaunch {
@@ -480,27 +481,28 @@ mod truthful_tests {
     #[test]
     fn restart_hint_tracks_resume_capability_without_overriding_reset_warning() {
         use crate::services::provider::ProviderKind;
-        let live = model_picker_change_notice(&ProviderKind::Antigravity, None, false, false);
+        let live =
+            model_picker_change_notice((&ProviderKind::Antigravity, true), None, false, false);
         assert!(live.contains("다음 턴부터") && !live.contains("/restart"));
         for provider in [ProviderKind::Claude, ProviderKind::Codex] {
             for relaunch in [false, true] {
                 assert!(
-                    model_picker_change_notice(&provider, None, relaunch, false)
+                    model_picker_change_notice((&provider, false), None, relaunch, false)
                         .contains("/restart")
                 );
             }
-            let reset = model_picker_change_notice(&provider, None, false, true);
+            let reset = model_picker_change_notice((&provider, false), None, false, true);
             assert!(reset.contains("맥락 소실") && !reset.contains("/restart"));
         }
         let legacy = ProviderKind::Unsupported("claude".into());
         for reset in [false, true] {
             assert_eq!(
-                model_picker_change_notice(&legacy, None, false, reset),
+                model_picker_change_notice((&legacy, false), None, false, reset),
                 model_picker_submit_notice(None, reset)
             );
         }
         assert_eq!(
-            model_picker_change_notice(&legacy, None, true, false),
+            model_picker_change_notice((&legacy, false), None, true, false),
             model_picker_relaunch_notice(None)
         );
     }

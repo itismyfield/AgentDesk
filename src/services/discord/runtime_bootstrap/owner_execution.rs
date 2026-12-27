@@ -86,6 +86,20 @@ async fn read_with_deadline<T, E>(
     result
 }
 
+#[cfg(unix)]
+async fn read_mode(pool: &sqlx::PgPool, channel: u64) -> Result<(), execution::ReadError> {
+    use crate::services::session_host::terminal_switch::restore_mode;
+    read_with_deadline("owner_execution.mode", restore_mode(pool, channel))
+        .await
+        .unwrap_or_else(|_| Err("channel mode PG read timed out".into()))
+        .map_err(execution::ReadError::temporary)
+}
+
+#[cfg(not(unix))]
+async fn read_mode(_: &sqlx::PgPool, _: u64) -> Result<(), execution::ReadError> {
+    Ok(())
+}
+
 pub(in crate::services::discord) async fn prepare(
     provider: &ProviderKind,
     pool: Option<&sqlx::PgPool>,
@@ -112,12 +126,13 @@ pub(in crate::services::discord) async fn prepare(
         let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
                 let read = execution::read_observation(pool, provider.as_str(), channel, local);
-                read_with_deadline("owner_execution.prepare", read)
+                let read = read_with_deadline("owner_execution.prepare", read)
                     .await
                     .map_err(|_| {
                         execution::ReadError::temporary("execution owner PG read timed out")
                     })
-                    .and_then(|r| r)
+                    .and_then(|r| r);
+                read_mode(pool, channel).await.and(read)
             }
             (None, _) => Err(execution::ReadError::temporary(
                 "execution owner PG pool unavailable",
@@ -407,6 +422,7 @@ pub(super) async fn refresh(
                 let (result, pool_wait_us, execution_us) =
                     execution::read_refresh(pool, &read_pool, provider.as_str(), channel, local)
                         .await;
+                let result = read_mode(pool, channel).await.and(result);
                 (result, Some(pool_wait_us), execution_us)
             }
             (None, _) => (

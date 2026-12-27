@@ -20,6 +20,7 @@ pub(crate) struct HeadlessTurnReservation {
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
     pub(super) agy_compact: bool,
+    pub(super) opening: bool,
     pub(super) preserve_prompt_whitespace: bool,
 }
 
@@ -36,6 +37,18 @@ impl HeadlessTurnReservation {
             agy_compact: true,
             ..reserve_headless_turn().behind_queue()
         })
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) fn opening() -> Self {
+        Self {
+            opening: true,
+            ..reserve_headless_turn().behind_queue()
+        }
+    }
+
+    pub(super) fn inputless(&self) -> bool {
+        self.agy_compact || self.opening
     }
 
     pub(in crate::services::discord) fn http_start(self) -> Self {
@@ -136,6 +149,7 @@ pub(in crate::services::discord) fn owner_headless_turn(
         admission,
         http_input: false,
         agy_compact: false,
+        opening: false,
         preserve_prompt_whitespace: false,
     }
 }
@@ -146,6 +160,7 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
         admission: TurnAdmissionOrder::Immediate,
         http_input: false,
         agy_compact: false,
+        opening: false,
         preserve_prompt_whitespace: false,
     }
 }
@@ -184,6 +199,9 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
         .map_err(|_| ClaimBusy::Transition(channel))?;
     let cancel_token = Arc::new(CancelToken::new());
     cancel_token.native_stop.first_key().arm();
+    if reservation.opening {
+        return Ok((transition, cancel_token));
+    }
     let (token, message) = (cancel_token.clone(), reservation.user_msg_id);
     let started = match reservation.admission {
         TurnAdmissionOrder::Immediate if front.is_none() => {

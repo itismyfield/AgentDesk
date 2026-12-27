@@ -381,6 +381,17 @@ pub(in crate::services::discord) async fn cmd_terminal(
 }
 
 #[cfg(unix)]
+pub(super) async fn known_conversation(
+    data: &Data,
+    channel_id: serenity::ChannelId,
+) -> Option<String> {
+    match resolve_restart_action(&data.shared, channel_id).await {
+        RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
 async fn switch_terminal<Say, SayFut>(
     data: &Data,
     channel_id: serenity::ChannelId,
@@ -393,23 +404,37 @@ where
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let shared = &data.shared;
-    let conversation = match resolve_restart_action(shared, channel_id).await {
-        RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
-        _ => None,
-    };
+    let conversation = known_conversation(data, channel_id).await;
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     let switch = match Switch::admit(of, engine, conversation).await {
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
+    let by = (id, "/terminal", requester);
+    run_switch(data, channel_id, switch, by, LOSES_TURN, say).await
+}
+
+#[cfg(unix)]
+pub(super) async fn run_switch<Say, SayFut>(
+    data: &Data,
+    channel_id: serenity::ChannelId,
+    switch: Switch,
+    by: (&str, &'static str, &str),
+    loses: &str,
+    say: Say,
+) -> Result<(), Error>
+where
+    Say: Fn(String) -> SayFut,
+    SayFut: std::future::Future<Output = Result<(), Error>>,
+{
     let outcome = switch.outcome.clone();
     hosted::run(
-        Arc::clone(shared),
+        Arc::clone(&data.shared),
         data.provider.clone(),
         channel_id,
-        (id, "/terminal", requester),
+        by,
         Some(switch),
-        || say(LOSES_TURN.into()),
+        || say(loses.into()),
         &say,
     )
     .await?;
@@ -521,6 +546,29 @@ pub(in crate::services::discord) async fn switch_terminal_for_tests(
         async { Ok(()) }
     };
     switch_terminal(data, channel, engine, (id, "terminal-fixture"), say).await?;
+    Ok(replies.into_inner().unwrap())
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn switch_mode_for_tests(
+    data: &Data,
+    channel: serenity::ChannelId,
+    id: &str,
+    open: crate::services::session_host::terminal_switch::Opener,
+) -> Result<Vec<String>, Error> {
+    use crate::services::session_host::terminal_choice::Mode;
+    let shared = &data.shared;
+    let conversation = known_conversation(data, channel).await;
+    let at = (shared.pg_pool.as_ref(), &data.provider, channel.get());
+    let switch = Switch::admit_mode(at, Mode::Stream, conversation, open).await?;
+    let replies = std::sync::Mutex::new(Vec::new());
+    let say = |text: String| {
+        replies.lock().unwrap().push(text);
+        async { Ok(()) }
+    };
+    let loses = super::tuimode::native::STOPS_ANSWER;
+    let by = (id, "/tuimode", "mode-fixture");
+    run_switch(data, channel, switch, by, loses, say).await?;
     Ok(replies.into_inner().unwrap())
 }
 

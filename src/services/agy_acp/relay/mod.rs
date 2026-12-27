@@ -42,16 +42,18 @@ use crate::services::process::child_group::EXIT_DRAIN;
 use crate::services::process::child_group::UnreapedChild;
 #[cfg(unix)]
 use crate::services::process::reaping::ReapingChild;
+#[cfg(unix)]
+use crate::services::process::tree::Owned;
 
 pub(crate) use cancel::CancelExecution;
-pub(super) use idle::sealed_quiet;
+pub(super) use idle::{ended, sealed_quiet};
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
 pub(crate) use steering::{SteerRequest, Steered, observe_steering_at_barrier, steering_outcome};
 pub use transport::Controller;
 pub(crate) use transport::{
-    cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
+    cancel_execution, close, fence_steering, retire_idle, retire_quiet, submit_steering,
 };
 
 use journal::{Journal, invalid};
@@ -158,7 +160,8 @@ impl State {
             update["sessionUpdate"] == "tool_call_update"
                 && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
         });
-        let observed_ms = (ended.is_some()
+        let observed_ms = (matches!(record, Record::Accepted { .. })
+            || ended.is_some()
             || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
         if observed_ms.is_some()
@@ -322,7 +325,7 @@ pub struct Relay {
 enum RelayChild {
     Tokio(Child),
     #[cfg(unix)]
-    Std(ReapingChild),
+    Std(ReapingChild, PathBuf),
 }
 
 impl RelayChild {
@@ -330,7 +333,7 @@ impl RelayChild {
     fn pid(&self) -> io::Result<u32> {
         match self {
             Self::Tokio(child) => child.id().ok_or_else(|| invalid("missing relay child")),
-            Self::Std(child) => Ok(child.id()),
+            Self::Std(child, _) => Ok(child.id()),
         }
     }
 
@@ -342,7 +345,7 @@ impl RelayChild {
                 child.stdout.take().ok_or_else(missing)?,
             )),
             #[cfg(unix)]
-            Self::Std(child) => Ok((
+            Self::Std(child, _) => Ok((
                 ChildStdin::from_std(child.stdin.take().ok_or_else(missing)?)?,
                 ChildStdout::from_std(child.stdout.take().ok_or_else(missing)?)?,
             )),
@@ -353,7 +356,7 @@ impl RelayChild {
         match self {
             Self::Tokio(child) => child.start_kill(),
             #[cfg(unix)]
-            Self::Std(child) => child.kill(),
+            Self::Std(child, _) => child.kill(),
         }
     }
 
@@ -361,7 +364,7 @@ impl RelayChild {
         match self {
             Self::Tokio(child) => child.wait().await,
             #[cfg(unix)]
-            Self::Std(child) => child.wait(),
+            Self::Std(child, _) => child.wait(),
         }
     }
 }
@@ -369,6 +372,10 @@ impl RelayChild {
 const SPAWN_FAILED: &str = "spawn_failed";
 #[cfg(unix)]
 const GROUP_EXIT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const CHILD: &str = "child.json";
+#[cfg(unix)]
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     log.append(&Record::Intent {
@@ -492,7 +499,8 @@ impl Relay {
 
     #[cfg(unix)]
     pub(super) async fn run_reaping(self, child: ReapingChild) -> io::Result<()> {
-        self.run_child(RelayChild::Std(child)).await
+        let record = self.dir.with_file_name(CHILD);
+        self.run_child(RelayChild::Std(child, record)).await
     }
 
     async fn run_child(self, mut child: RelayChild) -> io::Result<()> {
@@ -649,6 +657,35 @@ async fn reap(
 }
 
 #[cfg(unix)]
+async fn follow(owned: &mut Owned, record: Option<&Path>) -> io::Result<()> {
+    let (mut next, record) = (owned.clone(), record.map(Path::to_owned));
+    let followed = tokio::task::spawn_blocking(move || {
+        if let (true, Some(record)) = (next.follow()?, record) {
+            journal::replace_json(&record, &next)?;
+        }
+        Ok::<_, io::Error>(next)
+    });
+    *owned = followed.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn keep_following(
+    owned: &mut Owned,
+    record: Option<&Path>,
+    mut progress: watch::Receiver<Progress>,
+) {
+    while progress.changed().await.is_ok() {
+        tokio::time::sleep(FOLLOW_EVERY).await;
+        progress.mark_unchanged();
+        if let Err(error) = follow(owned, record).await {
+            tracing::warn!(%error, "relay tools are not followed");
+        }
+    }
+    std::future::pending().await
+}
+
+#[cfg(unix)]
 async fn reap(
     child: &mut RelayChild,
     stdout_eof: tokio::sync::oneshot::Receiver<()>,
@@ -656,27 +693,39 @@ async fn reap(
     progress: watch::Receiver<Progress>,
 ) -> io::Result<(ExitStatus, bool)> {
     use tokio::signal::unix::{SignalKind, signal};
-    let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
+    let pid = child.pid()?;
+    let record = match child {
+        RelayChild::Std(_, record) => Some(record.clone()),
+        RelayChild::Tokio(_) => None,
+    };
+    let group = UnreapedChild::new(pid, record.is_some());
+    let mut owned = Owned::of(pid);
     let mut child_exit = signal(SignalKind::child())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let (ended, drain) = tokio::select! {
         biased;
         result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
-        result = wait_retirement(shared, progress) => { result?; (false, false) }
+        result = wait_retirement(shared, progress.clone()) => { result?; (false, false) }
+        _ = hangup.recv() => (false, false),
+        _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
+        () = keep_following(&mut owned, record.as_deref(), progress) => unreachable!(),
     };
-    shared
+    let grace = shared
         .with(move |s| {
             if drain {
                 s.stdout_closed = true;
             } else {
                 s.progress.send_modify(|p| p.retiring = true);
             }
-            Ok(())
+            Ok(s.idle.dialect().exit_grace())
         })
         .await?;
-    let grace = Duration::from_millis(200);
+    let followed = follow(&mut owned, record.as_deref()).await;
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
+    let detached = owned.signal_tools(false);
     if !ended {
         match tokio::time::timeout_at(deadline, await_exit(&group, &mut child_exit)).await {
             Ok(result) => result?,
@@ -694,11 +743,13 @@ async fn reap(
     } else {
         group.signal_orphans(false)?
     };
-    if remaining {
+    if remaining || detached {
         sleep_until(deadline).await;
         group.signal_orphans(true)?;
+        owned.signal_tools(true);
     }
-    Ok((status, vanished(|| group.has_orphans()).await?))
+    let left = || Ok(group.has_orphans()? || owned.tools_run());
+    Ok((status, vanished(left).await? && followed.is_ok()))
 }
 
 #[cfg(unix)]
@@ -803,25 +854,30 @@ async fn pump(
         .await??;
         reader = next;
         if let Some((accepted_start, raw)) = pending {
+            let mut sent = 0;
             if writable {
                 writable = tokio::select! {
                     biased;
                     _ = progress.wait_for(|p| p.retiring || p.exited) => false,
                     res = async {
-                        stdin.write_all(&raw).await?;
+                        while sent < raw.len() {
+                            sent += match stdin.write(&raw[sent..]).await? {
+                                0 => return Err(io::ErrorKind::WriteZero.into()),
+                                written => written,
+                            };
+                        }
                         stdin.flush().await
                     } => res.is_ok(),
                 };
-            } else {
-                writable = false;
             }
-            let complete = writable;
+            let (complete, unsent) = (writable, sent == 0);
             shared
                 .with(move |s| {
                     s.input_failed |= !complete;
                     s.append(Record::WriteResult {
                         accepted_start,
                         complete,
+                        unsent,
                     })
                 })
                 .await?;
@@ -838,7 +894,6 @@ async fn pump(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod steering_tests {
-    use super::super::dialect::Dialect;
     use super::super::recorded_steering::SteeringSeat;
     use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -879,11 +934,14 @@ pub mod steering_tests {
         gateway: u64,
     ) -> impl Drop + use<> {
         let mut end = controller.frontier().await.unwrap();
-        while output::recorded_prompt(dir, header, key).unwrap().is_none() {
+        let dialect = loop {
+            if let Some(prompt) = output::recorded_prompt(dir, header, key).unwrap() {
+                break prompt.output.dialect;
+            }
             end = controller.after(end).await.unwrap();
-        }
+        };
         let epoch = controller.steering_epoch().unwrap();
-        SteeringSeat::register(dir, header, key, epoch, (Dialect::Agy, gateway), None)
+        SteeringSeat::register(dir, header, key, epoch, (dialect, None, gateway), None)
     }
 
     pub fn assert_steered(dir: &Path, header: &Header, key: TurnKey, message: u64) {
