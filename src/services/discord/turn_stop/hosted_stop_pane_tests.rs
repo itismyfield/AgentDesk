@@ -168,15 +168,16 @@ fn claude_stop_escapes_a_turn_thinking_past_its_last_record_until_its_stop_hook(
     use crate::services::claude_tui::hook_server::HookEventKind::{Stop, UserPromptSubmit};
 
     with_pool(|pool, root, runtime| {
-        for (n, hooks, expected) in [
-            (824, &[UserPromptSubmit][..], 1),
-            (825, &[UserPromptSubmit, Stop][..], 0),
+        for (n, hooks, idle_secs, expected) in [
+            (824, &[UserPromptSubmit][..], 31, 1),
+            (825, &[UserPromptSubmit, Stop][..], 31, 0),
+            (827, &[][..], 0, 1),
         ] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
             for hook in hooks {
                 activity::deliver_hook_for_tests(&case.owner.logical_key, hook.clone(), None);
             }
-            let later = chrono::Duration::seconds(31);
+            let later = chrono::Duration::seconds(idle_secs);
             activity::advance_clock_for_tests(&case.owner.logical_key, later);
             let _registry = case.rig.register();
             let reply =
