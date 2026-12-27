@@ -12,7 +12,7 @@ extract_function() {
         "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh"
 }
 
-for fn in _deploy_to_all_peers _finish_cluster_stage; do
+for fn in _deploy_to_all_peers _finish_cluster_stage _schema_order_peers _run_peers_first; do
     body="$(extract_function "$fn")"
     test -n "$body"
     eval "$body"
@@ -21,12 +21,14 @@ SCRIPT_DIR="$ROOT/scripts"
 smoke_source=$(grep -Fx '. "$SCRIPT_DIR/e2e/post_deploy_smoke.sh"' "$DEPLOY_SH")
 eval "$smoke_source"
 awk '
-    /^\. "\$SCRIPT_DIR\/lib\/deploy_smoke_order\.sh"$/ {tail=1}
+    /^_run_post_deploy_smoke_stage / {tail=1}
     tail {print}
 ' "$DEPLOY_SH" > "$TMP_ROOT/tail.sh"
 test -s "$TMP_ROOT/tail.sh"
 
 emit() { printf '%s\n' "$1" >> "$TRACE"; }
+_doctor_migration_snapshot() { echo ' pending=[] '; }
+_migration_floor_may_advance() { return 1; }
 _resolve_deploy_peers() { printf '%s\n' "$PEERS"; }
 _wait_for_peer_deploy_verdict() {
     emit "verdict:$1"
@@ -68,7 +70,7 @@ run_case() (
     : > "$TRACE"
     export REPO="$ROOT" SCRIPT_DIR="$ROOT/scripts" ADK_REL="$case_root"
     export REL_PORT=1 DEPLOY_RUN_STARTED="$SECONDS" DEPLOY_OK=1
-    export DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 SCHEMA_PEERS_FIRST_STATE="" SCHEMA_PEERS_FIRST_FAILED=0
+    export STAGED_BINARY=unused DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 SCHEMA_PEERS_FIRST_STATE="" SCHEMA_PEERS_FIRST_FAILED=0
     export POST_DEPLOY_SMOKE_SCOPE=full POST_DEPLOY_SMOKE_STAMP=fixture
     export POST_DEPLOY_SMOKE_EVIDENCE="$case_root/logs/post-deploy-smoke-fixture.log"
     export POST_DEPLOY_SMOKE_WEDGE_COVERAGE=clean POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE=clean
@@ -76,6 +78,7 @@ run_case() (
     export PEERS=$'one\ntwo' FAILED_PEER="" TURN_RC=0
     for setting in "$@"; do export "${setting?}"; done
     export -f emit _resolve_deploy_peers _wait_for_peer_deploy_verdict _deploy_to_one_peer \
+        _doctor_migration_snapshot _migration_floor_may_advance _schema_order_peers _run_peers_first \
         _deploy_to_all_peers _finish_cluster_stage _post_deploy_smoke_note _run_post_deploy_functional_smoke _run_post_deploy_smoke_stage \
         _post_deploy_smoke_wedge_reset _post_deploy_smoke_wait_for_startup_recovery _post_deploy_smoke_probe_apis \
         _post_deploy_smoke_check_wedges _post_deploy_smoke_check_fail_closed_warn_rate \
@@ -89,7 +92,7 @@ run_case() (
             if [ "$DEPLOY_OK" != 1 ]; then emit rollback; fi
         }
         trap record_rollback EXIT
-        if [ -n "$SCHEMA_PEERS_FIRST_STATE" ]; then emit verdict:early; fi
+        if [ -n "$SCHEMA_PEERS_FIRST_STATE" ]; then emit verdict:early; else _run_peers_first; fi
         . "$tail_source"
     ' deploy-tail "$TMP_ROOT/tail.sh" > "$case_root/output" 2>&1 || runner_rc=$?
 
@@ -121,12 +124,12 @@ run_case() (
 
 checks="recovery api wedge warn-rate"
 turns="E-1 E-35 E-50 E-51 E-65"
-success_order="watchdog deploy:one verdict:one deploy:two verdict:two $checks"
+cluster_order="deploy:one verdict:one deploy:two verdict:two $checks"
 early_order="$checks $turns companion watchdog"
 failed=0
-run_case cluster_pass 0 "$success_order $turns companion" || failed=$((failed + 1))
-run_case cluster_fail 1 "$success_order companion" FAILED_PEER=one || failed=$((failed + 1))
-run_case smoke_fail_open 0 "$success_order $turns report companion" TURN_RC=1 || failed=$((failed + 1))
+run_case cluster_pass 0 "$cluster_order $turns companion watchdog" || failed=$((failed + 1))
+run_case cluster_fail 1 "$cluster_order companion watchdog" FAILED_PEER=one || failed=$((failed + 1))
+run_case smoke_fail_open 0 "$cluster_order $turns report companion watchdog" TURN_RC=1 || failed=$((failed + 1))
 run_case single_node 0 "$early_order" DEPLOY_ALL_NODES=0 || failed=$((failed + 1))
 run_case peer_invocation 0 "$early_order" DEPLOY_PEER_INVOCATION=1 || failed=$((failed + 1))
 run_case schema_first_pass 0 "verdict:early $early_order" SCHEMA_PEERS_FIRST_STATE=completed || failed=$((failed + 1))
