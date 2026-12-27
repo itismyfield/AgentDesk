@@ -4,7 +4,6 @@ use crate::config::TestRuntimeRootGuard;
 #[test]
 fn s1_unbound_registration_reads_preserve_precedence_and_permissions() {
     use std::os::unix::fs::PermissionsExt;
-    let _root = TestRuntimeRootGuard::new();
     let role = crate::config::runtime_root()
         .unwrap()
         .join("config/role_map.json");

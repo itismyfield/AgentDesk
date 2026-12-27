@@ -671,8 +671,8 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
 
 #[test]
 fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
-    let temp = runtime_with_prompt_templates();
-    let prompt_path = temp.path().join("role.md");
+    let root = runtime_with_prompt_templates();
+    let prompt_path = root.join("role.md");
     std::fs::write(&prompt_path, "ISSUE 4310 ROLE PROMPT").expect("write role prompt");
     let mut binding = test_role_binding("issue-4310-role");
     binding.prompt_file = prompt_path.display().to_string();
@@ -891,9 +891,7 @@ fn installed_runtime_guide_fits_after_binding() {
     crate::config::snapshot_reader_support::isolated(|| {
         const TEMPLATE: &str = "prompts/agentdesk-runtime-guide.md";
         const HEADER: &str = "[AgentDesk Runtime Guide]\n";
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        let installed = root.path().join(TEMPLATE);
+        let installed = crate::config::runtime_root().unwrap().join(TEMPLATE);
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         let shipped = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(TEMPLATE);
         std::fs::copy(shipped, &installed).unwrap();
@@ -1012,7 +1010,7 @@ fn peer_directory_prompt() -> String {
 #[test]
 fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
     let root = runtime_with_prompt_templates();
-    let path = crate::runtime_layout::config_file_path(root.path());
+    let path = crate::runtime_layout::config_file_path(&root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
         &path,
@@ -1020,10 +1018,10 @@ fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
     )
     .unwrap();
     crate::config::load_from_path(&path).expect("valid shared keyword fixture");
-    let loaded = crate::services::discord_config_audit::load_runtime_config(root.path())
+    let loaded = crate::services::discord_config_audit::load_runtime_config(&root)
         .expect("config audit accepts shared directory keywords");
     let audit = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-        root.path(),
+        &root,
         loaded.config,
         loaded.path,
         loaded.existed,
@@ -1051,7 +1049,7 @@ fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
 #[test]
 fn peer_directory_excludes_meeting_only_and_hidden_agents() {
     let root = runtime_with_prompt_templates();
-    let path = crate::runtime_layout::config_file_path(root.path());
+    let path = crate::runtime_layout::config_file_path(&root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut yaml = "server: {}\ndatabase: {enabled: false}\nagents:\n  - {id: family-counsel, name: Counsel}\n  - {id: chef-goat, name: Chef, name_ko: 셰프, peer_keywords: [요리]}\n  - {id: english-only, name: English}\n  - {id: blank-ko, name: Fallback, name_ko: ' '}\n".to_string();
     for id in [
@@ -1182,7 +1180,7 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
     use crate::services::session_host::{HostKind, thread_host};
 
     crate::config::snapshot_reader_support::isolated(|| {
-        let _root = runtime_with_prompt_templates();
+        runtime_with_prompt_templates();
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"instance_id": "here"},
             "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {

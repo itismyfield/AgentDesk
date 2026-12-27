@@ -54,8 +54,8 @@ fn bound(seq: u64, channel: u64, old: Option<&SourceId>, new: &SourceId) -> Bind
 fn deleted_prelaunch_source_requires_ended_custody_and_stays_missing_through_init() {
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
-    let home = crate::config::TestRuntimeRootGuard::new();
-    let dir = home.path().join("projects");
+    let home = crate::config::runtime_root().unwrap();
+    let dir = home.join("projects");
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("old.jsonl");
     std::fs::write(&path, turn("old")).unwrap();
@@ -114,9 +114,9 @@ fn deleted_prelaunch_source_requires_ended_custody_and_stays_missing_through_ini
 fn deleted_sessionless_startup_requires_matching_absence_through_init() {
     use crate::services::tmux_common::spawn_markers::stamp_spawn_markers;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let channel = 92_994;
-    let path = root.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
     std::fs::write(&path, turn("former")).unwrap();
     let source = source_id_for("", &path).unwrap();
     let mut event = bound(1, channel, None, &source);
@@ -143,8 +143,8 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
         BindingContext, PreparedIncarnation,
     };
 
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let path = root.path().join("old.jsonl");
+    let root = crate::config::runtime_root().unwrap();
+    let path = root.join("old.jsonl");
     std::fs::write(&path, turn("retired")).unwrap();
     let source = source_id_for("old-native", &path).unwrap();
     let channel = 92_992;
@@ -172,7 +172,7 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
         host: None,
         expected_native_session_id: Some("before-clear".into()),
         launch_mode: "fresh".into(),
-        provider_root: Some(root.path().to_owned()),
+        provider_root: Some(root),
         first_prompt_digest: None,
         source_policy: None,
         resume_start: None,
