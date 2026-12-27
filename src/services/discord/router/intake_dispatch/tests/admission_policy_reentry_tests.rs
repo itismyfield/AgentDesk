@@ -106,7 +106,7 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
                 generation,
             ),
         ],
-        ..crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention(
+        ..crate::services::discord::router::test_fixture::queued_intervention(
             MESSAGE,
             submission.request.user_text.clone(),
         )

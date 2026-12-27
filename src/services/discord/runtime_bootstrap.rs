@@ -56,8 +56,6 @@ use self::intake::run_bot_maybe_spawn_intake_worker;
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
-#[cfg(test)]
-pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
