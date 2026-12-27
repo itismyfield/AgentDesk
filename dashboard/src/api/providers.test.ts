@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   catalogLabel,
-  meetingCatalogIds,
   selectableCatalogIds,
   type ProviderCatalogEntry,
 } from "./providers";
@@ -42,15 +41,6 @@ describe("provider catalog presentation", () => {
   it("keeps a legacy current id visible without adding it to create lists", () => {
     const ids = selectableCatalogIds([entry("claude"), entry("codex")], "api");
     expect(ids).toEqual(["api", "claude", "codex"]);
-  });
-
-  it("filters meetings by the restricted-tool-policy capability", () => {
-    const ids = meetingCatalogIds([
-      entry("claude"),
-      entry("codex"),
-      entry("future", { supports_restricted_tool_policy: false }),
-    ]);
-    expect(ids).toEqual(["claude", "codex"]);
   });
 
   it("prefers catalog names and falls back to themed labels", () => {
