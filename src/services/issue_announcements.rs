@@ -458,7 +458,7 @@ fn normalize_channel_id(channel_id: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
-fn trim_non_empty(value: &str) -> Option<String> {
+pub(super) fn trim_non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
