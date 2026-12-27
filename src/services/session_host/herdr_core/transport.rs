@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::services::platform::binary_resolver::apply_runtime_path;
 use crate::services::process::{configure_child_process_group, output_within};
-use crate::services::session_host::autostart::spawn::server_env;
 use crate::services::session_host::call_failure::CallFailure;
+use crate::services::session_host::hosted::server_env::server_env;
 use crate::services::session_host::model::{HostError, HostRefusal};
 
 pub(super) const READ_WAIT: Duration = Duration::from_secs(2);

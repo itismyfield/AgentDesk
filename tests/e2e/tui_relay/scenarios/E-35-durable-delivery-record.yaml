@@ -3,8 +3,7 @@ title: 새 normal Discord response의 exact durable receipt + covering frontier
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-# Herdr: Discord body/chrome checks only; durable receipt/frontier proof is not_applicable.
-cells: [claude-herdr, codex-herdr]
+cells: [claude-hc, codex-hc]
 isolation: required
 durable_delivery_probe: true
 steps:

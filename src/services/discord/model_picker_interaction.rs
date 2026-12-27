@@ -378,7 +378,7 @@ mod truthful_tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn herdr_saved_model_defers_once_and_keeps_the_current_session() {
+    async fn hosted_saved_model_defers_once_and_keeps_the_current_session() {
         use crate::services::discord::admin_host_guard::tests::Recorder;
         use crate::services::discord::commands::reset_provider_session_if_pending;
         use crate::services::provider::ProviderKind;
@@ -395,7 +395,7 @@ mod truthful_tests {
         crate::services::discord::host_defer_gate::tests::map_channel(
             &shared,
             channel,
-            "herdr-model",
+            "hosted-model",
         )
         .await;
         shared

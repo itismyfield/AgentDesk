@@ -308,7 +308,7 @@ async fn finish_switch(f: &Fixture, pending: i64, old: &str, target: &str) {
     if old == "mac-a" {
         let native = work.routing_cleanup.native.as_ref().unwrap();
         assert_eq!(native["owner"], "idle-8486011");
-        assert_eq!(native["host"], "herdr");
+        assert_eq!(native["host"], "herdr_core");
     }
     assert_eq!(work.routing_cleanup.pending, pending);
     assert_eq!(work.routing_cleanup.target, target);
@@ -350,7 +350,11 @@ async fn o_home_change_adopts_idle_gateway_session_pg() {
     let marker = std::path::PathBuf::from(session_host::session_temp_path(owner, "spawn_nonce"));
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, binding.context.execution_nonce).unwrap();
-    std::fs::write(session_host::session_temp_path(owner, "host_kind"), "herdr").unwrap();
+    std::fs::write(
+        session_host::session_temp_path(owner, "host_kind"),
+        "herdr_core",
+    )
+    .unwrap();
     sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id) VALUES($1,'claude','idle',$2,'mac-a')")
         .bind(format!("fixture:{owner}")).bind(&f.channel).execute(&f.pool).await.unwrap();
     let _boot = home_boot(&f.channel, Some("mac-b"));
