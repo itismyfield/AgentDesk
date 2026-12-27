@@ -1249,6 +1249,11 @@ impl Desk<'_> {
     }
 
     async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
+        self.relaunch(meanwhile).await;
+        self.tick().await;
+    }
+
+    async fn relaunch(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
         use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
         self.stop().await;
         self.hook("Stop", "", None, json!({})).await;
@@ -1258,7 +1263,6 @@ impl Desk<'_> {
             Arc::downgrade(&self.rig.shared),
             ProviderKind::Claude,
         ));
-        self.tick().await;
     }
 
     async fn stop(&mut self) {
@@ -1546,6 +1550,49 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
             assert_eq!((desk.keys().join(" "), desk.posts()), ("1 2".to_owned(), 2));
         });
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_first_seen_while_its_card_is_being_read_keeps_that_card_pg() {
+    use crate::services::claude_tui::hook_server::CHOICE_REQUESTS;
+    use crate::test_support::wait::poll_within;
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_033, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let old = desk.shown(1).await;
+        desk.relaunch(|_| {}).await;
+        let held = loop {
+            let mut held = desk.rig.pool().begin().await.unwrap();
+            sqlx::query("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            CHOICE_REQUESTS.send_modify(|version| *version += 1);
+            let waiting = async || {
+                let read = sqlx::query_scalar::<_, String>(
+                    "SELECT query FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'
+                       AND query LIKE 'SELECT value FROM kv_meta%'",
+                );
+                let read = read.fetch_optional(desk.rig.pool()).await.unwrap();
+                read.ok_or_else(|| "no card read waits".to_owned())
+            };
+            let read = poll_within(waiting, WAIT_CAP, "a held card read").await;
+            if read.unwrap().ends_with("key=$1") {
+                break held;
+            }
+            held.rollback().await.unwrap();
+        };
+        await_within(desk.tick(), WAIT_CAP).await;
+        held.rollback().await.unwrap();
+        let kept = desk.renewed(1, &old).await;
+        assert!(desk.press(1, &kept, 0).await);
+        desk.used_bash("t1", "make").await;
+        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
+    });
 }
 
 #[cfg(unix)]
