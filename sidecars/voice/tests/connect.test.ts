@@ -9,6 +9,7 @@ import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
 import { modelConfig, ttsFrameBytes } from '../src/model_config.ts'
 import { voiceTransport } from '../src/transport.ts'
+import { talk } from './talk.ts'
 
 const snow = (n: number) => String((BigInt(Date.now() - 1420070400000 + 1000) << 22n) + BigInt(n))
 const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
@@ -26,12 +27,12 @@ async function room(t: TestContext) {
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
     dailyLimited: [] as string[], voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejectTtsCount: 0, decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
-  let key = ''
+  let key = '', playing = 0
   async function api(path: string, init: RequestInit) {
     const body = init.body && JSON.parse(String(init.body))
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/decision') {
-      classified.push(body.state)
+      classified.push(body.state.utterance)
       if (state.decisionFailure) throw new Error()
       if (state.changeDuringClassification) state.active = state.changeDuringClassification
       return Response.json({ answer: state.answer, confidence: state.confidence })
@@ -79,7 +80,7 @@ async function room(t: TestContext) {
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
       api, config: modelConfig({ voice: state.voice }), budget: new VoiceBudget(db), authorized: () => state.allowed,
       failed() { state.failures++ },
-      call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
+      call: { leave() {}, stopPlayback() { playing = 0 }, play(frame) { played.push(frame.pcm16.toString('utf16le')); playing = frame.pcm16.length; return true } },
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
@@ -118,7 +119,8 @@ async function room(t: TestContext) {
   let session = await start()
   return {
     db, state, posts, cancels, closed, classified, spoken, played, ttsCalls, commands: () => posts.filter(x => x.bot === 'command'),
-    async say(text: string, userId = owner) {
+    async say(text: string, userId = owner, interrupt = false) {
+      while (playing && !interrupt) { await this.progress(playing); await this.finishClip() }
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
       t.mock.timers.tick(1000)
@@ -132,6 +134,7 @@ async function room(t: TestContext) {
       await session.receive({ type: 'playbackProgress', generation: 1, userId: owner, acceptedBytes: bytes })
     },
     async finishClip() {
+      playing = 0
       await session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'finished' })
     },
     async leave() { await session.receive({ type: 'left', generation: 1 }); await setImmediate() },
@@ -158,7 +161,7 @@ test('voice_request_authority', async t => {
   await f.arrival()
   await f.finishClip()
   assert.match(f.played[1], /글로 기록/)
-  await f.say(f.played[1])
+  await f.say(f.played[1], owner, true)
   await f.say('외부로 보내지 마', snow(8))
   assert.equal(f.spoken.length, before)
   f.state.asr = 0.5
@@ -239,8 +242,8 @@ test('voice_request_delivery and voice_departure_keeps_text', async t => {
   assert.equal(f.commands().length, 1)
   assert.equal(f.commands()[0].channel_id, channel)
   assert.match(f.commands()[0].content, /읽기·조사만 한다.*글로 묻는다.*보고서 찾아줘/s)
-  assert.equal(f.spoken.filter(x => x === '찾아볼게요.').length, 1)
-  await f.progress(Buffer.byteLength('찾아볼게요.', 'utf16le'))
+  assert.equal(f.spoken.filter(x => x === '찾아볼게.').length, 1)
+  await f.progress(Buffer.byteLength('찾아볼게.', 'utf16le'))
   await f.finishClip()
   f.result(message, '조회 완료.')
   await f.poll()
@@ -299,7 +302,7 @@ test('voice_risky_word_keeps_classified_intent', async t => {
   f.state.answer = 'status'
   f.state.confidence = 0.99
   await f.say('배포 상태 알려줘')
-  assert.equal(f.played.at(-1), '현재 작업이 실행 중이에요.')
+  assert.equal(f.played.at(-1), '지금 작업이 돌고 있어.')
   assert.deepEqual(f.posts, [])
   assert.equal(f.state.approvals, 0)
   assert.equal(f.cancels.length, 1)
@@ -333,12 +336,12 @@ test('voice_uncertain_send_never_replays', async t => {
   await f.poll()
   assert.equal(f.commands().length, 1)
   assert.ok(f.posts.some(p => p.bot === 'notify' && p.content.includes('보냈는지')))
-  assert.ok(!f.spoken.includes('찾아볼게요.'))
+  assert.ok(!f.spoken.includes('찾아볼게.'))
 })
 
 test('voice_transcript_expires', async t => {
   const f = await room(t)
-  await f.say('보고서 확인해 줘')
+  await f.say('보고서 확인해 줘', owner, true)
   await f.leave()
   const read = (table: string) => f.db.prepare('SELECT * FROM ' + table).all()
   const expiry = Date.now() + 30 * 86_400_000
@@ -365,11 +368,11 @@ test('voice_interrupted_reply_is_not_heard', async t => {
   await f.finishClip()
   f.state.active = ''
   await f.say('다시 알려줘')
-  assert.equal(f.played.at(-1), '확인된 전경 작업이 없어요.')
+  assert.equal(f.played.at(-1), '지금 확인된 작업은 없어.')
   await f.progress(2)
   await f.leave()
   const log = f.db.prepare("SELECT transcript FROM recent_voice_log WHERE speaker='assistant'")
-  assert.deepEqual(log.all().map(r => r.transcript), ['현재 작업이 실행 중이에요.'])
+  assert.deepEqual(log.all().map(r => r.transcript).slice(1), ['지금 작업이 돌고 있어.'])
 })
 
 test('voice conversational synthesis failure is counted once without replay or incomplete text history', async t => {
@@ -390,7 +393,7 @@ test('voice conversational synthesis failure is counted once without replay or i
 
 test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t => {
   const f = await room(t)
-  const asked = /다시 말씀/, declined = /하지 않았/
+  const asked = /다시 말해/, declined = /하지 않았/
   const hear = async (text: string, reply: RegExp) => {
     const before = f.played.length
     await f.say(text)
@@ -403,7 +406,10 @@ test('voice_uncertain_intent_is_always_answered_aloud_and_never_posted', async t
   await hear('그거 합쳐 줘', asked)
   for (const text of ['그거 말이야', '이건 뭐야', '잘 모르겠어']) await hear(text, declined)
   f.state.answer = 'status'
-  await hear('배포 상태 알려줘', /실행 중/)
+  await hear('내 목소리 들려?', declined)
+  f.state.confidence = 0.7
+  await hear('배포 상태 알려줘', /돌고 있어/)
+  f.state.confidence = 0.6
   f.state.answer = 'work'
   await hear('그거 합쳐 줘', asked)
   await hear('그거 합쳐 달라고', declined)
@@ -432,8 +438,9 @@ test('voice_uncertain_stop_still_silences_the_reply', async t => {
   assert.equal(f.played.at(-1), '테스트 대답.')
   f.state.answer = 'stop'
   f.state.confidence = 0.7
-  await f.say('멈춰')
-  assert.match(f.played.at(-1)!, /다시 말씀/)
+  await f.progress(2)
+  await f.say('멈춰', owner, true)
+  assert.match(f.played.at(-1)!, /다시 말해/)
   await f.finishClip()
   assert.equal(f.db.prepare("SELECT count(*) AS count FROM voice_log WHERE speaker='assistant' AND transcript='테스트 대답.'").get()!.count, 0)
 })
@@ -444,7 +451,7 @@ test('voice confirms two rejected synthesis attempts and notifies only the activ
       const f = await room(child)
       f.state.answer = intent
       f.state.active = message
-      const text = intent === 'status' ? '현재 작업이 실행 중이에요.' : '테스트 대답.'
+      const text = intent === 'status' ? '지금 작업이 돌고 있어.' : '테스트 대답.'
       f.state.rejectTtsFor = text
       f.state.rejectTtsCount = 2
       await f.say('새 질문')
@@ -478,12 +485,12 @@ test('voice_daily_limit_switches_model_until_reset_and_never_ends_silent', async
   assert.deepEqual(f.posts, [])
   f.state.dailyLimited = [lite, flash]
   await models('안녕')
-  assert.deepEqual(f.played, ['지금은 소리로 읽을 수 없어서 글로 남겼어요.'])
+  assert.deepEqual(f.played, ['지금은 소리로 읽을 수 없어서 글로 남겼어.'])
   assert.deepEqual(f.posts, [{ bot: 'notify', channel_id: channel, content: reply }])
 })
 
 test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', async t => {
-  const reply = '테스트 대답.', noted = '지금은 소리로 읽을 수 없어서 글로 남겼어요.', unanswered = '지금은 답을 드리지 못했어요.'
+  const reply = '테스트 대답.', noted = '지금은 소리로 읽을 수 없어서 글로 남겼어.', unanswered = '지금은 답을 못 했어.'
   for (const [name, broken, heard, posted] of [
     ['answer model fails', { answerStatus: 503 }, unanswered, unanswered],
     ['synthesis is rejected twice', { ttsStatus: 429 }, noted, reply],
@@ -502,7 +509,7 @@ test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', 
 })
 
 test('voice_fixed_phrases_are_synthesized_once_per_voice', async t => {
-  const f = await room(t), phrase = '찾아볼게요.'
+  const f = await room(t), phrase = '찾아볼게.'
   const count = (list: string[]) => list.filter(x => x === phrase).length
   await f.say('보고서 찾아줘')
   await f.restart()
@@ -550,4 +557,59 @@ test('voice unfinished silence does not authorize ambiguous or consequential req
   assert.equal(f.state.approvals, 1)
   assert.match(String(f.state.decision.context), /다 삭제해 줄래$/)
   assert.deepEqual(f.commands(), [])
+})
+
+const said = (r: Awaited<ReturnType<typeof talk>>) => r.sounds.filter(s => s.done && !s.text.includes('30일')).map(s => s.text.trim())
+const question = { id: 'Q', at: 3, length: 1, text: '간식은 사과야. 확인해 줘.', intent: 'chat' }
+const ahead = '간식은 사과로 정했어.'
+
+test('voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused', async () => {
+  const long = '간식은 사과로 정했고 같이 먹을 우유와 물도 챙겨 두면 좋겠어.'
+  for (const [text, intent, limit] of [['알았어.', 'not_for_me', 1300], ['', 'not_for_me', 1300], ['민수야, 너는 남문에서 기다릴래?', 'not_for_me', 1600]] as const) {
+    for (const at of [6, 9]) {
+      const r = await talk([{ ...question, reply: () => long }, { id: 'M', at, length: 0.4, text, intent }], 22)
+      assert.deepEqual(said(r), [long], `${text} at ${at}`)
+      const parts = r.sounds.filter(s => s.text === long)
+      assert.equal(parts.reduce((ms, s) => ms + s.to - s.from + 20, 0), long.length * 100)
+      if (at === 9) assert.ok(parts.length === 2 && parts[1].from - 9400 <= limit, `resumed after ${parts[1]?.from - 9400}ms`)
+      assert.deepEqual([r.posts, r.cancels, r.decisions], [[], [], []])
+    }
+  }
+})
+
+test('voice_question_before_the_reply_is_heard_keeps_both_answers_in_order', async () => {
+  const next = { id: 'N', length: 1, text: '색깔만.', intent: 'chat', reply: () => '빨간색이야.' }
+  for (const [at, decideMs] of [[5.2, 300], [7, 300], [5.2, 4000]]) {
+    const r = await talk([{ ...question, decideMs, reply: () => ahead }, { ...next, at }], 22)
+    assert.deepEqual(said(r).join(' '), ahead + ' 빨간색이야.', `asked at ${at}, first decision ${decideMs}ms`)
+  }
+})
+
+test('voice_stop_speaking_drops_the_reply_and_leaves_the_running_work_alone', async () => {
+  const r = await talk([{ ...question, reply: () => ahead.repeat(4) }, { id: 'H', at: 9, length: 1, text: '그만 읽어. 일은 건드리지 마.', intent: 'stop_speaking' }], 22)
+  assert.ok(r.sounds.every(s => s.to < 9100 || !s.text.includes(ahead)))
+  assert.deepEqual([said(r), r.cancels], [[], []])
+})
+
+test('voice_follow_up_is_answered_from_what_was_said_and_heard_in_this_call', async () => {
+  const filler = Array.from({ length: 12 }, (_, i) => ({ id: 'F' + i, at: 13 + i * 10, length: 1, text: `${i}번 이야기 ${'가'.repeat(400)}`, intent: 'chat', reply: () => '응.' }))
+  const r = await talk([{ ...question, text: '연습할 말은 살구색 우산이야.', reply: () => '좋아, 외웠어.' }, ...filler,
+    { id: 'R', at: 140, length: 1, text: '아까 색깔이 뭐였지?', intent: 'chat', reply: input => {
+      const { conversation = [] } = JSON.parse(input) as { conversation?: { role: string; text: string }[] }
+      const known = conversation.some(x => x.role === 'user' && x.text.includes('살구색')) && conversation.some(x => x.role === 'assistant' && x.text.includes('외웠어'))
+      return known && !/30일|돌고 있어/.test(JSON.stringify(conversation)) ? '살구색이야.' : '모르겠어.'
+    } }], 150)
+  assert.equal(said(r).at(-1), '살구색이야.')
+  assert.equal(r.timing.length, 14)
+  assert.ok(r.timing.every(row => Number(row.first_text_ms) >= 0 && Number(row.first_clip_ms) >= Number(row.first_text_ms)))
+})
+
+test('voice_waiting_decision_blocks_new_work_but_not_talk_and_spoken_approval_creates_nothing', async () => {
+  const r = await talk([{ id: 'A', at: 3, length: 1, text: '승인할게.', intent: 'approval' },
+    { id: 'W', at: 10, length: 1, text: '초안을 지워 줘.', intent: 'work' },
+    { id: 'T', at: 20, length: 1, text: '지운 거야, 기다리는 거야?', intent: 'chat', reply: input => input.includes('초안을 지워 줘') ? '아직 기다리고 있어.' : '모르겠어.' },
+    { id: 'N', at: 30, length: 1, text: '참가비도 결제해 줘.', intent: 'work' }], 40)
+  assert.deepEqual(r.decisions.map(d => String(d.context).split('\n')[1]), ['초안을 지워 줘.'])
+  assert.ok(said(r).includes('아직 기다리고 있어.'))
+  assert.equal(r.posts.filter(p => p.bot === 'command').length, 0)
 })
