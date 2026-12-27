@@ -1,4 +1,4 @@
-import { ChevronRight, GitPullRequest } from "lucide-react";
+import { ArrowDownWideNarrow, ChevronRight, GitPullRequest } from "lucide-react";
 import { useId, useState } from "react";
 import type { Project, ProjectItem } from "../../api/projects";
 import { ItemProgress } from "./ProjectBoard";
@@ -8,14 +8,18 @@ import { Button } from "../../kit/free/button-clean";
 import AgentPersona from "../AgentPersona";
 import { Cap, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
 import ProjectDependencies from "./ProjectDependencies";
-import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
+import { TASK_TOGGLE, TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { TODO_STAGE, type Board } from "./projectQueries";
 import { plainLine } from "../../lib/plainLine";
 import { isFinished, itemNumber, needsAttention, waitingLine, type Tr } from "./projectView";
 
 const PAGE = 30;
 
-const SECTIONS: Array<{ id: "waiting" | "active" | "pending" | "todo" | "done"; label: [string, string]; tone: DotTone }> = [
+type Section = { id: "waiting" | "active" | "pending" | "todo" | "done" | "priority"; label: [string, string]; tone: DotTone };
+const PRIORITY: Section[] = [{ id: "priority", label: ["미완료", "Unfinished"], tone: "neutral" }];
+const RANK = { "0": 0, "0'": 1, "1": 2, "2": 3 };
+const rank = ({ priority }: ProjectItem) => priority === null ? 4 : RANK[priority];
+const SECTIONS: Section[] = [
   { id: "waiting", label: ["확인 필요", "Needs attention"], tone: "warn" },
   { id: "active", label: ["진행 중", "Running"], tone: "info" },
   { id: "pending", label: ["기다림", "Waiting"], tone: "neutral" },
@@ -34,8 +38,11 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
   const filter = useTaskFilter(board.items);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [shown, setShown] = useState<Record<string, number>>({});
-  const sections = SECTIONS.flatMap((section) => {
-    const items = filter.matching.filter((item) => sectionOf(item) === section.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const [byPriority, setByPriority] = useState(false);
+  const sections = (byPriority ? PRIORITY : SECTIONS).flatMap((section) => {
+    const items = filter.matching
+      .filter((item) => byPriority ? !isFinished(item) : sectionOf(item) === section.id)
+      .sort((a, b) => (byPriority && rank(a) - rank(b)) || b.updated_at.localeCompare(a.updated_at));
     const more = section.id === "done" && !filter.filtered && Boolean(board.finishedCursor);
     const isOpen = open[section.id] ?? (section.id !== "done" || filter.filtered);
     const limit = shown[section.id] ?? PAGE;
@@ -45,10 +52,19 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
 
   return (
     <div data-testid="project-task-list" className="grid min-w-0 gap-3">
-      <TaskFilterBar filter={filter} tr={tr} />
+      <TaskFilterBar filter={filter} tr={tr}>
+        <button type="button" aria-pressed={byPriority} onClick={() => setByPriority((value) => !value)} className={TASK_TOGGLE}>
+          <ArrowDownWideNarrow size={14} aria-hidden />{tr("우선순위순", "By priority")}
+        </button>
+      </TaskFilterBar>
       <ProjectDependencies project={project} board={board} selectedId={selectedId} tr={tr} onMoreFinished={onMoreFinished}
         visible={new Map(sections.flatMap(({ visible }) => visible).map(({ id }, i) => [id, i]))} />
-      {sections.length === 0 ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.") : tr("아직 일감이 없어요.", "No items yet.")}</Cap> : null}
+      {sections.length === 0 && (
+        <Cap className="block py-8 text-center">
+          {filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.")
+            : byPriority ? tr("미완료 일감이 없어요.", "No unfinished items.") : tr("아직 일감이 없어요.", "No items yet.")}
+        </Cap>
+      )}
       {sections.map((section) => {
         const { isOpen, limit, visible } = section;
         const rest = section.total - visible.length;
@@ -84,6 +100,9 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
                       className={cn("flex min-h-10 w-full min-w-0 items-center gap-3 border-0 border-t border-[var(--line-soft)] bg-transparent px-3 py-2 text-left first:border-t-0 max-[899px]:min-h-12 max-[899px]:flex-wrap max-[899px]:gap-x-2 max-[899px]:gap-y-1", ROW_HOVER_CLASS)}
                     >
                       <span className="w-14 shrink-0 truncate font-mono text-[11px] text-[var(--fg-muted)] max-[899px]:w-auto max-[899px]:max-w-32">{itemNumber(item)}</span>
+                      {byPriority && <span className="w-10 shrink-0 text-xs font-semibold tabular-nums text-[var(--fg-dim)]">
+                        {item.priority === null ? tr("미지정", "Unset") : tr(`${item.priority}순위`, `P${item.priority}`)}
+                      </span>}
                       <span className="grid min-w-0 flex-1 max-[899px]:order-first max-[899px]:basis-full">
                         <span className={cn("truncate text-[13.5px] leading-5 max-[899px]:line-clamp-2 max-[899px]:whitespace-normal", isFinished(item) ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
                         {why ? <Cap className="truncate" title={why}>{why}</Cap> : null}
