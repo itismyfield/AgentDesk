@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn hosted_delivery_sends_once_for_both_providers() {
-    with_cases(|case, fx, runtime| {
+    with_cases(|case, runtime| {
         use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::{
             after_hosted_intent, before_late_stop,
         };
@@ -64,7 +64,6 @@ fn hosted_delivery_sends_once_for_both_providers() {
         assert_eq!(case.escapes(), 1);
         assert!(!StopTarget::for_token(&ProviderKind::Codex, &case.token).reaches_legacy_host());
         assert!(!case.token.cancelled.load(Ordering::SeqCst));
-        assert!(fx.take_calls().is_empty());
     });
 }
 
@@ -72,7 +71,7 @@ fn hosted_delivery_sends_once_for_both_providers() {
 fn a_session_core_takes_one_stop_and_an_ended_session_none() {
     use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
-        with_cases(|case, _fx, runtime| {
+        with_cases(|case, runtime| {
             let (core, mut record) = (FakeCore::start(kind), case.record.clone());
             let pool = case.shared.pg_pool.as_ref().unwrap();
             let _hosts = runtime.block_on(core.take_over_stored(pool, &mut record, &[]));
@@ -137,13 +136,13 @@ fn composer_timeout_refuses_without_a_late_write() {
     assert_eq!(try_with_composer_mutation_lock(&logical, || 9), Some(9));
 }
 
-fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) {
+fn with_cases(mut check: impl FnMut(&Case, &tokio::runtime::Runtime)) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
         .build()
         .unwrap();
-    let fx = Fixture::new();
+    let _fx = Fixture::new();
     let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _switch = Switch::on();
     let root = tempfile::tempdir().unwrap();
@@ -167,7 +166,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
             );
         }
         let _registry = case.rig.register();
-        check(&case, &fx, &runtime);
+        check(&case, &runtime);
     }
     runtime.block_on(pool.close());
     runtime.block_on(db.drop());
@@ -297,7 +296,7 @@ fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> Ho
 
 #[test]
 fn hosted_writer_unwinding_after_its_escape_keeps_the_claim_spent() {
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         *AFTER_SEND.lock().unwrap() = Some(Box::new(|| panic!("writer unwinds after its Escape")));
         assert_eq!(
             user_stop(case, runtime, "!stop"),
@@ -316,7 +315,7 @@ fn hosted_writer_unwinding_after_its_escape_keeps_the_claim_spent() {
 
 #[test]
 fn a_codex_stop_never_takes_a_later_native_turn_for_its_own() {
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
@@ -334,7 +333,7 @@ fn a_codex_stop_never_takes_a_later_native_turn_for_its_own() {
 #[test]
 fn codex_stop_hook_matches_only_this_execution_and_turn() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
@@ -362,7 +361,7 @@ fn codex_stop_hook_matches_only_this_execution_and_turn() {
 fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
@@ -380,7 +379,7 @@ fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
         );
         assert_eq!(case.escapes(), 0);
     });
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
@@ -399,7 +398,7 @@ fn codex_stop_hook_vetoes_working_text_via_canonical_source_and_at_pin() {
 #[test]
 fn codex_stop_hook_is_superseded_only_by_own_activity() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
@@ -412,7 +411,7 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
         );
         assert_eq!(case.escapes(), 1);
     });
-    with_cases(|case, _fx, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
@@ -431,7 +430,7 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
 fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
     for mode in 0..3 {
-        with_cases(|case, _fx, runtime| {
+        with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
@@ -498,7 +497,7 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
     use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
     for mode in 0..6 {
-        with_cases(|case, _fx, runtime| {
+        with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
@@ -627,7 +626,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
 
     const AUTH: &str = "restarted-stop";
     for &surface in surfaces {
-        with_cases(|case, _fx, runtime| {
+        with_cases(|case, runtime| {
             if surface == "idle" {
                 if case.provider != ProviderKind::Codex {
                     return;

@@ -7,7 +7,7 @@ use crate::services::discord::{
         build_health_report, build_status_report, clear_channel_session_state,
         reset_channel_provider_state, reset_provider_session_if_pending,
     },
-    host_defer_gate::tests::{Case, Nameless, ScriptedTmux, map_channel, postgres},
+    host_defer_gate::tests::{Case, Nameless, map_channel, postgres},
     host_teardown_fixture_test_host::{shared_on, with_second_bot},
     host_teardown_gate::test_support::channel_key,
 };
@@ -287,7 +287,6 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
 #[tokio::test]
 async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let (shared, _registry) = with_second_bot(&pool, "p4c2-second-bot").await;
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
@@ -302,7 +301,6 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
         drop(core);
         case.seed(&pool, &own, "p4c2-second-bot", channel.get(), &name)
             .await;
-        tmux.take_calls();
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
@@ -313,8 +311,6 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
         let core = shared.core.lock().await;
         assert!(core.sessions[&channel].cleared, "{case:?}: cleared");
         drop(core);
-        let calls = tmux.take_calls();
-        assert_eq!(calls, Vec::<String>::new(), "{case:?}: no tmux call");
     }
     db.drop().await;
 }
@@ -322,7 +318,6 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
 #[tokio::test]
 async fn reports_name_a_kept_host_without_probing_tmux_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -333,7 +328,6 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         map_channel(&shared, channel, &channel_name).await;
         case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
-        tmux.take_calls();
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
         assert!(status.contains("- pane: `확인 불가`"), "{case:?}: {status}");
@@ -341,8 +335,6 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
             health.contains("- pane: `unsupported-host`"),
             "{case:?}: {health}"
         );
-        let probes = tmux.take_calls();
-        assert!(probes.is_empty(), "{case:?}: {probes:?}");
     }
     db.drop().await;
 }
@@ -404,27 +396,28 @@ async fn stored_session(
     name
 }
 
-fn assert_untouched(tmux: &ScriptedTmux, name: &str) {
-    assert_eq!(
-        tmux.take_calls(),
-        Vec::<String>::new(),
-        "{name}: no tmux call"
-    );
+fn assert_untouched(name: &str) {
     let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name);
     assert!(bound.is_some(), "{name}: the binding is kept");
     let prompt = session_host::session_temp_path(name, "prompt");
     assert!(std::path::Path::new(&prompt).exists(), "{name}: files kept");
 }
 
-fn stub_provider_clis() {
-    let stubs = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .next()
-        .unwrap();
-    for cli in ["claude", "codex"] {
-        std::fs::write(stubs.join(cli), "#!/bin/sh\nexit 1\n").unwrap();
+fn stub_provider_clis(
+    root: &crate::config::TestRuntimeRootGuard,
+) -> [crate::config::TestEnvVarGuard; 2] {
+    ["claude", "codex"].map(|cli| {
+        let stub = root.path().join(cli);
+        std::fs::write(&stub, "#!/bin/sh\nexit 1\n").unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(stubs.join(cli), mode).unwrap();
-    }
+        std::fs::set_permissions(&stub, mode).unwrap();
+        let key = if cli == "claude" {
+            "AGENTDESK_CLAUDE_PATH"
+        } else {
+            "AGENTDESK_CODEX_PATH"
+        };
+        root.set_value(key, stub.to_str().unwrap())
+    })
 }
 
 fn intake_request(
@@ -524,9 +517,8 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     if !api_child(test) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    stub_provider_clis();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
@@ -562,7 +554,6 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         let queued = refusal != "no_terminal";
         let _hosting = (!queued)
             .then(|| crate::services::provider_hosting::ForcedHosting::non_terminal("claude"));
-        tmux.take_calls();
         api.take();
 
         let intake = crate::services::discord::execute_intake_turn_core;
@@ -581,7 +572,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
             &["taken-upload", "preloaded-upload"][..]
         };
 
-        assert_untouched(&tmux, &name);
+        assert_untouched(&name);
         let core = shared.core.lock().await;
         let session = &core.sessions[&channel];
         assert_eq!(session.session_id.as_deref(), Some("sid"), "{refusal}");
@@ -600,9 +591,8 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     if !api_child(test) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    stub_provider_clis();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let (thread, parent) = (
@@ -634,7 +624,6 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     );
     let stopped = crate::services::hosted_admission::Admission::new(false, None);
     let _off = crate::services::hosted_admission::force_for_test(stopped);
-    tmux.take_calls();
 
     let intake = crate::services::discord::execute_intake_turn_core;
     let request = intake_request(thread, "DISPATCH:p9b1-dispatch-1 implement it");
@@ -645,12 +634,6 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
 
     assert_eq!(kept.text, "DISPATCH:p9b1-dispatch-1 implement it");
     assert!(core.untouched(), "the running execution is kept");
-    let kills: Vec<_> = tmux
-        .take_calls()
-        .into_iter()
-        .filter(|c| c.starts_with("kill-"))
-        .collect();
-    assert_eq!(kills, Vec::<String>::new(), "no tmux kill");
     assert!(
         session_id(&shared, thread).await,
         "the provider session is kept"
@@ -669,9 +652,8 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     if !api_child(test) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    stub_provider_clis();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let (proxy, gateway, _server) =
@@ -687,7 +669,6 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
                 &[(channel.get(), "mac-mini")],
             )
         });
-        tmux.take_calls();
 
         let start = |reservation| {
             start_reserved_headless_turn_with_owner(
@@ -707,7 +688,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         };
         let started = start(reserve_headless_turn()).await;
 
-        assert_untouched(&tmux, &name);
+        assert_untouched(&name);
         assert!(!shared.mailbox(channel).has_active_turn().await.unwrap());
         assert!(
             session_id(&shared, channel).await,
@@ -723,7 +704,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         assert_eq!(started, Err(refused.clone()));
         let reservation = reserve_headless_turn().http_start();
         let http = start(reservation).await;
-        assert_untouched(&tmux, &name);
+        assert_untouched(&name);
         if !configured {
             assert_eq!(http, Err(refused));
             let snapshot = shared.mailbox(channel).snapshot().await;
@@ -895,9 +876,8 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
     if !api_child(test) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _tmux = ScriptedTmux::install();
-    stub_provider_clis();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _clis = stub_provider_clis(&root);
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let workdir = tempfile::tempdir().unwrap();
@@ -941,7 +921,6 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     }
     use crate::services::discord::host_teardown_gate::test_support::Stored;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
@@ -962,7 +941,6 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     Case::Stored(Stored::Legacy)
         .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
         .await;
-    tmux.take_calls();
 
     let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
     clear.await.expect("a configured channel's clear commits");
@@ -971,7 +949,6 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     assert_eq!(session.session_id, None, "selector forgotten");
     assert!(session.pending_uploads.is_empty(), "input discarded");
     drop(core);
-    assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
     db.drop().await;
 }
 

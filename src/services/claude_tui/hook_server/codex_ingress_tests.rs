@@ -595,7 +595,6 @@ fn codex_marker_failure_retries_the_durable_source_without_a_duplicate_event() {
 fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_source() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::new();
-    let _tmux = dedupe::binding_context::tests::fake_tmux(h.root.path());
     write(&h.path, &h.header);
     let marker = session_host::session_temp_path(
         &h.context.tmux_session,
