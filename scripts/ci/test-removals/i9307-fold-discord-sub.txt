@@ -1,0 +1,3 @@
+adk-discord services::discord::host_liveness::krx_discord_dl_tests::runtime_store_durable_publish::nested_watch_owns_file_sync_until_dropped | removed | #11789 중첩 시험 관찰기의 호출 횟수만 반복한다. 파일 동기화 실패 시 기존 내용을 보존하는 검증은 publication_failures_at_each_stage에 남긴다.
+agentdesk services::discord::restart_report::capacity::tests::capacity_counts_every_kind_and_preserves_r0 | removed | #11789 제품에서 쓰지 않는 시험 전용 용량 계산을 값만 바꿔 반복한다. 실제 재시작 보고서 처리 시험은 남긴다.
+agentdesk services::discord::restart_report::model::tests::* | removed | #11789 시험 전용 재시작 판정과 호출 횟수만 확인한다. 실제 시도 간 경합과 옛 보고서 판독은 남긴다.
