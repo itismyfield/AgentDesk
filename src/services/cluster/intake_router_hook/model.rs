@@ -166,12 +166,7 @@ pub(super) fn build_payload_for_insert(
         target_instance_id: target.to_string(),
         forwarded_by_instance_id: ctx.leader_instance_id.to_string(),
         provider: ctx.provider.to_string(),
-        required_labels: serde_json::Value::Array(
-            preferred_labels
-                .iter()
-                .map(|s| serde_json::Value::String(s.clone()))
-                .collect(),
-        ),
+        required_labels: serde_json::json!(preferred_labels),
         channel_id: ctx.channel_id.to_string(),
         user_msg_id: ctx.user_msg_id.to_string(),
         replay_source_message_ids: ctx.replay_source_message_ids.map(<[String]>::to_vec),

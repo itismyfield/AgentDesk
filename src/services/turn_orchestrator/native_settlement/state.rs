@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub use super::super::queued_head::OriginalGroup;
 use super::super::queued_head::{
     QueueIdentity,
+    v2::NativeReservation,
     v2_types::{AttemptRef, AttemptSource},
 };
 use super::*;
@@ -459,10 +460,18 @@ impl Barrier {
         b: crate::services::tui_o::writer::input_facts::native::Barrier,
     ) -> Result<Self, String> {
         let bytes = serde_json::to_vec(&b).map_err(|error| error.to_string())?;
-        Ok(Self::ForeignPrompt(Self::foreign_witness(
-            b,
-            blake3::hash(&bytes).to_hex().to_string(),
-        )))
+        Ok(Self::ForeignPrompt(Box::new(ForeignWitness {
+            digest: blake3::hash(&bytes).to_hex().to_string(),
+            namespace: b.namespace,
+            ticket: b.ticket,
+            membership_range: b.membership_range,
+            membership_row: b.membership_row,
+            foreign_range: b.foreign_range,
+            foreign_row: b.foreign_row,
+            foreign_hashes: b.foreign_hashes,
+            through: b.through,
+            registrations_fingerprint: b.registrations_fingerprint,
+        })))
     }
 
     #[cfg(unix)]
@@ -505,33 +514,6 @@ impl Barrier {
                 registrations_fingerprint: w.registrations_fingerprint.clone(),
             },
         )
-    }
-
-    #[cfg(unix)]
-    pub(super) fn observed_through(&self) -> Option<u64> {
-        match self {
-            Self::ForeignPrompt(w) => Some(w.through),
-            _ => None,
-        }
-    }
-
-    #[cfg(unix)]
-    fn foreign_witness(
-        b: crate::services::tui_o::writer::input_facts::native::Barrier,
-        digest: String,
-    ) -> Box<ForeignWitness> {
-        Box::new(ForeignWitness {
-            digest,
-            namespace: b.namespace,
-            ticket: b.ticket,
-            membership_range: b.membership_range,
-            membership_row: b.membership_row,
-            foreign_range: b.foreign_range,
-            foreign_row: b.foreign_row,
-            foreign_hashes: b.foreign_hashes,
-            through: b.through,
-            registrations_fingerprint: b.registrations_fingerprint,
-        })
     }
 
     pub(super) fn complete(&mut self, barrier: &Self) -> Result<bool, Refusal> {
@@ -1197,9 +1179,7 @@ impl Floor {
     }
 
     pub(super) fn admits_source(&self, source: &SourceId) -> bool {
-        self.sources
-            .get(source)
-            .is_none_or(|ordinal| self.admits(*ordinal))
+        !self.covers_source(source)
     }
 
     pub(super) fn covers_source(&self, source: &SourceId) -> bool {
@@ -1666,34 +1646,6 @@ pub(super) fn release_route(
 
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use sha2::{Digest, Sha256};
-impl Attribution {
-    fn live(
-        channel: u64,
-        epoch: u64,
-        key: &AttemptRef,
-        followers: &[QueueIdentity],
-        owning_episode: Option<Episode>,
-        digest: [u8; 32],
-        frame_class_hash: String,
-    ) -> Self {
-        Self {
-            key: key.clone(),
-            followers: followers.to_vec(),
-            owning_episode,
-            history_digest: None,
-            channel: Some(channel),
-            source: None,
-            extra: Default::default(),
-            exact_frame_hash: hex::encode(digest),
-            frame_class_hash,
-            receipts: Vec::new(),
-            absorbed_membership: None,
-            queue_refusal: None,
-            source_grant: None,
-            planned_epoch: epoch,
-        }
-    }
-}
 
 #[cfg(unix)]
 impl ChannelSettlement {
@@ -1733,15 +1685,7 @@ impl ChannelStore {
             .v2_native_reservation(key, original, &namespace)
             .await
             .map_err(StoreError::Reservation)?;
-        let attempt = self
-            .plan_reserved_first_key(
-                epoch,
-                key,
-                &expected.frame,
-                &expected.followers,
-                expected.episode.clone(),
-            )
-            .await?;
+        let attempt = self.plan_reserved_first_key(epoch, key, &expected).await?;
         let valid = mailbox
             .v2_native_reservation(key, original, &namespace)
             .await
@@ -1793,7 +1737,7 @@ impl ChannelStore {
         if original.channel_id != Some(state.channel) {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
-        if self.settlement().unconfirmed_clear().is_some() {
+        if state.unconfirmed_clear().is_some() {
             return Err(StoreError::Refused(Refusal::AdmissionHeld));
         }
         self.sweep_replays(mailbox, now).await?;
@@ -1805,15 +1749,7 @@ impl ChannelStore {
             .map_err(StoreError::Reservation)?;
         self.retain_replays(mailbox, key, &expected.followers, now)
             .await?;
-        let attempt = self
-            .plan_reserved_first_key(
-                epoch,
-                key,
-                &expected.frame,
-                &expected.followers,
-                expected.episode.clone(),
-            )
-            .await?;
+        let attempt = self.plan_reserved_first_key(epoch, key, &expected).await?;
         let (key, original) = (key.clone(), original.clone());
         let armed = mailbox
             .v2_request(move |slot| {
@@ -1829,7 +1765,7 @@ impl ChannelStore {
         match armed {
             Ok(permit) => Ok((attempt, permit)),
             Err(error) => {
-                self.abandon_unarmed(&attempt).await?;
+                self.abandon_unarmed(attempt, false).await?;
                 Err(error)
             }
         }
@@ -1839,24 +1775,30 @@ impl ChannelStore {
         &mut self,
         epoch: u64,
         key: &AttemptRef,
-        frame: &str,
-        followers: &[QueueIdentity],
-        owning_episode: Option<Episode>,
+        reservation: &NativeReservation,
     ) -> Result<AttemptId, StoreError> {
         let state = self.settlement();
-        if let Some((_, refusal)) = state.committed.replays(key, followers).next() {
+        if let Some((_, refusal)) = state.committed.replays(key, &reservation.followers).next() {
             return Err(StoreError::Refused(refusal));
         }
-        let digest = Sha256::digest(frame.as_bytes()).into();
-        let attribution = Attribution::live(
-            state.channel(),
-            epoch,
-            key,
-            followers,
-            owning_episode,
-            digest,
-            format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
-        );
+        let frame = &reservation.frame;
+        let digest: [u8; 32] = Sha256::digest(frame.as_bytes()).into();
+        let attribution = Attribution {
+            key: key.clone(),
+            followers: reservation.followers.clone(),
+            owning_episode: reservation.episode.clone(),
+            history_digest: None,
+            channel: Some(state.channel()),
+            source: None,
+            extra: Default::default(),
+            exact_frame_hash: hex::encode(digest),
+            frame_class_hash: format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
+            receipts: Vec::new(),
+            absorbed_membership: None,
+            queue_refusal: None,
+            source_grant: None,
+            planned_epoch: epoch,
+        };
         let (attempt, ticket) = attribution.ids(&self.namespace);
         let plan = SettlementEvent::Plan {
             attempt: attempt.clone(),
@@ -2015,12 +1957,7 @@ impl ChannelStore {
         match input.phase {
             Planned { .. } | Bound { .. } if attr.channel.is_some() => {
                 let restored = attr.planned_epoch != 0 && attr.planned_epoch < state.epoch();
-                let release = NativeUnissued {
-                    attempt: id.clone(),
-                    restored,
-                };
-                self.commit_event(SettlementEvent::AbandonNativeUnkeyed(release))
-                    .await?;
+                self.abandon_unarmed(id.clone(), restored).await?;
             }
             Abandoned { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Interrupted) => (),
             _ => return Ok(()),
@@ -2215,12 +2152,7 @@ impl ChannelStore {
         }
         for attempt in pending {
             outstanding.push(attempt.clone());
-            let release = NativeUnissued {
-                attempt,
-                restored: true,
-            };
-            self.commit_event(SettlementEvent::AbandonNativeUnkeyed(release))
-                .await?;
+            self.abandon_unarmed(attempt, true).await?;
         }
         for id in outstanding {
             self.finish_return(mailbox, &id).await?;
@@ -2229,10 +2161,14 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    async fn abandon_unarmed(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
+    async fn abandon_unarmed(
+        &mut self,
+        attempt: AttemptId,
+        restored: bool,
+    ) -> Result<(), StoreError> {
         self.commit_event(SettlementEvent::AbandonNativeUnkeyed(NativeUnissued {
-            attempt: attempt.clone(),
-            restored: false,
+            attempt,
+            restored,
         }))
         .await
         .map(|_| ())
@@ -2263,9 +2199,7 @@ impl ChannelStore {
     #[cfg(unix)]
     fn build_evidence_registrations(&self) -> EvidenceList {
         self.settlement()
-            .committed
-            .attempts
-            .iter()
+            .attempts()
             .filter_map(|(id, attempt)| {
                 let live = attempt.attribution.as_ref()?;
                 Some(std::sync::Arc::new(native::EvidenceRegistration {
@@ -2354,8 +2288,7 @@ impl ChannelStore {
         let live = self
             .settlement()
             .attempt(attempt)
-            .and_then(|a| a.attribution.as_ref())
-            .filter(|a| a.channel.is_some())
+            .and_then(Attempt::live)
             .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
         if live.native_ticket().as_ref() != Some(ticket)
             || live.exact_frame_hash != exact_frame_hash
@@ -2382,9 +2315,10 @@ impl ChannelStore {
         if self.native_ticket(attempt).as_ref() != Some(ticket) {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
-        let through = proof
-            .observed_through()
-            .ok_or(StoreError::Refused(Refusal::UnprovenSupersession))?;
+        let Barrier::ForeignPrompt(witness) = &proof else {
+            return Err(StoreError::Refused(Refusal::UnprovenSupersession));
+        };
+        let through = witness.through;
         self.check_source_owner(attempt, Some((through, through)))?;
         self.commit_event(SettlementEvent::RecordObservedBarrier {
             attempt: attempt.clone(),

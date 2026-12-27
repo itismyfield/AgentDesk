@@ -5,21 +5,6 @@ use std::os::unix::fs::MetadataExt;
 
 const SESSION: &str = "019e660d-4859-7522-9cee-8ba7c4e7c745";
 
-fn launchable() -> CodexHostedLaunchable {
-    CodexHostedLaunchable {
-        codex_bin: "/usr/bin/true".into(),
-        resolution: crate::services::platform::BinaryResolution {
-            resolved_path: Some("/usr/bin/true".into()),
-            requested_binary: "codex".into(),
-            canonical_path: None,
-            source: None,
-            attempts: vec![],
-            failure_kind: None,
-            exec_path: None,
-        },
-    }
-}
-
 #[test]
 fn codex_hosted_prepare_resumes_only_with_exact_restart_source() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -59,8 +44,9 @@ fn codex_hosted_prepare_resumes_only_with_exact_restart_source() {
     let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
         ProviderKind::Codex,
     );
+    let launchable = CodexHostedLaunchable::for_tests("/usr/bin/true");
     let command =
-        prepare_codex_hosted_launch(&prepared, &launchable(), &options, &overlay, root.path())
+        prepare_codex_hosted_launch(&prepared, &launchable, &options, &overlay, root.path())
             .expect("an exact restart resume must reach the actual Hosted argv preparation");
     assert_eq!(command.cwd, root.path());
     let script = session_host::session_temp_path("restart-argv", "sh");
@@ -128,7 +114,7 @@ fn codex_hosted_prepare_resumes_only_with_exact_restart_source() {
             path: prepared.path.clone(),
         };
         assert!(
-            prepare_codex_hosted_launch(&rejected, &launchable(), &options, &overlay, root.path())
+            prepare_codex_hosted_launch(&rejected, &launchable, &options, &overlay, root.path())
                 .is_err(),
             "restart resume must reject {invalid} evidence"
         );

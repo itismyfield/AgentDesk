@@ -44,15 +44,6 @@ pub enum Progress {
     Absent(Box<NotFoundEvidence>),
 }
 
-impl Progress {
-    pub(crate) fn covered(&self) -> bool {
-        matches!(
-            self,
-            Self::FirstPassDone { .. } | Self::Present | Self::Absent(_)
-        )
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct PassCursor {
     number: u8,
@@ -65,7 +56,7 @@ pub(crate) struct PassCursor {
 }
 
 pub struct ProbeSession {
-    scope: EvidenceScope,
+    pub(in crate::services::tui_o::repost) scope: EvidenceScope,
     proof_ids: Vec<u64>,
     settled_at: Instant,
     cursor: Option<PassCursor>,

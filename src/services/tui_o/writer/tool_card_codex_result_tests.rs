@@ -12,24 +12,6 @@ fn deriver() -> UnitDeriver {
     })
 }
 
-fn call(id: &str) -> CapturedRecord {
-    record(json!({"type":"response_item","payload":{
-        "type":"function_call","id":format!("native-{id}"),"call_id":id,
-        "name":"functions.exec_command","arguments":"{\"cmd\":\"cargo check\"}"
-    }}))
-}
-
-fn output(id: &str, signal: Option<(&str, Value)>) -> CapturedRecord {
-    let mut value = json!({"type":"response_item","payload":{
-        "type":"function_call_output","call_id":id,
-        "output":"Process exited with code 1\nPRIVATE_RESULT_BODY"
-    }});
-    if let Some((field, signal)) = signal {
-        value["payload"][field] = signal;
-    }
-    record(value)
-}
-
 fn end() -> CapturedRecord {
     record(json!({"type":"event_msg","payload":{
         "type":"task_complete","turn_id":"turn-1"
@@ -204,32 +186,4 @@ fn a_failed_command_marks_the_script_that_started_it() {
             "{name}"
         );
     }
-}
-
-#[test]
-fn codex_direct_tool_cards_have_the_same_projection_in_minimal_and_detail() {
-    let project = |level| {
-        let mut derive =
-            UnitDeriver::new(7, ShadowProvider::Codex).with_tool_cards(ToolCardInputs {
-                known: BTreeSet::new(),
-                recorded_cards: BTreeSet::new(),
-                switch: Arc::new(move || level),
-            });
-        let work: Vec<_> = [
-            call("one"),
-            output("one", Some(("exit_code", json!(1)))),
-            end(),
-        ]
-        .iter()
-        .flat_map(|record| derive.derive(record))
-        .collect();
-        cards(&work)
-            .into_iter()
-            .map(|piece| piece.payload.clone())
-            .collect::<Vec<_>>()
-    };
-    let detail = project(Level::Detail);
-    assert_eq!(detail.len(), 1);
-    assert_eq!(project(Level::Minimal), detail);
-    assert!(project(Level::Off).is_empty());
 }

@@ -20,26 +20,7 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 
             persist_sigterm_state(&shared_for_signal, &provider_for_shutdown, before_final).await;
 
-            if shared_for_signal
-                .restart
-                .shutdown_counted
-                .compare_exchange(
-                    false,
-                    true,
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Relaxed,
-                )
-                .is_ok()
-            {
-                if shared_for_signal
-                    .restart
-                    .shutdown_remaining
-                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
-                    == 1
-                {
-                    std::process::exit(0);
-                }
-            }
+            super::boot_sigterm::release_boot_slot(&shared_for_signal, || true);
         }
         #[cfg(not(unix))]
         let _ = (source, shared_for_signal, provider_for_shutdown);

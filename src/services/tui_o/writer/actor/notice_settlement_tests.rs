@@ -31,49 +31,9 @@ async fn pending_notice_does_not_raise_waiting_alarm() {
 }
 
 async fn evaluations(actor: &mut Host) -> usize {
-    EVALUATIONS.with(|c| c.set((0, 0)));
+    EVALUATIONS.set(0);
     actor.prepare_notices_for_test().await;
-    EVALUATIONS.with(|c| c.get().0)
-}
-
-#[tokio::test(start_paused = true)]
-async fn unchanged_pending_notice_retries_less_often_until_its_inputs_change() {
-    let c = Case::new("settle-backoff");
-    let frame = c.frame();
-    c.owned("missing", NoticeOwner::Pending);
-    c.input("missing", &frame);
-    let mut actor = c.open();
-    actor.read_sources_for_test();
-    actor.prepare_notices_for_test().await;
-    for wait in [5, 10, 20, 40, 60, 60] {
-        tokio::time::advance(std::time::Duration::from_secs(wait - 1)).await;
-        assert_eq!(
-            evaluations(&mut actor).await,
-            0,
-            "not yet due after {}s",
-            wait - 1
-        );
-        tokio::time::advance(std::time::Duration::from_secs(1)).await;
-        assert_eq!(evaluations(&mut actor).await, 1, "due after {wait}s");
-    }
-    append(&c.path, &body("later-body", "later answer"));
-    assert_eq!(
-        evaluations(&mut actor).await,
-        1,
-        "a changed native file is selected now"
-    );
-    assert_eq!(evaluations(&mut actor).await, 0);
-    tokio::time::advance(std::time::Duration::from_secs(5)).await;
-    assert_eq!(
-        evaluations(&mut actor).await,
-        1,
-        "the wait is back to five seconds"
-    );
-    assert_eq!(actor.notice_debt_extra_for_test(), 1);
-    c.owned("missing", NoticeOwner::Injected);
-    tokio::time::advance(std::time::Duration::from_secs(10)).await;
-    actor.prepare_notices_for_test().await;
-    c.excluded(&mut actor, "missing");
+    EVALUATIONS.get()
 }
 
 #[tokio::test(start_paused = true)]

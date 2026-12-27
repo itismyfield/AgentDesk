@@ -14,10 +14,6 @@ fn measured_label<T>(
     })
 }
 
-fn fix_safety(response: &Value) -> Measurement<FixSafety> {
-    measured_label(response, "fix_safety", FixSafety::from_wire)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RepairStatus {
     Applied,
@@ -51,36 +47,28 @@ pub(super) fn classify(
     channel_id: u64,
     response: Value,
 ) -> FixAction {
-    let measured = fix_safety(&response)
+    let measured = measured_label(&response, "fix_safety", FixSafety::from_wire)
         .and_then(|safety| response_status(&response).map(|status| (safety, status)));
     let (safety, status) = match measured {
         Ok(measured) => measured,
         Err(issue) => {
-            let gate = if issue.field == "fix_safety" {
-                "safety_classification_unavailable"
+            let (gate, label) = if issue.field == "fix_safety" {
+                ("safety_classification_unavailable", "안전 등급을")
             } else {
-                "repair_status_unavailable"
+                ("repair_status_unavailable", "상태를")
             };
-            let status = response
-                .get("status")
-                .map(Value::to_string)
-                .unwrap_or_else(|| "unmeasured".into());
-            let label = if issue.field == "fix_safety" {
-                "안전 등급을"
-            } else {
-                "상태를"
+            let (status, skipped) = match response.get("status") {
+                Some(Value::String(value)) => (value.clone(), value == "skipped"),
+                Some(value) => (value.to_string(), false),
+                None => ("unmeasured".into(), false),
             };
             let detail = format!(
-                "서버 수리 응답의 {label} 해석할 수 없습니다({}). 서버 응답 상태={}; 실제 변경 여부를 확인하세요. 자동 재시도하지 않습니다.",
-                issue.describe(),
-                response
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&status)
+                "서버 수리 응답의 {label} 해석할 수 없습니다({}). 서버 응답 상태={status}; 실제 변경 여부를 확인하세요. 자동 재시도하지 않습니다.",
+                issue.describe()
             );
             let mut action =
                 FixAction::fail(finding.id, "Stale Mailbox Repair", detail).with_safety_gate(gate);
-            action.skipped = response.get("status").and_then(Value::as_str) == Some("skipped");
+            action.skipped = skipped;
             if action.skipped {
                 action.status = "skipped";
             }
@@ -90,33 +78,25 @@ pub(super) fn classify(
             );
         }
     };
+    let gate = safety_gate(&response);
+    let classification = format!("fix_safety={}; safety_gate={gate}", safety.as_str());
     let mut action = match status {
         RepairStatus::Applied => FixAction::ok(
             finding.id,
             "Stale Mailbox Repair",
-            format!(
-                "cleared stale mailbox state for channel {channel_id}; fix_safety={}; safety_gate={}",
-                safety.as_str(),
-                safety_gate(&response)
-            ),
+            format!("cleared stale mailbox state for channel {channel_id}; {classification}"),
         ),
         RepairStatus::Partial => FixAction::partial(
             finding.id,
             "Stale Mailbox Repair",
             format!(
-                "partial stale mailbox repair for channel {channel_id}; operator follow-up required; response fix_safety={}; safety_gate={}",
-                safety.as_str(),
-                safety_gate(&response)
+                "partial stale mailbox repair for channel {channel_id}; operator follow-up required; response {classification}"
             ),
         ),
         RepairStatus::Skipped => FixAction::skipped(
             finding.id,
             "Stale Mailbox Repair",
-            format!(
-                "skipped stale mailbox repair for channel {channel_id}; fix_safety={}; safety_gate={}",
-                safety.as_str(),
-                safety_gate(&response)
-            ),
+            format!("skipped stale mailbox repair for channel {channel_id}; {classification}"),
             safety,
             response
                 .get("skipped_reason")
@@ -126,7 +106,7 @@ pub(super) fn classify(
     };
     if status != RepairStatus::Partial {
         action.fix_safety = safety;
-        action.safety_gate = safety_gate(&response);
+        action.safety_gate = gate;
     }
     action.with_evidence(json!({"finding":finding.evidence, "repair":response}))
 }

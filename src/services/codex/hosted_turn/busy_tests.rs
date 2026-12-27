@@ -152,6 +152,9 @@ fn a_codex_question_accepts_input_only_when_approvals_are_skipped() {
         (false, "question", false, true),
         (true, "question", false, false),
         (false, "permission", false, false),
+        (false, "auth", false, false),
+        (false, "unknown", false, false),
+        (false, "", false, false),
         (false, "question", true, false),
     ]
     .into_iter()
@@ -165,7 +168,11 @@ fn a_codex_question_accepts_input_only_when_approvals_are_skipped() {
             CodexLaunchOptions::new("").with_readonly_mode(readonly),
         )
         .unwrap();
-        rig.rig.world().sessions[0].ask(kind, "Continue?");
+        if kind.is_empty() {
+            rig.rig.world().sessions[0].report("blocked");
+        } else {
+            rig.rig.world().sessions[0].ask(kind, "Continue?");
+        }
         if hook {
             crate::services::codex_tui::readiness::note_hook(
                 true,

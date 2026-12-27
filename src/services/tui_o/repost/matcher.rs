@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::evidence::{EvidenceScope, MATCHER_VERSION};
+use super::evidence::EvidenceScope;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::identity::marker;
 use crate::services::tui_o::repost::o_piece_delivery::{PieceKey, Receipt, ReceiptMethod};
@@ -39,12 +39,8 @@ mod validated_receipt {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct ValidatedReceipt {
         pub(crate) receipt: Receipt,
-        pub(crate) channel_id: u64,
         pub recovery: RecoveryKind,
-        pub(crate) observed_nonce: Option<String>,
         pub observed_marker: Option<String>,
-        pub(crate) content_sha256: String,
-        pub(crate) matcher_version: i32,
     }
 }
 
@@ -140,12 +136,8 @@ pub fn match_observations<'m>(
                 slot,
                 method,
             },
-            channel_id: message.channel_id,
             recovery,
-            observed_nonce: message.nonce.clone(),
             observed_marker: (method == ReceiptMethod::Marker).then(|| own.clone()),
-            content_sha256: payload_sha256(&message.content),
-            matcher_version: MATCHER_VERSION,
         };
         let attributed = if carried(message, ids.as_ref()) {
             Some(found(ReceiptMethod::Marker, RecoveryKind::Reposted, None))

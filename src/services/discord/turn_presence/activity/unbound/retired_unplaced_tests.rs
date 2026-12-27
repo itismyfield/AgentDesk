@@ -5,11 +5,13 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::hosted_launch::{HostedLaunchError, retire_unsent_for_test as retire_unsent};
 
-fn read(owner: &HostedOwner, key: &str, found: &HostedLookup) -> Scope {
-    let config = config(CHANNEL, true);
-    let evidence = Ok(evidence(found, key, &owner.logical_key));
-    let marker = HostKindMarker::Absent;
-    scope(&config, owner, key, (found, found), evidence, marker)
+fn read(owner: &HostedOwner, found: &HostedLookup) -> Scope {
+    scope(
+        &config(CHANNEL, true),
+        owner,
+        (found, found),
+        HostKindMarker::Absent,
+    )
 }
 
 fn retired(owner: &HostedOwner) -> HostedExecution {
@@ -41,7 +43,7 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
         panic!("the unsent create left {found:?}");
     };
     assert_eq!(row.record, HostedRecord::Known(Box::new(retired(&owner))));
-    let result = read(&owner, &key, &found);
+    let result = read(&owner, &found);
     assert_eq!(result, Scope::HostedRetired);
     let host = || HostScope {
         channel: CHANNEL,
@@ -114,7 +116,7 @@ async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
         )
         .await;
         let found = lookup(&pool, &key).await;
-        let result = read(&owner, &key, &found);
+        let result = read(&owner, &found);
         assert!(matches!(result, Scope::Hold(_)), "{label}: {result:?}");
     }
     pool.close().await;

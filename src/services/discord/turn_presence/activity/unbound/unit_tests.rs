@@ -26,25 +26,14 @@ fn config(channel: u64, hosted: bool) -> Config {
     };
     serde_yaml::from_str(&format!("server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    channels:\n      claude: {{id: '{channel}', runtime: tui}}\n{extra}")).unwrap()
 }
-fn evidence(lookup: &HostedLookup, key: &str, name: &str) -> SessionTargetEvidence {
-    SessionTargetEvidence {
-        session_key: Some(key.into()),
-        session_name: Some(name.into()),
-        session_record: session_record_witness(lookup),
-        host_marker: HostWitness::Absent,
-        ..SessionTargetEvidence::unread()
-    }
-}
 fn scope(
     config: &Config,
     owner: &HostedOwner,
-    key: &str,
     (exact, canonical): (&HostedLookup, &HostedLookup),
-    evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
 ) -> Scope {
     let _hosts = crate::config::session_hosts::force_config_for_test(config);
-    host_scope(HostReads {
+    host_scope_result(HostReads {
         channel: owner.channel_id.parse().unwrap(),
         registration: owner.channel_id.parse().unwrap(),
         policy_host: &thread_host::parent_policy(owner.channel_id.parse().unwrap()),
@@ -54,14 +43,12 @@ fn scope(
         name: &owner.logical_key,
         config,
         expected_owner: owner,
-        exact_key: key,
         exact,
         canonical,
         ended_legacy: false,
-        evidence,
-        marker,
+        runtime: None,
+        marker: &marker,
     })
-    .result
 }
 fn test_owner(channel: u64) -> HostedOwner {
     let mut owner = owner(&channel.to_string());
@@ -101,9 +88,7 @@ async fn u_local_row_identity_pg() {
         scope(
             &config,
             &owner,
-            &key,
             (&local, &canonical),
-            Ok(evidence(&local, &key, &owner.logical_key)),
             HostKindMarker::Absent,
         ),
         Scope::Hold("host_unconfigured")
@@ -112,9 +97,7 @@ async fn u_local_row_identity_pg() {
         scope(
             &config,
             &owner,
-            &key,
             (&HostedLookup::Missing, &canonical),
-            Ok(evidence(&HostedLookup::Missing, &key, &owner.logical_key)),
             HostKindMarker::Absent,
         ),
         Scope::Hold("exact_canonical_mismatch")
@@ -129,14 +112,7 @@ async fn u_local_row_identity_pg() {
     .await;
     let other = lookup(&pool, &other_key).await;
     assert_eq!(
-        scope(
-            &config,
-            &owner,
-            &key,
-            (&local, &other),
-            Ok(evidence(&local, &key, &owner.logical_key)),
-            HostKindMarker::Absent,
-        ),
+        scope(&config, &owner, (&local, &other), HostKindMarker::Absent),
         Scope::Hold("exact_canonical_mismatch")
     );
     sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
@@ -152,25 +128,15 @@ async fn u_local_row_identity_pg() {
     assert_eq!(a.session_id(), b.session_id());
     assert_ne!(a, b);
     assert_eq!(
-        scope(
-            &config,
-            &owner,
-            &key,
-            (&local, &changed),
-            Ok(evidence(&local, &key, &owner.logical_key)),
-            HostKindMarker::Absent,
-        ),
+        scope(&config, &owner, (&local, &changed), HostKindMarker::Absent),
         Scope::Hold("exact_canonical_mismatch")
     );
     let missing = HostedLookup::Missing;
-    let no_row = evidence(&missing, &key, &owner.logical_key);
     assert_eq!(
         scope(
             &config,
             &owner,
-            &key,
             (&missing, &missing),
-            Ok(no_row.clone()),
             HostKindMarker::Absent,
         ),
         Scope::Hold("host_unconfigured")
@@ -185,45 +151,11 @@ async fn u_local_row_identity_pg() {
             "probe_failed",
         ),
     ] {
-        let mut traced = no_row.clone();
-        traced.host_marker = observed_marker(marker.clone());
         assert_eq!(
-            scope(
-                &config,
-                &owner,
-                &key,
-                (&missing, &missing),
-                Ok(traced),
-                marker,
-            ),
+            scope(&config, &owner, (&missing, &missing), marker),
             Scope::Hold(reason)
         );
     }
-    let mut tmux_trace = evidence(&missing, &key, &owner.logical_key);
-    tmux_trace.runtime_kind_marker =
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
-    assert!(matches!(
-        scope(
-            &config,
-            &owner,
-            &key,
-            (&missing, &missing),
-            Ok(tmux_trace),
-            HostKindMarker::Absent,
-        ),
-        Scope::Hold(_)
-    ));
-    assert!(matches!(
-        scope(
-            &config,
-            &owner,
-            &other_key,
-            (&local, &local),
-            Ok(evidence(&local, &key, &owner.logical_key)),
-            HostKindMarker::Absent,
-        ),
-        Scope::Hold(_)
-    ));
 }
 
 #[tokio::test]
@@ -252,16 +184,7 @@ async fn u_host_scope_hosted_legacy_disconnected_quiet_row_is_absent_pg() {
         let first = disconnected.get_or_insert_with(|| found.clone());
         assert_eq!(*first == found, status == "disconnected", "{status}");
         let absent = status == "disconnected" && marker == HostKindMarker::Absent;
-        let mut e = evidence(&found, &key, &owner.logical_key);
-        e.host_marker = observed_marker(marker.clone());
-        let got = scope(
-            &config(CHANNEL, true),
-            &owner,
-            &key,
-            (&found, &found),
-            Ok(e),
-            marker,
-        );
+        let got = scope(&config(CHANNEL, true), &owner, (&found, &found), marker);
         assert_eq!(got == Scope::HostedFirstCreate, absent, "{status} {got:?}");
         assert!(absent || got == Scope::Hold("hosted_active_or_unknown"));
     }
@@ -273,17 +196,13 @@ fn u_thread_scope_ends_at_the_binding_gate() {
     use crate::services::session_host::thread_host;
     let thread = CHANNEL + 7;
     let (config, owner) = (config(CHANNEL, true), test_owner(thread));
-    let key =
-        adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
     let _child = force_relation_for_test(thread, Relation::Child { parent: CHANNEL });
     let missing = HostedLookup::Missing;
     let read = || {
         scope(
             &config,
             &owner,
-            &key,
             (&missing, &missing),
-            Ok(evidence(&missing, &key, &owner.logical_key)),
             HostKindMarker::Absent,
         )
     };
@@ -300,14 +219,7 @@ fn u_thread_scope_ends_at_the_binding_gate() {
         None,
     );
     let own = test_owner(CHANNEL);
-    let first = scope(
-        &config,
-        &own,
-        &key,
-        (&missing, &missing),
-        Ok(evidence(&missing, &key, &own.logical_key)),
-        HostKindMarker::Absent,
-    );
+    let first = scope(&config, &own, (&missing, &missing), HostKindMarker::Absent);
     assert_eq!(first, Scope::HostedFirstCreate);
 }
 

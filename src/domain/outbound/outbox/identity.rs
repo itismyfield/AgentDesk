@@ -41,17 +41,18 @@ pub fn is_non_turn_operational_alert(source: &str, reason_code: Option<&str>) ->
 
 pub fn normalized_session_key(target: &str, session_key: Option<&str>) -> Option<String> {
     session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            let target = target.trim();
-            (!target.is_empty()).then(|| target.to_string())
-        })
+        .and_then(nonblank)
+        .or_else(|| nonblank(target))
+        .map(str::to_owned)
+}
+
+fn nonblank(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 pub fn normalized_reason_code(reason_code: Option<&str>) -> Option<&str> {
-    reason_code.map(str::trim).filter(|value| !value.is_empty())
+    reason_code.and_then(nonblank)
 }
 
 fn parse_channel_target(target: &str) -> Option<u64> {
@@ -71,9 +72,7 @@ fn is_dm_session_channel_segment(value: &str) -> bool {
 }
 
 fn private_session_provider_from_key(session_key: Option<&str>) -> Option<String> {
-    let session_key = session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
+    let session_key = session_key.and_then(nonblank)?;
     let parsed = crate::domain::session_identity::SessionIdentity::parse(session_key);
     let tmux_name = parsed
         .as_ref()
@@ -117,24 +116,19 @@ pub fn dedupe_key_for_message(
     reason_code: Option<&str>,
     session_key: Option<&str>,
 ) -> Option<String> {
-    let session_key = session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let reason_code = normalized_reason_code(reason_code);
-    let identity_kind = if reason_code.is_some() {
-        "reason_code"
-    } else {
-        "content"
+    let session_key = session_key.and_then(nonblank)?;
+    let (identity_kind, reason, body) = match normalized_reason_code(reason_code) {
+        Some(reason) => ("reason_code", reason, ""),
+        None => ("content", "", content),
     };
-    let content_identity = reason_code.is_none().then_some(content).unwrap_or("");
     let mut hasher = blake3::Hasher::new();
     for part in [
         "message_outbox:v1",
         identity_kind,
         target.trim(),
         session_key,
-        reason_code.unwrap_or("").trim(),
-        content_identity,
+        reason,
+        body,
     ] {
         hasher.update(&(part.len() as u64).to_be_bytes());
         hasher.update(part.as_bytes());

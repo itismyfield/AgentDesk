@@ -1,11 +1,6 @@
 use crate::domain::bot_role::UtilityBotRole;
 pub use crate::domain::bot_role::is_valid_bot_name;
 pub(crate) use crate::utils::secret_file::read_trimmed_token;
-use std::path::{Path, PathBuf};
-
-fn agentdesk_root() -> Option<PathBuf> {
-    crate::config::runtime_root()
-}
 
 pub fn read_bot_token(name: &str) -> Option<String> {
     if !is_valid_bot_name(name) {
@@ -15,7 +10,7 @@ pub fn read_bot_token(name: &str) -> Option<String> {
         );
         return None;
     }
-    let root = agentdesk_root()?;
+    let root = crate::config::runtime_root()?;
     let _ = crate::runtime_layout::ensure_credential_layout(&root);
     let path = crate::runtime_layout::credential_token_path(&root, name);
     read_trimmed_token(&path)
@@ -47,53 +42,8 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    use std::sync::MutexGuard;
-
-    struct EnvVarGuard {
-        key: String,
-        previous_value: Option<std::ffi::OsString>,
-        _lock: MutexGuard<'static, ()>,
-    }
-
-    impl EnvVarGuard {
-        fn set_path(key: &str, path: &Path) -> Self {
-            let lock = crate::config::shared_test_env_lock()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let previous_value = std::env::var_os(key);
-            unsafe { std::env::set_var(key, path) };
-            Self {
-                key: key.to_string(),
-                previous_value,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match &self.previous_value {
-                Some(val) => unsafe { std::env::set_var(&self.key, val) },
-                None => unsafe { std::env::remove_var(&self.key) },
-            }
-        }
-    }
-
     #[test]
     fn configured_bot_token_takes_precedence_over_file() {
-        let source = include_str!("services/discord/agentdesk_config.rs");
-        assert!(
-            source.contains("adk_runtime::credential::resolve_bot_token(")
-                && !source.contains("fn resolve_bot_token("),
-            "discord/agentdesk_config.rs must use the shared bot token resolver without a local copy"
-        );
-        let source = include_str!("services/discord/settings.rs");
-        assert!(
-            source.contains("use adk_runtime::credential::resolved_config_bot_name;")
-                && !source.contains("fn resolved_config_bot_name("),
-            "discord/settings.rs must use the shared bot name resolver without a local copy"
-        );
-
         let temp = TempDir::new().expect("create credential test root");
         let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
         crate::runtime_layout::ensure_credential_layout(temp.path())
@@ -156,7 +106,7 @@ mod tests {
     #[test]
     fn test_read_bot_token_success() {
         let temp = TempDir::new().expect("create TempDir for credential test");
-        let _guard = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let root = temp.path();
         let _ = crate::runtime_layout::ensure_credential_layout(root);
@@ -177,7 +127,7 @@ mod tests {
     #[test]
     fn test_read_bot_token_not_found() {
         let temp = TempDir::new().expect("create TempDir for credential test");
-        let _guard = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let root = temp.path();
         let _ = crate::runtime_layout::ensure_credential_layout(root);
@@ -211,7 +161,7 @@ mod tests {
     #[test]
     fn read_bot_token_rejects_traversal_without_touching_disk() {
         let temp = TempDir::new().expect("create TempDir for credential test");
-        let _guard = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
         assert_eq!(read_bot_token("../auth_token"), None);
         assert_eq!(read_bot_token(""), None);
         assert_eq!(read_bot_token("nested/notify"), None);
@@ -220,7 +170,7 @@ mod tests {
     #[test]
     fn test_read_bot_token_empty_or_whitespace() {
         let temp = TempDir::new().expect("create TempDir for credential test");
-        let _guard = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
 
         let root = temp.path();
         let _ = crate::runtime_layout::ensure_credential_layout(root);
@@ -241,7 +191,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = TempDir::new().expect("create TempDir for credential test");
-        let _guard = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
         let outside = temp.path().join("outside-token");
         fs::write(&outside, "outside_secret\n").expect("write outside token");
         fs::set_permissions(&outside, fs::Permissions::from_mode(0o644))

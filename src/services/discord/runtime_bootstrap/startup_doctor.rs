@@ -57,15 +57,56 @@ struct ProcessStartupDoctorEffects {
 #[async_trait::async_trait]
 impl StartupDoctorEffects for ProcessStartupDoctorEffects {
     async fn record_skip(&self) {
-        record_startup_diagnostic_skip().await;
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        let startup_doctor = tokio::task::spawn_blocking(|| {
+            crate::cli::doctor::startup::record_startup_diagnostic_skipped(
+                crate::cli::doctor::startup::NO_PROVIDER_RUNTIMES_SKIP_REASON,
+            )
+        })
+        .await;
+        report_diagnostic(
+            startup_doctor,
+            &ts,
+            "⏭ startup_doctor skipped — no provider runtimes registered; wrote",
+            "⏭ startup_doctor skipped — no provider runtimes registered; already recorded for this boot",
+            "startup_doctor skipped but artifact write failed",
+            "startup_doctor skipped but artifact task failed",
+        );
     }
 
     async fn run_now(&self) {
-        run_startup_diagnostic_now(self.api_port).await;
+        wait_for_local_http_bind(self.api_port).await;
+
+        let startup_doctor =
+            tokio::task::spawn_blocking(crate::cli::doctor::startup::run_startup_diagnostic_once)
+                .await;
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        report_diagnostic(
+            startup_doctor,
+            &ts,
+            "✓ startup_doctor wrote",
+            "✓ startup_doctor already recorded for this boot",
+            "startup_doctor_failed",
+            "startup_doctor_failed",
+        );
     }
 
     async fn upgrade_skip(&self) {
-        upgrade_skipped_startup_diagnostic(self.api_port).await;
+        wait_for_local_http_bind(self.api_port).await;
+
+        let startup_doctor = tokio::task::spawn_blocking(
+            crate::cli::doctor::startup::rerun_startup_diagnostic_after_late_registration,
+        )
+        .await;
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        report_diagnostic(
+            startup_doctor,
+            &ts,
+            "✓ startup_doctor replaced the no-provider skip with",
+            "✓ startup_doctor left this boot's artifact alone — it is no longer the no-provider skip",
+            "startup_doctor_failed",
+            "startup_doctor_failed",
+        );
     }
 }
 
@@ -157,63 +198,8 @@ async fn arrive_with(
     None
 }
 
-async fn record_startup_diagnostic_skip() {
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    let startup_doctor = tokio::task::spawn_blocking(|| {
-        crate::cli::doctor::startup::record_startup_diagnostic_skipped(
-            crate::cli::doctor::startup::NO_PROVIDER_RUNTIMES_SKIP_REASON,
-        )
-    })
-    .await;
-    report_diagnostic(
-        startup_doctor,
-        &ts,
-        "⏭ startup_doctor skipped — no provider runtimes registered; wrote",
-        "⏭ startup_doctor skipped — no provider runtimes registered; already recorded for this boot",
-        "startup_doctor skipped but artifact write failed",
-        "startup_doctor skipped but artifact task failed",
-    );
-}
-
-async fn run_startup_diagnostic_now(api_port: u16) {
-    wait_for_local_http_bind(api_port).await;
-
-    let startup_doctor =
-        tokio::task::spawn_blocking(crate::cli::doctor::startup::run_startup_diagnostic_once).await;
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    report_diagnostic(
-        startup_doctor,
-        &ts,
-        "✓ startup_doctor wrote",
-        "✓ startup_doctor already recorded for this boot",
-        "startup_doctor_failed",
-        "startup_doctor_failed",
-    );
-}
-
 const STARTUP_DOCTOR_REARM_WINDOW: Duration = health::RECONCILE_STALL_AFTER;
 const STARTUP_DOCTOR_REARM_POLL_INTERVAL: Duration = Duration::from_secs(2);
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum StartupDoctorRearm {
-    Rearm,
-    Hold,
-    GiveUp,
-}
-
-pub(super) fn startup_doctor_rearm_due(
-    recorded_generation: u64,
-    current_generation: u64,
-    elapsed: Duration,
-) -> StartupDoctorRearm {
-    if elapsed >= STARTUP_DOCTOR_REARM_WINDOW {
-        return StartupDoctorRearm::GiveUp;
-    }
-    if current_generation > recorded_generation {
-        return StartupDoctorRearm::Rearm;
-    }
-    StartupDoctorRearm::Hold
-}
 
 fn spawn_startup_doctor_rearm(
     health_registry: Arc<health::HealthRegistry>,
@@ -223,51 +209,27 @@ fn spawn_startup_doctor_rearm(
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
         loop {
-            match startup_doctor_rearm_due(
-                recorded_generation,
-                health_registry.registration_generation(),
-                start.elapsed(),
-            ) {
-                StartupDoctorRearm::Rearm
-                    if health_registry.registered_provider_count().await > 0 =>
-                {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] 🔁 startup_doctor rearmed — a provider runtime registered after the reconcile barrier released"
-                    );
-                    effects.upgrade_skip().await;
-                    return;
-                }
-                StartupDoctorRearm::GiveUp => {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ⏭ startup_doctor rearm window closed with no provider runtime registered — the recorded skip stands"
-                    );
-                    return;
-                }
-                StartupDoctorRearm::Rearm | StartupDoctorRearm::Hold => {}
+            let generation = health_registry.registration_generation();
+            if start.elapsed() >= STARTUP_DOCTOR_REARM_WINDOW {
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::info!(
+                    "  [{ts}] ⏭ startup_doctor rearm window closed with no provider runtime registered — the recorded skip stands"
+                );
+                return;
+            }
+            if generation > recorded_generation
+                && health_registry.registered_provider_count().await > 0
+            {
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::info!(
+                    "  [{ts}] 🔁 startup_doctor rearmed — a provider runtime registered after the reconcile barrier released"
+                );
+                effects.upgrade_skip().await;
+                return;
             }
             tokio::time::sleep(STARTUP_DOCTOR_REARM_POLL_INTERVAL).await;
         }
     })
-}
-
-async fn upgrade_skipped_startup_diagnostic(api_port: u16) {
-    wait_for_local_http_bind(api_port).await;
-
-    let startup_doctor = tokio::task::spawn_blocking(
-        crate::cli::doctor::startup::rerun_startup_diagnostic_after_late_registration,
-    )
-    .await;
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    report_diagnostic(
-        startup_doctor,
-        &ts,
-        "✓ startup_doctor replaced the no-provider skip with",
-        "✓ startup_doctor left this boot's artifact alone — it is no longer the no-provider skip",
-        "startup_doctor_failed",
-        "startup_doctor_failed",
-    );
 }
 
 fn report_diagnostic<E: std::fmt::Display>(

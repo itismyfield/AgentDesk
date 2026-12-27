@@ -109,9 +109,7 @@ async fn run_skill_slash_command(
             text_reply::say(ctx, "`/clear` 슬래시 명령을 사용해 주세요.").await?;
             return Ok(());
         }
-        "stop" => {
-            return super::control::run_stop(ctx).await;
-        }
+        "stop" => return super::control::run_authorized_stop(ctx).await,
         "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
