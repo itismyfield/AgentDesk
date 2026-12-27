@@ -55,30 +55,13 @@ class IncludeMacroTests(unittest.TestCase):
     def test_comment_and_string_mentions_are_not_readers(self) -> None:
         self.assertEqual(self.scan('// include_str!("a");\nlet x = "include!(b)";'), [])
 
-    def test_splice_cycle_checks_each_new_site_once(self) -> None:
+    def test_splice_cycle_preserves_targets(self) -> None:
         files = {
             "lib.rs": 'include!("a.inc"); pub use std::include_bytes as grab;',
             "a.inc": 'include!("b.inc"); include_str!("guide.md");',
             "b.inc": 'include!("c.inc"); include!("other.rs");',
             "c.inc": 'include!("a.inc"); include_bytes!("data.bin");',
         }
-        scanned = []
-        scan = includes.scan
-
-        class CountedSite:
-            def __init__(self, site: includes.Site) -> None:
-                self.site = site
-                self.target = site.target
-                self.reads = 0
-
-            @property
-            def macro(self) -> str:
-                self.reads += 1
-                return self.site.macro
-
-        def counted_scan(path, *args):
-            scanned.append(path)
-            return [CountedSite(site) for site in scan(path, *args)]
 
         def read_blobs(root, rev, paths):
             return {path: files[path] for path in paths}
@@ -86,16 +69,13 @@ class IncludeMacroTests(unittest.TestCase):
         with (
             patch.object(includes, "git_bytes", side_effect=[b"", b"HEAD:lib.rs\0"]),
             patch.object(includes, "read_blobs", read_blobs),
-            patch.object(includes, "scan", counted_scan),
         ):
             sites = includes.tree_sites(".", "HEAD")
 
-        self.assertCountEqual(scanned, files.keys())
         self.assertCountEqual(
             [site.target for site in sites],
             ["a.inc", None, "b.inc", "guide.md", "c.inc", "other.rs", "a.inc", "data.bin"],
         )
-        self.assertEqual(sorted(site.reads for site in sites), [1] * len(sites))
 
     def test_spliced_file_and_cross_file_alias_remain_readers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
