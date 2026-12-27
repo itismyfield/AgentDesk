@@ -53,12 +53,6 @@ pub(super) fn judge(source: &SourceId) -> Verdict {
     }
 }
 
-pub(in crate::services::tui_o::writer::late_adopt) fn read(
-    source: &SourceId,
-) -> Result<Vec<u8>, Verdict> {
-    read_identity(source, false)
-}
-
 pub(in crate::services::tui_o::writer::late_adopt) fn read_identity(
     source: &SourceId,
     strict: bool,
