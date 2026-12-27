@@ -68,8 +68,7 @@ impl TaskCardPayload {
                 }
             }
             Self::Subagent(text) => {
-                let mut lines = text.lines();
-                let header = lines.next().unwrap_or("📋 Subagent notification");
+                let header = text.lines().next().unwrap_or("📋 Subagent notification");
                 let icon = if header.starts_with('✅') {
                     "✅"
                 } else if header.starts_with('❌') {
@@ -80,11 +79,7 @@ impl TaskCardPayload {
                     "📋"
                 };
                 let header = header.strip_prefix(icon).unwrap_or(header).trim_start();
-                let body = lines
-                    .filter(|line| !line.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                inline::subtext(icon, if body.is_empty() { header } else { &body })
+                inline::subtext(icon, header)
             }
         }
     }
