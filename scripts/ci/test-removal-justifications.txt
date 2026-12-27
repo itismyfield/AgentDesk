@@ -136,8 +136,6 @@ adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::codex
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::turn_host::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-agentdesk cli::dcserver_restart_marker::tests::staging_publish_eexist_preserves_existing_owner | removed | #9307 기존 소유자와 파일 보존을 같은 쓰기 절차로 반복한다. 실제 생성 함수의 충돌 시험과 쓰기 실패 시험은 유지한다.
-agentdesk cli::discord_thread_create_lock::windows::tests::wait_status_accepts_normal_and_abandoned_but_reports_errors | removed | [platform=windows] #9307 사용하지 않는 내부 대기 결과 구분과 오류 문구를 고정한다. 실제 프로세스의 잠금 대기와 소유자 종료 후 복구 시험은 유지한다.
 agentdesk cli::doctor::orchestrator::health_snapshot::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk cli::doctor::orchestrator::herdr_policy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk cli::doctor::startup::herdr_checker_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
