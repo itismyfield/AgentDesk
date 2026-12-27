@@ -55,7 +55,8 @@ fn local_owner(
             Some(at) => {
                 at.execution_node != node
                     || at.pane_id.is_empty()
-                    || (record.state != HostedState::Retired && !at.is_at(&endpoint))
+                    || (record.state != HostedState::Retired
+                        && !at.is_at(endpoint.location_fields(), &endpoint.session_name))
             }
             None => {
                 record.state != HostedState::Retired

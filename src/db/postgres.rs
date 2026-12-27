@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
-use std::str::FromStr;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -9,6 +8,7 @@ use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Row};
 
+#[cfg(any(test, all(feature = "test-support", unix)))]
 use crate::config::Config;
 
 mod advisory_lock;
@@ -123,60 +123,9 @@ impl fmt::Display for PgConnectFailure {
     }
 }
 
-pub fn database_enabled(config: &Config) -> bool {
-    config.database.enabled
-}
-
-pub fn database_summary(config: &Config) -> String {
-    if !database_enabled(config) {
-        return "disabled".to_string();
-    }
-    if database_url_override().is_some() {
-        return "env:DATABASE_URL".to_string();
-    }
-    config_database_summary(config)
-}
-
-fn config_database_summary(config: &Config) -> String {
-    format!(
-        "{}:{}/{} user={} pool_max={} fg_reserve={}",
-        config.database.host,
-        config.database.port,
-        config.database.dbname,
-        config.database.user,
-        config.database.pool_max.max(1),
-        config.database.foreground_reserve
-    )
-}
-
-pub fn connect_options(config: &Config) -> Result<Option<PgConnectOptions>, String> {
-    if !database_enabled(config) {
-        return Ok(None);
-    }
-
-    if let Some(url) = database_url_override() {
-        return PgConnectOptions::from_str(&url).map(Some).map_err(|error| {
-            format!(
-                "parse DATABASE_URL {}: {error}",
-                crate::utils::redact::mask_dsn_password(&url)
-            )
-        });
-    }
-
-    let mut options = PgConnectOptions::new()
-        .host(&config.database.host)
-        .port(config.database.port)
-        .username(&config.database.user)
-        .database(&config.database.dbname);
-    if let Some(password) = config.database.password.as_deref() {
-        options = options.password(password);
-    }
-    Ok(Some(options))
-}
-
-fn runtime_pool_settings(config: &Config) -> PoolConnectSettings {
+fn runtime_pool_settings(pool_max: u32) -> PoolConnectSettings {
     PoolConnectSettings {
-        max_connections: config.database.pool_max.max(1),
+        max_connections: pool_max.max(1),
         acquire_timeout: Duration::from_secs(DEFAULT_PG_ACQUIRE_TIMEOUT_SECS),
         idle_timeout: Duration::from_secs(DEFAULT_PG_IDLE_TIMEOUT_SECS),
         max_lifetime: Duration::from_secs(DEFAULT_PG_MAX_LIFETIME_SECS),
@@ -184,9 +133,9 @@ fn runtime_pool_settings(config: &Config) -> PoolConnectSettings {
     }
 }
 
-fn bootstrap_pool_settings(config: &Config) -> PoolConnectSettings {
+fn bootstrap_pool_settings(pool_max: u32) -> PoolConnectSettings {
     PoolConnectSettings {
-        max_connections: config.database.pool_max.max(1),
+        max_connections: pool_max.max(1),
         acquire_timeout: Duration::from_secs(STARTUP_PG_ACQUIRE_TIMEOUT_SECS),
         idle_timeout: Duration::from_secs(DEFAULT_PG_IDLE_TIMEOUT_SECS),
         max_lifetime: Duration::from_secs(DEFAULT_PG_MAX_LIFETIME_SECS),
@@ -194,8 +143,8 @@ fn bootstrap_pool_settings(config: &Config) -> PoolConnectSettings {
     }
 }
 
-fn startup_pool_settings(config: &Config) -> PoolConnectSettings {
-    let steady_max = config.database.pool_max.max(1);
+fn startup_pool_settings(pool_max: u32) -> PoolConnectSettings {
+    let steady_max = pool_max.max(1);
     PoolConnectSettings {
         max_connections: steady_max.saturating_mul(3).div_ceil(2).max(2),
         acquire_timeout: Duration::from_secs(STARTUP_PG_ACQUIRE_TIMEOUT_SECS),
@@ -221,11 +170,11 @@ async fn run_health_check(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 async fn connect_with_settings_typed(
-    config: &Config,
+    options: Option<PgConnectOptions>,
     settings: PoolConnectSettings,
     context: &str,
 ) -> Result<Option<PgPool>, PgConnectFailure> {
-    let Some(options) = connect_options(config).map_err(PgConnectFailure::other)? else {
+    let Some(options) = options else {
         return Ok(None);
     };
 
@@ -241,18 +190,17 @@ async fn connect_with_settings_typed(
 }
 
 async fn connect_with_settings(
-    config: &Config,
+    options: Option<PgConnectOptions>,
     settings: PoolConnectSettings,
     context: &str,
 ) -> Result<Option<PgPool>, String> {
-    connect_with_settings_typed(config, settings, context)
+    connect_with_settings_typed(options, settings, context)
         .await
         .map_err(|error| error.to_string())
 }
 
-fn install_foreground_reserve(config: &Config) {
-    let pool_max = config.database.pool_max.max(1);
-    let requested = config.database.foreground_reserve;
+fn install_foreground_reserve(pool_max: u32, requested: u32) {
+    let pool_max = pool_max.max(1);
     let effective = clamp_foreground_reserve(requested, pool_max);
     if effective != requested {
         tracing::warn!(
@@ -265,43 +213,55 @@ fn install_foreground_reserve(config: &Config) {
     backpressure::FOREGROUND_RESERVE.store(effective, Ordering::Release);
 }
 
-pub async fn connect(config: &Config) -> Result<Option<PgPool>, String> {
+pub async fn connect(
+    options: Option<PgConnectOptions>,
+    pool_max: u32,
+    foreground_reserve: u32,
+) -> Result<Option<PgPool>, String> {
     let pool =
-        connect_with_settings(config, runtime_pool_settings(config), "connect postgres").await?;
+        connect_with_settings(options, runtime_pool_settings(pool_max), "connect postgres").await?;
     if pool.is_some() {
-        install_foreground_reserve(config);
+        install_foreground_reserve(pool_max, foreground_reserve);
     }
     Ok(pool)
 }
 
-pub async fn connect_for_bootstrap(config: &Config) -> Result<Option<PgPool>, PgConnectFailure> {
+pub async fn connect_for_bootstrap(
+    options: Option<PgConnectOptions>,
+    pool_max: u32,
+) -> Result<Option<PgPool>, PgConnectFailure> {
     connect_with_settings_typed(
-        config,
-        bootstrap_pool_settings(config),
+        options,
+        bootstrap_pool_settings(pool_max),
         "connect postgres startup/migrate pool",
     )
     .await
 }
 
 pub async fn connect_runtime_after_bootstrap(
-    config: &Config,
+    options: Option<PgConnectOptions>,
+    pool_max: u32,
+    foreground_reserve: u32,
 ) -> Result<Option<PgPool>, PgConnectFailure> {
     let pool = connect_with_settings_typed(
-        config,
-        runtime_pool_settings(config),
+        options,
+        runtime_pool_settings(pool_max),
         "connect postgres runtime pool after bootstrap",
     )
     .await?;
     if pool.is_some() {
-        install_foreground_reserve(config);
+        install_foreground_reserve(pool_max, foreground_reserve);
     }
     Ok(pool)
 }
 
-pub async fn connect_for_startup(config: &Config) -> Result<Option<PgPool>, String> {
-    let settings = startup_pool_settings(config);
+pub async fn connect_for_startup(
+    options: Option<PgConnectOptions>,
+    pool_max: u32,
+) -> Result<Option<PgPool>, String> {
+    let settings = startup_pool_settings(pool_max);
     let pool =
-        connect_with_settings(config, settings, "connect postgres startup warmup pool").await?;
+        connect_with_settings(options, settings, "connect postgres startup warmup pool").await?;
     if pool.is_some() {
         tracing::info!(
             "[startup] postgres warmup pool ready (max_connections={}, acquire_timeout={}s)",
@@ -314,7 +274,7 @@ pub async fn connect_for_startup(config: &Config) -> Result<Option<PgPool>, Stri
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub async fn connect_and_migrate(config: &Config) -> Result<Option<PgPool>, String> {
-    let Some(pool) = connect(config).await? else {
+    let Some(pool) = crate::services::settings::startup::connect(config).await? else {
         return Ok(None);
     };
     with_startup_advisory_lock(&pool, || async { migrate(&pool).await }).await?;
@@ -548,13 +508,6 @@ pub async fn register_repo(pool: &PgPool, repo_id: &str) -> Result<(), String> {
     .map_err(|error| format!("insert github_repos {repo_id}: {error}"))?;
 
     Ok(())
-}
-
-fn database_url_override() -> Option<String> {
-    std::env::var("DATABASE_URL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1076,7 +1029,7 @@ async fn connect_test_pool_and_migrate_config_inner(
     config: &Config,
     label: &str,
 ) -> Result<Option<PgPool>, String> {
-    if !database_enabled(config) {
+    if !config.database.enabled {
         return Ok(None);
     }
 

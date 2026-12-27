@@ -11,7 +11,6 @@ use super::events::{self, record};
 use super::items::{self, Item, ItemInput};
 use super::runs::{self, Open};
 use super::{Project, Workspaces, conflict, find, invalid, lock, pipelines};
-use crate::config::JudgeEval;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
 
 const EVALUATED: &str = "judge_evaluated";
@@ -295,7 +294,12 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
     Ok(())
 }
 
-pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> Result<BTreeSet<String>> {
+pub async fn trusted(
+    pool: &PgPool,
+    min_samples: u32,
+    min_agreement: f64,
+    max_false_pass: f64,
+) -> Result<BTreeSet<String>> {
     let judges: Vec<String> = sqlx::query_scalar(
         "SELECT judge FROM (
              SELECT DISTINCT ON (payload->>'judge') payload->>'judge' AS judge, payload AS p
@@ -311,16 +315,23 @@ pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> Result<BTreeSet<String>
                  AND r.evidence ? 'model'
                ORDER BY r.started_at DESC NULLS LAST LIMIT 1))",
     )
-    .bind(rule.min_samples as i32)
-    .bind(rule.min_agreement)
+    .bind(min_samples as i32)
+    .bind(min_agreement)
     .bind(BAD_SAMPLES)
-    .bind(rule.max_false_pass)
+    .bind(max_false_pass)
     .fetch_all(pool)
     .await?;
     Ok(judges.into_iter().collect())
 }
 
-pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str) -> Result<()> {
+pub async fn proven(
+    pool: &PgPool,
+    min_samples: u32,
+    min_agreement: f64,
+    max_false_pass: f64,
+    project: &str,
+    stage: &str,
+) -> Result<()> {
     let mut conn = pool.acquire().await?;
     let project = find(&mut conn, project).await?;
     let definition = pipelines::current(&mut conn, &project).await?;
@@ -332,7 +343,9 @@ pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str)
         pool.filter_map(move |by| stage.gate(role, by))
     });
     let gates: BTreeSet<_> = gates.collect();
-    if gates.is_empty() || !gates.is_disjoint(&trusted(pool, rule).await?) {
+    if gates.is_empty()
+        || !gates.is_disjoint(&trusted(pool, min_samples, min_agreement, max_false_pass).await?)
+    {
         return Ok(());
     }
     let rule = "이 판정을 맡을 후보의 일치율 기록이 없거나 기준보다 낮습니다.";

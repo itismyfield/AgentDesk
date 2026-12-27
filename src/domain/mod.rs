@@ -25,3 +25,4 @@ pub mod tmux_cleanup;
 pub mod token_usage;
 pub mod tool_summary;
 pub mod tool_text;
+pub mod unit_identity;
