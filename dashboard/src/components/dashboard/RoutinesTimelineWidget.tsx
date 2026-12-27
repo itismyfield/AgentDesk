@@ -13,14 +13,14 @@ import { Switch } from "../../kit/free/switch-clean";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { useNow } from "../../lib/useNow";
 import { formatDiscordWebUrl, isDiscordSnowflake, normalizeDiscordMessageUrl } from "../agent-manager/discord-routing";
-import { Cap, CardSkeleton, InspSection, Num, ROW_HOVER_CLASS, SectionCard, SELECTED_ROW_STYLE, StatusDot, type DotTone } from "../common/KitPrimitives";
+import { Cap, CardSkeleton, InspSection, Num, ROW_HOVER_CLASS, SectionCard, SELECTED_ROW_STYLE, StatusDot } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
 import { useToast } from "../common/overlay/ToastProvider";
 import type { TFunction } from "./model";
 import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
 import { buildRoutineBoard, DAY_LABELS, resolveRoutineAgent, toKstDateKey } from "./routineBoard";
 import { RoutineDetailBody, routineDetailTitle } from "./RoutineDetail";
-import { routineDisplay, routineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, canChangeRoutine, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
+import { routineDisplay, routineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, canChangeRoutine, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, DOT_TONE } from "./routineModel";
 import { RoutineTimeline, type RoutineTimelineScale } from "./RoutineTimeline";
 
 let cachedGuildId: string | null = null;
@@ -35,7 +35,6 @@ function useDiscordGuildId(sampleChannelId: string | null): string | null {
   return guildId;
 }
 
-const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 type ReturnTarget = { element: HTMLElement | null; routineId: string | null };
 
 export function RoutinesTimelineWidget({ t, localeTag, language, archive = false }: { archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {

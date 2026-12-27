@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import type { AvatarMotion } from "open-bot-avatar";
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom";
 import type { BotAvatar } from "./botAvatar";
@@ -7,25 +7,28 @@ export default function AnimatedBotAvatar({
   avatar: { definition, color, eyeColor },
   mood,
   size,
-  followPointer = false,
+  followPointer,
 }: {
   avatar: BotAvatar;
   mood: AvatarMotion;
   size: number;
-  followPointer?: boolean;
+  followPointer: boolean;
 }) {
   const host = useRef<HTMLSpanElement>(null);
   const avatar = useRef<MountedAvatar | null>(null);
 
+  const mount = useEffectEvent((element: HTMLSpanElement) =>
+    mountAvatar(element, { definition, color, eyeColor, mood, followPointer, label: "" }),
+  );
+
   useLayoutEffect(() => {
     if (!host.current) return;
-    const mounted = mountAvatar(host.current, { definition, color, eyeColor, mood, followPointer, label: "" });
+    const mounted = mount(host.current);
     avatar.current = mounted;
     return () => {
       mounted.destroy();
       avatar.current = null;
     };
-    // Mount once before first paint; later prop changes go through update() below.
   }, []);
 
   useEffect(() => {
