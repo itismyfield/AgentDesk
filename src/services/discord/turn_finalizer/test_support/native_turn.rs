@@ -419,7 +419,7 @@ pub fn r3_shared(
     let mut shared = b2b_shared(pool);
     let data = Arc::get_mut(&mut shared).unwrap();
     let namespace = format!("claude/{}", data.token_hash);
-    let root = ActivationRoot::activate(singleton, runtime, &namespace, || Ok(())).unwrap();
+    let root = ActivationRoot::activate(singleton, runtime, &namespace).unwrap();
     data.restart.current_generation = generation;
     assert!(
         data.restart
@@ -592,7 +592,7 @@ pub async fn r3_authorized(shared: &Arc<SharedData>, channel: u64, id: &R3Attemp
         .await
         .unwrap();
     let owner = r3_channel(shared, channel).await;
-    let state = owner.lock().await;
+    let mut state = owner.lock().await;
     state.authorize_first_key(id).await.unwrap();
 }
 
@@ -600,7 +600,7 @@ pub async fn r3_keyed(shared: &Arc<SharedData>, channel: u64, id: &R3Attempt, ke
     r3_authorized(shared, channel, id, key).await;
     let mailbox = shared.mailbox(ChannelId::new(channel));
     let owner = r3_channel(shared, channel).await;
-    let mut state = owner.lock().await;
+    let state = owner.lock().await;
     state.retain_native_custody(&mailbox, id).await.unwrap();
 }
 

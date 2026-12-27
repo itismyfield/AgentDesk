@@ -1,5 +1,6 @@
 use super::*;
-use serde_json::{Value, json};
+#[cfg(any(test, feature = "test-support"))]
+use serde_json::json;
 
 pub mod native;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -12,46 +13,6 @@ pub use native_support::Registry;
 
 pub use crate::domain::human_input::native_source::{Expected, Extra, Key, Source};
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Frame {
-    author: String,
-    hash: String,
-    body_hash: String,
-    class_hash: String,
-    header: String,
-    screen_prefix: String,
-}
-impl Frame {
-    fn bind(&self, key: &Key, source: &Source) -> Entry {
-        Entry {
-            id: key.nonce().unwrap_or_default().into(),
-            provider: source.provider.clone(),
-            session: source.target["owner"].as_str().unwrap_or_default().into(),
-            path: source.transcript.clone(),
-            file: source.file,
-            offset: source.offset,
-            author: self.author.clone(),
-            hash: self.hash.clone(),
-            body_hash: self.body_hash.clone(),
-            class_hash: self.class_hash.clone(),
-            header: self.header.clone(),
-            screen_prefix: self.screen_prefix.clone(),
-            events: vec![],
-            append: None,
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Registration {
-    namespace: String,
-    key: Key,
-    frame: Frame,
-    #[serde(default)]
-    source: Option<Source>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_settlement: Option<native::Settlement>,
-}
 #[derive(Clone)]
 struct Context {
     ticket: Box<native::Ticket>,

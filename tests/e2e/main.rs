@@ -1165,13 +1165,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let owned =
                     adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
                 let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
-                let root = ActivationRoot::activate_with(
-                    &owned,
-                    path,
-                    &format!("antigravity/{hash}"),
-                    |_| Ok(()),
-                )
-                .unwrap();
+                let root =
+                    ActivationRoot::activate(&owned, path, &format!("antigravity/{hash}")).unwrap();
                 drop(root.open(t.channel).unwrap());
                 assert!(root.channels().unwrap().contains(&t.channel));
             }
@@ -2100,7 +2095,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let path = self.root.path();
             let _root = crate::config::set_agentdesk_root_for_test(path);
             let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
-            let root = ActivationRoot::activate_with(&owned, path, namespace, |_| Ok(())).unwrap();
+            let root = ActivationRoot::activate(&owned, path, namespace).unwrap();
             let mut store = root.open(self.channel).unwrap();
             let mailbox = ChannelMailboxRegistry::default()
                 .handle(serenity::all::ChannelId::new(self.channel));
