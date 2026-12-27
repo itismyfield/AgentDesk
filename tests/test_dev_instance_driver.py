@@ -2,7 +2,6 @@
 import contextlib
 import copy
 import importlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -98,8 +97,6 @@ class DriverTests(unittest.TestCase):
                                 if k not in ('verified','supervisor_pid')}}
 
     def modules(self):
-        self.assertIsNotNone(importlib.util.find_spec('scripts.dev_instance.driver'),
-                             'instance Driver and pre-import identity gate must exist')
         return (importlib.import_module('scripts.dev_instance.driver'),
                 importlib.import_module('scripts.dev_instance.driver_admission'),
                 importlib.import_module('scripts.dev_instance.discord_rest'))

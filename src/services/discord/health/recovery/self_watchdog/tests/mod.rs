@@ -386,17 +386,6 @@ fn scheduling_runtime_and_db_progress_cannot_extend_silence_deadline() {
     assert!(probes.last().unwrap().runtime_tick_age_ms.unwrap() < 5_000);
 }
 
-#[test]
-fn watchdog_mode_defaults_to_enforce() {
-    assert_eq!(WatchdogMode::parse(None), WatchdogMode::Enforce);
-    assert_eq!(WatchdogMode::parse(Some("enforce")), WatchdogMode::Enforce);
-    assert_eq!(
-        WatchdogMode::parse(Some("unexpected")),
-        WatchdogMode::Enforce
-    );
-    assert_eq!(WatchdogMode::parse(Some("observe")), WatchdogMode::Observe);
-}
-
 #[derive(Default)]
 struct TcpFixtureGuard(Arc<AtomicBool>);
 

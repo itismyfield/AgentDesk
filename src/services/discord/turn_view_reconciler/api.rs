@@ -179,22 +179,6 @@ pub async fn note_intake_queue_marker_added_current(
     .await
 }
 
-pub async fn note_intake_start_rolled_back_to_queued_current(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    start_attempt: TurnStartAttempt,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner =
-        turn_view_owner_for_message(channel_id, message_id, shared.restart.current_generation);
-    shared
-        .turn_view_reconciler
-        .note_start_rolled_back_to_queued(shared, target, owner, start_attempt, source)
-        .await
-}
-
 pub async fn note_intake_turn_cleared_current(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,

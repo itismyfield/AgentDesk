@@ -4,7 +4,7 @@ import type { RoutineRecord, RoutineRunRecord } from "../../api";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
 import { formatDurationMs } from "../../lib/formatDuration";
-import { StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
+import { StatusDot, toneText } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import { normalizeDiscordMessageUrl } from "../agent-manager/discord-routing";
 import {
@@ -24,14 +24,13 @@ import {
   statusLabel,
   statusTone,
   summarizeRoutineRunResult,
-  type RoutineTone,
+  DOT_TONE,
 } from "./routineModel";
 import { RoutineSkipReason } from "./RoutineSkipReason";
 import { cx } from "./ui";
 
 const MarkdownContent = lazy(() => import("../common/MarkdownContent"));
 
-const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
 function RoutineRunResultPayload({ error, result, t }: { error: string | null; result: unknown | null; t: TFunction }) {

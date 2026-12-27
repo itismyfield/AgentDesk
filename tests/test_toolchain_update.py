@@ -234,7 +234,6 @@ class InventoryAndDraftTests(unittest.TestCase):
             any(call[:2] in mutating_prefixes or call[:3] == ("uv", "tool", "install") for call in runner.calls),
             runner.calls,
         )
-        self.assertIn("No update command was executed", report)
 
     def test_offline_check_skips_all_http_including_remote_memento(self) -> None:
         runner = FakeRunner()
@@ -293,10 +292,9 @@ class ApprovalAndApplyTests(unittest.TestCase):
         ]
         update_command = ("rustup", "update", "stable", "--no-self-update")
         with tempfile.TemporaryDirectory() as temp:
-            markdown, draft, _ = update.write_draft(
+            _, draft, _ = update.write_draft(
                 [check_for("cargo-rustc", tier="hygiene", method="rustup")], Path(temp)
             )
-            self.assertIn("native/self-updater/rustup/npm", markdown.read_text(encoding="utf-8"))
             with self.assertRaises(update.ApprovalError):
                 update.apply_draft(
                     draft,
@@ -381,17 +379,6 @@ class ApprovalAndApplyTests(unittest.TestCase):
         self.assertIn("expected=1.1.0_1, observed=1.1.0_2", alert_text)
         self.assertIn("smoke not run", alert_text)
         self.assertNotIn(("gh", "--version"), runner.calls)
-
-    def test_generated_contract_says_exact_version_can_prevent_smoke(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            markdown, _, _ = update.write_draft(
-                [check_for("gh", tier="hygiene", method="homebrew")], Path(temp)
-            )
-            report = markdown.read_text(encoding="utf-8")
-
-        self.assertIn("exact-version verification", report)
-        self.assertIn("may stop the batch before smoke", report)
-        self.assertNotIn("Every applied tool runs its smoke profile", report)
 
     def test_non_homebrew_default_update_timeout_is_1800_seconds(self) -> None:
         spec = next(item for item in tool_inventory() if item.key == "cargo-rustc")

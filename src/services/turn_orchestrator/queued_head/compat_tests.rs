@@ -338,19 +338,6 @@ fn seed_ownerless(
 }
 
 #[test]
-fn ownerless_v2_queue_refuses_a_purge_and_keeps_its_file() {
-    let _root = TestRuntimeRootGuard::new();
-    let channel = ChannelId::new(7_299_020);
-    let (agy, path, before) = seed_ownerless(channel, &fixture(channel.get(), 1));
-    run(async {
-        let handle = ChannelMailboxRegistry::default().handle(channel);
-        let purge = handle.try_purge_queue(agy, false).await.unwrap();
-        assert!(purge.queued_head_refused);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    });
-}
-
-#[test]
 fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
     let _root = TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_299_040);

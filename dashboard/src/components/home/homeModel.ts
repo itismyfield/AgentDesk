@@ -1,3 +1,4 @@
+import type { AgentTurnResponse } from "../../api/generated/dashboardResponses";
 import type { Decision } from "../../api/decisions";
 import type { Project } from "../../api/projects";
 import type { RoutineRecord } from "../../api/routines";
@@ -47,17 +48,16 @@ function positiveTimestampMs(raw: unknown): number | null {
   return ms !== null && ms > 0 ? ms : null;
 }
 
+function lastSignalMs(session: DispatchedSession): number | null {
+  return positiveTimestampMs(session.last_seen_at);
+}
+
 function sessionLastSeenMs(session: DispatchedSession): number | null {
-  return positiveTimestampMs(session.last_seen_at) ?? positiveTimestampMs(session.connected_at);
+  return lastSignalMs(session) ?? positiveTimestampMs(session.connected_at);
 }
 
-function newestSeen(sessions: DispatchedSession[]): number | null {
-  const times = sessions.map((session) => positiveTimestampMs(session.last_seen_at)).filter((time): time is number => time !== null);
-  return times.length ? Math.max(...times) : null;
-}
-
-function newestActivity(sessions: DispatchedSession[]): number | null {
-  const times = sessions.map(sessionLastSeenMs).filter((time): time is number => time !== null);
+function newestActivity(sessions: DispatchedSession[], timestamp = sessionLastSeenMs): number | null {
+  const times = sessions.map(timestamp).filter((time): time is number => time !== null);
   return times.length ? Math.max(...times) : null;
 }
 
@@ -106,7 +106,7 @@ function compareHomeAgents(left: HomeAgent, right: HomeAgent): number {
   return agentName(left.agent, true).localeCompare(agentName(right.agent, true));
 }
 
-export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], sessionsFailed: boolean): HomeAgent[] {
+export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], sessionsFailed: boolean, now?: number): HomeAgent[] {
   const normalizedSessions = withInferredLinkedAgents(sessions);
   const byAgent = new Map<string, DispatchedSession[]>();
   const unlinkedById = new Map<string, DispatchedSession>();
@@ -128,7 +128,7 @@ export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], s
             : raw.status === "awaiting_bg"
               ? "background"
               : "resting";
-          return { agent, state, seenAt: state === "resting" ? seenAt : null, unlinkedSession: raw, stalled: isStaleUnlinkedSession(raw), activityAt: seenAt };
+          return { agent, state, seenAt: state === "resting" ? seenAt : null, unlinkedSession: raw, stalled: isStaleUnlinkedSession(raw, now), activityAt: seenAt };
         }
         return { agent, state: agent.status === "working" ? "working" : "resting", seenAt: null };
       }
@@ -152,13 +152,13 @@ export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], s
         return { agent, state: "background", seenAt: null, activityAt: newestActivity(own) };
       }
       if (live.length) {
-        const seenAt = newestSeen(live);
+        const seenAt = newestActivity(live, lastSignalMs);
         return { agent, state: "resting", seenAt, ...stalledProp, activityAt: seenAt ?? newestActivity(live) };
       }
       if (agent.status === "working" || (sessionsFailed && (snapshot === "active" || snapshot === "stuck-suspect"))) {
         return { agent, state: "working", seenAt: null, ...stalledProp, activityAt: newestActivity(own) };
       }
-      const seenAt = newestSeen(own);
+      const seenAt = newestActivity(own, lastSignalMs);
       return { agent, state: own.length || !sessionsFailed ? "noSession" : "unknown", seenAt, ...stalledProp, activityAt: seenAt };
     })
     .sort(compareHomeAgents);
@@ -196,12 +196,7 @@ export function buildHomeAgents(
       };
     });
 
-  const combined = classifyAgents([...realAgents, ...unlinkedAgents], normalizedSessions, sessionsFailed);
-  return combined.map((entry) => {
-    if (!entry.unlinkedSession) return entry;
-    const stalled = isStaleUnlinkedSession(entry.unlinkedSession, now);
-    return stalled === Boolean(entry.stalled) ? entry : { ...entry, stalled };
-  }).sort(compareHomeAgents);
+  return classifyAgents([...realAgents, ...unlinkedAgents], normalizedSessions, sessionsFailed, now);
 }
 
 export function agentName(agent: Agent, isKo: boolean): string {
@@ -226,21 +221,10 @@ export function agentLine({ state, seenAt, unlinkedSession, stalled }: HomeAgent
   return join(agentStateLabel(state, tr), when);
 }
 
-export interface HomeTurn {
-  status: string;
-  started_at: string | null;
-  updated_at: string | null;
-  provider: string | null;
+export type HomeTurn = Pick<AgentTurnResponse, "status" | "started_at" | "updated_at" | "provider" | "current_tool_line"> & {
   session_key?: string | null;
-  current_tool_line: string | null;
-  tool_events?: {
-    kind: string;
-    status?: string | null;
-    tool_name?: string | null;
-    summary?: string | null;
-    line?: string | null;
-  }[];
-}
+  tool_events?: Parameters<typeof stepsFromLiveTurnEvents>[0];
+};
 
 export interface MonitorView {
   started: number | null;
@@ -835,14 +819,12 @@ function weeklyReset(provider: RLProvider, now: number): number {
   return week.resetAtMs;
 }
 
-export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, resetOrderAt?: number): UsageRow[] {
+export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean, now = Date.now()): UsageRow[] {
   const sourceOf = (copy: RawUsageProvider) => raw.find((known) => known !== copy && known.buckets.length > 0 && known.provider === copy.provider && known.profile_id === copy.source_profile_id);
   const inUse = new Set(raw.map((copy) => copy.source_profile_id && sourceOf(copy)));
   const providers = raw.filter((copy) => !copy.source_profile_id || !sourceOf(copy))
     .flatMap((source) => transformRLProviders([source], { nowMs: coerceTimestampMs(source.fetched_at ?? null) ?? undefined }).map((provider) => ({ source, provider })));
-  if (resetOrderAt !== undefined) {
-    providers.sort((a, b) => weeklyReset(a.provider, resetOrderAt) - weeklyReset(b.provider, resetOrderAt));
-  }
+  providers.sort((a, b) => weeklyReset(a.provider, now) - weeklyReset(b.provider, now));
   return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
     const alone = provider.profileId === "default" && !providers.some(({ provider: other }) => other !== provider && other.provider === provider.provider && other.buckets.length > 0);

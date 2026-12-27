@@ -31,7 +31,7 @@ pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> R
         .await
         .map_err(Taken::Retry)?;
     let taken = (|| {
-        if let Some(detail) = facts.final_blocker() {
+        if let Some(detail) = facts.final_blocker(candidate) {
             return Err(Taken::Final(detail));
         }
         if queued_bodies != 0 {
