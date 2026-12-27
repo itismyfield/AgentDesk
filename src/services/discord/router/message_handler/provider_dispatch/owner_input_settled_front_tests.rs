@@ -609,6 +609,8 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     HostedState::Bound,
                 );
                 row.expected.as_mut().unwrap().binding_provider = provider.as_str().into();
+                row.location.as_mut().unwrap().named_session =
+                    crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
                 rows::insert_session(&pool, &row).await;
                 let context = crate::services::discord::queue_dispatch::persistence_context(
                     &shared, &provider, channel,

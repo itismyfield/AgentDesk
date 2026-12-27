@@ -291,7 +291,7 @@ impl World {
                 self.press(index, ["esc".to_owned()].into_iter());
                 Ok(json!({"outcome": "stopped", "key": "esc"}))
             }
-            "terminal.kill" if self.refuse_destroy => Err("refused"),
+            "terminal.kill" if self.refuse_destroy => Err("blocked"),
             "terminal.kill" => {
                 let index = live?;
                 self.sessions[index].end(None);
