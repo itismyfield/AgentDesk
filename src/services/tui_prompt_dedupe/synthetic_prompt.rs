@@ -31,12 +31,8 @@ pub(super) fn is_synthetic_tui_user_prompt_for_provider(provider: &str, prompt: 
     if is_synthetic_tui_user_prompt(prompt) {
         return true;
     }
-    provider.trim().eq_ignore_ascii_case("claude") && is_claude_interrupt_marker(prompt)
-}
-
-fn is_claude_interrupt_marker(prompt: &str) -> bool {
-    let prompt = prompt.trim();
-    CLAUDE_INTERRUPT_USER_PROMPT_MARKERS.contains(&prompt)
+    provider.trim().eq_ignore_ascii_case("claude")
+        && CLAUDE_INTERRUPT_USER_PROMPT_MARKERS.contains(&prompt.trim())
 }
 
 pub(super) fn is_environment_context_prompt(prompt: &str) -> bool {
