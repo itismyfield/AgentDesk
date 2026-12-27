@@ -52,7 +52,6 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
       || !Number.isFinite(value.confidence) || value.confidence! < 0.9 || value.confidence! > 1) return { ...approval }
-    if (/착지|삭제|지워|강제|외부.{0,8}(전송|보내)|발송|결제|송금|배포|merge|delete|force.push/i.test(u.text)) return { ...approval }
     const intent = value.answer!
     return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
   } catch { if (scope.accepts(u)) return { ...approval } }

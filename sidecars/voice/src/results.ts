@@ -5,7 +5,7 @@ type Watcher = { mailbox_active_user_msg_id?: string; relay_health?: { channel_i
 type Transcript = { turn_id: string; channel_id: string; dispatch_id?: string; parent_turn_id?: string }
 type Result = {
   ok: boolean; contract: string; origin_id: string; channel_id: string; agent_id: string; turn_id: string; consumption: string
-  terminal?: { outcome: string; status: string; final_answer_text: string; summary?: string; final_answer_boundary?: { turn_id: string } }
+  terminal?: { outcome: string; status: string; confirmed_at: string; answer_absence_reason?: string; final_answer_text: string; summary?: string; final_answer_boundary?: { turn_id: string } }
 }
 
 export const snowflake = (id: unknown): id is string =>
@@ -51,6 +51,7 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     if (!r?.ok || r.contract !== 'input-result-v1' || r.origin_id !== origin || r.agent_id !== agentId ||
         ![channelId, parentId ?? channelId].includes(r.channel_id) || r.consumption !== 'consumed' || !r.terminal) return
     const t = r.terminal
+    if (t.answer_absence_reason === 'record_missing' && Date.now() - Date.parse(t.confirmed_at) < 120_000) return
     const primary = r.turn_id?.slice(prefix.length)
     waiting.delete(id)
     if (!r.turn_id?.startsWith(prefix) || !snowflake(primary) || ignored.has(primary)) return
