@@ -552,6 +552,7 @@ async fn close_action(
         }
         RoutineAction::Agent {
             prompt,
+            detection,
             checkpoint,
             last_result,
             next_due_at,
@@ -563,6 +564,7 @@ async fn close_action(
                 bot_http,
                 &claimed,
                 prompt,
+                detection.as_deref(),
                 checkpoint.as_ref(),
             )
             .await;
