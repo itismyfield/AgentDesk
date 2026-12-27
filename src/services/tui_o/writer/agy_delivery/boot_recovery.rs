@@ -458,7 +458,7 @@ pub async fn stop_autonomous(
     let records = local_records(scope, node.as_deref(), Some(channel))
         .await
         .map_err(|error| error.to_string())?;
-    let Some((_, log_id, dir)) = records.first().and_then(relay_source) else {
+    let Some((_, log_id, dir)) = records.first().and_then(|(r, _)| relay_source(r)) else {
         return Ok(None);
     };
     let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id)
