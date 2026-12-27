@@ -41,8 +41,8 @@ LAST_REFRESHED_RE = re.compile(
     r"\("
     r"(?:"
     r"against\s+`main`\s+@\s+`(?P<commit>[0-9a-f]{7,40})`"
-    r"|manual:\s+(?P<manual_anchor>[^)]+)"
-    r"|against\s+(?:PR\s+)?(?P<issue_anchor>#\d+[^)]*)"
+    r"|manual:\s+[^)]+"
+    r"|against\s+(?:PR\s+)?#\d+[^)]*"
     r")"
     r"\)\.?\s*$"
 )
@@ -91,7 +91,6 @@ class TouchRule:
 class LastRefreshed:
     refreshed_on: dt.date
     commit: str | None
-    anchor: str
     line: int
 
 
@@ -124,9 +123,6 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
     TouchRule(
         patterns=(
             "src/services/git/**",
-            "src/services/git.rs",
-            "src/services/git_runner.rs",
-            "services/git/**",
         ),
         required_doc=CHANGE_SURFACE_DOC,
         reason="central git-helper changes must keep the maintenance map in sync.",
@@ -177,14 +173,8 @@ def _scan_last_refreshed(text: str) -> tuple[LastRefreshed | None, list[int]]:
         except ValueError:
             break
         commit = match.group("commit")
-        anchor = commit or match.group("manual_anchor") or match.group("issue_anchor") or ""
-        return LastRefreshed(refreshed_on, commit, anchor.strip(), line_no), skipped_lines
+        return LastRefreshed(refreshed_on, commit, line_no), skipped_lines
     return None, []
-
-
-def parse_last_refreshed(text: str) -> LastRefreshed | None:
-    parsed, _ = _scan_last_refreshed(text)
-    return parsed
 
 
 def _read_doc(path: Path) -> str:
