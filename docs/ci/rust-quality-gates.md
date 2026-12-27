@@ -31,8 +31,8 @@ in `scripts/ci/script_check_inputs.py`, with the measured duration.
 ## Targeted Feedback vs. PR Evidence
 
 - For lib feedback, find the package by `(binary-id, full test name)` in the same-revision inventory.
-  Group one owner's IDs in `cargo test --locked -p <owner> --lib -- --exact <id> ...`.
-  Check planned IDs with `scripts/run_test_lane.py`; zero, missing, or duplicate executions fail.
+  Group one owner's IDs in `cargo nextest run --locked -p <owner> --lib -E 'test(=<id>) | ...'`.
+  Lib tests rely on one process per test for their runtime root; do not run several with `cargo test --lib`.
 - For isolated fake Discord E2E feedback, build with
   `cargo test --locked -p agentdesk --test e2e --no-run`. Run the harness with `--exact <id>`
   and its server via `FAKE_E2E_AGENTDESK` in the isolated fixture. A test-feature server is not
@@ -129,8 +129,8 @@ Nightly macOS lib tests are paused due to hosted-runner memory pressure (#6082).
 
 The macOS-only `hosted_loaded_image_macos_` tests currently run outside CI.
 `scripts/ci/hosted_loaded_image_macos_ids.txt` lists them and a static test pins it
-to the macOS source inventory. A local Mac run checks that exactly those ran:
-`python3 scripts/run_test_lane.py --lane macos-loaded-image --expected-ids scripts/ci/hosted_loaded_image_macos_ids.txt -- env -u AGENTDESK_ROOT_DIR cargo test -p adk-runtime --lib hosted_loaded_image_macos_ -- --test-threads=1`.
+to the macOS source inventory. Run them on a local Mac and compare the reported count with that list:
+`cargo nextest run -p adk-runtime --lib hosted_loaded_image_macos_ --no-tests fail`.
 
 A broader sweep was attempted with:
 
