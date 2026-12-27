@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::{GuildChannelAccess, guild_channel_access};
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -238,15 +239,12 @@ pub(super) async fn targets(
     body: &CompleteBody,
     checkpoint: Option<&super::OnboardingCompletionState>,
 ) -> Result<Vec<super::ResolvedChannelMapping>, String> {
-    use super::admitted;
-    use poise::serenity_prelude::{ApplicationFlags as Flags, GuildId, Http};
     let denied = "Check Discord bot tokens, guild membership, Message Content intent, View Channel, Read Message History, Send Messages and Manage Channels for creation";
     let id = body
         .guild_id
         .trim()
         .parse::<std::num::NonZeroU64>()
         .map_err(|_| "Invalid guild ID")?;
-    let id = GuildId::new(id.get());
     let command = body
         .command_token
         .as_deref()
@@ -264,53 +262,29 @@ pub(super) async fn targets(
     }) {
         return Err(denied.into());
     }
-    let http = Http::new(command);
-    let guild = admitted(http.get_guild(id)).await.map_err(|_| denied)?;
-    let channels = admitted(http.get_channels(id)).await.map_err(|_| denied)?;
-    let mut members = Vec::new();
-    for token in tokens.into_iter().flatten() {
-        let http = Http::new(token);
-        let bot = admitted(http.get_current_user())
-            .await
-            .map_err(|_| denied)?;
-        if token != command && body.notify_token.as_deref() != Some(token) {
-            let app = admitted(http.get_current_application_info())
-                .await
-                .map_err(|_| denied)?;
-            if !app.flags.is_some_and(|flags| {
-                flags.intersects(
-                    Flags::GATEWAY_MESSAGE_CONTENT | Flags::GATEWAY_MESSAGE_CONTENT_LIMITED,
-                )
-            }) {
-                return Err("Enable the provider bot Message Content intent and recheck".into());
-            }
-        }
-        let member = admitted(http.get_member(id, bot.id))
-            .await
-            .map_err(|_| denied)?;
-        members.push(member);
-    }
+    let (channels, guild_create) = guild_channel_access(
+        id.get(),
+        command,
+        tokens,
+        body.notify_token.as_deref(),
+        denied,
+    )
+    .await?;
     resolve_targets(body, checkpoint, &channels, |scope, creating| {
-        members.iter().enumerate().all(|(i, member)| {
-            use poise::serenity_prelude::Permissions;
-            let rights = scope.map_or_else(
-                || guild.member_permissions(member),
-                |c| guild.user_permissions_in(c, member),
-            );
-            rights.contains(
-                Permissions::VIEW_CHANNEL
-                    | Permissions::READ_MESSAGE_HISTORY
-                    | Permissions::SEND_MESSAGES,
-            ) && (i != 0 || !creating || rights.contains(Permissions::MANAGE_CHANNELS))
+        scope.map_or(guild_create, |channel| {
+            if creating {
+                channel.create_allowed
+            } else {
+                channel.use_allowed
+            }
         })
     })
 }
-use poise::serenity_prelude::{ChannelType, GuildChannel};
 fn resolve_targets(
     body: &CompleteBody,
     checkpoint: Option<&super::OnboardingCompletionState>,
-    channels: &[GuildChannel],
-    permitted: impl Fn(Option<&GuildChannel>, bool) -> bool,
+    channels: &[GuildChannelAccess],
+    permitted: impl Fn(Option<&GuildChannelAccess>, bool) -> bool,
 ) -> Result<Vec<super::ResolvedChannelMapping>, String> {
     use super::ChannelResolutionKind::*;
     let denied =
@@ -330,7 +304,7 @@ fn resolve_targets(
             .map(|c| c.channel_id.as_str())
             .or_else(|| provided.then_some(m.channel_id.trim()));
         let mut matches = channels.iter().filter(|c| {
-            c.kind == ChannelType::Text
+            c.text
                 && wanted.map_or(c.name == name, |v| c.id.to_string() == v)
                 && m.category
                     .as_ref()
@@ -344,7 +318,7 @@ fn resolve_targets(
             (Some(parent), None) => Some(
                 channels
                     .iter()
-                    .find(|c| c.kind == ChannelType::Category && c.id.to_string() == *parent)
+                    .find(|c| c.category && c.id.to_string() == *parent)
                     .ok_or(denied)?,
             ),
             _ => current,
@@ -407,7 +381,8 @@ mod tests {
         };
         let body = request();
         assert_eq!(body.provider, None);
-        let (status, Json(response)) = super::super::complete(&state, body).await;
+        let (status, Json(response)) =
+            super::super::complete(state.pg_pool_ref(), &state.config, body).await;
         let response = json!(response);
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -436,7 +411,8 @@ mod tests {
         };
         let mut body = request();
         body.channels.clear();
-        let (status, Json(response)) = super::super::complete(&state, body).await;
+        let (status, Json(response)) =
+            super::super::complete(state.pg_pool_ref(), &state.config, body).await;
         let response = json!(response);
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(response["error"].as_str().unwrap().contains("PostgreSQL"));
@@ -532,10 +508,12 @@ mod tests {
             build_onboarding_completion_state,
         };
         let mut body = request();
-        let mut channel = GuildChannel::default();
-        channel.id = poise::serenity_prelude::ChannelId::new(777);
-        channel.name = "dev-gem".into();
-        channel.kind = ChannelType::Text;
+        let channel = GuildChannelAccess {
+            id: 777,
+            name: "dev-gem".into(),
+            text: true,
+            ..Default::default()
+        };
         body.channels[0].category = None;
         body.channels[0].channel_id = "777".into();
         let channels = [channel];
@@ -586,19 +564,20 @@ mod tests {
         let listed = discord_list_guild_channels(&client, &body.token, &url, &body.guild_id)
             .await
             .unwrap();
-        use poise::serenity_prelude::ChannelId;
-        let mut other = GuildChannel::default();
-        other.id = ChannelId::new(777);
-        other.name = listed[0]["name"].as_str().unwrap().into();
-        other.parent_id = Some(ChannelId::new(
-            listed[0]["parent_id"].as_str().unwrap().parse().unwrap(),
-        ));
-        other.kind = ChannelType::Text;
-        let mut category = GuildChannel::default();
-        category.kind = ChannelType::Category;
-        category.id = ChannelId::new(333);
+        let other = GuildChannelAccess {
+            id: 777,
+            name: listed[0]["name"].as_str().unwrap().into(),
+            parent_id: Some(listed[0]["parent_id"].as_str().unwrap().parse().unwrap()),
+            text: true,
+            ..Default::default()
+        };
+        let category = GuildChannelAccess {
+            id: 333,
+            category: true,
+            ..Default::default()
+        };
         let targets = resolve_targets(&body, None, &[other, category], |scope, creating| {
-            creating && scope.is_some_and(|c| c.id.get() == 333)
+            creating && scope.is_some_and(|c| c.id == 333)
         })
         .unwrap();
         assert!(targets[0].channel_id.is_empty());

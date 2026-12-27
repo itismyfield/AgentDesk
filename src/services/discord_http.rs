@@ -65,6 +65,83 @@ pub async fn typing(http: &serenity::Http, channel_id: ChannelId) -> Result<(), 
         .map_err(|error| error.to_string())
 }
 
+#[derive(Default)]
+pub struct GuildChannelAccess {
+    pub id: u64,
+    pub name: String,
+    pub parent_id: Option<u64>,
+    pub text: bool,
+    pub category: bool,
+    pub use_allowed: bool,
+    pub create_allowed: bool,
+}
+
+pub async fn guild_channel_access(
+    id: u64,
+    command: &str,
+    tokens: [Option<&str>; 4],
+    notify: Option<&str>,
+    denied: &str,
+) -> Result<(Vec<GuildChannelAccess>, bool), String> {
+    use serenity::{
+        ApplicationFlags as Flags, ChannelType, GuildChannel, GuildId, Http, Permissions,
+    };
+    let id = GuildId::new(id);
+    let http = Http::new(command);
+    let guild = admitted(http.get_guild(id)).await.map_err(|_| denied)?;
+    let channels = admitted(http.get_channels(id)).await.map_err(|_| denied)?;
+    let mut members = Vec::new();
+    for token in tokens.into_iter().flatten() {
+        let http = Http::new(token);
+        let bot = admitted(http.get_current_user())
+            .await
+            .map_err(|_| denied)?;
+        if token != command && notify != Some(token) {
+            let app = admitted(http.get_current_application_info())
+                .await
+                .map_err(|_| denied)?;
+            if !app.flags.is_some_and(|flags| {
+                flags.intersects(
+                    Flags::GATEWAY_MESSAGE_CONTENT | Flags::GATEWAY_MESSAGE_CONTENT_LIMITED,
+                )
+            }) {
+                return Err("Enable the provider bot Message Content intent and recheck".into());
+            }
+        }
+        members.push(
+            admitted(http.get_member(id, bot.id))
+                .await
+                .map_err(|_| denied)?,
+        );
+    }
+    let permitted = |scope: Option<&GuildChannel>, creating: bool| {
+        members.iter().enumerate().all(|(i, member)| {
+            let rights = scope.map_or_else(
+                || guild.member_permissions(member),
+                |c| guild.user_permissions_in(c, member),
+            );
+            rights.contains(
+                Permissions::VIEW_CHANNEL
+                    | Permissions::READ_MESSAGE_HISTORY
+                    | Permissions::SEND_MESSAGES,
+            ) && (i != 0 || !creating || rights.contains(Permissions::MANAGE_CHANNELS))
+        })
+    };
+    let projected = channels
+        .iter()
+        .map(|channel| GuildChannelAccess {
+            id: channel.id.get(),
+            name: channel.name.clone(),
+            parent_id: channel.parent_id.map(ChannelId::get),
+            text: channel.kind == ChannelType::Text,
+            category: channel.kind == ChannelType::Category,
+            use_allowed: permitted(Some(channel), false),
+            create_allowed: permitted(Some(channel), true),
+        })
+        .collect();
+    Ok((projected, permitted(None, true)))
+}
+
 pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
