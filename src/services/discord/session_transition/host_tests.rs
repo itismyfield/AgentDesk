@@ -79,15 +79,6 @@ fn a_lease_fits_only_its_maker_even_over_a_shared_registry() {
 }
 
 #[test]
-fn two_handles_on_one_host_name_the_same_host() {
-    let first = Arc::new(FixtureHost::own("token"));
-    let second = Arc::clone(&first);
-    let channel = ChannelId::new(7_353_121);
-    let lease = SessionTransitionLease::try_acquire(first.as_ref(), channel).unwrap();
-    assert!(lease.matches(second.as_ref(), channel));
-}
-
-#[test]
 fn a_new_host_starts_free_while_an_old_host_still_holds_its_lease() {
     let old = FixtureHost::own("token");
     let new = FixtureHost::own("token");

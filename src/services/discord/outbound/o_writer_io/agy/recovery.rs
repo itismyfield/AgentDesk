@@ -1,12 +1,13 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::cancel_recovered};
-use crate::services::discord::{SharedData, serenity::Http};
+use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::{
     ownership,
     writer::agy_delivery::{LatePort, autonomous, boot_recovery},
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
-use std::{future::Future, sync::Arc};
+use futures::{Future, FutureExt};
+use std::sync::Arc;
 
 pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
     if shared.restart.timer_woken.insert(channel, true).is_some() {
@@ -25,8 +26,6 @@ pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
 }
 
 pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: Option<u64>) {
-    use crate::services::discord::outbound::o_writer_io;
-
     let provider = &shared.provider;
     CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
     if Dialect::named(provider.as_str()).is_none()
@@ -40,13 +39,12 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
         return;
     };
-    let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
-    for relay in recover_channels(shared, only, connect).await {
+    let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str()).shared();
+    for relay in recover_channels(shared, only, connect.clone()).await {
         if autonomous::watched(relay.1.destination, relay.1.execution_nonce) {
             continue;
         }
-        let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
-        let Some(port) = connect.await else {
+        let Some(port) = connect.clone().await else {
             return;
         };
         let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
@@ -76,8 +74,6 @@ pub async fn recover_channels<P: LatePort>(
     only: Option<u64>,
     connect: impl Future<Output = Option<P>> + Send,
 ) -> Vec<autonomous::Relay> {
-    use crate::services::discord::outbound::o_writer_io;
-
     let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
         return Vec::new();
     };

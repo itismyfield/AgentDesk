@@ -634,7 +634,7 @@ async fn routine_gc_reply(restart: bool) {
     fixture.finish().await;
 }
 
-async fn serve_bound_child(
+async fn mock_bound_child(
     shared: &Arc<SharedData>,
     parent: u64,
     child: u64,
@@ -647,11 +647,24 @@ async fn serve_bound_child(
     let (proxy, gateway, _server) = discord_mock::start(api.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    api
+}
+
+async fn serve_bound_child(
+    shared: &Arc<SharedData>,
+    parent: u64,
+    child: u64,
+) -> crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState {
+    let api = mock_bound_child(shared, parent, child).await;
+    start_child_writer(shared, child).await;
+    api
+}
+
+async fn start_child_writer(shared: &Arc<SharedData>, child: u64) {
     crate::services::tui_o::ownership::gate(shared.provider.as_str()).acquired();
     super::super::super::super::owner_execution::prepare(&shared.provider, shared.pg_pool.as_ref())
         .await;
     assert!(hosted(shared, child).await);
-    api
 }
 
 fn child_execution(
@@ -799,7 +812,7 @@ async fn rebind_and_exchange(
     child: u64,
     session: &str,
     transcript: &std::path::Path,
-) {
+) -> Result<(), crate::services::discord::external_adopt::Refusal> {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, external, test_support};
     let pool = shared.pg_pool.as_ref().unwrap();
     let execution = child_execution(shared, child, HostedState::Bound);
@@ -808,8 +821,7 @@ async fn rebind_and_exchange(
     let mut tx = pool.begin().await.unwrap();
     external::register(&mut tx, owner, &key, "/fixture", session, async { Ok(()) })
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     let hosted = test_support::externally_owned(&execution, transcript, session);
     sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key=$2")
         .bind(test_support::wire(&hosted))
@@ -820,6 +832,7 @@ async fn rebind_and_exchange(
     tx.commit().await.unwrap();
     let execution = (execution.owner.logical_key, execution.execution_nonce);
     bound_thread_exchange(shared, child, &execution, session, transcript).await;
+    Ok(())
 }
 
 #[tokio::test]
@@ -857,14 +870,47 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
         .await
         .unwrap()
         .unwrap();
+    let refusal = rebind_and_exchange(&shared, child + 10, &session, &transcript)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refusal.status, refusal.code),
+        (409, "session_already_bound")
+    );
+    assert!(!refusal.detail.is_empty());
     let away = transcript.with_extension("away");
     std::fs::rename(&transcript, &away).unwrap();
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
     std::fs::rename(away, &transcript).unwrap();
     assert!(hosted(&shared, child).await);
     assert_eq!(settled_bind_state(&pool, &shared).await, "released");
-    rebind_and_exchange(&shared, child + 10, &session, &transcript).await;
+    rebind_and_exchange(&shared, child + 10, &session, &transcript)
+        .await
+        .unwrap();
     pool.close().await;
+}
+
+async fn unbind_via_api(pool: &sqlx::PgPool, registry: Arc<health::HealthRegistry>, child: u64) {
+    use tower::ServiceExt;
+    let api = crate::server::routes::api_router_with_pg(
+        Default::default(),
+        crate::eventbus::new_broadcast(),
+        Default::default(),
+        Some(registry),
+        Some(pool.clone()),
+    );
+    let delete = axum::http::Request::delete(format!("/sessions/adopt-external/{child}"))
+        .extension(crate::server::routes::auth::loopback_peer())
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = api.oneshot(delete).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["release_requested"], true);
+    assert_eq!(reply["thread_id"], child.to_string());
 }
 
 #[tokio::test]
@@ -880,7 +926,6 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         HookServerState, hook_receiver_router_with_state, relay_receipts,
     };
     use crate::services::discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
-    use crate::services::discord::external_adopt::binding;
     use crate::services::discord::router::{IntakeDeps, boot_probe};
     use crate::services::session_host::adopted;
     use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
@@ -889,6 +934,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         execution_context,
     };
     use crate::services::tui_prompt_dedupe::binding_events as events;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
     use std::io::Write;
     use tower::ServiceExt;
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -924,8 +970,8 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     registered["initial_binding_seq"] = json!(0);
     std::fs::write(&init, serde_json::to_vec(&registered).unwrap()).unwrap();
     install(parent);
-    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    let _server = serve_bound_child(&shared, parent, child).await;
+    let (registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    mock_bound_child(&shared, parent, child).await;
     native_boot(&shared);
     let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
     bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
@@ -965,10 +1011,27 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     .unwrap();
     assert!(matches!(bound, events::Committed::Appended));
 
-    binding::request(&pool, &child.to_string())
-        .await
-        .unwrap()
-        .unwrap();
+    unbind_via_api(&pool, registry, child).await;
+    assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
+
+    let ctx = shared.http.cached_serenity_ctx.get().unwrap().clone();
+    let previous = Arc::downgrade(&shared);
+    drop(shared);
+    poll_within(
+        async || {
+            (previous.strong_count() == 0)
+                .then_some(())
+                .ok_or_else(|| "runtime still active".into())
+        },
+        WAIT_CAP,
+        "shutdown before the final answer",
+    )
+    .await
+    .unwrap();
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    native_boot(&shared);
+    start_child_writer(&shared, child).await;
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
     append(&[
@@ -992,7 +1055,9 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         posted, 1,
         "the answer that asked for the release is posted once"
     );
-    rebind_and_exchange(&shared, child + 10, &session, &transcript).await;
+    rebind_and_exchange(&shared, child + 10, &session, &transcript)
+        .await
+        .unwrap();
     let envelope = HookBindingEnvelope {
         context: CapturedContext::Captured(execution_context("claude", &nonce).unwrap().into()),
         observed: Default::default(),

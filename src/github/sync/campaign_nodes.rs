@@ -35,7 +35,10 @@ pub(super) async fn sync_campaign_nodes(
     let mut facts: HashMap<i64, IssueFact> = issues
         .iter()
         .filter(|issue| linked.contains(&issue.number))
-        .filter_map(|issue| Some((issue.number, listed_fact(issue)?)))
+        .filter_map(|issue| {
+            let fact = issue_fact(&issue.state, issue.closed_at.as_deref())?;
+            Some((issue.number, fact))
+        })
         .collect();
     let targets = issue_sync::fetch_targets(&campaigns, repo, &facts);
     let mut fetch_errors = 0;
@@ -83,8 +86,8 @@ fn parse_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|time| time.with_timezone(&Utc))
 }
 
-fn listed_fact(issue: &GhIssue) -> Option<IssueFact> {
-    let open = match issue.state.as_str() {
+fn issue_fact(state: &str, closed_at: Option<&str>) -> Option<IssueFact> {
+    let open = match state {
         "OPEN" => true,
         "CLOSED" => false,
         _ => return None,
@@ -92,7 +95,7 @@ fn listed_fact(issue: &GhIssue) -> Option<IssueFact> {
     Some(IssueFact {
         open,
         state_reason: None,
-        closed_at: parse_time(issue.closed_at.as_deref()),
+        closed_at: parse_time(closed_at),
         closing: None,
         fetched_at: None,
     })
@@ -221,27 +224,15 @@ fn parse_issue_batch(
         .ok_or("campaign issue GraphQL response missing repository")?;
     let mut facts = HashMap::new();
     for issue in repository.into_values().flatten() {
-        let open = match issue.state.as_str() {
-            "OPEN" => true,
-            "CLOSED" => false,
-            _ => continue,
+        let Some(mut fact) = issue_fact(&issue.state, issue.closed_at.as_deref()) else {
+            continue;
         };
-        let closed_at = parse_time(issue.closed_at.as_deref());
-        let closing = if open {
-            None
-        } else {
-            current_closing(issue.timeline_items, closed_at)
-        };
-        facts.insert(
-            issue.number,
-            IssueFact {
-                open,
-                state_reason: issue.state_reason,
-                closed_at,
-                closing,
-                fetched_at: Some(fetched_at),
-            },
-        );
+        if !fact.open {
+            fact.closing = current_closing(issue.timeline_items, fact.closed_at);
+        }
+        fact.state_reason = issue.state_reason;
+        fact.fetched_at = Some(fetched_at);
+        facts.insert(issue.number, fact);
     }
     Ok(facts)
 }

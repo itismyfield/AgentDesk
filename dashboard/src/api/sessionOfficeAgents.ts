@@ -1,8 +1,7 @@
 import { parsePgTimestamp } from "../lib/pgTimestamp";
 import type { Agent, AuditLogEntry } from "../types";
 import type { AgentDuplicateResponse, AgentListResponse, AgentSetupResponse } from "./generated/dashboardResponses";
-import { getDashboardSession } from "./dashboardAuth";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { request, type RequestOptions } from "./httpClient";
 
 function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent {
   const { cli_provider, status, created_at, ...fields } = agent;
@@ -16,22 +15,6 @@ function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent
     cli_provider: provider,
     status: status === "idle" || status === "working" || status === "break" ? status : "offline",
     created_at: parsePgTimestamp(created_at) ?? 0,
-  };
-}
-
-export async function getSession(): Promise<{
-  ok: boolean;
-  csrf_token: string;
-}> {
-  return getDashboardSession();
-}
-
-export function getCachedAgents(): CachedApiSnapshot<Agent[]> | null {
-  const cached = readCachedSnapshot<AgentListResponse>("/api/agents");
-  if (!cached) return null;
-  return {
-    data: cached.data.agents.map(normalizeListedAgent),
-    fetchedAt: cached.fetchedAt,
   };
 }
 

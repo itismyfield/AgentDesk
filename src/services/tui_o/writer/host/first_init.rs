@@ -469,7 +469,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     };
     let epoch = expected.epoch();
     let current = epoch.is_some() && gate.current() == expected;
-    let blocker = fenced.facts.final_blocker().filter(|_| current);
+    let blocker = fenced.facts.final_blocker(candidate).filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
         if saved_session.map_err(|error| format!("saved provider session: {error}"))? {

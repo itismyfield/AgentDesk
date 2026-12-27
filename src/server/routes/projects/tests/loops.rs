@@ -454,9 +454,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         if !pass {
             let extra = std::path::Path::new(&judge.cwd).join("extra");
             std::fs::write(&extra, "edit").unwrap();
-            let path = world.file("report.json", &result.to_string());
-            let line = review.told("run submit").replace("<JSON 파일>", &path);
-            assert_eq!(world.cli(&line).await.0, 409);
+            assert_eq!(world.submit(&review, &result).await.0, 409);
             git(&judge.cwd, "add extra");
             std::fs::write(extra.with_extension("json"), "left").unwrap();
             let stop = json!({"mode":"immediate","reason":"심사 중단"});
@@ -1141,6 +1139,37 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 }
 
 #[tokio::test]
+async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() {
+    let mut world = World::open().await;
+    let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
+    world.shaped("code", thread(), thread_writers).await;
+    world.held.send_replace(true);
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let ready = |runs: &Value| runs[0]["evidence"]["thread_id"].is_string();
+    let first = world.until("/project-runs", "runs", ready).await[0].take();
+    assert_eq!(first["executor"]["provider"], "codex");
+    let tomorrow = Utc::now().timestamp() + 86_400;
+    codex_used(
+        &world,
+        json!([{"name":"7d","utilization":95,"reset":tomorrow}]),
+    )
+    .await;
+    world.held.send_replace(false);
+    let turn = world.turn().await;
+    codex_used(&world, json!([])).await;
+    assert_eq!(turn.provider, "claude");
+    let path = format!("/project-runs/{}", first["id"].as_str().unwrap());
+    let run = world.site.get(&path).await["run"].take();
+    assert_eq!(run["outcome"], "not_started");
+    assert!(run["started_at"].is_null());
+    assert!(world.quiet());
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn raised_work_line_admits_new_work_and_matches_rate_limits_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
@@ -1451,6 +1480,17 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     let input = &world.work(&verify).await["inputs"];
     assert_eq!(input["merge"]["main_commit"]["hash"], commit);
     assert_eq!(input["deploy"]["rollout"]["value"]["deployed"], commit);
+    let mut failed = found(true);
+    failed["status"] = json!("failed");
+    let (status, refused) = world.submit(&verify, &failed).await;
+    assert_eq!(status, 422);
+    assert_eq!(refused["context"]["reason"], "failures_without_miss");
+    let run = &world.site.get(&verify.run()).await["run"];
+    assert!(run["outcome"].is_null());
+    assert_eq!(
+        world.site.get("/projects/release/items/release").await["item"]["status"],
+        "running"
+    );
     world.report(&verify, found(true)).await;
     assert_eq!(
         world.steps("release", "release").await,

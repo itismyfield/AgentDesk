@@ -9,9 +9,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::tool::{Runner, pause_restricted};
-use super::{ACTOR, Engine, agent, cancel, decision, end, threaded, working};
+use super::{ACTOR, Engine, agent, cancel, decision, end};
 use crate::config::Config;
-use crate::db::projects::events::{Place, record};
+use crate::db::projects::events::record;
 use crate::db::projects::items::Priority;
 use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
 use crate::db::projects::{self, Control, Project, StopMode, evals};
@@ -21,7 +21,7 @@ use crate::domain::pipeline::{Candidate, Executor, Outcome, Owner, Run, Stage, S
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
-use crate::services::provider_usage::{policy, snapshots};
+use crate::services::provider_usage::policy;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
@@ -93,7 +93,7 @@ fn reviewing(run: &Run) -> bool {
 
 impl Room {
     fn active(&self, run: &Run) -> bool {
-        working(run) && !self.parked(run)
+        run.occupies_item_seat() && !self.parked(run)
     }
 
     fn parked(&self, run: &Run) -> bool {
@@ -106,7 +106,7 @@ impl Room {
         let runs =
             items.flat_map(|open| open.case.runs.iter().map(move |run| (&open.project, run)));
         for (project, run) in runs.clone() {
-            if run.state != State::Reserved && working(run) {
+            if run.state != State::Reserved && run.occupies_item_seat() {
                 active.entry(&project.id).or_default().insert(run.item_uid);
             }
         }
@@ -161,9 +161,7 @@ impl Room {
             return Err("provider_paused");
         }
         let now = Utc::now().timestamp();
-        let policy::WorkLine { pct, free_sec } = policy::work_line();
-        let spent = !routed && snapshots::is_deferring(name, self.danger, now);
-        if spent || makes && snapshots::is_at_work_line(name, pct, free_sec, now) {
+        if agent::limited(name, routed, makes, self.danger, now) {
             return Err("provider_limited");
         }
         Ok(())
@@ -199,7 +197,9 @@ impl Room {
             return Err("judge_not_evaluated");
         }
         let taken = self.open.iter().filter(|run| !self.parked(run));
-        let threads = taken.clone().filter(|run| working(run) && threaded(run));
+        let threads = taken
+            .clone()
+            .filter(|run| run.occupies_item_seat() && run.agent().is_some());
         if threads.count() + self.reviews >= config.projects.max_agent_runs as usize {
             return Err("agent_runs_full");
         }
@@ -217,7 +217,8 @@ impl Engine {
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;
-        let busy = |run: &&Run| run.state != State::Reserved && room.active(run) && threaded(run);
+        let busy =
+            |run: &&Run| run.state != State::Reserved && room.active(run) && run.agent().is_some();
         let busy = room.open.iter().filter(busy).count();
         room.slots = (config.projects.max_agent_runs as usize).saturating_sub(busy + room.reviews);
         let ours = |run: &&Run| {
@@ -263,12 +264,7 @@ impl Engine {
         };
         let owner = decision::asker(config, &project);
         let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
-        let at = Place {
-            project: id,
-            item: None,
-            run: None,
-        };
-        record(&mut tx, at, "project_done", ACTOR, json!({})).await?;
+        record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
         let name = &project.name;
         let session = format!("project:{id}:done:{seq}");
         let message = OutboxMessage {
@@ -347,7 +343,7 @@ impl Engine {
         if stopped && run.evidence["cancel"].is_null() {
             return cancel(&self.pool, config, run).await;
         }
-        let full = room.slots == 0 && threaded(run) || room.capped.contains(&run.id);
+        let full = room.slots == 0 && run.agent().is_some() || room.capped.contains(&run.id);
         let resting = room.resting.contains(&run.id);
         let watched = self.watch(config, open, run, offline, full, resting);
         if watched.await? {

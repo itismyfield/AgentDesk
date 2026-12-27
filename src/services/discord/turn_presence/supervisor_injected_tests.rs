@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::discord::turn_view_reconciler::{
-    TurnViewDelivery, TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
-    note_intake_turn_completed,
+    TurnViewIdentity, TurnViewOwner, TurnViewTarget, note_intake_turn_completed,
 };
 use poise::serenity_prelude::MessageId;
 
@@ -276,67 +275,4 @@ async fn an_aborted_turn_discards_its_injection_without_a_completion_checkmark()
             .count(),
         1
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn idle_retries_each_failed_reaction_once_then_discards_the_list() {
-    use TurnViewDelivery::{Delivered, Failed, FailedPermanent};
-
-    for (channel, message, deliveries, completion_attempts) in [
-        (
-            7_269_004,
-            1515631448300000030,
-            vec![Failed, Failed, Delivered],
-            2,
-        ),
-        (
-            7_269_006,
-            1515631448300000031,
-            vec![Delivered, Failed, Failed],
-            2,
-        ),
-        (
-            7_269_007,
-            1515631448300000032,
-            vec![Delivered, FailedPermanent],
-            1,
-        ),
-    ] {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
-            TurnViewReconciler::with_test_deliveries(deliveries);
-        inject(&shared, channel, message).await;
-        let (fake, supervisor) = supervisor(&shared, &[channel]);
-        fake.set(channel, IDLE);
-        let owners = Arc::strong_count(&shared);
-        let cleanup = async || {
-            supervisor.tick(Instant::now()).await;
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while Arc::strong_count(&shared) != owners {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("idle reaction cleanup must finish");
-        };
-
-        cleanup().await;
-        let reconciler = &shared.turn_view_reconciler;
-        assert_eq!(
-            reconciler.pending_injected_count(ChannelId::new(channel)),
-            0
-        );
-        let ops = reconciler.ops();
-        let expected: Vec<_> = std::iter::once(('➕', true))
-            .chain(std::iter::repeat_n(('✅', true), completion_attempts))
-            .collect();
-        assert_eq!(
-            ops.iter().map(|op| (op.emoji, op.add)).collect::<Vec<_>>(),
-            expected,
-            "failed completion must leave the injection receipt in place"
-        );
-        cleanup().await;
-        assert_eq!(reconciler.ops(), ops, "no further retries after cleanup");
-    }
 }

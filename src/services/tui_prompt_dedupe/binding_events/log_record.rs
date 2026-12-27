@@ -13,8 +13,7 @@ pub(super) fn open_for_append(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(not(test), derive(Clone))]
+#[derive(Clone, Deserialize)]
 pub(super) struct Logged {
     #[serde(flatten)]
     pub(super) event: BindingEvent,

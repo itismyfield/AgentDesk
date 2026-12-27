@@ -35,10 +35,6 @@ def counts(text):
     return total, inner
 
 
-def count(text, inner_only=False):
-    return counts(text)[inner_only]
-
-
 def collect_both(root=ROOT):
     totals, inners = {}, {}
     paths = sorted((root / "src").rglob("*.rs"))
@@ -50,10 +46,6 @@ def collect_both(root=ROOT):
             if n:
                 result[name] = n
     return totals, inners
-
-
-def collect(root=ROOT, inner_only=False):
-    return collect_both(root)[inner_only]
 
 
 def validate_baseline(baseline):
@@ -77,49 +69,11 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.PIPE)
 
 
-def collect_at(root, revision):
-    # Batch immutable blobs so initial inner admission measures the base tree without checkout.
-    entries = []
-    for row in git(root, "ls-tree", "-r", "-z", revision, "--", "src").split("\0"):
-        if not row:
-            continue
-        metadata, path = row.split("\t", 1)
-        if not path.endswith(".rs"):
-            continue
-        mode, kind, oid = metadata.split()
-        if kind != "blob" or mode not in {"100644", "100755"}:
-            raise ValueError("non-file Rust source in base tree")
-        entries.append((path, oid))
-    if not entries:
-        raise ValueError("missing Rust source in base tree")
-    data = subprocess.check_output(["git", "-C", str(root), "cat-file", "--batch"],
-                                   input="".join(oid + "\n" for _, oid in entries).encode(), stderr=subprocess.PIPE)
-    result, cursor = {}, 0
-    for path, oid in entries:
-        end = data.index(b"\n", cursor)
-        observed, kind, size = data[cursor:end].decode().split()
-        if observed != oid or kind != "blob":
-            raise ValueError("invalid base source blob")
-        start, size = end + 1, int(size)
-        cursor = start + size + 1
-        if data[cursor - 1:cursor] != b"\n":
-            raise ValueError("truncated base source blob")
-        n = count(data[start:start + size].decode("utf-8"), inner_only=True)
-        if n:
-            result[path] = n
-    if cursor != len(data):
-        raise ValueError("unexpected base source bytes")
-    return result
-
-
 def admission_problems(root, base_ref, baseline, inner_baseline):
     base = git(root, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}").strip()
     total_path, inner_path = BASELINE.relative_to(ROOT).as_posix(), INNER_BASELINE.relative_to(ROOT).as_posix()
     admitted = json.loads(git(root, "show", f"{base}:{total_path}"))
-    if git(root, "ls-tree", "--name-only", base, "--", inner_path).strip():
-        admitted_inner = json.loads(git(root, "show", f"{base}:{inner_path}"))
-    else:
-        admitted_inner = collect_at(root, base)
+    admitted_inner = json.loads(git(root, "show", f"{base}:{inner_path}"))
     failures = []
     for label, current, previous in (("total", baseline, admitted), ("inner", inner_baseline, admitted_inner)):
         validate_baseline(current)

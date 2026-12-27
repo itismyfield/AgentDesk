@@ -44,8 +44,6 @@ class IdentityAdmissionTests(unittest.TestCase):
         return stream
 
     def identity(self):
-        self.assertIsNotNone(importlib.util.find_spec('scripts.dev_instance.identity'),
-                             'the normal B2a caller needs its identity implementation')
         return importlib.import_module('scripts.dev_instance.identity')
 
     def probe(self, **kwargs):

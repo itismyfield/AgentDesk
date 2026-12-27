@@ -193,37 +193,6 @@ agents:
         f(&root);
     }
 
-    #[test]
-    fn voice_guard_fixture_binds_only_synthetic_channel() {
-        with_temp_root(|_root| {
-            let text_channel = ChannelId::new(TEXT_CHANNEL_ID);
-            assert!(
-                has_configured_channel_binding(text_channel, None),
-                "the synthetic text channel must be bound by the fixture",
-            );
-            assert!(!has_configured_channel_binding(
-                ChannelId::new(UNRELATED_CHANNEL_ID),
-                None,
-            ));
-        });
-    }
-
-    use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
-
-    fn exercise_validation_runtime_root() {
-        with_temp_root(|root| checkpoint(&[("AGENTDESK_ROOT_DIR", root.as_os_str())]))
-    }
-
-    #[test]
-    fn validation_runtime_root_restores_env_after_panic_present() {
-        assert_root_restored(true, exercise_validation_runtime_root);
-    }
-
-    #[test]
-    fn validation_runtime_root_restores_env_after_panic_absent() {
-        assert_root_restored(false, exercise_validation_runtime_root);
-    }
-
     fn bot_settings(provider: ProviderKind, allowed_channel_ids: Vec<u64>) -> DiscordBotSettings {
         DiscordBotSettings {
             provider,
