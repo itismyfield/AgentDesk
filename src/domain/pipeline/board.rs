@@ -57,7 +57,7 @@ impl Board {
 impl Case {
     pub(super) fn outside_level(&self, stage: &Stage) -> bool {
         let excluded = |by: &Stage| {
-            let started = |run: &&Run| run.begun() || run.started_at.is_some();
+            let started = |run: &&Run| run.worked() || run.started_at.is_some();
             let mut begun = self.runs.iter().filter(started).map(|run| &run.stage_id);
             by.level.is_some()
                 && !begun.clone().any(|id| id == &by.id)
