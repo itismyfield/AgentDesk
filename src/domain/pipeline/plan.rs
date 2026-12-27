@@ -286,6 +286,7 @@ impl Case {
         let left = self.unfinished(board).filter(|_| !failed);
         let release = self.definition.release_after.as_ref();
         let release = release.and_then(|id| self.definition.stage(id));
+        let release = release.filter(|stage| !self.outside_level(stage));
         plan.released = release.map_or(left.is_none() && !failed, |stage| {
             self.complete(board, stage)
         });
