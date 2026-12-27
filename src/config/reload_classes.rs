@@ -15,9 +15,18 @@ enum_labels!(
 );
 
 #[derive(Clone, Copy)]
+pub struct BootWriter {
+    pub selected: &'static std::collections::BTreeSet<u64>,
+    pub dormant: &'static std::collections::BTreeSet<u64>,
+    pub late_adopt: bool,
+}
+
+pub type BootWriterReader = fn() -> Option<BootWriter>;
+
+#[derive(Clone, Copy)]
 pub enum Detect {
     Value,
-    Custom(fn(&Config, &Config) -> bool),
+    Custom(fn(&Config, &Config, BootWriterReader) -> bool),
     Covered,
 }
 
@@ -59,7 +68,11 @@ use ReloadClass::Live;
 #[cfg(test)]
 mod tests;
 
-pub fn changed_non_live(old: &Config, new: &Config) -> Vec<&'static FieldReload> {
+pub fn changed_non_live(
+    old: &Config,
+    new: &Config,
+    boot: BootWriterReader,
+) -> Vec<&'static FieldReload> {
     let values = snapshot(old).and_then(|old| Ok((old, snapshot(new)?)));
     FIELDS
         .iter()
@@ -69,7 +82,7 @@ pub fn changed_non_live(old: &Config, new: &Config) -> Vec<&'static FieldReload>
                 values_at(old_value, field.path) != values_at(new_value, field.path)
             }
             (Detect::Value, Err(_)) => true,
-            (Detect::Custom(changed), _) => changed(old, new),
+            (Detect::Custom(changed), _) => changed(old, new, boot),
             (Detect::Covered, _) => false,
         })
         .collect()
@@ -87,7 +100,7 @@ fn snapshot(config: &Config) -> serde_json::Result<Value> {
     root["cluster"] = serde_json::to_value(&config.cluster)?;
     root["cluster"]["intake_routing"] = serde_json::to_value(&config.cluster.intake_routing)?;
     root["routines"] = serde_json::to_value(&config.routines)?;
-    let tui_o = crate::services::tui_o::channel_policy::tui_o_of(config).resolved();
+    let tui_o = super::TuiOConfig::or_default(config.tui_o.as_ref()).resolved();
     root["tui_o"] = serde_json::to_value(&tui_o)?;
     Ok(root)
 }

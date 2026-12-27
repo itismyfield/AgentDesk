@@ -15,7 +15,11 @@ fn retired_mcp_watcher_keys_do_not_require_restart() {
     };
     let old = load(true, 300);
     let new = load(false, 41);
-    let restart_required = restart_required_changes(&old, &new);
+    let restart_required = restart_required_changes(
+        &old,
+        &new,
+        crate::services::tui_o::channel_policy::writer_boot,
+    );
     assert!(restart_required.is_empty(), "{restart_required:?}");
 }
 
@@ -66,7 +70,7 @@ fn readers_s1b_validated_reload_compares_installed_boot_in_both_directions() {
     install(original);
     write(changed_list);
     for _ in 0..2 {
-        let outcome = reload_from_path(&path);
+        let outcome = reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot);
         assert!(
             matches!(outcome, ReloadOutcome::Applied { restart_required } if restart_required.contains(&"tui_o.writer.dormant_channels")),
             "the same edit still needs restart while BOOT has the old policy"
@@ -86,14 +90,14 @@ fn readers_s1b_validated_reload_compares_installed_boot_in_both_directions() {
     }
     write(original_list);
     assert!(
-        matches!(reload_from_path(&path), ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.dormant_channels")),
+        matches!(reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot), ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.dormant_channels")),
         "returning to installed policy clears restart-required"
     );
     for invalid in ["[0]", "[42]", "[-1]"] {
         let before = current().unwrap();
         write(invalid);
         assert!(matches!(
-            reload_from_path(&path),
+            reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot),
             ReloadOutcome::Rejected { .. }
         ));
         assert!(

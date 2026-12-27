@@ -30,7 +30,10 @@ fn idle_cleanup_threshold_is_shared() {
         };
         let reload = || {
             assert_eq!(
-                reload_from_path(&fixture.path),
+                reload_from_path(
+                    &fixture.path,
+                    crate::services::tui_o::channel_policy::writer_boot
+                ),
                 ReloadOutcome::Applied {
                     restart_required: vec![]
                 }
@@ -48,7 +51,10 @@ fn idle_cleanup_threshold_is_shared() {
         let invalid = "server: {}\nsession_idle: {new_session_hours: -1}\nsession_hosts: {herdr: {idle_workspace_minutes: 0}}\n";
         fs::write(&fixture.path, invalid).unwrap();
         assert!(matches!(
-            reload_from_path(&fixture.path),
+            reload_from_path(
+                &fixture.path,
+                crate::services::tui_o::channel_policy::writer_boot
+            ),
             ReloadOutcome::Rejected { .. }
         ));
         assert_eq!(fs::read_to_string(&fixture.path).unwrap(), invalid);

@@ -152,7 +152,7 @@ fn load_memory_backend_from_yaml(root: &Path) -> Option<MemoryConfig> {
 }
 
 fn normalize_provider_name(value: &str) -> Option<String> {
-    crate::services::provider::ProviderKind::from_str(value).map(|kind| kind.as_str().to_string())
+    crate::domain::provider::ProviderKind::from_str(value).map(|kind| kind.as_str().to_string())
 }
 
 fn same_canonical_path(a: &Path, b: &Path) -> bool {

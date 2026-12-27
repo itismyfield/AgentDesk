@@ -32,6 +32,9 @@ CRATE_ALLOW = {
     "crate::services::tui_o::repost::config::RepostConfig",
     # shadow/seal.rs supplies a read-only iterator and owned-length calculation.
     "crate::services::tui_o::size_estimate::map_bytes",
+    "crate::config::runtime_settings::ToolCardsConfig",
+    "crate::config::runtime_settings::TuiOConfig",
+    "crate::config::runtime_settings::WriterChannelsConfig",
     "crate::services::tui_o::turn_mode::TurnConfig",
     "crate::services::tui_prompt_dedupe::TuiRuntimeBinding",
     "crate::services::tui_prompt_dedupe::peek_tmux_runtime_binding",

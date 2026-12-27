@@ -173,10 +173,21 @@ fn writer_all_tui_selects_only_tui_bindings_and_applies_on_restart() {
 
     let listed = load("", "tui_o: {writer: {channels: [41, 42]}}").unwrap();
     assert_eq!(pointer(&listed), None);
-    assert!(restart_required_changes(&listed, &all).is_empty());
+    assert!(
+        restart_required_changes(
+            &listed,
+            &all,
+            crate::services::tui_o::channel_policy::writer_boot
+        )
+        .is_empty()
+    );
     let one = load("", "tui_o: {writer: {channels: [41]}}").unwrap();
     for (old, new) in [(&one, &all), (&all, &one)] {
-        let changes = restart_required_changes(old, new);
+        let changes = restart_required_changes(
+            old,
+            new,
+            crate::services::tui_o::channel_policy::writer_boot,
+        );
         assert!(changes.contains(&"tui_o.writer.channels"), "{changes:?}");
     }
 

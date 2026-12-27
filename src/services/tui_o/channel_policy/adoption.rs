@@ -261,15 +261,7 @@ impl Drop for LateReservationGuard {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Site {
-    Unassigned,
-    #[default]
-    Home,
-    Foreign {
-        home: String,
-    },
-}
+pub use crate::config::runtime_settings::Site;
 
 pub(crate) fn stored_with_committed(
     runtime_root: Option<&Path>,
