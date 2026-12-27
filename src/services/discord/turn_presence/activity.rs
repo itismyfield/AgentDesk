@@ -591,7 +591,7 @@ async fn read_now(
 }
 
 #[cfg(unix)]
-pub fn host_work_from(channel: u64, nonce: &str) -> Option<u64> {
+pub(in crate::services::discord) fn host_work_from(channel: u64, nonce: &str) -> Option<u64> {
     let watch = lock(&WATCHES).get(&channel)?.clone();
     let guard = lock(&watch);
     let host = guard.osc.as_ref().filter(|host| host.nonce == nonce)?;

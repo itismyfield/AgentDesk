@@ -15,6 +15,7 @@ pub use super::codex_stop_verdict::{HostedDelivery, HostedNotSent, HostedStop};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHostedStop;
+use crate::services::discord::native_owners::ChannelOwners;
 use crate::services::discord::native_owners::control::{self, Authority, ControlTurn};
 use crate::services::provider::cancel_token_claude_interrupt::{
     ClaudeInterruptDeliveryGuard, HostedSubmission, LateStop, hosted_stop_settlement_available,
@@ -97,17 +98,17 @@ pub(super) enum RestartedStop {
     Stop(HostedStop),
 }
 
-async fn input_waits(
-    shared: &crate::services::discord::SharedData,
-    provider: &ProviderKind,
+async fn input_waits<C>(
+    owners: Option<&ChannelOwners<C>>,
+    (provider, token_hash): (&ProviderKind, &str),
     channel: poise::serenity_prelude::ChannelId,
 ) -> Result<bool, String> {
     use crate::services::turn_orchestrator::{native_settlement::AttemptPhase, read_channel_queue};
-    let queue = read_channel_queue(provider, &shared.token_hash, channel)?;
+    let queue = read_channel_queue(provider, token_hash, channel)?;
     if queue.is_some_and(|queue| queue.awaits_turn()) {
         return Ok(true);
     }
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
+    let Some(owners) = owners else {
         return Ok(false);
     };
     let Some(owner) = owners.existing(channel.get()).await? else {
@@ -354,11 +355,11 @@ pub(super) async fn stop_restarted(
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
     }
-    if matches!(sent, Idle)
-        && *provider == ProviderKind::Claude
-        && input_waits(shared, provider, channel).await != Ok(false)
-    {
-        return Refused("queued_input");
+    if matches!(sent, Idle) && *provider == ProviderKind::Claude {
+        let owners = shared.restart.native_channel_owners.get();
+        if input_waits(owners, (provider, &shared.token_hash), channel).await != Ok(false) {
+            return Refused("queued_input");
+        }
     }
     sent
 }
