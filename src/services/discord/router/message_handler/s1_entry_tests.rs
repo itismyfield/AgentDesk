@@ -1,7 +1,7 @@
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    ExecutionMode, HerdrRefusal, TurnHost, for_key, refusal_before_turn,
+    ExecutionMode, HostedRefusal, TurnHost, for_key, refusal_before_turn,
 };
 
 #[tokio::test]
@@ -22,7 +22,7 @@ async fn s1_unconfigured_tui_refuses_and_process_remains_nonterminal_pg() {
                 ExecutionMode::Interactive
             )
             .await,
-            TurnHost::Refused(HerdrRefusal::HostUnconfigured)
+            TurnHost::Refused(HostedRefusal::HostUnconfigured)
         ));
         assert!(matches!(
             refusal_before_turn(
@@ -33,7 +33,7 @@ async fn s1_unconfigured_tui_refuses_and_process_remains_nonterminal_pg() {
                 ExecutionMode::Interactive
             )
             .await,
-            Some(HerdrRefusal::HostUnconfigured)
+            Some(HostedRefusal::HostUnconfigured)
         ));
         assert!(matches!(
             for_key(
@@ -55,7 +55,7 @@ async fn s1_unconfigured_tui_refuses_and_process_remains_nonterminal_pg() {
                 ExecutionMode::NonTerminal
             )
             .await,
-            Some(crate::services::turn_host::HerdrRefusal::HostUnconfigured)
+            Some(crate::services::turn_host::HostedRefusal::HostUnconfigured)
         );
     }
     pool.close().await;

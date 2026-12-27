@@ -110,7 +110,7 @@ def _read_instance_api(base, path, deadline):
             return result
 
 
-def admit_cli_cell(args, *, provider, kind, require_herdr_claude=False, admission=admit,
+def admit_cli_cell(args, *, provider, kind, admission=admit,
                    request=_read_instance_api):
     if (not args.dev_instance_base or not args.dev_instance_id
             or args.handoff_to_agent != provider
@@ -125,9 +125,6 @@ def admit_cli_cell(args, *, provider, kind, require_herdr_claude=False, admissio
     profile = manifest["profile"]
     if profile["name"] != "tui-live" or args.base_url != manifest["api"]["self_url"] or receipt["port"] != port:
         raise InstanceError("CLI smoke server differs from declared live TUI instance")
-    if require_herdr_claude and (provider != "claude" or args.cell != "claude-herdr"
-                               or profile["features"].get("herdr_claude") is not True):
-        raise InstanceError("interruption requires the declared Herdr Claude test profile opt-in")
     channels = dict(zip(("claude", "codex"), profile["channels"], strict=True))
     if channels[provider] != channel:
         raise InstanceError("CLI smoke cell channel is not the declared provider channel")

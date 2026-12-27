@@ -115,11 +115,11 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
     ),
     TouchRule(
         patterns=(
-            "src/services/discord/recovery_engine/herdr_reader.rs",
-            "src/services/discord/herdr_terminate.rs",
+            "src/services/discord/recovery_engine/session_reader.rs",
+            "src/services/discord/session_termination.rs",
         ),
         required_doc=CHANGE_SURFACE_DOC,
-        reason="Herdr reattachment and termination changes must refresh the migration-sensitive surface map.",
+        reason="Session reattachment and termination changes must refresh the migration-sensitive surface map.",
     ),
     TouchRule(
         patterns=(

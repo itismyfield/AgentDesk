@@ -158,11 +158,11 @@ mod command_policy_tests {
             ("!stop\nplease", Some(Kept(TextCommand::Stop))),
             ("!pwd", Some(Retired("!pwd", None))),
             ("!shell ls", Some(Retired("!shell", None))),
-            ("!herdr consent retry", None),
-            ("!herdr consent retry now", None),
-            ("!herdr consent return", None),
-            ("!herdr consent return now", None),
-            ("!herdr", None),
+            ("!hosted consent retry", None),
+            ("!hosted consent retry now", None),
+            ("!hosted consent return", None),
+            ("!hosted consent return now", None),
+            ("!hosted", None),
             ("!clearall", None),
             ("!Clear", None),
             ("! clear", None),
@@ -176,7 +176,7 @@ mod command_policy_tests {
         }
         assert!(
             !crate::services::discord::catch_up::handled_command::is_text_command(
-                "<@1> !herdr consent return"
+                "<@1> !hosted consent return"
             )
         );
     }

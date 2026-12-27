@@ -103,10 +103,10 @@ class SmokeReplayTests(unittest.TestCase):
             self.assertIs(row['executed'], False)
 
     def test_missing_cost_and_actual_host_stay_unknown(self):
-        row = self.parse('relay E-51 cell=codex-tui result=pass path=herdr')[1]
+        row = self.parse('relay E-51 cell=codex-tui result=pass path=hc')[1]
         for key in ('native_turns', 'usage', 'elapsed_s', 'actual_runtime_host', 'executed'):
             self.assertIsNone(row[key])
-        self.assertEqual(row['reported_path'], 'herdr')
+        self.assertEqual(row['reported_path'], 'hc')
 
     def test_only_direct_http503_is_external(self):
         rows = self.parse('relay E-50 cell=claude-tui result=FAIL reason=timeout\nrelay E-51 cell=codex-tui result=FAIL fetch_messages HTTP 503')

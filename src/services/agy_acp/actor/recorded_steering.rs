@@ -225,7 +225,7 @@ impl Active {
                             return failed("agy steering gateway changed");
                         }
                         let mut poll = || {
-                            crate::services::herdr_launch::clear_epoch::admit_recorded(
+                            crate::services::hosted_launch::clear_epoch::admit_recorded(
                                 self.key.destination.get(),
                                 || submit.as_mut().poll(cx),
                             )
