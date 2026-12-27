@@ -102,3 +102,63 @@ async fn clear_waits_for_pane_projection_after_authorized_create_pg() {
     assert_eq!(projected.execution_nonce, pending.execution_nonce);
     assert_eq!(projected.location.unwrap().pane_id, "t0");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_launch_caller_leaves_the_core_create_exclusive_until_projection_pg() {
+    use crate::services::hosted_launch::unplaced::launch_in_flight;
+    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_row(&pool, None).await;
+    let host = core();
+    let owner = owner(CHANNEL);
+    let wait = std::time::Duration::from_secs(10);
+    let (entered, received) = std::sync::mpsc::channel();
+    let (resume, resumed) = std::sync::mpsc::channel();
+    let mut release = Release(Some(resume));
+    host.world().on_create = Some(Box::new(move |session| {
+        entered.send(session.key.clone()).unwrap();
+        resumed.recv_timeout(wait).unwrap();
+    }));
+    let request = launch(Some(endpoint(&host)));
+    let task_pool = pool.clone();
+    let caller =
+        tokio::spawn(async move { start_session(&task_pool, request, command, None).await });
+    let nonce = received.recv_timeout(wait).unwrap();
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    let HostedRecord::Known(row) = decoded(stored(&pool).await) else {
+        panic!("missing pending launch")
+    };
+    assert_eq!(row.state, HostedState::Pending);
+    assert_eq!(row.execution_nonce, nonce);
+    assert_eq!(
+        read_host_kind_marker(&owner.logical_key),
+        HostKindMarker::Known(HostKind::HerdrCore)
+    );
+    assert!(launch_in_flight(&nonce));
+    let clear = clear_epoch::begin_clear(
+        &owner.provider,
+        &owner.discord_token_hash,
+        CHANNEL.parse().unwrap(),
+    );
+    release.now();
+    tokio::time::timeout(wait, clear.wait_idle()).await.unwrap();
+    drop(clear);
+    let rival = start_session(&pool, launch(Some(endpoint(&host))), command, None).await;
+    assert!(
+        matches!(
+            rival,
+            Err(HostedLaunchError::Occupied(Some(HostedState::Pending)))
+        ),
+        "{rival:?}"
+    );
+    assert_eq!(host.world().sessions.len(), 1);
+    let HostedRecord::Known(placed) = decoded(stored(&pool).await) else {
+        panic!("missing projection")
+    };
+    assert_eq!(placed.expected.unwrap().binding_nonce, nonce);
+    assert_eq!(placed.location.unwrap().pane_id, "t0");
+    assert!(!launch_in_flight(&nonce));
+}
