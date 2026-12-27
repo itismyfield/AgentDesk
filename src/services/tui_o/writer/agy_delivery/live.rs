@@ -13,8 +13,8 @@ use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
 use super::plan::{DONE_SPLIT_VERSION, STEERING_NOTICE, UNCONFIRMED_NOTICE, UNREAD_NOTICE};
 use super::translate::{ThoughtPiece, Translations};
 use super::{
-    Error, Evidence, Piece, Plan, Post, Progress, Replay, SteeredInputs, Transport, confirm_piece,
-    guarded, hash, hash_echo, history_floor,
+    Error, Evidence, Piece, Plan, Post, Progress, Replay, SteeredInputs, Transport, abandon_image,
+    guarded, hash, hash_echo, post_recorded,
 };
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
@@ -427,7 +427,7 @@ impl<'a> LiveReplay<'a> {
         }) else {
             return Ok(false);
         };
-        self.commit(|state| activity_card(state, index).translated_payload = Some(translated))?;
+        self.commit(|state| state.card_mut(index).translated_payload = Some(translated))?;
         Ok(true)
     }
 
@@ -489,7 +489,7 @@ impl<'a> LiveReplay<'a> {
                     return Ok(Progress::Complete);
                 }
                 return self.commit(|state| {
-                    let card = activity_card(state, index);
+                    let card = state.card_mut(index);
                     card.desired = desired;
                     card.tool_end = activity.tool_end;
                 });
@@ -877,25 +877,12 @@ impl<'a> LiveReplay<'a> {
             return Ok(Progress::Complete);
         };
         if card.image.is_some() && pending.attempt != Attempt::Prepared {
-            return self.abandon_image(index, "delivery stopped during the upload");
+            let reason = "delivery stopped during the upload";
+            return abandon_image((self.gate, self.epoch), &mut self.journal, index, reason);
         }
         let channel = self.lease.key.destination.get();
         let serial = (1 << 62) + u64::try_from(index).map_err(|_| Error::Authority)?;
         let (gate, epoch, key) = (self.gate, self.epoch, self.lease.key);
-        let held = |ambiguous, reason| {
-            super::post_held(
-                port,
-                gate,
-                epoch,
-                key,
-                super::UnconfirmedPost {
-                    serial,
-                    is_card: true,
-                    ambiguous,
-                    reason,
-                },
-            )
-        };
         let Some(bot) = port.bot().filter(|bot| {
             card.receipt
                 .as_ref()
@@ -905,7 +892,13 @@ impl<'a> LiveReplay<'a> {
                 return self.finish_edits(index);
             }
             if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
-                return held(false, "attempt_bot_unverified");
+                let incident = super::UnconfirmedPost {
+                    serial,
+                    is_card: true,
+                    ambiguous: false,
+                    reason: "attempt_bot_unverified",
+                };
+                return super::post_held(port, gate, epoch, key, incident);
             }
             return Ok(Progress::Held("agy activity bot identity changed".into()));
         };
@@ -935,81 +928,15 @@ impl<'a> LiveReplay<'a> {
             }
             receipt.message
         } else {
-            match attempt {
-                Attempt::Prepared => {
-                    let floor =
-                        guarded(self.gate, self.epoch, history_floor(port, channel), || {
-                            Ok(())
-                        })
-                        .await?
-                        .map_err(Error::Unconfirmed)?;
-                    let posted = guarded(self.gate, self.epoch, port.post(channel, &next), || {
-                        Ok(self.journal.commit(|state| {
-                            activity_write(state, index).attempt =
-                                Attempt::HandedOffWithHistory { floor, bot };
-                        })?)
-                    });
-                    match tokio::time::timeout(POST_TIMEOUT, posted)
-                        .await
-                        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
-                    {
-                        Post::Created(message) if !self.journal.state().has_receipt(message) => {
-                            message
-                        }
-                        outcome if next.attachment.is_some() => {
-                            let reason: &str = match &outcome {
-                                Post::Created(_) => "receipt already used",
-                                Post::NotSent(reason) | Post::Unknown(reason) => reason,
-                            };
-                            return self.abandon_image(index, reason);
-                        }
-                        Post::Created(_) => {
-                            return held(true, "receipt_already_used");
-                        }
-                        Post::NotSent(reason) => {
-                            self.commit(|state| {
-                                activity_write(state, index).attempt = Attempt::Prepared
-                            })?;
-                            return Ok(Progress::Held(reason));
-                        }
-                        Post::Unknown(_) => {
-                            return held(false, "post_acknowledgment_missing");
-                        }
-                    }
-                }
-                Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
-                    match confirm_piece(
-                        (self.gate, self.epoch),
-                        port,
-                        &next,
-                        bot,
-                        (floor, true, serial),
-                        self.journal.state(),
-                    )
-                    .await
-                    {
-                        Ok(Some(message)) if !self.journal.state().has_receipt(message) => message,
-                        Ok(None) => {
-                            return self.commit(|state| {
-                                activity_write(state, index).attempt = Attempt::Prepared;
-                                state.reposted.push(serial);
-                            });
-                        }
-                        Ok(_) => return held(true, "receipt_already_used"),
-                        Err(Error::PostEvidence { ambiguous, reason }) => {
-                            return held(ambiguous, reason);
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                Attempt::HandedOff | Attempt::HandedOffWithHistory { .. } => {
-                    return held(false, "attempt_witness_changed");
-                }
+            let slot = (Some(index), serial, attempt);
+            match post_recorded((gate, epoch), &mut self.journal, port, &next, bot, slot).await? {
+                Ok(message) => message,
+                Err(progress) => return Ok(progress),
             }
         };
         let result = self.commit(|state| {
             state.reposted.retain(|post| *post != serial);
-            let card = activity_card(state, index);
+            let card = state.card_mut(index);
             if let Some(image) = &mut card.image {
                 image.data.clear();
             }
@@ -1031,21 +958,9 @@ impl<'a> LiveReplay<'a> {
         result
     }
 
-    fn abandon_image(&mut self, index: usize, reason: &str) -> Result<Progress, Error> {
-        let channel = self.lease.key.destination.get();
-        tracing::warn!(channel, index, %reason, "agy tool image left unconfirmed");
-        self.commit(|state| {
-            let card = activity_card(state, index);
-            card.pending = None;
-            if let Some(image) = &mut card.image {
-                image.data.clear();
-            }
-        })
-    }
-
     fn finish_edits(&mut self, index: usize) -> Result<Progress, Error> {
         self.commit(|state| {
-            let card = activity_card(state, index);
+            let card = state.card_mut(index);
             card.pending = None;
             card.desired = None;
             card.translated_payload = Some(card.payload.clone());
@@ -1086,7 +1001,7 @@ impl<'a> LiveReplay<'a> {
                 || {
                     if attempt == Attempt::Prepared {
                         self.journal.commit(|state| {
-                            activity_card(state, index).pending = Some(CardWrite {
+                            state.card_mut(index).pending = Some(CardWrite {
                                 payload: next.payload.clone(),
                                 attempt: Attempt::HandedOff,
                             });
@@ -1119,11 +1034,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
-        self.gate
-            .admit(|now| (now == self.epoch).then(|| self.journal.commit(update)))
-            .flatten()
-            .ok_or(Error::Authority)??;
-        Ok(Progress::More)
+        super::commit((self.gate, self.epoch), &mut self.journal, update)
     }
 }
 
@@ -1307,15 +1218,4 @@ fn translation_edit(card: &Card) -> Option<CardWrite> {
         payload,
         attempt: Attempt::Prepared,
     })
-}
-
-fn activity_card(state: &mut State, index: usize) -> &mut Card {
-    &mut state.live.as_mut().expect("open live journal").cards[index]
-}
-
-fn activity_write(state: &mut State, index: usize) -> &mut CardWrite {
-    activity_card(state, index)
-        .pending
-        .as_mut()
-        .expect("open activity")
 }
