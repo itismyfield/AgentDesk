@@ -614,3 +614,58 @@ async fn new_execution_reads_mode_committed_by_previous_owner() {
     restore_mode(&rig.pool, channel).await.unwrap();
     assert_eq!(mode(channel), Ok(Mode::Stream));
 }
+
+async fn keeps_its_conversation(provider: ProviderKind, first: u64) {
+    let id = "019e660d-4859-7522-9cee-8ba7c4e7c745";
+    let mut channel = first;
+    for parent in [None, Some(first - 1)] {
+        for officially in [true, false] {
+            channel += 1;
+            let case = format!("{provider:?} under {parent:?}, officially={officially}");
+            let mut rig = Rig::open(HostKind::Rex, provider.clone(), channel, parent).await;
+            let _writer = rig.ready_writer();
+            rig.answers();
+            let mut conversation = id.to_owned();
+            if !officially {
+                assert_eq!(rig.turn(), Ok(()), "{case}");
+                conversation = rig.conversation();
+                rig.end(HostKind::Rex);
+            }
+            let resume = rig.talks_officially(&conversation).await;
+            restore_mode(&rig.pool, channel).await.unwrap();
+            let at = (Some(&rig.pool), &rig.provider, channel);
+            let switch = Switch::admit_mode(at, Mode::Tui, Some(conversation.clone()), unopened());
+            let switch = switch.await.unwrap_or_else(|why| panic!("{case}: {why}"));
+            switch.begin(Some(resume)).await.unwrap().settle(true).await;
+
+            let prompt = std::mem::take(&mut rig.prompt);
+            assert_eq!(rig.turn(), Ok(()), "{case}: opening");
+            assert_eq!(mode(channel), Ok(Mode::Tui), "{case}");
+            if provider == ProviderKind::Codex {
+                rig.notes_settings(&conversation);
+            }
+            rig.prompt = prompt;
+            for input in 1..=2 {
+                assert_eq!(rig.turn(), Ok(()), "{case}: input {input}");
+                assert_eq!(rig.conversation(), conversation, "{case}: input {input}");
+                assert_eq!(switch_mode(channel), None, "{case}: input {input}");
+            }
+
+            let moving = changing(&rig, Mode::Stream, None, unopened()).await;
+            rig.end(HostKind::Rex);
+            moving.settle(true).await;
+            let carried = switch_resume(channel).map(|resume| resume.native_session);
+            assert_eq!(carried, Some(conversation), "{case}: back to official");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_conversation_goes_on_through_both_modes_wherever_it_began() {
+    keeps_its_conversation(ProviderKind::Claude, 8_834_100).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_conversation_goes_on_through_both_modes_wherever_it_began() {
+    keeps_its_conversation(ProviderKind::Codex, 8_834_200).await;
+}

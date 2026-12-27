@@ -12,12 +12,22 @@ use crate::services::discord::turn_presence::activity::unbound::live::marker_pat
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::NoticeProbe;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::{
+    registry::session_core_rig_tests::{FakeCore, boot_config},
+    surface_policy::{ForcedRelation, Relation, force_relation_for_test},
+};
 use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
 use crate::services::turn_orchestrator::Intervention;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+type OscThread = (
+    crate::services::tui_o::turn_mode::TestConfirmation,
+    crate::config::session_hosts::ForcedSessionHosts,
+    ForcedRelation,
+);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {
@@ -183,10 +193,7 @@ fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
     use crate::services::discord::recovery_engine::session_reader::first_input_waits;
-    use crate::services::session_host::{
-        surface_policy::{Relation, force_relation_for_test},
-        thread_host,
-    };
+    use crate::services::session_host::thread_host;
     let id = 71_340_599;
     let rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
@@ -928,47 +935,53 @@ fn hosted_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change
     });
 }
 
+async fn open_osc_thread(
+    rig: &Rig,
+    core: &FakeCore,
+    parent: u64,
+) -> (std::path::PathBuf, OscThread) {
+    let (id, name, provider) = (rig.channel.get(), rig.name(), ProviderKind::Claude);
+    let path = rig.root.path().join("thread.jsonl");
+    std::fs::write(
+        &path,
+        b"{\"type\":\"user\",\"uuid\":\"a\",\"message\":{\"content\":\"turn\"}}\n",
+    )
+    .unwrap();
+    let turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let mut child = hosted_record(rig, &name, Case::Open, "restarted");
+    let mut owner = child.owner.clone();
+    owner.logical_key = "parent".into();
+    owner.channel_id = parent.to_string();
+    let mut other = record(&owner, "parent", HostedState::Bound);
+    drop(core.take_over(&mut other, &[]));
+    core.world().sessions[0].report("idle");
+    seed_row(rig, &name, Case::Open).await;
+    drop(core.take_over_stored(rig.pool(), &mut child, &[]).await);
+    let config = boot_config(
+        ("test-node", &parent.to_string(), &provider),
+        core.kind(),
+        &[core],
+    );
+    let hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let relation = force_relation_for_test(id, Relation::Child { parent });
+    admit_hosted_execution(&name, "restarted");
+    publish_restarted_source(id, &name, &path);
+    assert_eq!(settled_reason(&rig.shared, &provider, id).await, "open");
+    (path, (turn, hosts, relation))
+}
+
 #[test]
 fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
     use crate::services::discord::turn_presence::activity::Reading;
-    use crate::services::session_host::{
-        HostKind,
-        registry::session_core_rig_tests::{FakeCore, boot_config},
-        surface_policy::{Relation, force_relation_for_test},
-    };
+    use crate::services::session_host::HostKind;
     let (id, parent) = (71_341_810, 71_341_811);
     let provider = ProviderKind::Claude;
     let core = FakeCore::start(HostKind::HerdrCore);
     presence_runtime(id).block_on(async {
         let rig = Rig::new(id, true, false).await;
         let name = rig.name();
-        let path = rig.root.path().join("thread.jsonl");
-        std::fs::write(
-            &path,
-            b"{\"type\":\"user\",\"uuid\":\"a\",\"message\":{\"content\":\"turn\"}}\n",
-        )
-        .unwrap();
-        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        let mut child = hosted_record(&rig, &name, Case::Open, "restarted");
         let mut replacement = hosted_record(&rig, &name, Case::Open, "replacement");
-        let mut owner = child.owner.clone();
-        owner.logical_key = "parent".into();
-        owner.channel_id = parent.to_string();
-        let mut other = record(&owner, "parent", HostedState::Bound);
-        drop(core.take_over(&mut other, &[]));
-        core.world().sessions[0].report("idle");
-        seed_row(&rig, &name, Case::Open).await;
-        drop(core.take_over_stored(rig.pool(), &mut child, &[]).await);
-        let config = boot_config(
-            ("test-node", &parent.to_string(), &provider),
-            core.kind(),
-            &[&core],
-        );
-        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-        let _thread = force_relation_for_test(id, Relation::Child { parent });
-        admit_hosted_execution(&name, "restarted");
-        publish_restarted_source(id, &name, &path);
-        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "open");
+        let (path, _held) = open_osc_thread(&rig, &core, parent).await;
         let read = || Reading::supervised_for_tests(&rig.shared, rig.channel);
         core.world().sessions[1].report("working");
         core.world().sessions[1].report("done");
@@ -998,5 +1011,66 @@ fn osc7501_thread_rejects_late_completion_after_a_new_turn_or_execution_pg() {
         assert_eq!(current.observed.reason, "osc_working");
         assert!(current.publish_if_current(|| ()).await.is_some());
         rig.close().await;
+    });
+}
+
+#[test]
+fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
+    use crate::services::discord::health::{HealthRegistry, runtime_registry};
+    use crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_BUSY_FOR_TESTS;
+    use crate::services::discord::turn_presence::supervisor::{snapshot, tests::LiveSupervisor};
+    use crate::services::tui_prompt_dedupe as dedupe;
+    static WAKES: AtomicUsize = AtomicUsize::new(0);
+    let id = 71_341_820;
+    let provider = ProviderKind::Claude;
+    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
+    presence_runtime(id).block_on(async {
+        let mut rig = Rig::new(id, true, false).await;
+        Arc::get_mut(&mut rig.shared)
+            .unwrap()
+            .router_ports
+            .owner_wake = |_, _| {
+            WAKES.fetch_add(1, Ordering::SeqCst);
+        };
+        let (name, shared) = (rig.name(), rig.shared.clone());
+        let _held = open_osc_thread(&rig, &core, id + 1).await;
+        let binding = dedupe::runtime_binding_for_tmux_session(&name).unwrap();
+        let attach = || {
+            dedupe::clear_tmux_runtime_binding(&name);
+            dedupe::register_rehydrated_tmux_runtime_binding("claude", &name, id, binding.clone())
+        };
+        assert!(attach());
+        assert_eq!(settled_reason(&shared, &provider, id).await, "open");
+        let context =
+            crate::services::discord::queue_persistence_context(&shared, &provider, rig.channel);
+        admit_v2_fixture(
+            &shared.mailbox(rig.channel),
+            rig.channel,
+            queued(9),
+            &context,
+        )
+        .await
+        .unwrap();
+        core.world().sessions[1].ask("question", "which one?");
+        let supervisor = LiveSupervisor::new(shared.clone(), provider.clone(), id);
+        supervisor.tick().await;
+        let asked = snapshot()[id.to_string()].clone();
+        assert_eq!(asked[0], "blocked");
+        let registry = Arc::new(HealthRegistry::new());
+        registry.register("claude".into(), shared).await;
+        runtime_registry::publish_runtime_registry(&registry);
+        let seen = Arc::new(tokio::sync::Notify::new());
+        let done = seen.clone();
+        let hook = Arc::new(move || done.notify_one());
+        OBSERVER_BUSY_FOR_TESTS.lock().unwrap().insert(id, hook);
+        assert!(attach());
+        let limit = std::time::Duration::from_secs(10);
+        let observed = tokio::time::timeout(limit, seen.notified()).await;
+        OBSERVER_BUSY_FOR_TESTS.lock().unwrap().remove(&id);
+        observed.expect("the attached source reaches the observer");
+        assert_eq!(snapshot()[id.to_string()], asked);
+        assert_eq!(supervisor.state()["reason"], "osc_question");
+        supervisor.tick().await;
+        assert_eq!(WAKES.load(Ordering::SeqCst), 1);
     });
 }
