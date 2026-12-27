@@ -235,19 +235,12 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     await act(async () => {
       root.render(
         <Step1BotConnection
-          actionRow=""
           commandBotInfo={null}
           commandReady={false}
           commandToken=""
-          borderInput=""
-          borderLight=""
-          btnPrimary=""
-          btnSecondary=""
-          btnSmall=""
           providerBots={[{ provider: "claude", token: "", botInfo: null }]}
           providerBotsReady={false}
           goToStep={() => {}}
-          inputStyle=""
           makeInviteUrl={() => ""}
           notifyBotInfo={null}
           notifyToken=""
@@ -256,7 +249,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
           setProviderBots={() => {}}
           setNotifyToken={() => {}}
           step1Checklist={[]}
-          stepBox=""
           stepHeadingRef={createRef<HTMLHeadingElement>()}
           tr={(ko) => ko}
           validateStep1={async () => {}}
@@ -296,7 +288,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                 initialSessions={[]}
                 pushNotification={() => ""}
               >
-                <SettingsProvider initialSettings={DEFAULT_SETTINGS} initialStats={null}>
+                <SettingsProvider initialSettings={DEFAULT_SETTINGS}>
                   <HydrateServerLightTheme />
                     <AppShell
                       wsConnected={true}
@@ -432,7 +424,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                   initialSessions={[]}
                   pushNotification={() => ""}
                 >
-                  <SettingsProvider initialSettings={DEFAULT_SETTINGS} initialStats={null}>
+                  <SettingsProvider initialSettings={DEFAULT_SETTINGS}>
                       <AppShell
                         wsConnected={true}
                         notifications={[]}

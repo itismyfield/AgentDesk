@@ -8,9 +8,7 @@ import { useDashboardSocket } from "./app/useDashboardSocket";
 import {
   dashboardBootstrapQueryKey,
   dashboardBootstrapSessionsQueryKey,
-  dashboardBootstrapStatsQueryKey,
   fetchBootstrapSessions,
-  fetchBootstrapStats,
   fetchDashboardBootstrap,
 } from "./app/bootstrapQuery";
 import AppShell from "./app/AppShell";
@@ -25,10 +23,6 @@ export default function App() {
   const sessionsQuery = useQuery({
     queryKey: dashboardBootstrapSessionsQueryKey,
     queryFn: fetchBootstrapSessions,
-  });
-  const statsQuery = useQuery({
-    queryKey: dashboardBootstrapStatsQueryKey,
-    queryFn: fetchBootstrapStats,
   });
   const data = bootstrapQuery.data;
   const { t } = useI18n();
@@ -66,8 +60,6 @@ export default function App() {
   }
 
   const resolvedSessions = data.sessions !== undefined ? data.sessions : sessionsQuery.data;
-  const resolvedStats = data.stats !== undefined ? data.stats : (statsQuery.data ?? null);
-  const initialStatsPending = data.stats === undefined && statsQuery.isPending;
 
   return (
     <WorkspaceProvider
@@ -76,11 +68,7 @@ export default function App() {
       pushNotification={pushNotification}
       language={data.settings.language}
     >
-      <SettingsProvider
-        initialSettings={data.settings}
-        initialStats={resolvedStats}
-        initialStatsPending={initialStatsPending}
-      >
+      <SettingsProvider initialSettings={data.settings}>
         <AppShell
           wsConnected={wsConnected}
           notifications={notifications}
