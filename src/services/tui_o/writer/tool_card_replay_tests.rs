@@ -806,7 +806,6 @@ async fn flush_repl(writer: &mut Writer, stream: &mut UnitDeriver) {
 
 #[tokio::test(start_paused = true)]
 async fn background_command_is_named_by_its_stored_call_after_restart() {
-    use crate::services::tui_o::store::OStore;
     let call = |id: &str, name: &str, description: Option<&str>, inner: bool| {
         let mut value: serde_json::Value = serde_json::from_slice(&tool(id, name).line).unwrap();
         value["isVirtual"] = inner.into();
@@ -837,7 +836,7 @@ async fn background_command_is_named_by_its_stored_call_after_restart() {
         flush_repl(&mut writer, &mut stream).await;
         drop((writer, stream));
         let named = ["tool-inner", "tool-own", "tool-plain"]
-            .map(|id| OStore::command_name(harness._runtime.path(), CHANNEL, id, "raw command"));
+            .map(|id| harness.store.command_name(CHANNEL, id, "raw command"));
         let expected = [Some("run checks".into()), Some("raw command".into()), None];
         assert_eq!(named, expected, "{level:?}");
     }

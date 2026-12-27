@@ -270,6 +270,11 @@ impl OStore {
         self.root.join(channel.to_string())
     }
 
+    pub fn command_name(&self, channel: u64, call: &str, raw: &str) -> Option<String> {
+        let ledger = self.channel_dir(channel).join(LEDGER_FILE);
+        ledger::command_name(&ledger, call, raw)
+    }
+
     pub fn has_channel_dir(&self, channel: u64) -> bool {
         !not_found(&self.channel_dir(channel))
     }

@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LedgerEntry, LedgerLine, LedgerState, PieceOutcome};
+use super::{LedgerEntry, LedgerState, PieceOutcome};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-use crate::services::tui_o::store::{LEDGER_FILE, OStore};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolMeta {
@@ -182,33 +179,6 @@ impl Cards {
                 },
             );
         }
-    }
-}
-
-impl OStore {
-    pub fn command_name(root: &Path, channel: u64, call: &str, raw: &str) -> Option<String> {
-        let path = Self::existing(root)?.channel_dir(channel).join(LEDGER_FILE);
-        let ledger = std::fs::File::open(path).ok()?;
-        let mut calls = BTreeMap::new();
-        let lines = BufReader::new(ledger).lines().map_while(Result::ok);
-        for line in lines.filter(|line| line.contains("\"tool_card\"")) {
-            let entry = serde_json::from_str::<LedgerLine>(&line).map(|line| line.entry);
-            let Ok(LedgerEntry::ToolCard { entry }) = entry else {
-                continue;
-            };
-            let stored: Vec<ToolMeta> = match *entry {
-                CardEntry::Closed { rows } => rows.into_iter().map(|row| row.meta).collect(),
-                CardEntry::Repl { inner, .. } => inner.into_iter().map(|meta| *meta).collect(),
-                CardEntry::Edited { .. } => continue,
-            };
-            calls.extend(stored.into_iter().map(|meta| (meta.id.clone(), meta)));
-        }
-        let call = calls.get(call)?;
-        if call.described {
-            return Some(raw.to_owned());
-        }
-        let repl = calls.get(call.repl_parent.as_ref().unwrap_or(&call.id))?;
-        repl.repl_summary.clone()
     }
 }
 

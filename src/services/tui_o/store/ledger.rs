@@ -793,6 +793,34 @@ fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
     Ok(line)
 }
 
+pub(super) fn command_name(ledger: &Path, call: &str, raw: &str) -> Option<String> {
+    let ledger = File::open(ledger).ok()?;
+    let mut calls = BTreeMap::new();
+    let lines = BufReader::new(ledger).lines().map_while(Result::ok);
+    for line in lines.filter(|line| line.contains("\"tool_card\"")) {
+        let entry = serde_json::from_str::<LedgerLine>(&line).map(|line| line.entry);
+        let Ok(LedgerEntry::ToolCard { entry }) = entry else {
+            continue;
+        };
+        let stored: Vec<tool_cards::ToolMeta> = match *entry {
+            tool_cards::CardEntry::Closed { rows } => {
+                rows.into_iter().map(|row| row.meta).collect()
+            }
+            tool_cards::CardEntry::Repl { inner, .. } => {
+                inner.into_iter().map(|meta| *meta).collect()
+            }
+            tool_cards::CardEntry::Edited { .. } => continue,
+        };
+        calls.extend(stored.into_iter().map(|meta| (meta.id.clone(), meta)));
+    }
+    let call = calls.get(call)?;
+    if call.described {
+        return Some(raw.to_owned());
+    }
+    let repl = calls.get(call.repl_parent.as_ref().unwrap_or(&call.id))?;
+    repl.repl_summary.clone()
+}
+
 pub(super) fn read_only(file: &mut File, initial_anchor: u64) -> Result<LedgerState, StoreError> {
     let mut state = LedgerState::starting_at(initial_anchor);
     let mut reader = BufReader::new(file);

@@ -44,8 +44,8 @@ impl TaskCardEvent {
             note.summary.as_deref().unwrap_or(""),
         );
         super::super::tui_task_card::name_command(&mut note, |raw| {
-            let root = crate::config::runtime_root()?;
-            OStore::command_name(&root, channel_id, tool_use_id.as_deref()?, raw)
+            let store = OStore::existing(&crate::config::runtime_root()?)?;
+            store.command_name(channel_id, tool_use_id.as_deref()?, raw)
         });
         let terminal_delivery_fingerprint = source_event_id
             .map(str::trim)
