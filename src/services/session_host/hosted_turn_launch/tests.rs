@@ -218,11 +218,15 @@ impl Rig {
         &self.cores[usize::from(kind == HostKind::Rex)]
     }
 
-    fn ready_writer(&self) -> impl Sized + use<> {
+    pub fn ready_writer(&self) -> impl Sized + use<> {
         let (store, era) = o_store_for_test(self.root.path(), &[self.channel]);
         let mut own = store.open_channel(&era, self.channel).unwrap().unwrap();
         own.set_binding_checkpoint(1).unwrap();
-        let kind = RuntimeHandoffKind::ClaudeTui;
+        let kind = if self.provider == ProviderKind::Codex {
+            RuntimeHandoffKind::CodexTui
+        } else {
+            RuntimeHandoffKind::ClaudeTui
+        };
         let channels = force_channels(&[(self.channel, kind)]);
         let accepts = force_writer_accepts(Some(true));
         assert!(o_writer_ready(self.channel, kind));
@@ -1264,6 +1268,7 @@ async fn rejected_model_change_cannot_resume_a_child_after_an_ordinary_exit_pg()
     let hc = HostKind::HerdrCore;
     let mut rig = Rig::open(hc, ProviderKind::Codex, 7_583_361, Some(7_583_360)).await;
     rig.model = Some("gpt-5.5");
+    let _writer = rig.ready_writer();
     rig.answers();
     rig.turn().unwrap();
     let original = rig.conversation();

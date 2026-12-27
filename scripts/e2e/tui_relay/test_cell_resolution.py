@@ -462,7 +462,7 @@ class ScenarioFilter(unittest.TestCase):
 
     def test_codex_hc_documented_gaps_never_touch_live_boundaries(self):
         from argparse import Namespace
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
         args = Namespace(cell="codex-hc", channel_id="41", dry_run=False)
         for scenario in driver.load_scenarios(self.scenarios_dir, cell=args.cell):
             if scenario["id"] not in {"E-27", "E-28"}:
@@ -549,7 +549,10 @@ class hcCells(unittest.TestCase):
                      redirect_stdout(io.StringIO()) as output:
                     result = driver.run_scenario(scenario, args=args, client=Forbidden(), run_id='dry')
                 self.assertFalse(result['real_provider_contacted'])
-                if scenario.get("skip_reason"):
+                if driver.is_destructive(scenario):
+                    self.assertEqual(result["status"], "skipped")
+                    self.assertIn("destructive", result["reason"])
+                elif scenario.get("skip_reason"):
                     self.assertEqual(result['status'], 'skipped')
                     self.assertEqual(result['reason'], str(scenario['skip_reason']))
                 else:
@@ -580,7 +583,7 @@ class hcCells(unittest.TestCase):
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell=cell)
                         if s["id"] == "E-20")
         args = Namespace(cell=cell, channel_id="41", base_url="http://unused.test", dry_run=False,
-                         reset_before_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False, queue_runtime_root="unused",
                          final_refetches=1)
         actor = driver.assertions.provider_bot_id("codex")
         replies = [{"id": str(index), "content": f"[E2E:E20:{label}]",
@@ -613,7 +616,7 @@ class hcCells(unittest.TestCase):
         from argparse import Namespace
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-hc') if s['id'] == 'E-36')
         args = Namespace(cell='claude-hc', channel_id='41', base_url='http://unused.test', dry_run=False,
-                         reset_before_each=False, allow_destructive=False,
+                         reset_before_each=False, allow_destructive=False, queue_runtime_root="unused",
                          phase_deadline_s=3540, final_refetches=1)
         rows, sent = [], []
         client = Mock()

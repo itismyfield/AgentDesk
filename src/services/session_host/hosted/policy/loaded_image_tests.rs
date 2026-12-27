@@ -23,7 +23,7 @@ fn mapped(changed: (i64, i64)) -> Mapped {
 }
 
 #[test]
-fn loaded_image_macos_hfs_second_resolution_is_never_verified() {
+fn hosted_loaded_image_macos_hfs_second_resolution_is_never_verified() {
     let start = start_at(10, 200_000);
     for filesystem in [&b"hfs"[..], b"msdos", b"", b"apfsx"] {
         let mut observed = mapped((10, 0));
@@ -37,7 +37,7 @@ fn loaded_image_macos_hfs_second_resolution_is_never_verified() {
 }
 
 #[test]
-fn loaded_image_macos_same_microsecond_change_is_ambiguous() {
+fn hosted_loaded_image_macos_same_microsecond_change_is_ambiguous() {
     let start = start_at(10, 200_000);
     let bound = 200_000_000;
     let at = |nanos: i64| judge(&mapped((10, bound + nanos)), &start);

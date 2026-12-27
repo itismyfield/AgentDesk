@@ -24,7 +24,7 @@ class ScenarioKnownFailingContract(unittest.TestCase):
 
     def run_e68(self, needle):
         scenario = yaml.safe_load(self.YAML.read_text())
-        args = Namespace(cell="claude-hc", channel_id="42", dry_run=False, allow_destructive=False,
+        args = Namespace(cell="claude-hc", channel_id="42", thread_channel_id="42", queue_runtime_root="unused", dry_run=False, allow_destructive=False,
                          base_url="http://offline.invalid", reset_before_each=False, final_refetches=1)
         waits = [step for step in scenario["steps"] if step.get("relay_author") == "provider"]
         client = Mock()
