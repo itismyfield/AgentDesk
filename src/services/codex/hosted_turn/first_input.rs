@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::claude_tui::guarded_outcome::capture_preparation_value;
 use crate::services::session_host::with_tmux_source_authority;
 
 mod submitted {
@@ -55,16 +56,17 @@ pub(super) fn submit_owned<T: CodexSeat>(
         format!("{socket}#{pane}"),
         clear_epoch::scoped_effect(move |frame: String| {
             let at = (logical.as_str(), channel, nonce.as_str());
-            let written = write(
-                at,
-                cancel.as_deref(),
-                &frame,
-                || Ok(target),
-                || restore_pending(&pool, &owner, &runtime, &nonce),
-            )?;
-            let closed = || "hosted turn: the input closed before its first key".to_string();
-            let submitted = written.ok_or_else(closed)?;
-            Ok(submitted)
+            capture_preparation_value(|| {
+                let written = write(
+                    at,
+                    cancel.as_deref(),
+                    &frame,
+                    || Ok(target),
+                    || restore_pending(&pool, &owner, &runtime, &nonce),
+                )?;
+                let closed = "hosted turn: the input closed before its first key";
+                written.ok_or_else(|| SubmissionError::Legacy(closed.into()))
+            })
         }),
     )
 }
