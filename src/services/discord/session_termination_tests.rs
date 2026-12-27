@@ -236,9 +236,9 @@ async fn start_rowless(
 }
 
 fn reserve_agy(root: &std::path::Path, channel: ChannelId, id: u64, nonce: uuid::Uuid) {
+    use crate::services::discord::agy_delivery::{LiveReplay, TurnLease};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::services::tui_o::writer::agy_delivery::{LiveReplay, TurnLease};
     use std::num::NonZeroU64;
 
     let gate = OwnershipGate::default();

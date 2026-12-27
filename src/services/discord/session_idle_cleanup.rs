@@ -263,7 +263,7 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     ) else {
         return;
     };
-    if !crate::services::tui_o::writer::agy_delivery::idle_scan_complete(&root) {
+    if !crate::services::discord::agy_delivery::idle_scan_complete(&root) {
         return;
     }
     let candidates: Vec<(String, String)> = match sqlx::query_as(
@@ -401,7 +401,7 @@ pub(super) async fn agy_custody_settled(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
 ) -> bool {
-    use crate::services::tui_o::writer::agy_delivery;
+    use crate::services::discord::agy_delivery;
     let record = record.clone();
     tokio::task::spawn_blocking(move || {
         let owner = &record.owner;
@@ -481,7 +481,7 @@ async fn idle_agy_selector(
 #[cfg(unix)]
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
-        && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
+        && !crate::services::discord::agy_delivery::custody_open(channel.get())
         && !shared.delivery_lease(channel).is_held()
 }
 
@@ -614,7 +614,7 @@ mod agy_idle_tests {
         let selector = after.provider_session_ids(&pool).await.unwrap().unwrap();
         assert_eq!(selector.raw_provider_session_id.as_deref(), Some(session));
         assert_eq!(selector.cwd.as_deref(), Some("/workspace"));
-        let resume = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
+        let resume = crate::services::discord::agy_delivery::recorded_resume_selector(
             &pool,
             &Antigravity,
             (root.path(), &owned.discord_token_hash),
