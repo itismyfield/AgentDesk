@@ -2,8 +2,8 @@ use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::turn_orchestrator::{
     CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState,
-    HasPendingSoftQueueResult, QueuedCancelTarget, RestartDrainResult,
-    pending_queue_persistence::pending_queue_item_to_intervention,
+    HasPendingSoftQueueResult, QueueExitEvent, QueueExitKind, QueuedCancelTarget,
+    RestartDrainResult, pending_queue_persistence::pending_queue_item_to_intervention,
 };
 use poise::serenity_prelude::MessageId;
 use std::time::{Instant, SystemTime};
@@ -16,30 +16,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         return Some(msg);
     };
     match msg {
-        M::Snapshot { .. }
-        | M::HasActiveTurn { .. }
-        | M::HasBlockingActiveTurn { .. }
-        | M::CancelToken { .. }
-        | M::CancelActiveTurn { .. }
-        | M::CancelActiveTurnIfCurrentUnlessHosted { .. }
-        | M::CancelActiveBackgroundTurnIfCurrent { .. }
-        | M::TryStartTurn { .. }
-        | M::RecoveryKickoff { .. }
-        | M::ClearRecoveryMarker { .. }
-        | M::FinishTurn { .. }
-        | M::FinishTurnIfToken { .. }
-        | M::FinishTurnIfMatches { .. }
-        | M::FinishCancelledTurn { .. }
-        | M::CloseIfIdle { .. }
-        | M::Injection(_)
-        | M::PurgeQueue { .. }
-        | M::Clear { .. } => return Some(msg),
-        #[cfg(unix)]
-        M::PurgeQueueIfUnchanged(_) => return Some(msg),
-        #[cfg(any(test, feature = "test-support"))]
-        M::HardStop { .. } | M::TurnFixture(_) | M::AgeActiveTurnForTest { .. } => {
-            return Some(msg);
-        }
         M::HasPendingSoftQueue { reply, .. } => {
             let _ = reply.send(HasPendingSoftQueueResult {
                 has_pending: !owner.snapshot.items.is_empty(),
@@ -56,6 +32,7 @@ pub(in crate::services::turn_orchestrator) fn route(
                 persistence_error: None,
             });
         }
+        other => return Some(other),
     }
     None
 }
@@ -80,11 +57,11 @@ fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> Snapsho
     next
 }
 
-pub(super) fn cancel_first(owner: &mut Owner, message_id: MessageId) -> CancelQueuedMessageResult {
-    cancel(owner, QueuedCancelTarget::FirstMatch(message_id))
-}
-
 pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQueuedMessageResult {
+    let failed = |error| CancelQueuedMessageResult {
+        persistence_error: Some(error),
+        ..Default::default()
+    };
     let (message_id, reject_ambiguous) = match target {
         QueuedCancelTarget::FirstMatch(id) => (id, false),
         QueuedCancelTarget::SingleSelection(id) => (id, true),
@@ -99,13 +76,7 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
             .get(&message_id.get())
             .is_some_and(|count| *count > 1)
     {
-        return CancelQueuedMessageResult {
-            removed: None,
-            queue_exit_events: Vec::new(),
-            persistence_error: Some(
-                "모호한 ID: 취소 가능한 원본이 여러 개여서 단일 취소를 거절합니다.".into(),
-            ),
-        };
+        return failed("모호한 ID: 취소 가능한 원본이 여러 개여서 단일 취소를 거절합니다.".into());
     }
     let first = untried(owner);
     let named = |entry: &RetainedInput| {
@@ -117,38 +88,24 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
         .iter()
         .skip(first)
         .position(|item| item.message_id == message_id.get());
-    let (removed, persistence_error) = match found {
-        None => (None, None),
-        Some(at) => {
-            if first == 0 && at <= owner.followers().len() {
-                owner.revoke_front();
-            }
-            let item = next.take_cancelled(at + first, super::origin::now_ms());
-            match owner.commit(next) {
-                Ok(()) => {
-                    let (now, instant) = (SystemTime::now(), Instant::now());
-                    (
-                        Some(pending_queue_item_to_intervention(item, now, instant)),
-                        None,
-                    )
-                }
-                Err(error) => (None, Some(error)),
-            }
-        }
+    let Some(at) = found else {
+        return CancelQueuedMessageResult::default();
     };
+    if first == 0 && at <= owner.followers().len() {
+        owner.revoke_front();
+    }
+    let item = next.take_cancelled(at + first, super::origin::now_ms());
+    if let Err(error) = owner.commit(next) {
+        return failed(error);
+    }
+    let removed = pending_queue_item_to_intervention(item, SystemTime::now(), Instant::now());
     CancelQueuedMessageResult {
-        queue_exit_events: removed
-            .iter()
-            .cloned()
-            .map(|item| {
-                crate::services::turn_orchestrator::QueueExitEvent::new(
-                    item,
-                    crate::services::turn_orchestrator::QueueExitKind::Cancelled,
-                )
-            })
-            .collect(),
-        removed,
-        persistence_error,
+        queue_exit_events: vec![QueueExitEvent::new(
+            removed.clone(),
+            QueueExitKind::Cancelled,
+        )],
+        removed: Some(removed),
+        persistence_error: None,
     }
 }
 

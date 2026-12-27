@@ -18,114 +18,32 @@ pub async fn start_headless_agent_turn(
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
 ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    let reservation = reserve_headless_agent_turn(channel_id);
-    start_reserved_headless_agent_turn(
-        registry,
-        channel_id,
-        owner_provider,
-        prompt,
-        source,
-        metadata,
-        channel_name_hint,
-        reservation,
-    )
-    .await
-}
-
-#[derive(Debug, Clone)]
-pub struct HeadlessAgentTurnReservation {
-    channel_id: ChannelId,
-    inner: router::HeadlessTurnReservation,
-}
-
-pub fn reserve_headless_agent_turn(channel_id: ChannelId) -> HeadlessAgentTurnReservation {
-    let inner = router::reserve_headless_turn();
-    HeadlessAgentTurnReservation { channel_id, inner }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn start_reserved_headless_agent_turn(
-    registry: &HealthRegistry,
-    channel_id: ChannelId,
-    owner_provider: ProviderKind,
-    prompt: String,
-    source: Option<String>,
-    metadata: Option<serde_json::Value>,
-    channel_name_hint: Option<String>,
-    reservation: HeadlessAgentTurnReservation,
-) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    if reservation.channel_id != channel_id {
-        return Err(router::HeadlessTurnStartError::Internal(format!(
-            "headless turn reservation channel mismatch: reserved {} but starting {}",
-            reservation.channel_id.get(),
-            channel_id.get()
-        )));
-    }
-
+    let reservation = router::reserve_headless_turn();
     let shared = resolve_direct_channel_shared(registry, channel_id, &owner_provider)
         .await
         .map_err(router::HeadlessTurnStartError::Internal)?;
 
     let runtime = HealthRegistry::live_delivery_runtime(&shared)
         .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
-    start_with_runtime(
-        &shared,
-        &runtime,
-        prompt,
+    HttpStart {
+        shared,
+        runtime,
+        channel: channel_id,
+        reservation: reservation.for_input(channel_id, source.as_deref(), metadata.as_ref()),
+        thread: None,
+        channel_name_hint,
         source,
         metadata,
-        channel_name_hint,
-        None,
-        reservation,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn start_with_runtime(
-    shared: &Arc<SharedData>,
-    (ctx, token): &(serenity::Context, String),
-    prompt: String,
-    source: Option<String>,
-    metadata: Option<serde_json::Value>,
-    channel_name_hint: Option<String>,
-    is_dm_hint: Option<bool>,
-    reservation: HeadlessAgentTurnReservation,
-) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    let channel_id = reservation.channel_id;
-    let inner = reservation
-        .inner
-        .for_input(channel_id, source.as_deref(), metadata.as_ref());
-    let expected_turn_id = inner.turn_id(channel_id);
-    let outcome = router::start_reserved_headless_turn(
-        ctx,
-        channel_id,
-        &prompt,
-        source.as_deref().unwrap_or("system"),
-        shared,
-        token,
-        source.as_deref(),
-        metadata,
-        channel_name_hint,
-        is_dm_hint,
-        inner,
-    )
-    .await?;
-    if outcome.turn_id != expected_turn_id {
-        tracing::error!(
-            expected_turn_id = %expected_turn_id,
-            actual_turn_id = %outcome.turn_id,
-            "reserved headless turn returned an unexpected id after start; caller must fail closed"
-        );
     }
-
-    Ok(outcome)
+    .start_with_runtime(prompt)
+    .await
 }
 
 pub(crate) struct HttpStart {
     shared: Arc<SharedData>,
     runtime: (serenity::Context, String),
-    reservation: HeadlessAgentTurnReservation,
+    channel: ChannelId,
+    reservation: router::HeadlessTurnReservation,
     thread: Option<ThreadTurnRuntime>,
     channel_name_hint: Option<String>,
     source: Option<String>,
@@ -138,7 +56,7 @@ impl HttpStart {
     }
 
     pub(super) fn preserving_prompt_whitespace(mut self) -> Self {
-        self.reservation.inner = self.reservation.inner.preserving_prompt_whitespace();
+        self.reservation = self.reservation.preserving_prompt_whitespace();
         self
     }
 
@@ -176,16 +94,15 @@ impl HttpStart {
         }
         let runtime = HealthRegistry::live_delivery_runtime(&shared)
             .map_err(|error| Internal(error.into()))?;
-        let mut reservation = reserve_headless_agent_turn(channel);
-        reservation.inner =
-            reservation
-                .inner
-                .http_start()
-                .for_input(channel, source.as_deref(), metadata.as_ref());
+        let reservation = router::reserve_headless_turn().http_start().for_input(
+            channel,
+            source.as_deref(),
+            metadata.as_ref(),
+        );
         if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
             shared.pg_pool.as_ref(),
             channel.get(),
-            reservation.inner.user_msg_id().get(),
+            reservation.user_msg_id().get(),
         )
         .await
         .map_err(|error| Internal(error.to_string()))?
@@ -197,6 +114,7 @@ impl HttpStart {
         Ok(Self {
             shared,
             runtime,
+            channel,
             reservation,
             thread,
             channel_name_hint,
@@ -206,16 +124,16 @@ impl HttpStart {
     }
 
     pub(crate) fn turn_id(&self) -> String {
-        self.reservation.inner.turn_id(self.reservation.channel_id)
+        self.reservation.turn_id(self.channel)
     }
 
     pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
-        let channel = self.reservation.channel_id;
+        let channel = self.channel;
         let snapshot = self.shared.mailbox(channel).try_snapshot().await;
         if snapshot.map_or(true, |s| s.holds_input()) {
             return Some(crate::domain::human_input::ExternalHold::Busy);
         }
-        self.reservation.inner.hold(&self.shared, channel).await
+        self.reservation.hold(&self.shared, channel).await
     }
 
     pub(crate) async fn previous(
@@ -225,10 +143,10 @@ impl HttpStart {
     ) -> Result<Option<(String, &'static str)>, String> {
         use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
         use crate::services::discord::queue_io::input_owner::{admission, origin::InputOrigin};
-        let channel = self.reservation.channel_id;
+        let channel = self.channel;
         let provider = &self.shared.provider;
-        let message = self.reservation.inner.user_msg_id();
-        let turn = self.reservation.inner.turn_id(channel);
+        let message = self.reservation.user_msg_id();
+        let turn = self.turn_id();
         let mailbox = self.shared.mailbox(channel);
         let snapshot = mailbox
             .try_snapshot()
@@ -301,7 +219,7 @@ impl HttpStart {
     }
 
     pub(crate) async fn clear(&self, actor: &str) -> Result<(), String> {
-        let channel = self.reservation.channel_id;
+        let channel = self.channel;
         let outcome = crate::db::session_transcripts::without_context_restore(
             channel.to_string(),
             HealthRegistry::clear_resolved_target(
@@ -346,22 +264,42 @@ impl HttpStart {
             permit,
         )
         .await?;
+        self.start_with_runtime(prompt).await
+    }
+
+    async fn start_with_runtime(
+        self,
+        prompt: String,
+    ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
+        let expected_turn_id = self.turn_id();
         let is_thread = self.thread.is_some();
         let hint = self
             .thread
             .and_then(|thread| thread.start_name)
             .or(self.channel_name_hint);
-        start_with_runtime(
+        let (ctx, token) = &self.runtime;
+        let outcome = router::start_reserved_headless_turn(
+            ctx,
+            self.channel,
+            &prompt,
+            self.source.as_deref().unwrap_or("system"),
             &self.shared,
-            &self.runtime,
-            prompt,
-            self.source,
+            token,
+            self.source.as_deref(),
             self.metadata,
             hint,
             is_thread.then_some(false),
             self.reservation,
         )
-        .await
+        .await?;
+        if outcome.turn_id != expected_turn_id {
+            tracing::error!(
+                expected_turn_id = %expected_turn_id,
+                actual_turn_id = %outcome.turn_id,
+                "reserved headless turn returned an unexpected id after start; caller must fail closed"
+            );
+        }
+        Ok(outcome)
     }
 }
 

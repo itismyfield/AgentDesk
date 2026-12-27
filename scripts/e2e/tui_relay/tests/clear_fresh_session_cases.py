@@ -172,7 +172,7 @@ class AfterClearCaptureTests(unittest.TestCase):
                "previous_session_reference", "restored_pairs_reported"]
         planned = clear_fresh_session.plan(scenario, cell="codex-hc")
         self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
-                          if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
+                          if clear_fresh_session.owns(s)], ["first_turn", "before_clear", "after_clear"])
         self.assertEqual([next(iter(s)) for s in planned["assertions"][-5:]], ops)
         self.assertEqual(clear_fresh_session.plan(scenario, cell="claude-hc"), scenario)
 

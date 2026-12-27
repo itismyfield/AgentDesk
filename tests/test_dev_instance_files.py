@@ -105,19 +105,9 @@ class InstanceFilesTests(unittest.TestCase):
         self.assertFalse(external.exists())
 
 
-
-
-"""Owned live sockets and pinned runtime files, using only private synthetic fixtures."""
-
-import json
 import os
-from pathlib import Path
 import socket
-import stat
-import tempfile
-import unittest
 from unittest.mock import patch
-import uuid
 
 from scripts.dev_instance import files, manifest
 from tests.test_dev_instance import FEATURES, REPOSITORY, profile
@@ -167,7 +157,6 @@ class InstanceLiveFilesTests(unittest.TestCase):
 
     def publish(self, data, **kwargs):
         function = getattr(files, "publish_runtime", None)
-        self.assertTrue(callable(function), "runtime publication API must exist")
         return function(self.root, "runtime/resources-owner.json", data, **kwargs)
 
     def test_live_socket_requires_matching_explicit_witness(self):

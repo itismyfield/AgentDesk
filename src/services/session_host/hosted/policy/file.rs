@@ -61,15 +61,6 @@ impl FileToken {
     }
 }
 
-pub fn directory_identity(path: &Path) -> Result<(u64, u64), Unverified> {
-    let metadata = std::fs::metadata(path).map_err(|_| Unverified::File)?;
-    if !metadata.is_dir() {
-        return Err(Unverified::File);
-    }
-    let identity = identity(&metadata)?;
-    Ok((identity.dev, identity.ino))
-}
-
 pub fn image(path: &Path) -> Result<FileToken, Unverified> {
     snapshot(path, || {})
 }

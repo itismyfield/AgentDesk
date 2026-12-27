@@ -569,62 +569,8 @@ _health_json_tui_gateway_verified_providers() {
   printf '%s' "$out"
 }
 
-_health_json_gateway_standby_only() {
-  local health_json="$1" tui ere='^(gateway_standby|provider:[^:]+:gateway_standby'
-  _health_json_field_is_true "$health_json" "server_up" || return 1
-  _health_json_field_is_true "$health_json" "cluster_standby" || return 1
-  tui=$(_health_json_tui_gateway_verified_providers "$health_json")
-  [ -n "$tui" ] && ere="$ere|provider:($tui):tui_output_requires_gateway"
-  _health_json_degraded_reasons_all_match "$health_json" "$ere)\$"
-}
-
 _health_json_reconcile_only() {
   _health_json_degraded_reasons_all_match "$1" '^provider:[^:]+:reconcile_in_progress$'
-}
-
-_health_json_has_reconcile_stalled() {
-  # #5071 S0 r2 F3: TRUE when the body names at least one provider whose
-  # reconcile outlived `health::RECONCILE_STALL_AFTER` and was therefore promoted
-  # from `reconcile_in_progress` to `reconcile_stalled`. Unlike
-  # `_health_json_reconcile_only` this is an ANY test, not an ONLY test: one
-  # stalled provider blocks the deploy however many other reasons ride along.
-  #
-  # `<name>` is matched with `.*` rather than `[^:]+` because an operator-chosen
-  # `ProviderKind::Unsupported(_)` id may itself contain `:` and /api/health/detail
-  # re-emits it verbatim (the public body collapses it to `unsupported`).
-  local health_json="$1"
-  local reasons_csv
-  [ -n "$health_json" ] || return 1
-
-  if _health_json_has_jq; then
-    printf '%s' "$health_json" | jq -e '
-      any((.degraded_reasons // [])[];
-          type == "string" and test("^provider:.*:reconcile_stalled$"))
-    ' >/dev/null 2>&1
-    return
-  fi
-
-  # #5071 S0 r3 F1: test the reasons ELEMENT-WISE across the whole CSV.
-  # `read` with a SINGLE target variable assigns the entire line whatever IFS
-  # says, so the previous `while IFS=, read -r reason` ran exactly ONCE with the
-  # WHOLE CSV in `$reason`; the `^`-anchored match then fired only when the
-  # stalled reason happened to be the array's LAST element AND the first element
-  # already began with `provider:`. A body shaped
-  # ["disk_low_free_bytes:123","provider:codex:reconcile_stalled"] therefore read
-  # as clean here while jq — an ANY test over the array — blocked it, so the
-  # deploy gate in `health_json_is_ready` fell OPEN on every node without jq.
-  # Anchoring the element boundaries to `^` / `,` / `$` reproduces jq's
-  # per-element ANY test in one match.
-  #
-  # `.*` spans commas on purpose, so a `<name>` that itself contains one (the
-  # same operator-chosen `Unsupported(_)` id the `:` note above covers — the CSV
-  # join is lossy for it in either direction) still matches. The residual
-  # ambiguity that buys resolves toward MATCHING, i.e. deploy BLOCKED, which is
-  # the safe direction for a deny test.
-  reasons_csv=$(_health_json_reasons "$health_json" || true)
-  [ -n "$reasons_csv" ] || return 1
-
-  [[ "$reasons_csv" =~ (^|,)provider:.*:reconcile_stalled(,|$) ]]
 }
 
 _health_json_names_a_provider_runtime() {
@@ -660,18 +606,6 @@ _health_json_names_a_provider_runtime() {
   fi
 
   # jq-less fallback. Same two paths jq reads, both top-level only.
-  #
-  # #5071 S0 r3 F2: the reason scan carried the same defect
-  # `_health_json_has_reconcile_stalled` did — `while IFS=, read -r reason` ran
-  # ONCE with the whole CSV in `$reason`, so `case $reason in provider:*)` only
-  # ever inspected the FIRST element and a body shaped
-  # ["disk_low_free_bytes:123","provider:codex:disconnected"] read as
-  # provider-LESS. jq (a `startswith` ANY test) refuses the #4348 rescue on that
-  # body; the fallback granted it, keeping the exact stale-skip bug this
-  # predicate exists to close alive on every node without jq. Anchoring the
-  # prefix to an element boundary (`^` / `,`) tests every element in one match,
-  # and resolves toward MATCHING — rescue REFUSED — which
-  # is the strict direction.
   reasons_csv=$(_health_json_reasons "$health_json" || true)
   if [[ "$reasons_csv" =~ (^|,)provider: ]]; then
     return 0

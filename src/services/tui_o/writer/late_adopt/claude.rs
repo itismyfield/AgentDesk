@@ -236,6 +236,8 @@ impl Look {
 pub(super) fn safe_reason(detail: &str, fallback: &'static str) -> &'static str {
     const EXACT: &[&str] = &[
         "no unique transcript bound since the floor",
+        "no rollout bound since the baseline",
+        "sessions on another node",
         "no record of the bound session yet",
         "the transcript ends inside a record",
         "the reserved transcript was replaced",
@@ -300,6 +302,7 @@ pub(super) async fn look<I: HostIo>(
     at: &Channel<'_, I>,
     events: &[BindingEvent],
     floor: u64,
+    refusal: &str,
 ) -> Look {
     let protected_parent = at.candidate.child_surface().map(|surface| surface.parent());
     let bound = if let Some(parent) = protected_parent {
@@ -308,7 +311,8 @@ pub(super) async fn look<I: HostIo>(
         takeover_binding(events, floor)
     };
     let Some(bound) = bound else {
-        return Look::Pass("no unique transcript bound since the floor".into());
+        let reason = safe_reason(refusal, "no unique transcript bound since the floor");
+        return Look::Pass(reason.into());
     };
     let prior = predecessor_log(events, floor);
     let snapshot = if protected_parent.is_none()

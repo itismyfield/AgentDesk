@@ -1,6 +1,6 @@
-#![cfg_attr(not(test), allow(dead_code))]
-
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::time::Duration;
+use std::time::SystemTime;
 
 use super::observe::RestoreUnverified;
 
@@ -16,8 +16,9 @@ pub struct ProcessStart {
     pub wall_clock: SystemTime,
 }
 
+#[cfg(target_os = "macos")]
 fn macos_start(seconds: u64, micros: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(micros)
+    std::time::UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
 #[cfg(target_os = "linux")]
@@ -26,6 +27,7 @@ fn linux_start(now: SystemTime, uptime: Duration, ticks: u64, hz: u32) -> Option
     now.checked_sub(uptime)?.checked_add(after_boot)
 }
 
+#[cfg(target_os = "macos")]
 fn procargs2_environ(raw: &[u8]) -> Option<Vec<String>> {
     let argc = usize::try_from(i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?)).ok()?;
     let rest = &raw[4..];
@@ -42,6 +44,7 @@ fn procargs2_environ(raw: &[u8]) -> Option<Vec<String>> {
     Some(environ)
 }
 
+#[cfg(target_os = "macos")]
 fn procargs2_argv(raw: &[u8]) -> Option<Vec<String>> {
     let argc = usize::try_from(i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?)).ok()?;
     let rest = &raw[4..];
@@ -55,17 +58,20 @@ fn procargs2_argv(raw: &[u8]) -> Option<Vec<String>> {
     (argv.len() == argc).then_some(argv)
 }
 
+#[cfg(target_os = "macos")]
 fn procargs2_exec_path(raw: &[u8]) -> Option<String> {
     let rest = raw.get(4..)?;
     let path = &rest[..rest.iter().position(|byte| *byte == 0)?];
     (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn linux_stat_parent(stat: &str) -> Option<u32> {
     let (_, rest) = stat.rsplit_once(") ")?;
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
+#[cfg(target_os = "linux")]
 fn linux_environ(raw: &[u8]) -> Result<Vec<String>, RestoreUnverified> {
     let entries: Vec<String> = raw
         .split(|byte| *byte == 0)
@@ -112,38 +118,6 @@ pub fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified> {
         identity: StartIdentity::Darwin { seconds, micros },
         wall_clock: macos_start(seconds, micros),
     })
-}
-
-#[cfg(target_os = "macos")]
-pub fn boot_time() -> Option<StartIdentity> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
-    let mut boot = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    let mut size = std::mem::size_of::<libc::timeval>();
-    // SAFETY: sysctl writes at most `size` bytes into `boot`; the result and size are checked.
-    let status = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            2,
-            (&raw mut boot).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    let whole = status == 0 && size == std::mem::size_of::<libc::timeval>();
-    let seconds = u64::try_from(boot.tv_sec)
-        .ok()
-        .filter(|s| whole && *s > 0)?;
-    let micros = u64::try_from(boot.tv_usec).ok()?;
-    Some(StartIdentity::Darwin { seconds, micros })
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn boot_time() -> Option<StartIdentity> {
-    None
 }
 
 #[cfg(target_os = "macos")]

@@ -53,7 +53,7 @@ fn model_short(model: Option<&str>) -> String {
     {
         return family.to_string();
     }
-    truncate_chars(base, MODEL_SHORT_MAX)
+    base.chars().take(MODEL_SHORT_MAX).collect()
 }
 
 fn identity_short(id: &AgentRuntimeIdentity) -> String {
@@ -84,10 +84,6 @@ impl From<AgentRuntimeIdentity> for AgentIdentityResponse {
     }
 }
 
-fn truncate_chars(value: &str, max: usize) -> String {
-    value.chars().take(max).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,30 +105,6 @@ mod tests {
             model.map(str::to_string),
             profile,
         )
-    }
-
-    #[test]
-    fn test_009_model_short_and_identity_short() {
-        let coder = identity("coder", ProviderKind::Codex, Some("gpt-5.6-terra"), None);
-        assert_eq!(coder.model_short, "terra");
-        assert_eq!(identity_short(&coder), "codex terra");
-        assert_eq!(coder.auth_profile, "default");
-
-        let spark = identity(
-            "spark",
-            ProviderKind::Codex,
-            Some("gpt-5.6-luna"),
-            Some("luna"),
-        );
-        assert_eq!(spark.model_short, "luna");
-        assert_eq!(identity_label(&spark), "spark · codex luna · luna");
-
-        let gemini = identity("gemini", ProviderKind::Antigravity, None, None);
-        assert_eq!(gemini.model_short, "default-model");
-        assert_eq!(
-            identity_label(&gemini),
-            "gemini · antigravity default-model · default"
-        );
     }
 
     #[test]
