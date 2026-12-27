@@ -211,6 +211,7 @@ def writer_not_ready(detail: Any, *, provider: str, channel_id: str) -> str | No
 def wait_gateway_ready(
     *, base_url: str, cell: str, channel_id: str, deadline_s: float, interval_s: float = 2.0,
     clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+    observe: Callable[..., str | None] = gateway_observation,
 ) -> tuple[bool, str]:
     """Poll until the gateway and target writer accept input and a channel read answers in time.
 
@@ -225,7 +226,7 @@ def wait_gateway_ready(
         request_s = max(0.1, min(10.0, remaining))
         try:
             status, detail = cell_driver._read_api_json(base_url, "/api/health/detail", timeout=request_s)
-            observation = (gateway_observation(detail, provider=cell_driver.cell_provider(cell), channel_id=channel_id)
+            observation = (observe(detail, provider=cell_driver.cell_provider(cell), channel_id=channel_id)
                            if status == 200 else f"health detail HTTP {status}")
             remaining = deadline_s - (clock() - started)
             if observation is None and remaining <= 0:
@@ -356,8 +357,15 @@ def _load_report(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def mailbox_observation(detail: Any, *, provider: str, channel_id: str) -> str | None:
+    try:
+        return None if cell_driver.observed_target_mailbox(detail, channel_id, provider) else "target mailbox not observed"
+    except (AttributeError, cell_driver.assertions.AssertionError):
+        return None
+
+
 def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
-               runtime_root: Path) -> None:
+               runtime_root: Path, deadline_s: float) -> None:
     def log(action: str) -> None:
         print(f"cell-reset cell={cell} channel={channel_id} {action}", flush=True)
 
@@ -366,13 +374,16 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
         raise SmokeConfigError("채널의 엔진이 hc 가 아님")
     log("allowlist accepted: configured E2E cell channel")
     with cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell):
-        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root, log=log)
+        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root, log=log, deadline_s=deadline_s)
 
 
 def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root: Path,
-                     log: Callable[[str], None]) -> None:
+                     log: Callable[[str], None], deadline_s: float) -> None:
     provider = cell_driver.cell_provider(cell)
     status, detail = cell_driver._read_api_json(base_url, "/api/health/detail")
+    if status == 503 or (status == 200 and mailbox_observation(detail, provider=provider, channel_id=channel_id)):
+        wait_gateway_ready(base_url=base_url, cell=cell, channel_id=channel_id, deadline_s=deadline_s, observe=mailbox_observation)
+        status, detail = cell_driver._read_api_json(base_url, "/api/health/detail")
     if status != 200 or not isinstance(detail, dict):
         raise ValueError(f"health detail unavailable HTTP {status}; !clear refused")
     channel_reset.hc_endpoint(detail, provider, channel_id)
@@ -416,7 +427,7 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
             if cell != "antigravity-acp":
                 channel = load_channel_id_from_config(Path(args.config), cell)
                 cell_reset(base_url=args.base_url, cell=cell, channel_id=channel, config_path=Path(args.config),
-                           runtime_root=Path(args.queue_runtime_root))
+                           runtime_root=Path(args.queue_runtime_root), deadline_s=args.deadline_s)
             results[cell] = {"status": "ready", "channel_id": channel, "reason": "reset complete or unnecessary"}
         except StuckTurn as error:
             results[cell] = {"status": "failed", "channel_id": channel, "reason": str(error), "stuck": True}
@@ -483,6 +494,7 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument("--sessions-output")
     reset.add_argument("--queue-runtime-root", required=True)
     reset.add_argument("--state-output")
+    reset.add_argument("--deadline-s", type=float, required=True)
     status = sub.add_parser("reset-status")
     status.add_argument("--reset-state", required=True)
     status.add_argument("--cell", required=True, choices=DEPLOY_CELLS)

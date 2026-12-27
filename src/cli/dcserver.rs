@@ -248,10 +248,14 @@ fn dcserver_process_matches_instance(pid: u32) -> bool {
         return false;
     }
 
-    match trimmed_env(AGENTDESK_ROOT_DIR_ENV) {
-        Some(root) => command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}={root}")),
-        None => !command.contains(&format!("{AGENTDESK_ROOT_DIR_ENV}=")),
-    }
+    let Some((_, value)) = command.split_once(&format!(" {AGENTDESK_ROOT_DIR_ENV}=")) else {
+        return trimmed_env(AGENTDESK_ROOT_DIR_ENV).is_none();
+    };
+    config::runtime_root()
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(|root| value.strip_prefix(root))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 pub fn dcserver_instance_pids() -> Vec<u32> {
