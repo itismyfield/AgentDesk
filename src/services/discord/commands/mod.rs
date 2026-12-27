@@ -134,11 +134,11 @@ pub(super) mod effort_capability;
 pub(in crate::services::discord) mod effort_restart;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
+pub(in crate::services::discord) use restart::hosted::resume as resume_hosted;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
 #[cfg(unix)]
-pub(in crate::services::discord) use restart::{SeedBlocked, herdr_seed_permit};
+pub(in crate::services::discord) use restart::{SeedBlocked, hosted_seed_permit};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,

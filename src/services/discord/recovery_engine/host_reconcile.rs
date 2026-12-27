@@ -13,32 +13,35 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::session_host::{HostRecovery, recover};
 use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, latest_logged_read};
-use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExecutionReader};
+use crate::services::{session_host::HostedExecutionMatch, session_host::HostedExecutionReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostReconcile {
     NotHosted,
-    Herdr(HerdrExecutionMatch),
-    Pending(HerdrExecutionMatch),
+    Hosted(HostedExecutionMatch),
+    Pending(HostedExecutionMatch),
     Missing,
     Unresolved(String),
 }
 
 impl HostReconcile {
     pub fn admits_reconnect(&self) -> bool {
-        *self == Self::Herdr(HerdrExecutionMatch::Match)
+        *self == Self::Hosted(HostedExecutionMatch::Match)
     }
 }
 
-pub fn reconcile_hosted(lookup: &HostedLookup, reader: &dyn HerdrExecutionReader) -> HostReconcile {
+pub fn reconcile_hosted(
+    lookup: &HostedLookup,
+    reader: &dyn HostedExecutionReader,
+) -> HostReconcile {
     match lookup {
         HostedLookup::Found(found) => reconcile_record(&found.record, reader),
         other => HostReconcile::Unresolved(format!("{other:?}")),
     }
 }
 
-fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) -> HostReconcile {
-    use HerdrExecutionMatch::{Match, Mismatch, Unknown};
+fn reconcile_record(record: &HostedRecord, reader: &dyn HostedExecutionReader) -> HostReconcile {
+    use HostedExecutionMatch::{Match, Mismatch, Unknown};
     let record = match record {
         HostedRecord::Legacy => return HostReconcile::NotHosted,
         HostedRecord::Known(record) => record,
@@ -47,7 +50,7 @@ fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) ->
         }
     };
     let verdict = match record.state {
-        HostedState::Bound => HostReconcile::Herdr,
+        HostedState::Bound => HostReconcile::Hosted,
         HostedState::Pending => HostReconcile::Pending,
         HostedState::Retired => {
             return HostReconcile::Unresolved("retired hosted record".to_string());
@@ -64,7 +67,7 @@ fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) ->
 pub async fn reconcile_hosted_session_pg(
     pool: &PgPool,
     key: HostedLookupKey<'_>,
-    reader: &(dyn HerdrExecutionReader + Sync),
+    reader: &(dyn HostedExecutionReader + Sync),
 ) -> HostReconcile {
     let lookup = load_hosted_execution_pg(pool, key).await;
     reconcile_hosted(&lookup, reader)

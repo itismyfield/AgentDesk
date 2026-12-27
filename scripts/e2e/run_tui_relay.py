@@ -11,7 +11,7 @@ Safety guards:
 Usage:
     scripts/e2e/run_tui_relay.py \\
         --base-url http://127.0.0.1:8791 \\
-        --cell claude-herdr \\
+        --cell claude-hc \\
         --channel-id 1506... \\
         --output out/e2e/tui_relay/<run_id>
 """
@@ -44,8 +44,8 @@ import yaml  # type: ignore[import-untyped]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, run_marker_evidence, source_compare  # noqa: E402
-from tui_relay import channel_reset, herdr_restart, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout
+from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, known_gap, lease, run_marker_evidence, source_compare  # noqa: E402
+from tui_relay import channel_reset, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout
 from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
 from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
@@ -63,8 +63,6 @@ from tui_relay.mailbox_evidence import (  # noqa: E402
 SMOKE_CELLS = ("claude-hc", "codex-hc")
 SUPPORTED_CELLS: tuple[str, ...] = (
     *SMOKE_CELLS,
-    "claude-herdr",
-    "codex-herdr",
     "antigravity-acp",
 )
 CLEAR_TURN_SCENARIOS = frozenset({"E-50", "E-51", "E-65"})
@@ -162,9 +160,8 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "durable_record_probe",
     "dirty_active_residue",
     "restart_incarnations",
-    "herdr_restart_continuity",
+    "session_continuity",
     "prompt_sends",
-    "interrupted_tool_result",
     "provider_interruption",
     "reaction_watch",
 )
@@ -242,15 +239,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--run-id", default=uuid.uuid4().hex, help="Explicit run identity shared with source comparison")
     parser.add_argument("--base-url", default="http://127.0.0.1:8791")
-    herdr_restart.add_arguments(parser)
-    parser.add_argument("--herdr-isolated-server", action="store_true", help="Operator attests restart target is a dedicated E2E server with no other channels.")
-    parser.add_argument("--herdr-endpoint", help="Boot endpoint key for this channel; required for live Herdr observations.")
-    parser.add_argument("--herdr-status-bin", default="agentdesk", help="AgentDesk CLI on the target node (read-only herdr status).")
+    parser.add_argument("--isolated-server", action="store_true", help="Operator attests restart target is a dedicated E2E server with no other channels.")
     parser.add_argument(
         "--cell",
         required=True,
         choices=SUPPORTED_CELLS,
-        help="Provider+runtime cell to drive (e.g. claude-herdr).",
+        help="Provider+runtime cell to drive (e.g. claude-hc).",
     )
     parser.add_argument(
         "--channel-id",
@@ -290,7 +284,7 @@ def parse_args() -> argparse.Namespace:
         "--reset-before-each",
         action="store_true",
         default=True,
-        help="Reset through the server queue API before every scenario; preserve Herdr sessions.",
+        help="Reset through the server queue API before every scenario; preserve hosted sessions.",
     )
     parser.add_argument(
         "--no-reset-before-each",
@@ -361,7 +355,6 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     args = parser.parse_args()
-    herdr_restart.validate_arguments(parser, args)
     args.turn_start_timeout_s = _bounded_value(
         args.turn_start_timeout_s,
         source="--turn-start-timeout-s",
@@ -993,7 +986,7 @@ def _record_marker_counts(
 def _input_refusals(window: assertions.Window) -> list[dict[str, Any]]:
     return [_message_debug_summary(message) for message in window.raw_messages
             if "runs only on the gateway with its writer ready" in str(message.get("content") or "")
-            or "herdr turn refused: o_writer_not_ready" in str(message.get("content") or "")]
+            or "session turn refused: o_writer_not_ready" in str(message.get("content") or "")]
 
 
 def _merge_record_into_result(
@@ -1070,7 +1063,6 @@ def is_destructive(scenario: dict[str, Any]) -> bool:
             continue
         for key in (
             "restart_dcserver",
-            "kill_tui_process",
             "cancel_turn",
             "delete_status_panel",
             "inject_discord_failure",
@@ -1109,15 +1101,14 @@ def reset_channel_state(
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {"channel_id": channel_id, "status": "fail", "actions": []}
     try:
-        # Only the detail endpoint carries the Herdr block; the public one never does.
         _, health = _read_api_json(base_url, "/api/health/detail")
-        hosts = health.get("herdr") if isinstance(health, dict) else None
-        preserve = channel_reset.preserve_herdr_session(
+        hosts = health.get("session_hosts") if isinstance(health, dict) else None
+        preserve = channel_reset.preserve_hosted_session(
             channel_id=channel_id,
             configured_channels=hosts.get("configured_channels") if isinstance(hosts, dict) else None,
             log=lambda action: summary["actions"].append({"host_policy": action}),
         )
-        summary["host"] = "herdr" if preserve else "legacy"
+        summary["host"] = "hosted" if preserve else "legacy"
         if not preserve:
             cancelled = cancel_turn(base_url=base_url, channel_id=channel_id, force=True, timeout_s=15)
             if cancelled.get("ok") is not True:
@@ -1131,7 +1122,7 @@ def reset_channel_state(
         if any(type(depth) is not int or depth != 0 for depth in depths):
             raise ValueError(f"reset queue depths not confirmed empty: {depths!r}")
         if preserve and (reasons := _mailbox_busy_reasons(mailbox)):
-            raise ValueError(f"Herdr session is busy; reset refused: {reasons}")
+            raise ValueError(f"hosted session is busy; reset refused: {reasons}")
     except PhaseDeadlineExpired:
         raise
     except Exception as error:  # noqa: BLE001
@@ -2174,10 +2165,6 @@ def run_scenario(
     client: discord.DiscordClient,
     partial_result_sink: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if scenario.get("id") == "E-8322":
-        validate_scenario_schema(scenario)
-        if args.cell != "claude-herdr":
-            raise ValueError("E-8322 is restricted to the isolated Claude Herdr cell")
     scenario = clear_fresh_session.plan(scenario, cell=args.cell)
     scenario = wait_timeout.expand_markers(scenario, run_id)
     scenario_id = str(scenario.get("id"))
@@ -2238,9 +2225,6 @@ def run_scenario(
     partial_record_holder: dict[str, Any] = {}
     if partial_result_sink is not None:
         partial_result_sink["result"] = result
-
-    if cell_runtime(cell) == "herdr":
-        return herdr.run(sys.modules[__name__], scenario, args, client, run_id, result)
 
     target_channel_id = scenario_channel_id(scenario, args)
     if target_channel_id is None:
@@ -2631,14 +2615,7 @@ def post_send_sleep(step):
     time.sleep(delay)
 
 
-def deliver_step(client, step, *, cell, run_id, channel_id, record, args=None, scenario=None, interrupt=None):
-    if "kill_tui_process" in step:
-        if (set(step) != {"kill_tui_process"} or interrupt is None or cell != "claude-herdr"
-                or interrupt.client is not client or interrupt.args is not args
-                or interrupt.scenario is not scenario or interrupt.run_id != run_id
-                or interrupt.record is not record or str(channel_id) != interrupt.ctx.channel_id):
-            raise assertions.AssertionError("E-8322 kill requires its admitted run")
-        return interrupt.kill(step["kill_tui_process"])
+def deliver_step(client, step, *, cell, run_id, channel_id, record, args=None, scenario=None):
     author = os.environ.get("AGENTDESK_E2E_DELIVER_AUTHOR_ID", "").strip()
     if not author:
         raise assertions.AssertionError("deliver_prompt requires AGENTDESK_E2E_DELIVER_AUTHOR_ID")
@@ -2840,8 +2817,7 @@ def run_one_cell(
     reaction_watch = surface_assertions.ReactionWatch.for_scenario(scenario, client, channel_id, record, run_id=run_id)
     surface_assertions.before_steps(scenario, record, lambda: surface_assertions.surface_context(
         base_url=client.base_url, provider=cell_provider(cell), agent=cell_default_agent(cell), channel_id=channel_id,
-        parent_channel_id=args.channel_id, thread=bool(scenario.get("requires_thread_channel")),
-        herdr_status_bin=getattr(args, "herdr_status_bin", "agentdesk")), _read_api_json)
+        parent_channel_id=args.channel_id, thread=bool(scenario.get("requires_thread_channel"))), _read_api_json)
     clear_after: str | None = None
 
     for step in scenario.get("steps") or []:
@@ -3056,12 +3032,12 @@ def run_one_cell(
             def current_clear_refusal(message):
                 return (bool(clear_after) and clear_after.isdigit()
                         and not assertions.is_our_send(message)
-                        and herdr.clear_refusal([message], after=int(clear_after), channel=channel_id))
+                        and clear_fresh_session.clear_refusal([message], after=int(clear_after), channel=channel_id))
 
             predicate = lambda message: (  # noqa: E731
                 not assertions.is_our_send(message)
                 and (current_clear_refusal(message) or (
-                    herdr.clear_reply(message, (needle,), after=int(clear_after), channel=channel_id)
+                    clear_fresh_session.clear_reply(message, (needle,), after=int(clear_after), channel=channel_id)
                     if clear_after is not None else needle in (message.get("content") or "")))
             )
             found, observed = client.wait_for_message(
@@ -3154,6 +3130,15 @@ def run_one_cell(
         elif "restart_dcserver" in step:
             restart_options = step["restart_dcserver"] or {}
             target = restart_guard.target(restart_options, args)
+            if cell in SMOKE_CELLS:
+                if not getattr(args, "isolated_server", False):
+                    raise ValueError("restart requires --isolated-server")
+                def capture(label):
+                    provider = cell_provider(cell)
+                    session = clear_fresh_session.capture(_read_api_json, base_url=client.base_url, channel_id=channel_id,
+                                                          provider=provider, label=label, record=record)
+                    return session | clear_fresh_session.terminal_identity(args.queue_runtime_root, provider, channel_id)
+                before = capture("before_restart")
             record.setdefault("restart_incarnations", []).append(restart_dcserver_for_e2e(
                 target=target,
                 args=args,
@@ -3162,6 +3147,11 @@ def run_one_cell(
                 channel_id=channel_id,
                 allowed_target_queue_depth=restart_options.get("allowed_target_queue_depth", 0),
             ))
+            if cell in SMOKE_CELLS:
+                after = capture("after_restart")
+                record["session_continuity"] = {"before": before, "after": after, "channel_id": channel_id}
+                if before != after:
+                    raise assertions.AssertionError("native session or hc terminal changed across restart")
         elif clear_fresh_session.owns(step):
             clear_fresh_session.run_step(sys.modules[__name__], step, base_url=client.base_url,
                                          channel_id=channel_id, cell=cell, record=record)
@@ -3710,14 +3700,6 @@ def run_assertion(
             high=int(params.get("max", 999)),
             include_our_send=bool(params.get("include_our_send", False)),
         )
-    elif spec == {"interrupted_tool_result": {}}:
-        report = (record or {}).get("interrupted_tool_result")
-        if not report:
-            raise HarnessEvidenceError("missing interruption evidence")
-        if report["verdict"] == "UNEVALUABLE":
-            raise HarnessEvidenceError(", ".join(report.get("unevaluable") or [report.get("stage", "missing interruption evidence")]))
-        if report["verdict"] != "PASS":
-            raise assertions.AssertionError(", ".join(report["failures"]))
     elif "deliver_result" in spec:
         params = spec["deliver_result"]
         rows = (record or {}).get("deliver_results")
@@ -4025,8 +4007,6 @@ def main() -> int:
     args = parse_args()
     if getattr(args, "cli_cell_smoke", False):
         return cli_cell_smoke.main(args, sys.modules[__name__])
-    if getattr(args, "herdr_restart_observe_only", None):
-        return herdr_restart.run(sys.modules[__name__], args)
     cell = args.cell
     scenarios_dir = Path(args.scenarios)
     if not scenarios_dir.is_dir():

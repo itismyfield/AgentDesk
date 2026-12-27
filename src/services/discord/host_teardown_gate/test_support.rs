@@ -66,8 +66,8 @@ pub enum Stored {
     Hosted,
     Future,
     Missing,
-    MissingHerdrMarker,
-    LegacyHerdrMarker,
+    MissingHostedMarker,
+    LegacyHostedMarker,
 }
 
 impl Stored {
@@ -76,8 +76,8 @@ impl Stored {
         Self::Hosted,
         Self::Future,
         Self::Missing,
-        Self::MissingHerdrMarker,
-        Self::LegacyHerdrMarker,
+        Self::MissingHostedMarker,
+        Self::LegacyHostedMarker,
     ];
 }
 
@@ -103,10 +103,10 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
         ))
     };
     let raw = match stored {
-        Stored::Legacy | Stored::LegacyHerdrMarker => Some(None),
+        Stored::Legacy | Stored::LegacyHostedMarker => Some(None),
         Stored::Hosted => Some(Some(bound())),
         Stored::Future => Some(Some(future_schema(&owner(&channel_id.to_string())))),
-        Stored::Missing | Stored::MissingHerdrMarker => None,
+        Stored::Missing | Stored::MissingHostedMarker => None,
     };
     if let Some(raw) = raw {
         crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
@@ -116,11 +116,11 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
     }
     if matches!(
         stored,
-        Stored::MissingHerdrMarker | Stored::LegacyHerdrMarker
+        Stored::MissingHostedMarker | Stored::LegacyHostedMarker
     ) {
         let marker = session_host::session_temp_path(tmux_name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(marker, "herdr").unwrap();
+        std::fs::write(marker, "herdr_core").unwrap();
     }
 }
 

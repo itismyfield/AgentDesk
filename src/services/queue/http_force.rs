@@ -4,7 +4,7 @@ use futures::FutureExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::cancel_effects::herdr::{HERDR_TERMINATE, HerdrForceEffects, herdr_force_effects};
+use super::cancel_effects::hosted::{HOSTED_TERMINATE, HostedForceEffects, hosted_force_effects};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState, http_force::placed_execution,
 };
@@ -58,7 +58,7 @@ pub(super) async fn select(
     Ok((Some(info), selected))
 }
 
-pub(super) async fn herdr_force<R: HttpTerminate>(
+pub(super) async fn hosted_force<R: HttpTerminate>(
     health_registry: Option<&Arc<R>>,
     pool: &PgPool,
     channel_id: &str,
@@ -71,7 +71,7 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
     } = selected.filter(|_| terminate_enabled())?;
     let registry = health_registry?;
     #[cfg(any(test, feature = "test-support"))]
-    crate::services::dispatched_sessions::herdr_probe_tests::run_before_selection_probe().await;
+    crate::services::dispatched_sessions::hosted_probe_tests::run_before_selection_probe().await;
     let record = placed_execution(hosted.as_ref(), &identity)?;
     ProviderKind::from_str(&record.owner.provider)?;
     let chosen = info.match_rank == 0 && record.owner.channel_id == channel_id;
@@ -87,7 +87,7 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
     let bound = (info.session_key.clone(), record.execution_nonce, expected);
     let (outcome, effects) = registry
         .terminate_for_http(pool.clone(), bound, REASON, {
-            move |exclusion| herdr_force_effects(exclusion, effects_pool, key).boxed()
+            move |exclusion| hosted_force_effects(exclusion, effects_pool, key).boxed()
         })
         .await;
     Some(answer(channel_id, &info, outcome, effects))
@@ -97,7 +97,7 @@ fn answer(
     channel_id: &str,
     info: &CancelTurnSessionInfo,
     (name, detail): (&'static str, String),
-    effects: Option<HerdrForceEffects>,
+    effects: Option<HostedForceEffects>,
 ) -> ServiceResult<Value> {
     let termination = json!({"result": name, "detail": detail});
     let refused = |error: ServiceError| {
@@ -107,7 +107,7 @@ fn answer(
             .with_context("termination", &termination)
     };
     let Some(effects) = effects else {
-        let message = format!("herdr terminate {name}: {detail}");
+        let message = format!("hosted terminate {name}: {detail}");
         return Err(refused(if name == "indeterminate" {
             ServiceError::internal(message)
         } else {
@@ -119,7 +119,7 @@ fn answer(
         .queue_depth_after
         .or(effects.purge.and_then(|p| p.queue_len_after));
     if let Some(step) = effects.failed {
-        let message = format!("herdr terminate retired the execution; {step}");
+        let message = format!("hosted terminate retired the execution; {step}");
         let error = refused(ServiceError::internal(message));
         return Err(match effects.disconnected {
             false => error,
@@ -151,7 +151,7 @@ fn answer(
         "session_key": info.session_key,
         "tmux_session": tmux_name_from_session_key(&info.session_key),
         "tmux_killed": false,
-        "lifecycle_path": HERDR_TERMINATE,
+        "lifecycle_path": HOSTED_TERMINATE,
         "queued_remaining": remaining,
         "queue_purged": effects.purge.map(|p| p.removed),
         "queue_dead_lettered_message_ids": loss.dead_lettered_message_ids,
