@@ -135,7 +135,7 @@ pub async fn list(
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
     let owner = state.config.discord.owner_id;
-    let view = campaigns::stale::list_view(
+    let view = campaigns::issue_sync::list_view(
         pool,
         owner,
         limit,
@@ -157,7 +157,7 @@ pub async fn get(
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let pool = state.require_pg_pool()?;
-    let view = campaigns::stale::detail_view(pool, &id, state.config.discord.owner_id)
+    let view = campaigns::issue_sync::detail_view(pool, &id, state.config.discord.owner_id)
         .await
         .map_err(error)?;
     Ok(super::etag::revalidated_serialized(
