@@ -16,10 +16,12 @@ import { useEngineSetup } from "./onboarding/EngineSetup";
 import { useOnboardingWizardActions } from "./onboarding/OnboardingWizardActions";
 import { buildOnboardingWizardDerived } from "./onboarding/OnboardingWizardDerived";
 import { useOnboardingDraftLifecycle } from "./onboarding/useOnboardingDraftLifecycle";
-import {
-  ONBOARDING_WIZARD_STYLES,
-  OnboardingWizardLayout,
-} from "./onboarding/OnboardingWizardLayout";
+import { OnboardingWizardLayout } from "./onboarding/OnboardingWizardLayout";
+import { Step1BotConnection } from "./onboarding/Step1BotConnection";
+import { Step2ProviderVerification } from "./onboarding/Step2ProviderVerification";
+import { Step3AgentSelection } from "./onboarding/Step3AgentSelection";
+import { Step4ChannelSetup } from "./onboarding/Step4ChannelSetup";
+import { Step5OwnerConfirm } from "./onboarding/Step5OwnerConfirm";
 
 interface Props {
   isKo: boolean;
@@ -40,7 +42,6 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const [engine, setEngine] = useState(initialDraft?.engine ?? null);
   const [step, setStep] = useState(1);
   const [required, setRequired] = useState<string[] | null>(null);
-  const TOTAL_STEPS = 5;
 
   const [providerBots, setProviderBots] = useState<ProviderBotEntry[]>(
     initialDraft?.providerBots.length
@@ -311,85 +312,127 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     validatedProviderCount,
   });
 
+  const stepProps = { goToStep, stepHeadingRef, tr };
+
   return (
     <OnboardingWizardLayout
-      addCustomAgent={addCustomAgent}
-      agents={agents}
-      commandBotInfo={commandBotInfo}
-      commandReady={commandReady}
-      commandToken={commandToken}
-      applySummary={applySummary}
-      channelAssignments={channelAssignments}
-      channelAssignmentsReady={channelAssignmentsReady}
-      checkProviders={checkProviders}
-      checkingProviders={checkingProviders}
-      providerBots={providerBots}
-      providerBotsReady={providerBotsReady}
-      completing={completing}
-      completionChecklist={completionChecklist}
-      completionReady={completionReady}
-      confirmRerunOverwrite={confirmRerunOverwrite}
-      customDesc={customDesc}
-      customDescEn={customDescEn}
-      customName={customName}
-      customNameEn={customNameEn}
-      draftNoticeDetail={draftNoticeDetail}
-      draftNoticeTitle={draftNoticeTitle}
-      draftNoticeVisible={draftNoticeVisible}
-      engineSetup={engineSetup}
-      error={error}
-      expandedAgent={expandedAgent}
-      chooseAgentKind={chooseAgentKind}
-      generateAiPrompt={generateAiPrompt}
-      generatingPrompt={generatingPrompt}
-      goToStep={goToStep}
-      guild={guild}
-      guilds={guilds}
-      handleComplete={handleComplete}
-      hasExistingSetup={hasExistingSetup}
-      hasSelectedGuild={hasSelectedGuild}
-      invitePermissions={invitePermissions}
-      isKo={isKo}
-      makeInviteUrl={makeInviteUrl}
-      notifyBotInfo={notifyBotInfo}
-      notifyToken={notifyToken}
-      onComplete={onComplete}
-      ownerId={ownerId}
-      providerStatuses={providerStatuses}
-      providersReady={providersReady}
-      resetDraft={resetDraft}
-      removeAgent={removeAgent}
-      selectTemplate={selectTemplate}
-      selectedGuild={selectedGuild}
-      selectedTemplate={selectedTemplate}
-      setAgents={setAgents}
-      setCommandToken={(token: string) => { setCommandBotInfo(null); setGuilds([]); setCommandToken(token); }}
-      setChannelAssignments={setChannelAssignments}
-      setProviderBots={setProviderBots}
-      setConfirmRerunOverwrite={setConfirmRerunOverwrite}
-      setCustomDesc={setCustomDesc}
-      setCustomDescEn={setCustomDescEn}
-      setCustomName={setCustomName}
-      setCustomNameEn={setCustomNameEn}
-      setDraftNoticeVisible={setDraftNoticeVisible}
-      setExpandedAgent={setExpandedAgent}
-      setItemRef={setRailItemRef}
-      setNotifyToken={(token: string) => { setNotifyBotInfo(null); setNotifyToken(token); }}
-      setOwnerId={setOwnerId}
-      setSelectedGuild={setSelectedGuild}
       step={step}
-      step1Checklist={step1Checklist}
-      step3Checklist={step3Checklist}
-      step4Checklist={step4Checklist}
-      step5Checklist={step5Checklist}
-      stepHeadingRef={stepHeadingRef}
       stepStatusItems={stepStatusItems}
-      styles={ONBOARDING_WIZARD_STYLES}
-      totalSteps={TOTAL_STEPS}
+      setItemRef={setRailItemRef}
+      isKo={isKo}
       tr={tr}
-      validating={validating}
-      validateStep1={validateStep1}
-    />
-  );
+      error={error}
+      draft={draftNoticeVisible ? {
+        title: draftNoticeTitle,
+        detail: draftNoticeDetail,
+        reset: resetDraft,
+        dismiss: () => setDraftNoticeVisible(false),
+      } : null}
+      hasExistingSetup={hasExistingSetup}
+      completion={completionChecklist ? {
+        engineSetup,
+        channel: channelAssignments[0]?.channelName,
+        onComplete,
+      } : null}
+    >
+      {step === 1 && (
+        <Step1BotConnection
+          {...stepProps}
+          commandBotInfo={commandBotInfo}
+          commandReady={commandReady}
+          commandToken={commandToken}
+          providerBots={providerBots}
+          providerBotsReady={providerBotsReady}
+          makeInviteUrl={makeInviteUrl}
+          notifyBotInfo={notifyBotInfo}
+          notifyToken={notifyToken}
+          permissions={invitePermissions}
+          setCommandToken={(token) => { setCommandBotInfo(null); setGuilds([]); setCommandToken(token); }}
+          setProviderBots={setProviderBots}
+          setNotifyToken={(token) => { setNotifyBotInfo(null); setNotifyToken(token); }}
+          step1Checklist={step1Checklist}
+          validating={validating}
+          validateStep1={validateStep1}
+        />
+      )}
 
+      {step === 2 && (
+        <Step2ProviderVerification
+          {...stepProps}
+          checkingProviders={checkingProviders}
+          engineSetup={engineSetup}
+          providerBots={providerBots}
+          onCheckProviders={checkProviders}
+          providerStatuses={providerStatuses}
+          providersReady={providersReady}
+        />
+      )}
+
+      {step === 3 && (
+        <Step3AgentSelection
+          {...stepProps}
+          addCustomAgent={addCustomAgent}
+          agents={agents}
+          customDesc={customDesc}
+          customDescEn={customDescEn}
+          customName={customName}
+          customNameEn={customNameEn}
+          expandedAgent={expandedAgent}
+          chooseAgentKind={chooseAgentKind}
+          generateAiPrompt={generateAiPrompt}
+          generatingPrompt={generatingPrompt}
+          removeAgent={removeAgent}
+          selectTemplate={selectTemplate}
+          selectedTemplate={selectedTemplate}
+          setAgents={setAgents}
+          setCustomDesc={setCustomDesc}
+          setCustomDescEn={setCustomDescEn}
+          setCustomName={setCustomName}
+          setCustomNameEn={setCustomNameEn}
+          setExpandedAgent={setExpandedAgent}
+          step3Checklist={step3Checklist}
+        />
+      )}
+
+      {step === 4 && (
+        <Step4ChannelSetup
+          {...stepProps}
+          agents={agents}
+          channelAssignments={channelAssignments}
+          channelAssignmentsReady={channelAssignmentsReady}
+          guild={guild}
+          guilds={guilds}
+          hasSelectedGuild={hasSelectedGuild}
+          selectedGuild={selectedGuild}
+          setChannelAssignments={setChannelAssignments}
+          setSelectedGuild={setSelectedGuild}
+          step4Checklist={step4Checklist}
+        />
+      )}
+
+      {step === 5 && (
+        <Step5OwnerConfirm
+          {...stepProps}
+          commandBotInfo={commandBotInfo}
+          commandToken={commandToken}
+          applySummary={applySummary}
+          channelAssignments={channelAssignments}
+          providerBots={providerBots}
+          completing={completing}
+          completionChecklist={completionChecklist}
+          completionReady={completionReady}
+          confirmRerunOverwrite={confirmRerunOverwrite}
+          guilds={guilds}
+          handleComplete={handleComplete}
+          hasExistingSetup={hasExistingSetup}
+          notifyToken={notifyToken}
+          ownerId={ownerId}
+          selectedGuild={selectedGuild}
+          setConfirmRerunOverwrite={setConfirmRerunOverwrite}
+          setOwnerId={setOwnerId}
+          step5Checklist={step5Checklist}
+        />
+      )}
+    </OnboardingWizardLayout>
+  );
 }
