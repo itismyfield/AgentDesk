@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use super::HostedMutation;
 use super::model::{
-    HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation, InterruptOutcome,
-    LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest, SubmitAck,
+    BlockedKind, HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation,
+    InterruptOutcome, LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest,
+    SubmitAck,
 };
 use super::registry::CoreExecution;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
@@ -18,12 +19,10 @@ use crate::services::claude_tui::host_input::{
 use crate::services::claude_tui::input::compact::{self, Outcome};
 use crate::services::claude_tui::session::atomic_replace_preserving_permissions;
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, readiness};
-use crate::services::codex_tui::busy_inject::Veto;
-use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait HostedRun: CodexPane {
-    fn nonce(&self) -> &str;
     fn rests(&self) -> bool;
     fn working(&self) -> bool {
         false
@@ -68,29 +67,22 @@ impl HostedPane for CoreExecution {
 }
 
 impl CodexPane for CoreExecution {
-    fn asks_approval(&self) -> Result<bool, HostError> {
-        match self.host().observe_status(self.session()) {
-            HostStatusObservation::Unavailable(error) => Err(error),
-            HostStatusObservation::Reported(now) => Ok(now.state == Osc7501State::Blocked),
-            _ => Ok(false),
-        }
+    fn nonce(&self) -> &str {
+        self.execution_nonce()
     }
 
-    fn admit(&self, rollout: &Path) -> Result<(), Veto> {
-        self.alive().then_some(()).ok_or(Veto::PaneUnavailable)?;
-        match awaits_answer(self, self.execution_nonce(), rollout) {
-            Ok(false) => Ok(()),
-            Ok(true) => Err(Veto::Modal),
-            Err(_) => Err(Veto::PaneUnavailable),
+    fn blocked_on(&self) -> Result<Option<BlockedKind>, HostError> {
+        match self.host().observe_status(self.session()) {
+            HostStatusObservation::Unavailable(error) => Err(error),
+            HostStatusObservation::Reported(now) if now.state == Osc7501State::Blocked => {
+                Ok(Some(now.kind.unwrap_or(BlockedKind::Question)))
+            }
+            _ => Ok(None),
         }
     }
 }
 
 impl HostedRun for CoreExecution {
-    fn nonce(&self) -> &str {
-        self.execution_nonce()
-    }
-
     fn rests(&self) -> bool {
         self.rests()
     }

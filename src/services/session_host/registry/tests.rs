@@ -36,6 +36,26 @@ fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
 }
 
 #[test]
+fn codex_compact_never_types_into_an_approval_that_opens_before_submit() {
+    use crate::services::claude_tui::input::compact::Outcome;
+
+    each(|core, running| {
+        core.world().sessions[0].report("idle");
+        let states = std::cell::RefCell::new([false, true].into_iter());
+        let current = || {
+            if states.borrow_mut().next()? {
+                core.world().sessions[0].ask("permission", "Approve?");
+            }
+            Some(true)
+        };
+        let result = running.compact(false, "codex-compact-approval", &current);
+        assert!(matches!(result, Outcome::Refused(_)));
+        let session = &core.world().sessions[0];
+        assert!(session.typed.is_empty() && session.keys.is_empty());
+    });
+}
+
+#[test]
 fn a_close_ends_nothing_but_the_recorded_process() {
     each(|core, running| {
         let live = || core.world().sessions[0].live;
