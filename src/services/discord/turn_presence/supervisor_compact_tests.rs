@@ -163,7 +163,7 @@ async fn each_requested_compact_reports_its_recorded_end_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_compact_end_is_posted_after_the_last_typing() {
+async fn the_compact_end_is_posted_between_the_last_typing_and_the_next_turn() {
     let channel = 6_270_020;
     let _confirmed = TestConfirmation::new(channel);
     let root = tempfile::tempdir().unwrap();
@@ -174,6 +174,8 @@ async fn the_compact_end_is_posted_after_the_last_typing() {
     let fake = Fake::new(&[channel], BUSY);
     let read = probe.clone();
     *lock(&fake.reader) = Some(Arc::new(move |_| strict_reading(&read)));
+    *lock(&fake.head) = Some(7);
+    *lock(&fake.notice_delay) = Some(Duration::from_secs(5));
     let run = supervise(&fake);
     wait(1).await;
     ask(channel);
@@ -189,6 +191,7 @@ async fn the_compact_end_is_posted_after_the_last_typing() {
     let notices = fake.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].1, "압축을 마쳤어요.");
+    assert_eq!(fake.kick_secs().last(), Some(&(notices[0].0 + 5)));
     assert!(
         fake.typed_secs(channel)
             .iter()

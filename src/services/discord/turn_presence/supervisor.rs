@@ -626,12 +626,9 @@ impl<E: Effects> Supervisor<E> {
             }
             Action::Notice(text) => {
                 tracing::info!(channel, "[turn_presence] notice channel={channel}");
-                let effects = self.effects.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = effects.notice(channel, text).await {
-                        tracing::warn!(channel, %error, "[turn_presence] notice failed");
-                    }
-                });
+                if let Err(error) = self.effects.notice(channel, text).await {
+                    tracing::warn!(channel, %error, "[turn_presence] notice failed");
+                }
             }
         }
     }
