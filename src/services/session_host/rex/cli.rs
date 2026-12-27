@@ -54,7 +54,11 @@ pub(super) fn root_status(entry: &Value) -> Option<Osc7501Record> {
     if entry["id"].as_str().is_some_and(|id| !id.is_empty()) {
         return None;
     }
-    Osc7501Record::root(entry.get("record").unwrap_or(entry), None)
+    let record = entry.get("record").unwrap_or(entry);
+    let mut seen = Osc7501Record::root(record, None)?;
+    let at = chrono::DateTime::parse_from_rfc3339(record["updated_at"].as_str().unwrap_or(""));
+    seen.reported_at = at.ok().map(|at| at.timestamp_micros());
+    Some(seen)
 }
 
 impl RexCli {

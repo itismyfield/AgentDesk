@@ -31,7 +31,7 @@ export default function MarkdownContent({ content, className, allowImages = true
   return (
     <div className={classes}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         disallowedElements={allowImages ? undefined : ["img"]}
         urlTransform={(url) => {
           const lowerUrl = url.trim().toLowerCase();
