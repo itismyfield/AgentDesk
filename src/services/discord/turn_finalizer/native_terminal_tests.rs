@@ -1138,7 +1138,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
     use crate::services::codex::hosted_turn::{CodexHostedTurn, launch_of_for_test};
     use crate::services::discord::{
-        commands::effort_restart::intent::hosted_resume,
+        queue_io::resume_intent::hosted_resume,
         turn_finalizer::{active_supply::canonical_host, native_prepare::fixtures::activate},
     };
     use serde_json::json;

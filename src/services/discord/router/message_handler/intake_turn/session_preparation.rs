@@ -26,7 +26,7 @@ pub(in crate::services::discord) async fn restore(
         .tmux
         .filter(|_| matches!(provider, ProviderKind::Claude))
     {
-        let follow = super::super::super::super::tui_prompt_relay::follow_pending_rotation_selector;
+        let follow = crate::services::discord::recovery_engine::rotation_selector::follow_pending_rotation_selector;
         if let Some(new) = follow(shared, channel_id, tmux).await
             && state.session_id.as_deref() != Some(new.as_str())
         {

@@ -1,7 +1,5 @@
-use std::io::Read;
-
-use super::*;
 use crate::services::codex_tui::session::checkpoint::{ScanStats, boundary};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 
 pub(super) fn scan_codex_records(
     mut file: std::fs::File,

@@ -2,19 +2,17 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::intent::{Intent, Step, cancel_pending, record, stored};
+use super::intent::{Step, cancel_pending};
 use super::{notice, witness};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
+use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
-pub(in crate::services::discord) async fn resume_owed(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-) {
-    if resolve(shared, channel).await {
-        crate::services::discord::router::message_handler::owner_wake(shared, channel);
+pub(in crate::services::discord) async fn resume_owed(shared: Arc<SharedData>, channel: ChannelId) {
+    if resolve(&shared, channel).await {
+        (shared.router_ports.owner_wake)(&shared, channel);
     }
 }
 
@@ -46,7 +44,7 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         if gate(provider.as_str(), &shared.token_hash, channel.get()) {
             return false;
         }
-        match super::hosted::ended(shared, provider, channel, nonce).await {
+        match ended(shared, provider, channel, nonce).await {
             None => return false,
             Some(false) => return cancel_pending(shared, channel, &intent.operation).await,
             Some(true) => {}
@@ -58,11 +56,6 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         tracing::warn!(channel_id = channel.get(), %error, "owed effort continuation not admitted");
     }
     false
-}
-
-pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: ChannelId) {
-    let shared = shared.clone();
-    tokio::spawn(async move { resume_owed(&shared, channel).await });
 }
 
 pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Option<Intent>, bool) {
@@ -192,4 +185,21 @@ async fn admit(
         }
     }
     Admission::Pending
+}
+
+async fn ended(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    nonce: &str,
+) -> Option<bool> {
+    use super::super::restart::hosted::{Selected, select};
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    match select(shared, provider, channel).await {
+        Selected::Target(target) => Some(
+            target.record.execution_nonce == nonce && target.record.state == HostedState::Retired,
+        ),
+        Selected::Vacant => Some(false),
+        Selected::External | Selected::Refused(_) | Selected::Unread => None,
+    }
 }

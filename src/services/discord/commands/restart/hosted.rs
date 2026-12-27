@@ -904,10 +904,7 @@ fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError
     observed.map_err(HostedResumeError::TargetTranscriptMissing)
 }
 
-pub(in crate::services::discord) enum SeedBlocked {
-    Refused(String),
-    Unsettled(String),
-}
+use crate::services::discord::shared_state::SeedBlocked;
 
 pub(in crate::services::discord) async fn seed_permit(
     shared: &Arc<SharedData>,
