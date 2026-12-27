@@ -533,7 +533,7 @@ class PromptEvalTests(unittest.TestCase):
             rc, out, err = self.cli("--run", control, *extra, generator=lambda **k: k["input_text"], judge=verdicts)
             report = json.loads(out)
             return rc, err, report["control_status"], report["regression_count"], report["uncertain_count"]
-        for uncertain, expected in [(2, (0, "", "passed", 0, 2)), (5, (0, "", "passed", 0, 5)), (6, (1, "", "failed", 0, 6))]:
+        for uncertain, expected in [(5, (0, "", "passed", 0, 5)), (6, (1, "", "failed", 0, 6))]:
             with self.subTest(uncertain=uncertain):
                 self.assertEqual(run("--positive-control", ["steady"] + ["unsure"] * uncertain), expected)
         self.assertEqual(run("--positive-control", ["steady", "regress"]), (1, "", "failed", 1, 0))

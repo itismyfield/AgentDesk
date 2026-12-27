@@ -261,11 +261,6 @@ def probe_latest(spec: ToolSpec, runner: Runner, *, offline: bool) -> ValueProbe
     raise ToolchainError(f"unsupported latest probe kind for {spec.key}: {spec.latest_kind}")
 
 
-def _version_tuple(value: str) -> tuple[int, int, int] | None:
-    match = _SEMVER_RE.search(value)
-    return tuple(map(int, match.groups())) if match else None
-
-
 def _loose_version_identity(value: str) -> tuple[tuple[int, ...], str] | None:
     match = re.search(r"(?<!\d)(\d+(?:\.\d+){1,2})([0-9A-Za-z._+-]*)(?!\d)", value)
     if not match:
