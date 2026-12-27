@@ -511,44 +511,6 @@ pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -
     last_seen.map(|value| value.timestamp_nanos_opt().unwrap_or(0))
 }
 
-pub async fn load_session_by_id_pg(
-    pool: &PgPool,
-    id: i64,
-) -> Result<
-    Option<(
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )>,
-    String,
-> {
-    let row = sqlx::query_as::<
-        _,
-        (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ),
-    >(
-        "SELECT session_key, agent_id, provider, status, instance_id
-         FROM sessions
-         WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres session #{id}: {error}"))?;
-    Ok(
-        row.and_then(|(session_key, agent_id, provider, status, instance_id)| {
-            Some((session_key?, agent_id, provider, status, instance_id))
-        }),
-    )
-}
-
 pub struct HookSessionUpsert<'a> {
     pub session_key: &'a str,
     pub instance_id: Option<&'a str>,

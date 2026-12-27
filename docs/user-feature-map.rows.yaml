@@ -1063,20 +1063,12 @@ host_parity:
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`,
       `src/server/routes/domains/runtime.rs:106,108,145`. clear/stop/boot 후 목록은 같은 store/state 사용'
   - feature_id: null
-    scope: API `/agents/{id}/turn`·diag·세션 `/output`
+    scope: API `/agents/{id}/turn`·diag
     tmux: 최근 화면과 상태·메타데이터 제공
-    herdr: '`/output`은 현재 hosted locator의 관측만 반환한다. raw tmux 출력 API는 퇴역했다.'
+    herdr: 상태·메타데이터만 제공한다. 언제나 빈 답이던 세션 `/output`과 화면 칸은 지웠다.
     verdict: 다름
-    owner: '#8128 D, #7583 S07a agent 조회, S07e output 관찰 포트'
-    evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs`의 `agent_diag`,
-      `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`, `src/services/dispatched_sessions/output.rs:90,179,219`. watch-agent-turn이 이 API를 소비'
-  - feature_id: null
-    scope: watch-agent-turn
-    tmux: 실제 상태·최근 터미널 출력 관찰
-    herdr: 공통 `/output`을 소비하도록 외부 호출자를 확인해야 한다. 예전 raw tmux 출력 API는 폐기됐다.
-    verdict: 다름
-    owner: '#8128 D와 외부 호출자 확인'
-    evidence: '`src/services/dispatched_sessions/output.rs:90,179`, 저장소 밖 watch-agent-turn 스킬 문서 60·66·88·94행'
+    owner: '#7583'
+    evidence: '`src/server/routes/domains/runtime.rs:127`, `src/server/routes/agents.rs`의 `agent_diag`, `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`'
   - feature_id: null
     scope: API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux`
     tmux: raw tmux 이름 기반 cleanup. 다른 host 소유 marker는 보존

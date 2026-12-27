@@ -32,10 +32,8 @@ mod listing;
 pub use listing::DispatchedSessionListResponse;
 pub use listing::list_dispatched_sessions_pg;
 pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
-mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
-pub use output::session_output;
 
 mod hook;
 #[cfg(unix)]
@@ -220,14 +218,6 @@ fn classify_session_termination_reason(reason: &str) -> &'static str {
         "force_kill"
     }
 }
-
-#[derive(Debug, Deserialize, Default)]
-pub struct SessionOutputQuery {
-    pub lines: Option<i32>,
-}
-
-const SESSION_OUTPUT_DEFAULT_LINES: i32 = 80;
-const SESSION_OUTPUT_MAX_LINES: i32 = 2000;
 
 pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'static>(
     State(state): State<AppState<R>>,
