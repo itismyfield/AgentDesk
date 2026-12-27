@@ -2,8 +2,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
-use crate::services::discord::turn_presence::activity::Observed;
-
 pub const BUSY: Observed = Observed {
     activity: Activity::Busy,
     reason: "open",
@@ -274,7 +272,7 @@ mod injected_tests;
 pub fn seed_presence_for_tests(channel: u64, busy: bool) {
     let mut presence = Presence::default();
     if busy {
-        presence.activity = Activity::Busy;
+        presence.observed.activity = Activity::Busy;
     }
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
@@ -282,7 +280,7 @@ pub fn seed_presence_for_tests(channel: u64, busy: bool) {
 pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs: u64) {
     lock(&PRESENCE).remove(&channel);
     let mut presence = Presence {
-        reason,
+        observed: Observed { reason, ..UNKNOWN },
         observed_at: Some(Utc::now()),
         ..Presence::default()
     };
@@ -292,7 +290,7 @@ pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs:
         token_hash: "health-test".into(),
         channel,
     });
-    let reading = Reading::unwatched_for_tests(Observed { reason, ..UNKNOWN }, None, None);
+    let reading = Reading::unwatched_for_tests(presence.observed, None, None);
     owner.observe(
         Some(reading.notice_observation()),
         false,
@@ -300,7 +298,7 @@ pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs:
         Instant::now() - Duration::from_secs(age_secs),
     );
     presence.notice = Some(owner);
-    presence.known.1 = Some(Utc::now() - chrono::Duration::seconds(age_secs as i64));
+    presence.activity_since = Some(Utc::now() - chrono::Duration::seconds(age_secs as i64));
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 
