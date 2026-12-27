@@ -52,6 +52,7 @@ export function connectAudio(
     const stream = link.receiver.subscribe(userId)
     input.stream = stream
     inputs.set(userId, input)
+    emit({ type: 'speechStart', generation, userId })
     let decoder: Decoder | undefined
     let ssrc: number | undefined
     function failed() {
@@ -102,6 +103,7 @@ export function connectAudio(
     if (source !== generation || playback || !pcm16.length || pcm16.length % 2) return false
     const packets = encode(pcm16)
     let first = true
+    let acceptedBytes = 0
     const timer = setInterval(() => {
       try {
         const packet = packets.next()
@@ -113,6 +115,10 @@ export function connectAudio(
       }
       if (first) emit({ type: 'sent', generation, userId })
       first = false
+      if (acceptedBytes < pcm16.length) {
+        acceptedBytes = Math.min(pcm16.length, acceptedBytes + 640)
+        emit({ type: 'playbackProgress', generation, userId, acceptedBytes })
+      }
     }, 20)
     playback = { userId, timer }
     return true

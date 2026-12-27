@@ -254,7 +254,7 @@ impl HostIo for TestIo {
                     facts.open_intake = rows.open_intake;
                     hold
                 }
-                None => crate::db::o_channel_activation::IntakeFence::empty_for_test(),
+                None => crate::db::o_channel_activation::IntakeFence::unheld(),
             };
             Ok(crate::services::tui_o::writer::host::FencedFacts {
                 hold,

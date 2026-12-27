@@ -4,13 +4,14 @@ use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Engine, end, excused, mark, work, working};
+use super::{Engine, end, mark, work};
 use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, State};
 use crate::services::discord::internal_api;
+use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
 };
@@ -103,18 +104,81 @@ async fn opened(
     target.open_thread(parent, name).await
 }
 
-fn allowed(pool: &PgPool, run: &Run) -> RoutineInputClaim {
-    let (pool, id, epoch) = (pool.clone(), run.id, run.control_epoch);
+pub(super) fn limited(
+    provider: &str,
+    routed: bool,
+    makes: bool,
+    danger: Option<u64>,
+    now: i64,
+) -> bool {
+    let policy::WorkLine { pct, free_sec } = policy::work_line();
+    (!routed && snapshots::is_deferring(provider, danger, now))
+        || (makes && snapshots::is_at_work_line(provider, pct, free_sec, now))
+}
+
+fn allowed(
+    pool: &PgPool,
+    open: &Open,
+    run: &Run,
+    parent: u64,
+    danger: Option<u64>,
+) -> RoutineInputClaim {
+    let def = &open.case.definition;
+    let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
+    let makes = work.is_some_and(|s| s.judges().is_none());
+    let routed = work.is_some_and(|s| def.code_stage(s));
+    let provider = run
+        .agent()
+        .filter(|_| run.started_at.is_none())
+        .map(|by| by.provider.clone());
+    let (pool, id, epoch, uid) = (pool.clone(), run.id, run.control_epoch, run.item_uid);
     RoutineInputClaim::new(move || {
-        let live = sqlx::query_scalar(
+        let live = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
              JOIN projects p ON p.id = i.project_id
              WHERE r.id = $1 AND r.state <> 'settled' AND p.control = 'running'
                AND r.control_epoch = $2 AND p.control_epoch = $2
                AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
         );
-        let pool = pool.clone();
-        Box::pin(async move { Ok(live.bind(id).bind(epoch).fetch_one(&pool).await?) })
+        let (pool, provider) = (pool.clone(), provider.clone());
+        Box::pin(async move {
+            if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
+                return Ok(false);
+            }
+            let Some(provider) = provider else {
+                return Ok(true);
+            };
+            let now = Utc::now().timestamp();
+            let reset = if limited(&provider, routed, makes, danger, now) {
+                Some(now)
+            } else if routed {
+                let danger = danger.context("provider pressure unavailable")?;
+                channel_limit(parent, &provider, danger, now)
+            } else {
+                None
+            };
+            let Some(reset) = reset else {
+                return Ok(true);
+            };
+            let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
+            let config = crate::config::snapshot().context("프로젝트 설정 없음")?;
+            let withdraw = |latest: &mut Open| {
+                let pending = |r: &&Run| {
+                    r.id == id
+                        && r.control_epoch == epoch
+                        && r.started_at.is_none()
+                        && r.evidence["released"] != true
+                        && latest.admits(r)
+                };
+                if let Some(run) = latest.case.runs.iter().find(pending).cloned() {
+                    latest.case.withdraw(&run, until);
+                }
+                Ok(())
+            };
+            let ws = &config.workspaces;
+            runs::change(&pool, ws, uid, false, super::ACTOR, withdraw).await?;
+            Ok(false)
+        })
     })
 }
 
@@ -131,7 +195,7 @@ impl Engine {
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
         }
-        if excused(run) || (run.state == State::Reserved && *slots == 0) {
+        if run.excused() || (run.state == State::Reserved && *slots == 0) {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
@@ -162,7 +226,7 @@ impl Engine {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return match self.speak(config, open, run, by, slots).await {
+            return match self.speak(config, open, run, by, (slots, danger)).await {
                 Err(error) => self.refused(config, run, error).await,
                 spoken => spoken,
             };
@@ -184,7 +248,7 @@ impl Engine {
         } else {
             ("결과를 받지 못했습니다. 지금 결과를 내세요.", true)
         };
-        let fresh = !working(run);
+        let fresh = !run.occupies_item_seat();
         if fresh && *slots == 0 {
             return Ok(());
         }
@@ -226,7 +290,7 @@ impl Engine {
         open: &Open,
         run: &Run,
         by: &Candidate,
-        slots: &mut usize,
+        (slots, danger): (&mut usize, Option<u64>),
     ) -> Result<()> {
         let (Some(bots), Some(agent)) = (&self.bots, by.agent.as_deref()) else {
             return Ok(());
@@ -268,7 +332,7 @@ impl Engine {
         }
         let request = RoutineTurnStartRequest {
             interrupt_policy: None,
-            admission: allowed(&self.pool, &run),
+            admission: allowed(&self.pool, open, &run, parent, danger),
             provider,
             parent_channel_id: parent,
             channel_id: thread,

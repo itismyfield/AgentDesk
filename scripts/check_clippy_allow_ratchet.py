@@ -131,47 +131,8 @@ def neutralize_source(text: str) -> tuple[str, bool]:
             i = raw_end
             continue
 
-        # Byte string: b"..." (with escapes).
-        if c == "b" and i + 1 < n and text[i + 1] == '"':
-            j = i + 2
-            terminated = False
-            while j < n:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] == '"':
-                    j += 1
-                    terminated = True
-                    break
-                j += 1
-            if not terminated:
-                ambiguous = True
-            blank(i, j)
-            i = j
-            continue
-
-        # C string: c"..." (with escapes, Rust 2024).
-        if c == "c" and i + 1 < n and text[i + 1] == '"':
-            j = i + 2
-            terminated = False
-            while j < n:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] == '"':
-                    j += 1
-                    terminated = True
-                    break
-                j += 1
-            if not terminated:
-                ambiguous = True
-            blank(i, j)
-            i = j
-            continue
-
-        # Plain string: "..." (with escapes).
-        if c == '"':
-            j = i + 1
+        if c == '"' or (c in "bc" and text.startswith('"', i + 1)):
+            j = i + (1 if c == '"' else 2)
             terminated = False
             while j < n:
                 if text[j] == "\\":
