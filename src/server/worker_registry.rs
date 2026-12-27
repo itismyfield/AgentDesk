@@ -697,7 +697,8 @@ mod leader_takeover_tests {
     async fn the_project_workers_carry_a_stage_from_reservation_to_its_result_pg() {
         use crate::config::test_env_lock::acquire_shared_test_env_lock;
         use crate::config_live_reload::{install, test_live_guard};
-        use crate::db::projects::{ProjectInput, ProjectStatus, create, items, runs};
+        use crate::db::projects::{create, items, runs};
+        use crate::domain::pipeline::{ProjectInput, ProjectStatus};
         use crate::test_support::wait::{WAIT_CAP, poll_within};
         use std::os::unix::fs::PermissionsExt;
 

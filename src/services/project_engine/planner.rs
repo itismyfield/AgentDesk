@@ -12,12 +12,13 @@ use super::tool::{Runner, pause_restricted};
 use super::{ACTOR, Engine, agent, cancel, decision, end};
 use crate::config::Config;
 use crate::db::projects::events::record;
-use crate::db::projects::items::Priority;
 use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
-use crate::db::projects::{self, Control, Project, StopMode, evals};
+use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
-use crate::domain::pipeline::{Candidate, Executor, Outcome, Owner, Run, Stage, State};
+use crate::domain::pipeline::{
+    Candidate, Executor, Outcome, Owner, Priority, Run, Stage, State, StopMode,
+};
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::provider_usage::policy;
