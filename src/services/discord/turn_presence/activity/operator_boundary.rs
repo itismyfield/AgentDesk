@@ -31,11 +31,7 @@ pub fn capture(channel: ChannelId, session: &str) -> Option<Captured> {
         .as_ref()
         .filter(|key| key.session == session)?
         .clone();
-    let facts = match &view.outcome {
-        Outcome::Source { facts, .. } => facts.as_ref(),
-        Outcome::Tail(reader) => &reader.facts,
-        _ => return None,
-    };
+    let facts = view.facts()?;
     let (open_after, _) = facts.open_window()?;
     let source = facts.binding().source.clone();
     let stamp = Fingerprint::path(&source)
