@@ -90,7 +90,7 @@ async fn thread_launch_decision_table_pg() {
             "RetiredMismatch",
             Some(Some("native-id")),
             Some(HostedState::Retired),
-            Hold,
+            ChildFresh,
         ),
         ("Pending", Some(None), Some(HostedState::Pending), Fresh),
         ("Bound", Some(None), Some(HostedState::Bound), Bound),

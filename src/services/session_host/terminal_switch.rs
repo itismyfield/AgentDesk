@@ -123,8 +123,7 @@ async fn live_sessions(
     pool: &PgPool,
     node: &str,
 ) -> Result<Vec<(u64, HostKind, Box<HostedExecution>)>, String> {
-    let hosts: Vec<_> = hosted_kinds().map(HostKind::as_str).collect();
-    let mut rows = list_local_rows_pg(pool, node, &hosts, LIVE).await?;
+    let mut rows = list_local_rows_pg(pool, node, LIVE).await?;
     rows.extend(list_local_unplaced_pg(pool, node, "pending").await?);
     let mut live = Vec::new();
     for row in rows {

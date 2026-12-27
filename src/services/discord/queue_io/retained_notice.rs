@@ -7,6 +7,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
+pub const HOST_CHANGE: &str = "기존 세션의 호스트와 현재 설정이 달라 입력을 전달하지 못했습니다. 관리자에게 이전 호스트에서 세션을 종료하고 필요하면 호스트 설정을 변경한 뒤 서버를 재시작해 달라고 요청해 주세요. 서버가 종료를 확인할 때까지 이전 호스트에 연결할 수 있어야 합니다.";
+
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -103,12 +105,20 @@ pub async fn enqueue(
     );
     let kind = identity["notice"]["kind"].as_str();
     let refused = kind == Some("readiness_unproven");
+    let host_change;
     let body = match kind {
         _ if refused => {
             "⚠️ 이 입력은 세션이 입력을 받을 준비가 됐다는 증거를 확보하지 못해 전달하지 않고 종료했습니다. 원문은 보관하지 않으며 자동으로 다시 보내지 않습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 새 메시지로 보내 주세요."
         }
         _ if identity["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
+        }
+        Some("retained_retry_required")
+            if identity["reason"]["reason"] == "start_rejected: hosted_session_unconfigured" =>
+        {
+            host_change =
+                format!("⚠️ {HOST_CHANGE} 원문은 보관했습니다. 재시작 후 다시 보내 주세요.");
+            host_change.as_str()
         }
         Some("retained_retry_required") => {
             "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 다시 보내 주세요."

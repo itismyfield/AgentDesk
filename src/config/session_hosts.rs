@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
 
@@ -12,10 +11,7 @@ const DEFAULT_KEY: &str =
     "session_hosts.herdr_core.default_endpoint or session_hosts.rex.default_endpoint";
 const TMUX_KEY: &str = "session_hosts.tmux_channels";
 
-pub mod approval_store;
 pub(crate) mod boot;
-pub mod migration;
-pub(crate) mod projection;
 
 use boot::BOOT;
 #[cfg(any(test, feature = "test-support"))]
@@ -34,14 +30,30 @@ impl BootSessionHosts {
         for error in assigned.held.values() {
             tracing::warn!(%error);
         }
-        let local_node = config.cluster.instance_id.as_deref().map(str::trim);
         Ok(Self {
             config: config.session_hosts.clone(),
             cores: assigned.cores,
             held: assigned.held,
-            local_node: local_node.filter(|id| !id.is_empty()).map(str::to_owned),
+            local_node: configured_node(config).map(str::to_owned),
         })
     }
+
+    pub fn restart_required(&self, config: &Config) -> bool {
+        self.config != config.session_hosts
+            || self.local_node() != configured_node(config)
+            || validate_effective(config).map_or(true, |assigned| {
+                assigned.held != self.held || assigned.cores != self.cores
+            })
+    }
+}
+
+fn configured_node(config: &Config) -> Option<&str> {
+    config
+        .cluster
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
 }
 
 pub(crate) fn validate(config: &Config) -> Result<()> {
@@ -273,77 +285,14 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone)]
-pub struct BootMigration {
-    candidate: BootSessionHosts,
-    diagnostic: Option<migration::Diagnostic>,
-    admission_stopped: bool,
-}
-
-impl BootMigration {
-    pub fn restart_required(&self, config: &Config) -> bool {
-        self.candidate.config != config.session_hosts
-            || validate_effective(config).map_or(true, |assigned| {
-                assigned.held != self.candidate.held
-                    || assigned.default.is_some() && assigned.cores != self.candidate.cores
-            })
-    }
-
-    pub fn candidate(&self) -> &BootSessionHosts {
-        &self.candidate
-    }
-
-    pub fn migration(&self) -> Option<&migration::Diagnostic> {
-        self.diagnostic.as_ref()
-    }
-
-    pub fn admission_stopped(&self) -> bool {
-        self.admission_stopped
-    }
-}
-
-static BOOT_MIGRATION: OnceLock<BootMigration> = OnceLock::new();
-
-#[cfg(any(test, feature = "test-support"))]
 pub fn install(config: &Config) -> Result<()> {
     let boot = BootSessionHosts::from_config(config)?;
     let _ = BOOT.set(boot);
     Ok(())
 }
 
-pub fn install_selected(selection: migration::HostsBootSelection) -> Result<()> {
-    let (hosts, migration) = selection.into_parts();
-    BOOT.get_or_init(|| {
-        let _ = BOOT_MIGRATION.set(migration);
-        hosts
-    });
-    Ok(())
-}
-
-pub fn with_boot_migration<R>(read: impl FnOnce(Option<&BootMigration>) -> R) -> R {
-    #[cfg(any(test, feature = "test-support"))]
-    if FORCED.with(|forced| forced.borrow().is_some()) {
-        return FORCED_MIGRATION.with(|forced| read(forced.borrow().as_ref()));
-    }
-    read(BOOT_MIGRATION.get())
-}
-
 #[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static FORCED_MIGRATION: std::cell::RefCell<Option<BootMigration>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub struct ForcedSessionHosts(Option<BootSessionHosts>, Option<BootMigration>);
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn force_selected_for_test(selection: migration::HostsBootSelection) -> ForcedSessionHosts {
-    let (hosts, metadata) = selection.into_parts();
-    ForcedSessionHosts(
-        FORCED.with(|forced| forced.replace(Some(hosts))),
-        FORCED_MIGRATION.with(|forced| forced.replace(Some(metadata))),
-    )
-}
+pub struct ForcedSessionHosts(Option<BootSessionHosts>);
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) -> ForcedSessionHosts {
@@ -386,19 +335,13 @@ pub fn force_at_for_test(
         held: BTreeMap::new(),
         local_node: local_node.map(str::to_owned),
     };
-    ForcedSessionHosts(
-        FORCED.with(|forced| forced.replace(Some(boot))),
-        FORCED_MIGRATION.with(|forced| forced.take()),
-    )
+    ForcedSessionHosts(FORCED.with(|forced| forced.replace(Some(boot))))
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_config_for_test(config: &Config) -> ForcedSessionHosts {
     let boot = BootSessionHosts::from_config(config).expect("valid session_hosts");
-    ForcedSessionHosts(
-        FORCED.with(|forced| forced.replace(Some(boot))),
-        FORCED_MIGRATION.with(|forced| forced.take()),
-    )
+    ForcedSessionHosts(FORCED.with(|forced| forced.replace(Some(boot))))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -418,7 +361,6 @@ pub fn install_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) {
 impl Drop for ForcedSessionHosts {
     fn drop(&mut self) {
         FORCED.with(|forced| *forced.borrow_mut() = self.0.take());
-        FORCED_MIGRATION.with(|forced| *forced.borrow_mut() = self.1.take());
     }
 }
 

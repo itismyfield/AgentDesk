@@ -136,12 +136,12 @@ impl<'a> ThreadLaunchFacts<'a> {
                         hold("hosted row is not this thread's pane")
                     };
                 }
-                if expected_owner(provider, self.channel, self.session_key).as_ref()
-                    != Some(&record.owner)
-                    || !record.ended_on_another_host(endpoint.host.as_str())
-                        && record.location.as_ref().is_some_and(|at| {
-                            !at.is_at(endpoint.location_fields(), &endpoint.session_name)
-                        })
+                if live_elsewhere(record, endpoint)
+                    || expected_owner(provider, self.channel, self.session_key).as_ref()
+                        != Some(&record.owner)
+                    || record.location.as_ref().is_some_and(|at| {
+                        !at.matches_node_and_name(&endpoint.execution_node, &endpoint.session_name)
+                    })
                 {
                     return hold("hosted row is not this thread's execution");
                 }
@@ -163,6 +163,20 @@ impl<'a> ThreadLaunchFacts<'a> {
             is_live_thread_endpoint(self.channel, provider, self.session_key, row, endpoint)
         })
     }
+}
+
+pub(crate) fn live_elsewhere(record: &HostedExecution, endpoint: &ChannelEndpoint) -> bool {
+    if record.state == HostedState::Retired {
+        return false;
+    }
+    if let Some(at) = &record.location {
+        return !at.on_endpoint(endpoint.location_fields());
+    }
+    record.launch.as_ref().is_some_and(|launch| {
+        launch.host != endpoint.host.as_str()
+            || launch.endpoint_config_key != endpoint.key
+            || launch.socket_addr != endpoint.socket_path.to_string_lossy()
+    })
 }
 
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {

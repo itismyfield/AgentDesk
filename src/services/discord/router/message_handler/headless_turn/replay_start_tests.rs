@@ -34,7 +34,7 @@ impl Host {
         format!("headless-fixture-{channel}{suffix}")
     }
 
-    async fn with_provider(channels: &[ChannelId], provider: ProviderKind) -> Self {
+    pub(crate) async fn with_provider(channels: &[ChannelId], provider: ProviderKind) -> Self {
         use crate::app_state::AppState;
         use crate::services::dispatched_sessions::hook_session_with_query;
 

@@ -20,7 +20,7 @@ use crate::services::session_host::terminal_choice::Mode;
 use crate::services::session_host::thread_host;
 pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
-    HostedLaunchKind, ThreadLaunch, ThreadLaunchFacts,
+    HostedLaunchKind, ThreadLaunch, ThreadLaunchFacts, live_elsewhere,
 };
 
 #[derive(Debug)]
@@ -151,16 +151,19 @@ pub(crate) async fn read_row(pool: Option<&PgPool>, session_key: Option<&str>) -
     }
 }
 
-async fn read_planned_row(
-    pool: Option<&PgPool>,
-    session_key: Option<&str>,
-    observed: Option<RowRead>,
-) -> Result<Option<HostedObservation>, HostedRefusal> {
-    let read = match observed {
-        Some(read) => read,
-        None if session_key.is_some() => read_row(pool, session_key).await,
-        None => Err("no planned session key".into()),
-    };
+fn check_placement(row: &RowRead, endpoint: &ChannelEndpoint) -> Result<(), HostedRefusal> {
+    if let Ok(Some(observed)) = row
+        && let HostedRecord::Known(record) = &observed.record
+        && live_elsewhere(record, endpoint)
+    {
+        return Err(HostedRefusal::HostedUnconfigured {
+            state: Some(record.state),
+        });
+    }
+    Ok(())
+}
+
+fn planned_row(read: RowRead) -> Result<Option<HostedObservation>, HostedRefusal> {
     if hosted_trace(&read) == Some(None) {
         return Err(HostedRefusal::HostedRowUnreadable {
             detail: "hosted execution record is unreadable".into(),
@@ -353,26 +356,25 @@ async fn resolve(
     }
     let facts = ThreadLaunchFacts::new(channel_id);
     let preflight = facts.preflight(Some(provider));
-    let (launch, observed) = match preflight {
-        Some(launch @ ThreadLaunch::Hosted { .. }) => (launch, None),
-        Some(ThreadLaunch::Unconfigured) if session_key.is_none() => {
-            (ThreadLaunch::Unconfigured, Some(Ok(None)))
-        }
-        initial => {
-            let row = read_row(pool, session_key).await;
-            let launch = initial
-                .unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
-            (launch, Some(row))
-        }
+    let child = preflight.is_none();
+    let row = match (&preflight, session_key) {
+        (Some(ThreadLaunch::Hosted { .. }), None) => Err("no planned session key".into()),
+        (Some(ThreadLaunch::Unconfigured), None) => Ok(None),
+        _ => read_row(pool, session_key).await,
     };
-    match (launch, observed) {
-        (ThreadLaunch::Hosted { endpoint, kind }, row) => {
+    let launch =
+        preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+    match launch {
+        ThreadLaunch::Hosted { endpoint, kind } => {
+            if let Err(refusal) = check_placement(&row, &endpoint) {
+                return (TurnHost::Refused(refusal), false);
+            }
             if *provider == ProviderKind::Antigravity
                 && (!execution
                     || !crate::services::agy_acp::ENABLED
                         .load(std::sync::atomic::Ordering::Relaxed))
             {
-                if row.is_some() {
+                if child {
                     return (
                         TurnHost::Refused(HostedRefusal::RecordedPlanHeld {
                             detail: "thread ACP",
@@ -382,20 +384,18 @@ async fn resolve(
                 }
                 return (TurnHost::NonTerminal, false);
             }
-            let verified_bound = row.is_some() && kind == HostedLaunchKind::Bound;
+            let verified_bound = child && kind == HostedLaunchKind::Bound;
             let plan = configured_plan(
-                pool,
                 provider,
                 channel_id,
                 session_key,
                 (endpoint, execution),
                 row,
-            )
-            .await;
+            );
             (configured_turn(plan), verified_bound)
         }
-        (ThreadLaunch::Hold(reason), row) => {
-            let refusal = match row.as_ref().and_then(hosted_trace) {
+        ThreadLaunch::Hold(reason) => {
+            let refusal = match hosted_trace(&row) {
                 Some(state) => HostedRefusal::HostedUnconfigured { state },
                 None => {
                     let detail = match reason {
@@ -407,11 +407,7 @@ async fn resolve(
             };
             (TurnHost::Refused(refusal), false)
         }
-        (ThreadLaunch::Unconfigured, Some(row)) => {
-            let host = unconfigured_turn(provider, mode, row);
-            (host, false)
-        }
-        (ThreadLaunch::Unconfigured, None) => unreachable!(),
+        ThreadLaunch::Unconfigured => (unconfigured_turn(provider, mode, row), false),
     }
 }
 
@@ -499,13 +495,12 @@ fn configured_turn(plan: Result<HostedTurnPlan, HostedRefusal>) -> TurnHost {
     }
 }
 
-async fn configured_plan(
-    pool: Option<&PgPool>,
+fn configured_plan(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
     (endpoint, execution): (ChannelEndpoint, bool),
-    observed: Option<RowRead>,
+    observed: RowRead,
 ) -> Result<HostedTurnPlan, HostedRefusal> {
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
@@ -529,7 +524,7 @@ async fn configured_plan(
             Err(_) => return Err(HostedRefusal::OWriterNotReady),
         }
     }
-    let row = read_planned_row(pool, session_key, observed).await?;
+    let row = planned_row(observed)?;
     let bootstrap = if execution {
         hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
         let ready = o_writer_ready(channel_id, kind);
@@ -575,14 +570,18 @@ async fn recorded_plan(
         return Err(HostedRefusal::EndpointNotLocal { node });
     }
     let host = endpoint.host;
-    let endpoint = launch_endpoint(endpoint);
-    if endpoint != plan.endpoint {
+    if launch_endpoint(endpoint.clone()) != plan.endpoint {
         return held("endpoint");
     }
     if plan.owner.channel_id != channel_id.to_string() || plan.owner.provider != provider.as_str() {
         return held("owner");
     }
-    let row = read_planned_row(pool, session_key, None).await?;
+    let row = match session_key {
+        Some(_) => read_row(pool, session_key).await,
+        None => Err("no planned session key".into()),
+    };
+    check_placement(&row, &endpoint)?;
+    let row = planned_row(row)?;
     if let Some(HostedRecord::Known(record)) = row.as_ref().map(|row| &row.record)
         && record.owner != plan.owner
     {
@@ -591,7 +590,7 @@ async fn recorded_plan(
     hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
     Ok(HostedTurnPlan {
         host,
-        endpoint,
+        endpoint: plan.endpoint.clone(),
         row,
         bootstrap: false,
     })
@@ -637,10 +636,7 @@ pub fn claude_missing_eligible(
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at)
-            if at.is_at(endpoint.location_fields(), &endpoint.session_name)
-                || record.ended_on_another_host(endpoint.host.as_str()) =>
-        {
+        Some(at) if at.matches_node_and_name(&endpoint.execution_node, &endpoint.session_name) => {
             handoff::missing_writer_admits
         }
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
@@ -822,9 +818,12 @@ pub async fn recheck_cold_dispatch(
                 match &current.record {
                     HostedRecord::Known(record) => {
                         expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
-                            && (record.location.is_none()
-                                || plan.places(record)
-                                || record.ended_on_another_host(plan.host.as_str()))
+                            && record.location.as_ref().is_none_or(|at| {
+                                at.matches_node_and_name(
+                                    &plan.endpoint.execution_node,
+                                    &plan.endpoint.session_name,
+                                )
+                            })
                     }
                     HostedRecord::Legacy => true,
                     _ => false,

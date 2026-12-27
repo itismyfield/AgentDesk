@@ -167,14 +167,6 @@ fn reconnect_pass(
     force: bool,
 ) {
     let codex = *provider == ProviderKind::Codex;
-    let endpoints = local_cores();
-    if endpoints.is_empty() {
-        return;
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    PASSES.with(|passes| passes.set(passes.get() + 1));
-    let holds = crate::services::claude::hosted_turn::input_holds().map(|holds| holds.len());
-    with_pass(store, |pass| pass.holds = Some(holds));
     let (Some(pool), Some(node), Ok(runtime)) = (
         shared.pg_pool.as_ref(),
         crate::config::session_hosts::local_node(),
@@ -182,10 +174,17 @@ fn reconnect_pass(
     ) else {
         return;
     };
+    #[cfg(any(test, feature = "test-support"))]
+    PASSES.with(|passes| passes.set(passes.get() + 1));
+    let holds = crate::services::claude::hosted_turn::input_holds().map(|holds| holds.len());
+    with_pass(store, |pass| pass.holds = Some(holds));
+    let endpoints = local_cores();
     let wake = subscribe(pool, Topic::PresenceUnbound);
     let root = crate::config::runtime_root();
     let reusable = |id, record: &HostedExecution, result| {
-        has_hosted_execution(id, provider) && admission(id, record) == Some(result)
+        matches!(result, Reconnect::Published | Reconnect::AwaitingOwnClear)
+            && has_hosted_execution(id, provider)
+            && admission(id, record) == Some(result)
     };
     let previous = with_pass(store, |pass| pass.quiet.remove(&codex));
     if !force
@@ -210,15 +209,9 @@ fn reconnect_pass(
         endpoints,
         admitted: Vec::new(),
     };
-    let hosts: Vec<_> = quiet
-        .endpoints
-        .iter()
-        .map(|endpoint| endpoint.host.as_str())
-        .collect();
     let rows = match runtime.block_on(list_local_rows_pg(
         pool,
         &node,
-        &hosts,
         &["pending", "bound", "retired"],
     )) {
         Ok(rows) => rows,
@@ -296,21 +289,12 @@ fn reconnect_pass(
             return;
         }
         let result = if let Some(seen) = seen.filter(|seen| {
-            seen.reconnect == Reconnect::Refused
-                || (record.state == HostedState::Bound
-                    && record.owner.channel_id.parse::<u64>().is_ok_and(|channel| {
-                        match seen.reconnect {
-                            Reconnect::Published | Reconnect::AwaitingOwnClear => {
-                                reusable(channel, record, seen.reconnect)
-                            }
-                            Reconnect::OutsideScope if channel != 0 => {
-                                !route_unknown(channel)
-                                    && !RestartScope::new(actor, ChannelId::new(channel))
-                                        .matches(record)
-                            }
-                            _ => false,
-                        }
-                    }))
+            record.owner.channel_id.parse::<u64>().is_ok_and(|channel| {
+                channel != 0
+                    && RestartScope::new(actor, ChannelId::new(channel)).matches(record)
+                    && (seen.reconnect == Reconnect::Refused
+                        || reusable(channel, record, seen.reconnect))
+            })
         }) {
             seen.clone()
         } else {

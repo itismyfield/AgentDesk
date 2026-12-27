@@ -38,6 +38,10 @@ pub struct HostedLocation {
 }
 
 impl HostedLocation {
+    pub fn matches_node_and_name(&self, node: &str, session_name: &str) -> bool {
+        self.execution_node == node && self.named_session == session_name
+    }
+
     pub fn is_at(&self, endpoint: (&str, &str, &str, &Path), session_name: &str) -> bool {
         self.on_endpoint(endpoint) && self.named_session == session_name
     }
@@ -225,11 +229,6 @@ impl HostedExecution {
             .map(|at| at.host.as_str())
             .or_else(|| self.launch.as_ref().map(|launch| launch.host.as_str()))
             .unwrap_or(RETIRED_HOST)
-    }
-
-    pub fn ended_on_another_host(&self, host: &str) -> bool {
-        self.state == HostedState::Retired
-            && self.location.as_ref().is_some_and(|at| at.host != host)
     }
 
     pub fn external(&self) -> Option<&ExternalAdoption> {

@@ -52,14 +52,10 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
     Ok(BootstrapState { config })
 }
 
-pub(crate) fn install_boot_snapshots(
-    config: &crate::config::Config,
-    selection: crate::config::session_hosts::migration::HostsBootSelection,
-) -> Result<()> {
-    crate::config::validate_config(config)?;
+fn install_boot_snapshots(config: &crate::config::Config) -> Result<()> {
     crate::services::tui_o::channel_policy::install(config)?;
     crate::services::provider_hosting::install_provider_hosting_config(config);
-    crate::config::session_hosts::install_selected(selection)?;
+    crate::config::session_hosts::install(config)?;
     crate::services::agy_acp::install(config);
     #[cfg(unix)]
     if config.agy_acp.enabled
@@ -163,29 +159,14 @@ fn remote_channel_queue_files(channel: u64) -> Result<bool> {
     Ok(false)
 }
 
-pub(crate) async fn prepare_session_hosts_boot(
-    candidate: crate::config::session_hosts::BootSessionHosts,
-    pool: Option<&sqlx::PgPool>,
-) -> crate::config::session_hosts::migration::HostsBootSelection {
-    use crate::config::session_hosts::{approval_store::FileApprovalStore, migration};
-    migration::select_for_boot(
-        candidate,
-        &FileApprovalStore::runtime(crate::services::discord::runtime_store::atomic_write),
-        &crate::services::settings::startup::PgRows(pool),
-    )
-    .await
-}
-
 pub(crate) async fn prepare_and_install_boot_snapshots(
     config: &crate::config::Config,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<()> {
     crate::config::validate_config(config)?;
     crate::config::retired_providers::warn_retired_provider_refs(config);
-    let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
-    let selection = prepare_session_hosts_boot(candidate, pool).await;
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
-    install_boot_snapshots(config, selection)?;
+    install_boot_snapshots(config)?;
     #[cfg(unix)]
     if let Some(pool) = pool {
         crate::services::discord::external_adopt::binding::retire_released(pool).await?;
