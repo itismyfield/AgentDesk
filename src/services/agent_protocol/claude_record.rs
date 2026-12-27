@@ -207,7 +207,8 @@ impl LocalCommand {
     pub(crate) fn observe(&mut self, row: &Value, first: bool) -> bool {
         let previous = std::mem::take(self);
         let command = ClaudeRecord::new(row);
-        if command.user_text().starts_with('/') {
+        let text = command.user_text();
+        if text.starts_with('/') || text.starts_with("<command-name>/") {
             *self = Self::from_prompt(command);
         }
         previous.matches(row) || first && Self::output(row)
