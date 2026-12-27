@@ -24,7 +24,7 @@ TYPED = (
     "tests/test_ci_script_checks_registry.py",
     "scripts/ci/python_source_quality.py",
 )
-TEMPLATE = "tests/fixtures/herdr_t14_fake_provider.py"
+TEMPLATE = "tests/fixtures/hc_t14_fake_provider.py"
 
 
 def git(*args: str) -> str:

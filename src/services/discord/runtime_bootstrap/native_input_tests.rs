@@ -846,7 +846,7 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
             "attempt": {
                 "nonce": "protected-input",
                 "provider": "claude",
-                "target": {"host": "herdr", "owner": "pane", "root": "/fixture", "execution_nonce": "execution"},
+                "target": {"host": "herdr_core", "owner": "pane", "root": "/fixture", "execution_nonce": "execution"},
                 "source": {"kind": "pre_source"}
             }
         },

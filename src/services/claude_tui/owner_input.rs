@@ -25,7 +25,7 @@ struct Scope {
     known_before: AtomicBool,
     keyed: AtomicBool,
     stopped: AtomicBool,
-    herdr_stop: AtomicBool,
+    hosted_stop: AtomicBool,
     holder: crate::services::tui_input::writer_lease::Holder,
     writer: Mutex<Option<String>>,
     refused: Mutex<Option<submission_fence::PreSubmitPersistenceRefused>>,
@@ -45,9 +45,9 @@ pub(crate) fn record_preparation_watch(probe: PreparationWatch) {
             .unwrap_or_else(|e| e.into_inner()) = Some(probe);
     }
 }
-pub(crate) fn herdr_input_closed() {
+pub(crate) fn hosted_input_closed() {
     if let Some(scope) = current() {
-        scope.herdr_stop.store(true, Ordering::SeqCst);
+        scope.hosted_stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -230,14 +230,6 @@ pub fn launch_hook() -> Option<LaunchHook> {
 }
 
 #[cfg(unix)]
-pub(crate) fn launch_refuses_live() -> Result<(), String> {
-    match LAUNCH.with(|hook| hook.borrow().is_some()) {
-        true => Err("owner launch: a live session takes no first prompt".into()),
-        false => Ok(()),
-    }
-}
-
-#[cfg(unix)]
 pub fn install_launch(hook: LaunchHook) -> LaunchGuard {
     LAUNCH.with(|slot| *slot.borrow_mut() = Some(hook));
     LaunchGuard
@@ -326,7 +318,7 @@ pub fn capture_owner_scope<R>(
         known_before: AtomicBool::new(false),
         keyed: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
-        herdr_stop: AtomicBool::new(false),
+        hosted_stop: AtomicBool::new(false),
         holder: Default::default(),
         writer: Mutex::new(None),
         refused: Mutex::new(None),
@@ -352,7 +344,7 @@ pub fn capture_owner_scope<R>(
                 .take()
                 .map(|probe| (scope.channel, probe)),
             attempt,
-            herdr_stop: scope.herdr_stop.load(Ordering::SeqCst),
+            hosted_stop: scope.hosted_stop.load(Ordering::SeqCst),
             reason: scope
                 .refused
                 .lock()
@@ -422,7 +414,7 @@ pub struct NotSentProof {
     preparation_watch: Option<(u64, PreparationWatch)>,
     attempt: serde_json::Value,
     channel: u64,
-    herdr_stop: bool,
+    hosted_stop: bool,
     reason: String,
 }
 impl NotSentProof {
@@ -434,8 +426,8 @@ impl NotSentProof {
         &self.reason
     }
 
-    pub fn herdr_user_stop(&self) -> bool {
-        self.herdr_stop
+    pub fn hosted_user_stop(&self) -> bool {
+        self.hosted_stop
     }
     #[cfg(unix)]
     pub fn take_preparation_watch(&mut self) -> Option<(u64, PreparationWatch)> {
@@ -545,7 +537,7 @@ pub(crate) fn run_owned_hook<T: Send + 'static>(
         .ok_or_else(|| missing.to_string())
 }
 #[cfg(unix)]
-pub(crate) fn run_herdr_hook<T: Send + 'static>(
+pub(crate) fn run_hosted_hook<T: Send + 'static>(
     hook: LaunchHook,
     lineage: Lineage,
     target: serde_json::Value,
@@ -559,7 +551,7 @@ pub(crate) fn run_herdr_hook<T: Send + 'static>(
         target,
         source,
         Some(fence),
-        "herdr turn: the owner submitted without a ticket",
+        "hosted turn: the owner submitted without a ticket",
         move |frame, ticket| {
             *ticket = Some(effect(frame)?);
             Ok(())
