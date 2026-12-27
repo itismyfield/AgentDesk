@@ -32,7 +32,8 @@ use crate::services::agy_acp::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::discord::runtime_store::usage_footer;
 use crate::services::hosted_launch::{
-    self, HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest, relay_spec, unplaced,
+    HostedLaunchCommand, HostedLaunchOutcome, HostedLaunchRequest, relay_spec, retire::Scope,
+    unplaced,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
@@ -43,6 +44,7 @@ use crate::services::session_host::{
     registry,
     terminal_choice::{Mode, switch_mode, switch_resume},
     thread_host::recorded_channel_endpoint,
+    thread_launch::placed_elsewhere,
 };
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
@@ -109,7 +111,7 @@ pub(super) type PendingAdmission<'a> = (unplaced::BorrowedLease<'a>, (&'a Arc<Ow
 pub(super) async fn available(
     pool: &PgPool,
     owner: &HostedOwner,
-    endpoint: &ChannelEndpoint,
+    endpoint: Option<&ChannelEndpoint>,
     (transition, (gate, epoch)): PendingAdmission<'_>,
     expected: Option<&HostedExecution>,
 ) -> Result<HostedObservation, String> {
@@ -124,19 +126,28 @@ pub(super) async fn available(
             return Ok(current);
         };
         if expected.is_some_and(|expected| *expected != **record) {
-            return Err("agy boot Pending execution changed".into());
+            return Err("agy boot execution changed".into());
         }
         if record.owner != *owner || !transition.covers(owner) {
             return Err("agy recorded execution still holds its channel".into());
         }
-        if record.state != HostedState::Pending {
+        let moved = expected.is_some() && placed_elsewhere(record, endpoint);
+        if !moved && record.state != HostedState::Pending {
             return Ok(current);
         }
-        if record.source_ref.initial_source.is_none()
-            || unplaced::launch_in_flight(&record.execution_nonce)
-        {
-            return Err("agy pending launch is unverified".into());
+        if !record.is_recorded() || unplaced::launch_in_flight(&record.execution_nonce) {
+            return Err("agy recorded launch is unverified".into());
         }
+        if moved {
+            if registry::prove(&current)
+                .await
+                .is_ok_and(|proof| proof.ended)
+            {
+                return retire(pool, &current, record, Scope::Missing).await;
+            }
+            return Ok(current);
+        }
+        let endpoint = endpoint.ok_or("agy Pending endpoint is not local")?;
         let nonce = &record.execution_nonce;
         let quiet = if record.location.is_none() {
             let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
@@ -181,7 +192,7 @@ pub(super) async fn available(
 
 pub(super) type BootHost = unplaced::OwnedLease;
 
-pub(super) async fn resolve_pending(
+pub(super) async fn recover_execution(
     pool: &PgPool,
     record: HostedExecution,
     (gate, epoch): (&Arc<OwnershipGate>, u64),
@@ -191,16 +202,15 @@ pub(super) async fn resolve_pending(
         .owner
         .channel_id
         .parse()
-        .map_err(|_| "agy Pending destination is invalid")?;
+        .map_err(|_| "agy recorded destination is invalid")?;
     let target = crate::services::tui_o::cutover::boot_snapshot()
         .and_then(|boot| boot.relay_target(channel))
-        .ok_or("agy Pending destination is not authorized")?;
-    let endpoint = recorded_channel_endpoint(channel, target.logical_channel())
-        .ok_or("agy Pending endpoint is not local")?;
+        .ok_or("agy recorded destination is not authorized")?;
+    let endpoint = recorded_channel_endpoint(channel, target.logical_channel());
     let resolved = available(
         pool,
         &record.owner,
-        &endpoint,
+        endpoint.as_ref(),
         (&transition, (gate, epoch)),
         Some(&record),
     )
@@ -211,7 +221,7 @@ pub(super) async fn resolve_pending(
         {
             Ok(next.state)
         }
-        _ => Err("agy boot Pending execution changed".into()),
+        _ => Err("agy boot execution changed".into()),
     }
 }
 
@@ -237,11 +247,12 @@ async fn retire(
     pool: &PgPool,
     current: &HostedObservation,
     record: &HostedExecution,
+    scope: Scope,
 ) -> Result<HostedObservation, String> {
     if record.is_recorded() && !agy_acp::close_relay(record).await.map_err(problem)? {
         return Err("recorded execution left its tools running".into());
     }
-    registry::retire(pool, current, hosted_launch::retire::Scope::Ended)
+    registry::retire(pool, current, scope)
         .await
         .map_err(problem)?;
     settled_row(pool, record, HostedState::Retired).await
@@ -289,7 +300,7 @@ pub(super) async fn inspect_bound(
             {
                 return Err(reason.into());
             }
-            retire(pool, current, record)
+            retire(pool, current, record, Scope::Ended)
                 .await
                 .map(Some)
                 .map_err(Into::into)
@@ -339,7 +350,7 @@ pub async fn replace_quiet(
     if !agy_acp::leave_quiet(record).await.map_err(problem)? {
         return Err("activity_not_quiet".into());
     }
-    Ok(retire(pool, current, record).await?)
+    Ok(retire(pool, current, record, Scope::Ended).await?)
 }
 
 pub async fn prepare_recorded(
@@ -362,7 +373,7 @@ pub async fn prepare_recorded(
     let endpoint = recorded_channel_endpoint(channel, logical_channel)
         .ok_or("agy recorded endpoint is not local")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let mut current = available(pool, &owner, &endpoint, admission, None).await?;
+    let mut current = available(pool, &owner, Some(&endpoint), admission, None).await?;
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
@@ -406,7 +417,7 @@ pub async fn prepare_recorded(
                 if let Some(spec) = relay_spec(record) {
                     spec.report_ended(selector.as_deref());
                 }
-                current = retire(pool, &current, record).await?;
+                current = retire(pool, &current, record, Scope::Ended).await?;
             }
         }
     } else if !matches!(current.record, HostedRecord::Legacy) {

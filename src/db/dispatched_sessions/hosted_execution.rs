@@ -343,7 +343,6 @@ pub const LIVE: &[&str] = &["pending", "bound"];
 pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,
-    hosts: &[&str],
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
@@ -354,7 +353,7 @@ pub async fn list_local_rows_pg(
            AND hosted_execution->>'state' = ANY($3)
          ORDER BY id",
     )
-    .bind(hosts)
+    .bind(crate::domain::host_observation::supported_session_host_names())
     .bind(node)
     .bind(states)
     .fetch_all(pool)
