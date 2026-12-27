@@ -186,7 +186,7 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
         let presence = lock(&presence);
-        return presence.observed_at.map(|_| read(&presence));
+        return presence.notice.is_some().then(|| read(&presence));
     }
     use adk_runtime::services::agy_acp::relay::{
         launch::recorded_state,
