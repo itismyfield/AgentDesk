@@ -3,6 +3,7 @@ import { ChevronRight, FileText, MessageSquare } from "lucide-react";
 import type { RoutineRecord, RoutineRunRecord } from "../../api";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
+import { formatDurationMs } from "../../lib/formatDuration";
 import { StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import { normalizeDiscordMessageUrl } from "../agent-manager/discord-routing";
@@ -17,6 +18,7 @@ import {
   previewValue,
   runResultFactLabel,
   runResultNoteLabel,
+  runFailureReason,
   runInputQueued,
   runStatusTone,
   statusLabel,
@@ -34,10 +36,10 @@ const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-
 
 function RoutineRunResultPayload({ error, result, t }: { error: string | null; result: unknown | null; t: TFunction }) {
   const hasError = Boolean(error?.trim());
-  const errorText = hasError ? compactResultText(error ?? "", 520) : null;
+  const errorText = hasError ? compactResultText(runFailureReason(error ?? "", t), 520) : null;
   const summary = result === null || result === undefined ? null : summarizeRoutineRunResult(result);
-  const visibleSummary = summary?.summary && summary.summary !== errorText ? summary.summary : null;
-  if (!hasError && !summary) return null;
+  const visibleSummary = summary?.summary && summary.summary !== compactResultText(error ?? "", 280) ? summary.summary : null;
+  if (!hasError && !summary?.structured) return null;
 
   return (
     <div className="mt-1 flex min-w-0 flex-col gap-1 text-xs leading-5 text-[var(--fg-dim)] [overflow-wrap:anywhere]">
@@ -65,16 +67,55 @@ function RoutineRunResultPayload({ error, result, t }: { error: string | null; r
           ) : null}
         </>
       ) : null}
-      {summary?.rawPreview ? (
-        <details className="group">
-          <summary className={cx("flex min-h-11 w-fit cursor-pointer items-center text-[var(--fg-muted)] select-none min-[900px]:min-h-7", focusRing)}>
-            <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open:rotate-90" />
-            {t({ ko: "원본 보기", en: "Raw JSON", ja: "元JSON", zh: "原始 JSON" })}
-          </summary>
-          <pre className="m-0 max-h-36 overflow-auto font-mono text-[11px] leading-5 break-words whitespace-pre-wrap">{summary.rawPreview}</pre>
-        </details>
-      ) : null}
     </div>
+  );
+}
+
+const LOG_FOLD_CHARS = 600;
+
+function RunLog({ label, text }: { label: string; text: string }) {
+  return (
+    <details className="group/log min-w-0" open={text.length <= LOG_FOLD_CHARS}>
+      <summary className={cx("flex min-h-11 w-fit cursor-pointer items-center text-xs text-[var(--fg-muted)] select-none min-[900px]:min-h-7", focusRing)}>
+        <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open/log:rotate-90" />{label}
+      </summary>
+      <pre className="m-0 max-h-72 overflow-auto rounded-[var(--r-sm)] bg-[var(--bg-1)] p-2 font-mono text-[11px] leading-5 break-words whitespace-pre-wrap text-[var(--fg-dim)]">{text}</pre>
+    </details>
+  );
+}
+
+function RunDetails({ run, language, t }: { run: RoutineRunRecord; language: string; t: TFunction }) {
+  const m = (ko: string, en: string) => t({ ko, en, ja: en, zh: en });
+  const started = parseTime(run.started_at), finished = parseTime(run.finished_at);
+  const error = run.error?.trim();
+  const failed = runStatusTone(run.status) === "danger";
+  const reason = error ? runFailureReason(error, t) : failed && m("기록된 이유가 없어요.", "No reason was recorded.");
+  const output = typeof run.result_json === "string" ? run.result_json : run.result_json == null ? "" : JSON.stringify(run.result_json, null, 2);
+  const fromScript = ["complete", "skip", "pause"].includes(run.action ?? "");
+  const sections = Object(run.discord_log_sections) as Record<string, unknown>;
+  const logs = [
+    [m("시작 기록", "Start"), sections.started],
+    [m("준비 기록", "Inputs"), sections.js_inputs],
+    [m("스크립트가 정한 일", "Script action"), sections.js_action],
+    [m("끝난 기록", "Outcome"), sections.outcome],
+    [m("기록 저장 문제", "Log warning"), run.discord_log_error],
+  ].filter((log): log is [string, string] => typeof log[1] === "string" && log[1].trim() !== "");
+  return (
+    <details className="group/run min-w-0" data-testid="routine-run-details">
+      <summary className={cx("flex min-h-11 w-fit cursor-pointer items-center text-xs text-[var(--fg-muted)] select-none min-[900px]:min-h-7", focusRing)}>
+        <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open/run:rotate-90" />{m("자세히 보기", "Details")}
+      </summary>
+      <div className="flex min-w-0 flex-col gap-1 pl-4">
+        <dl className="m-0">
+          <DetailField label={m("걸린 시간", "Duration")} value={started != null && finished != null ? formatDurationMs(finished - started, language === "ko") : m("아직 끝나지 않았어요", "Not finished")} />
+          {reason && <DetailField label={m("실패 이유", "Failure reason")} value={reason} />}
+        </dl>
+        {error && error !== reason && <RunLog label={m("오류 원문", "Original error")} text={error} />}
+        {output && <RunLog label={fromScript ? m("스크립트 출력", "Script output") : m("실행 결과", "Run result")} text={output} />}
+        {logs.map(([label, text]) => <RunLog key={label} label={label} text={text} />)}
+        {!output && !logs.length && <p className="m-0 text-xs text-[var(--fg-muted)]">{m("남은 진단 기록이 없어요.", "No diagnostics were recorded.")}</p>}
+      </div>
+    </details>
   );
 }
 
@@ -268,6 +309,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                   </span>
                 </div>
                 {run.status !== "skipped" && !runInputQueued(run) && <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />}
+                <RunDetails run={run} language={language} t={t} />
               </li>
             ))}
           </ul>

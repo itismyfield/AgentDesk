@@ -27,6 +27,10 @@ impl HostKind {
             host => host.as_str(),
         }
     }
+
+    pub fn reports_choice_windows(self) -> bool {
+        matches!(self, Self::HerdrCore | Self::Rex)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 18).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 19).contains(&channel));
         let rig = hosted::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -434,7 +434,7 @@ mod work_dispatch {
             .build()
             .unwrap()
             .block_on(async {
-                if channel == T2_CHANNEL + 17 {
+                if channel >= T2_CHANNEL + 17 {
                     queued_t2_clear(&rig, channel, false, true).await;
                 } else if channel >= T2_CHANNEL + 2 {
                     restarted_unresolved_clear(&rig, channel).await;
@@ -1422,6 +1422,15 @@ mod work_dispatch {
             hosted::bind_claude_source(&record, selected, &source.transcript);
             host
         });
+        let unread_end = channel == T2_CHANNEL + 18;
+        if unread_end {
+            use std::io::Write;
+            let end = json!({"type":"system", "subtype":"turn_duration", "sessionId":"native"});
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&source.transcript);
+            writeln!(file.unwrap(), "{end}").unwrap();
+        }
         let end_check = (!executed).then(|| rig.pause_end_check());
         begin_reaction_cleanup_recording();
         let clear = tokio::spawn({
@@ -1506,6 +1515,27 @@ mod work_dispatch {
         }
         let report = await_within(clear, WAIT_CAP).await.unwrap();
         assert!(report.confirmed(), "{report:?}");
+        let answered = executed || unread_end;
+        poll_within(
+            async || {
+                let ops = shared.turn_view_reconciler.ops();
+                let shown = ['✅', '🛑'].map(|mark| {
+                    ops.iter().any(|op| {
+                        op.target.message_id.get() == key.user_msg_id && op.emoji == mark && op.add
+                    })
+                });
+                (shown == [answered, !answered])
+                    .then_some(())
+                    .ok_or_else(|| format!("answered={answered} marks={shown:?}"))
+            },
+            WAIT_CAP,
+            "a cleared input shows how its answer ended",
+        )
+        .await
+        .unwrap();
+        if unread_end {
+            return fixture.close().await;
+        }
         assert!(report.stopped_turn(), "{report:?}");
         if joined_case {
             let ends = crate::services::tui_o::store::clear_end::read(&runtime, channel).unwrap();
@@ -1917,7 +1947,7 @@ fn native_8148_completion_records_only_its_own_run_once_pg() {
             module_path!(),
             "::native_8148_completion_records_only_its_own_run_once_pg"
         ),
-        17..18,
+        17..19,
     );
 }
 

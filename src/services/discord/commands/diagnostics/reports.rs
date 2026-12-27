@@ -9,11 +9,14 @@ use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
 use super::super::super::formatting::truncate_str;
 use super::super::super::runtime_store;
+use super::super::super::session_locator::current_row;
 use super::super::super::{
     Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot, observed_channel_turn,
     settled_turn_channels,
 };
+use crate::db::dispatched_sessions::load_session_event_payload_pg;
 use crate::domain::provider::ProviderKind;
+use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::turn_orchestrator::queued_head::compat;
 use crate::utils::format::safe_prefix;
 
@@ -49,16 +52,40 @@ fn channel_state(recovering: bool, active: Option<bool>) -> &'static str {
     }
 }
 
-fn diagnostic_keys(
-    channel: Option<String>,
-    provider: &ProviderKind,
+async fn diagnostic_keys(
+    pool: Option<&sqlx::PgPool>,
     token_hash: &str,
-) -> (Option<String>, Option<String>) {
-    let logical = channel.map(|name| provider.build_tmux_session_name(&name));
-    let key = logical
-        .as_deref()
-        .map(|name| build_namespaced_session_key(token_hash, provider, name));
-    (logical, key)
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    cached_name: Option<String>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut key = cached_name.map(|name| {
+        let name = provider.build_tmux_session_name(&name);
+        build_namespaced_session_key(token_hash, provider, &name)
+    });
+    let mut cwd = None;
+    if let Some(pool) = pool
+        && let Ok(Some((_, stored))) = current_row(pool, token_hash, provider, channel_id.get())
+            .await
+            .inspect_err(|error| tracing::warn!(%channel_id, %error, "stored session unreadable"))
+    {
+        let row = load_session_event_payload_pg(pool, &stored).await;
+        cwd = row
+            .ok()
+            .flatten()
+            .and_then(|row| Some(row["cwd"].as_str()?.to_owned()));
+        key = Some(stored);
+    }
+    let terminal = key.as_deref().filter(|_| provider.supports_tui_hosting());
+    (terminal.and_then(tmux_name_from_session_key), key, cwd)
+}
+
+fn pane_line(provider: &ProviderKind, pane: &str) -> String {
+    if provider.supports_tui_hosting() {
+        format!("\n- pane: `{pane}`")
+    } else {
+        String::new()
+    }
 }
 
 pub(in crate::services::discord) async fn build_health_report(
@@ -98,6 +125,14 @@ pub(in crate::services::discord) async fn build_health_report(
             data.sessions.len(),
         )
     };
+    let (tmux_session_name, session_key, stored_cwd) = diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        channel_id,
+        session_channel_name,
+    )
+    .await;
     let active_request = running.holds(channel_id);
     let queued_count = channel_snapshot.queue_depth();
 
@@ -130,12 +165,13 @@ pub(in crate::services::discord) async fn build_health_report(
         .filter(|snapshot| snapshot.recovery_started_at.is_some())
         .count();
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
-    let current_path_text =
-        compact_path(session_path.unwrap_or_else(|| "(no session)".to_string()));
+    let current_path_text = compact_path(
+        session_path
+            .or(stored_cwd)
+            .unwrap_or_else(|| "(no session)".to_string()),
+    );
     let session_id_text = session_id.unwrap_or_else(|| "(none)".to_string());
     let session_id_short = shorten_session_identifier(&session_id_text);
-    let (tmux_session_name, session_key) =
-        diagnostic_keys(session_channel_name, provider, &shared.token_hash);
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
@@ -161,8 +197,7 @@ pub(in crate::services::discord) async fn build_health_report(
 - path: `{}`
 - session_id: `{}`
 - raw_provider_session_id: `{}`
-- session_key: `{}`
-- pane: `{}`
+- session_key: `{}`{}
 - bridge: active `{}`
 - queue: interventions `{}`, uploads `{}`
 ",
@@ -181,7 +216,7 @@ pub(in crate::services::discord) async fn build_health_report(
         session_id_short,
         raw_provider_session_id_short,
         truncate_str(session_key_text, 96),
-        tmux_alive,
+        pane_line(provider, tmux_alive),
         match active_request {
             Some(true) => "yes",
             Some(false) => "no",
@@ -210,12 +245,18 @@ pub(in crate::services::discord) async fn build_status_report(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
+    let (tmux_session_name, session_key, stored_cwd) = diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        provider,
+        channel_id,
+        session_channel_name,
+    )
+    .await;
     let active_request = observed_channel_turn(shared, channel_id).await;
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
 
-    let (tmux_session_name, session_key) =
-        diagnostic_keys(session_channel_name, provider, &shared.token_hash);
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
@@ -231,7 +272,7 @@ pub(in crate::services::discord) async fn build_status_report(
         .unwrap_or_else(|| "(none)".to_string());
     let details = super::session_details::build_session_details(
         tmux_name,
-        live_cwd.as_deref().or(session_path.as_deref()),
+        live_cwd.or(session_path).or(stored_cwd).as_deref(),
         session_id.as_deref(),
         raw_provider_session_id.as_deref(),
     )
@@ -245,8 +286,7 @@ pub(in crate::services::discord) async fn build_status_report(
 - state: `{}`
 {}
 - raw_provider_session_id: `{}`
-- session_key: `{}`
-- pane: `{}`
+- session_key: `{}`{}
 - owner: {}
 - queue: interventions `{}`, uploads `{}`
 - history: items `{}`, cleared `{}`
@@ -257,7 +297,7 @@ pub(in crate::services::discord) async fn build_status_report(
         details,
         raw_provider_session_id_text,
         truncate_str(session_key_text, 96),
-        tmux_alive,
+        pane_line(provider, tmux_alive),
         owner_text,
         queued_count,
         pending_uploads,

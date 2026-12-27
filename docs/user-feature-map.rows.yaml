@@ -322,7 +322,7 @@ features:
     - human
 - feature_id: routines
   title: 루틴
-  visible_contract: 한국어 이름과 한 줄 설명을 고쳐도 예약한 시각·대상·실행 입력이 유지된다. 한 번 실행된 결과와 건너뛴 까닭을 볼 수 있다.
+  visible_contract: 한국어 이름과 한 줄 설명을 고쳐도 예약한 시각·대상·실행 입력이 유지된다. 실행 방식을 고치면 다음 실행부터 적용된다. 한 번 실행된 결과와 건너뛴 까닭, 실패 이유와 진단 기록을 볼 수 있다.
   verification: '독립 instance receipt 지정 E2E: routines; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services

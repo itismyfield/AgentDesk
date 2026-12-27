@@ -1801,3 +1801,58 @@ fn card_guidance_is_unconditional_but_excludes_question_tools() {
         }
     });
 }
+
+#[test]
+fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
+    use crate::config::session_hosts::force_config_for_test;
+    use crate::domain::provider::ProviderKind::{self, Antigravity, Claude, Codex};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::{HostKind, thread_host};
+
+    crate::config::snapshot_reader_support::isolated(|| {
+        let _root = runtime_with_prompt_templates();
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "server": {}, "cluster": {"instance_id": "here"},
+            "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
+                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "43"}}}],
+            "session_hosts": {
+                "herdr_core": {"channels": {"41": "hc"}, "endpoints": {
+                    "hc": {"execution_node": "here", "socket_path": "/tmp/hc.sock"}}},
+                "rex": {"endpoints": {
+                    "rex": {"execution_node": "here", "socket_path": "/tmp/rex.sock"}}}}
+        }))
+        .unwrap();
+        let _hosts = force_config_for_test(&config);
+        crate::config_live_reload::install(config);
+        let _thread = force_relation_for_test(42, Relation::Child { parent: 41 });
+        let asks = |provider: &ProviderKind, channel, direct| {
+            let prompt = build_system_prompt_with_manifest(
+                ChannelContext::new(None, None, provider, direct),
+                &[],
+                "/tmp",
+                ChannelId::new(channel),
+                ChannelId::new(41),
+                "",
+                None,
+                PromptProfiles::foreground(DispatchProfile::Full),
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
+            .system_prompt;
+            assert!(prompt.contains("ExitPlanMode. If another instruction"));
+            !prompt.contains("Do NOT call AskUserQuestion")
+        };
+        for channel in [41, 42] {
+            assert!(asks(&Claude, channel, false), "{channel}");
+            assert!(!asks(&Codex, channel, false) && !asks(&Antigravity, channel, false));
+        }
+        assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
+        thread_host::note_live(42, Some(HostKind::Rex));
+        assert!(asks(&Claude, 42, false));
+    });
+}
