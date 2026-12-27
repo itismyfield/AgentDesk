@@ -16,7 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
-use crate::services::session_host::hosted_run;
+use crate::services::discord::session_termination::ended_as;
 use crate::services::tui_input::input_key::is_real_discord_message_id_value as is_discord_message;
 use crate::services::tui_o::writer::{
     actor::native_input::{
@@ -1222,13 +1222,11 @@ impl Port {
         };
         let state = record.map(|record| record.state);
         let unread = state.is_none();
-        let ended = record.map_or_else(Vec::new, |record| {
+        let ended: Vec<_> = if let Some(record) = record {
             let gone = record.external().is_none()
                 && match record.state {
                     HostedState::Pending => false,
-                    HostedState::Bound => {
-                        hosted_run::of(record).is_some_and(|execution| execution.ended())
-                    }
+                    HostedState::Bound => ended_as(record).await.is_ok(),
                     HostedState::Retired => true,
                 };
             let exited = |ticket: &Ticket| {
@@ -1237,7 +1235,9 @@ impl Port {
             };
             let tickets = active.into_iter().map(|(_, ticket)| ticket);
             tickets.filter(exited).collect()
-        });
+        } else {
+            Vec::new()
+        };
         if ended.is_empty() && !unread && !launching(state, true) {
             return;
         }
