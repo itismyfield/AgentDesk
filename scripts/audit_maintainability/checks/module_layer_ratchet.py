@@ -15,12 +15,12 @@ BLOCKING_SECTIONS = ("reverse_dependencies",)
 EDGE_KINDS = ("import", "path", "reexport", "macro")
 
 
-def _record(row, section, zero=False):
+def _record(row, section):
     if not isinstance(row, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(row.get("id", ""))):
         raise ValueError("record requires a SHA256 identifier")
     count = row.get("count")
-    if type(count) is not int or (count != 0 if zero else count < 1):
-        raise ValueError("record count must be zero for a zero-rule, otherwise positive")
+    if type(count) is not int or count < 1:
+        raise ValueError("record count must be positive")
     if section != "uncertainties":
         if not all(isinstance(row.get(key), str) and row[key] for key in ("source", "target", "kind")):
             raise ValueError("edge requires source, target and reference kind")
@@ -54,31 +54,22 @@ def _validate(payload):
         raise ValueError("indeterminate totals do not match individual records")
     if payload.get("configuration_errors") != []:
         raise ValueError("measurement has configuration errors")
-    if not isinstance(payload.get("zero_rules"), list):
-        raise ValueError("missing zero-rule list")
-    zeros = {section: {} for section in SECTIONS}
-    for row in payload["zero_rules"]:
-        section = row.get("section")
-        if section not in SECTIONS:
-            raise ValueError("unknown zero-rule section")
-        _record(row, section, zero=True)
-        if row["id"] in zeros[section] or row["id"] in tables[section]:
-            raise ValueError("duplicate or positive zero-rule identifier")
-        zeros[section][row["id"]] = row
-    return tables, zeros
+    if payload.get("zero_rules") != []:
+        raise ValueError("expected an empty zero-rule list")
+    return tables
 
 
-def _moves(manifest, tables, zeros):
+def _moves(manifest, tables):
     if manifest.get("schema_version") != 1 or not isinstance(manifest.get("moves"), list):
         raise ValueError("invalid movement mapping schema")
     result = {section: {} for section in SECTIONS}
-    known = {identity for section in SECTIONS for identity in tables[section].keys() | zeros[section].keys()}
+    known = {identity for section in SECTIONS for identity in tables[section]}
     targets = set()
     for row in manifest["moves"]:
         section, old, new = row.get("section"), row.get("old_id"), row.get("new_id")
         if section not in SECTIONS or not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x) for x in (old, new)):
             raise ValueError("mapping requires a section and old/new SHA256 identifiers")
-        if old not in tables[section] and old not in zeros[section]:
+        if old not in tables[section]:
             raise ValueError("mapping old ID is absent from the accepted baseline")
         if old == new or old in result[section] or new in targets or new in known:
             raise ValueError("mapping is not a collision-free one-to-one movement")
@@ -88,9 +79,9 @@ def _moves(manifest, tables, zeros):
 
 
 def _normalized(accepted, candidate, manifest):
-    old, zeros = _validate(accepted)
-    new, _ = _validate(candidate)
-    moves = _moves(manifest, old, zeros)
+    old = _validate(accepted)
+    new = _validate(candidate)
+    moves = _moves(manifest, old)
     normalized = {}
     for section in SECTIONS:
         reverse = {target: source for source, target in moves[section].items()}
@@ -102,7 +93,7 @@ def _normalized(accepted, candidate, manifest):
             if identity in normalized[section]:
                 raise ValueError("mapping merges distinct current debts")
             normalized[section][identity] = row
-    return old, zeros, normalized
+    return old, normalized
 
 
 def _path_targets(source, path):
@@ -133,15 +124,11 @@ def compare(accepted, candidate, moves, sources=None):
     """`sources` maps uncertainty IDs to their measured {source, path}; records do not store them."""
     errors, warnings, decreases = [], [], []
     try:
-        old, zeros, current = _normalized(accepted, candidate, moves)
+        old, current = _normalized(accepted, candidate, moves)
         unknown_ids = {row["id"] for row in candidate["indeterminate_dependencies"]}
         moved_reverse = {row["old_id"]: row["new_id"] for row in moves["moves"]
                          if row["section"] == "reverse_dependencies"}
-        # Accepted reverse debt (including zero-rules and moved IDs) must not resurface as an
-        # indeterminate edge under any reference kind, as an unresolved reference whose written
-        # crate/self/super path names its target, or as new unresolved references in a source
-        # whose reverse debt shrank in the same change.
-        accepted_reverse = {**zeros["reverse_dependencies"], **old["reverse_dependencies"]}
+        accepted_reverse = old["reverse_dependencies"]
         hidden_ids = accepted_reverse.keys() | {moved_reverse.get(i, i) for i in accepted_reverse}
         shrunk = {i: row for i, row in old["reverse_dependencies"].items()
                   if current["reverse_dependencies"].get(i, {"count": 0})["count"] < row["count"]}
@@ -157,7 +144,7 @@ def compare(accepted, candidate, moves, sources=None):
             for identity, row in sorted(current[section].items()):
                 previous = old[section].get(identity, {"count": 0})["count"]
                 if row["count"] > previous:
-                    code = "zero-rule" if identity in zeros[section] else "increase" if previous else "new-id"
+                    code = "increase" if previous else "new-id"
                     evidence = (sources or {}).get(row["id"], row)
                     source = evidence.get("source")
                     if section == "indeterminate_dependencies":

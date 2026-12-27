@@ -15,7 +15,8 @@ use crate::services::agy_acp::relay::{
 };
 use crate::services::agy_acp::steering::{Joined, join, owns_message, retract};
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
-use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
+use crate::services::tui_o::ownership::{self, OwnershipGate};
+use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const STEERING_REPLY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -27,6 +28,7 @@ pub struct Active {
     dir: PathBuf,
     epoch: u64,
     dialect: Dialect,
+    gate: Arc<OwnershipGate>,
     gateway: u64,
     cancel: Option<Arc<CancelToken>>,
     open: TurnLock<bool>,
@@ -41,7 +43,7 @@ impl SteeringSeat {
         header: &Header,
         key: TurnKey,
         epoch: u64,
-        (dialect, gateway): (Dialect, u64),
+        (dialect, gate, gateway): (Dialect, Option<Arc<OwnershipGate>>, u64),
         cancel: Option<Arc<CancelToken>>,
     ) -> Self {
         let seat = Arc::new(Active {
@@ -50,6 +52,7 @@ impl SteeringSeat {
             dir: dir.to_owned(),
             epoch,
             dialect,
+            gate: gate.unwrap_or_else(|| ownership::gate(dialect.id())),
             gateway,
             cancel,
             open: TurnLock::new(true),
@@ -123,7 +126,7 @@ impl Active {
     }
 
     async fn withdraw(&self, pool: &PgPool, message: u64) -> SteeringOffer {
-        match retract(pool, self.key, &self.header, message).await {
+        match retract(pool, self.key, self.header.execution_nonce, message).await {
             Ok(true) => SteeringOffer::Queue,
             Ok(false) | Err(_) => SteeringOffer::Held,
         }
@@ -133,7 +136,9 @@ impl Active {
         let relay = (self.dir.as_path(), &self.header, self.key);
         match steering_outcome(relay, message, wait).await {
             Ok(Steered::Declined) => self.withdraw(pool, message).await,
-            Ok(Steered::Absent | Steered::Joined | Steered::Refused) => SteeringOffer::Joined,
+            Ok(Steered::Absent | Steered::Joined | Steered::Started | Steered::Refused) => {
+                SteeringOffer::Joined
+            }
             Ok(Steered::Silent) => SteeringOffer::Held,
             Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering reply unreadable");
@@ -151,7 +156,7 @@ impl Active {
         admit: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync,
     ) -> SteeringOffer {
         let open = self.open.lock().await;
-        let gate = ownership::gate(self.dialect.id());
+        let gate = &self.gate;
         let streams = self.dialect.streams();
         if !*open
             || !(streams || super::super::ENABLED.load(std::sync::atomic::Ordering::Relaxed))

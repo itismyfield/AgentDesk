@@ -94,7 +94,7 @@ pub(crate) async fn routed_home_ready(
 }
 
 pub fn input_writer(provider: &str, raw: &str, target: &str) -> InputWriter {
-    let Some(channel) = raw.parse().ok().filter(|&ch| super::owns_output(ch)) else {
+    let Some(channel) = (raw.parse().ok()).filter(|&ch| super::manages_output(ch)) else {
         return InputWriter::Unmanaged;
     };
     InputWriter::Managed(match execution_writer(provider, channel, raw, target) {
@@ -130,7 +130,10 @@ fn execution_writer(
     }
     let gate = permit.gate();
     gate.current().epoch()?;
-    let state = host::process_readiness().writer_state_for(channel, Some(&gate));
+    let state = match super::relayed(channel) {
+        true => WriterState::Ready,
+        false => host::process_readiness().writer_state_for(channel, Some(&gate)),
+    };
     Some((permit.generation, state))
 }
 
@@ -284,7 +287,7 @@ fn route_parsed_with(
         Some(channel) if super::child_dormant(channel) => IntakeRoute::Hold(format!(
             "O thread {channel} store is retired until its next input is placed"
         )),
-        Some(channel) => match super::owned_kind(channel) {
+        Some(channel) => match super::managed_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
             None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
                 && prelaunch_reserved(channel) =>
@@ -369,6 +372,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
             && candidate.child_surface().is_none()
     });
     reserved
+        && !super::relayed(channel)
         && snapshot.child(channel).is_none()
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
@@ -387,7 +391,27 @@ fn judge_with(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    accept()
+    match super::mode(channel) {
+        Ok(super::Mode::Tui) => accept(),
+        Ok(super::Mode::Stream) if relay_admits(provider, channel) => IntakeRoute::Gateway,
+        _ => writer_unready(channel),
+    }
+}
+
+fn relay_admits(provider: &str, channel: u64) -> bool {
+    super::with_boot_channels(|boot| relay_gate(boot?, provider, channel))
+        .is_some_and(|gate| gate.current().epoch().is_some())
+}
+
+pub fn relay_gate(
+    boot: &super::BootChannels,
+    provider: &str,
+    channel: u64,
+) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
+    match boot.execution(channel) {
+        Some(view) => view.permit.ok().map(|permit| permit.gate()),
+        None => (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider)),
+    }
 }
 
 pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
