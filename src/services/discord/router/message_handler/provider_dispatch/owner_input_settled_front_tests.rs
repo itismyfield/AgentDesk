@@ -552,7 +552,7 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
     };
-    use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
+    use crate::services::discord::recovery_engine::hosted_attach::HostedSourceAttach;
     use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     let _env = env();
@@ -560,8 +560,8 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
         crate::config::session_hosts::force_at_for_test(
             Some("test-node"),
             &[(CHANNEL, "test-node")],
-            "/adk/herdr.sock",
-            Some("herdr.default"),
+            "/adk/hosted.sock",
+            Some("hosted.default"),
         )
     };
     let _hosts = hosts();
@@ -589,8 +589,8 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     let data = Arc::get_mut(&mut shared).unwrap();
                     data.provider = provider.clone();
                     data.token_hash = format!("setting-{}-{restart}", provider.as_str());
-                    data.router_ports.attach_restarted_herdr_source =
-                        |_, _, _, _| Box::pin(async { HerdrSourceAttach::NoBaseline });
+                    data.router_ports.attach_restarted_hosted_source =
+                        |_, _, _, _| Box::pin(async { HostedSourceAttach::NoBaseline });
                     data.http
                         .cached_bot_token
                         .set("setting-wait".into())
@@ -736,8 +736,8 @@ fn acp_test(test: impl std::future::Future<Output = ()>) {
         crate::config::session_hosts::force_at_for_test(
             Some("test-node"),
             &[(CHANNEL, "test-node")],
-            "/adk/herdr.sock",
-            Some("herdr.default"),
+            "/adk/hosted.sock",
+            Some("hosted.default"),
         )
     };
     let _hosts = hosts();

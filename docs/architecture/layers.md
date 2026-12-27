@@ -235,7 +235,7 @@ ownership 실행은 adapter로 둔다.
 C2와 같은 동일 source의 정확한 판정 불가→역방향 편입 계약을 적용하며,
 기존 역방향 양수 record와 zero-rule 한도를 올리지 않는다. TSV는 생성기 입력이 아니다.
 
-### Cluster·Herdr 실행과 provider hosting
+### Cluster·터미널 실행과 provider hosting
 
 `services::cluster`의 node 배치·용량·라우팅 정책은 application이다.
 SQL 저장·process registry·환경 및 config snapshot·machine 관측·relay 실행은
@@ -252,10 +252,8 @@ stream frame·terminal resolution은 vocabulary 값 계약이며, 상위 실행 
 주석의 순수 함수 표현이나 문자열 계산만으로 모듈 전체를 foundation으로 내리지 않는다.
 stream relay의 `source_read_proof`와 metadata·enqueue가 섞인 identity도 adapter다.
 
-`services::herdr_launch`의 PG/CAS·pane·launch evidence 실행, `herdr_admission`의
+`services::hosted_launch`의 PG/CAS·pane·launch evidence 실행, `hosted_admission`의
 stop-file·환경 관측, `provider_hosting`의 registry·driver 선택은 adapter다.
-`herdr_launch::policy`의 요청 값·permit future·grant store trait은 vocabulary이며,
-미도입 구현은 오류만 반환한다. provider_hosting의 같은 prefix 미분류 항목은 제거한다.
 
 편입 증거는 생성기의 `--report` 출력인
 [`module-layer-c4-admission.tsv`](module-layer-c4-admission.tsv)에 기록한다.

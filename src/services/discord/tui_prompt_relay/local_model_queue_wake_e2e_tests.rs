@@ -35,7 +35,7 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     .await;
     let shared = harness.shared.clone();
     let channel_id = harness.channel_id;
-    let _herdr = harness.host_ready().await;
+    let _hosted = harness.host_ready().await;
 
     let a = harness.hold_turn(A_MESSAGE_ID).await;
 

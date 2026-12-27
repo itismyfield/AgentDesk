@@ -16,10 +16,10 @@ fn candidates(
 ) -> Result<Candidates, String> {
     observe_candidates(CHANNEL, &ProviderKind::Claude, core, fallback, &events)
 }
-fn config(channel: u64, herdr: bool) -> Config {
-    let extra = if herdr {
+fn config(channel: u64, hosted: bool) -> Config {
+    let extra = if hosted {
         format!(
-            "session_hosts:\n  herdr:\n    endpoints:\n      fixture: {{mode: user_default, execution_node: test-node, socket_path: /adk/herdr.sock, herdr_home: /adk/herdr, herdr_session: agentdesk}}\n    channels: {{'{channel}': fixture}}\n"
+            "session_hosts:\n  herdr_core:\n    endpoints:\n      fixture: {{execution_node: test-node, socket_path: /adk/hosted.sock}}\n    channels: {{'{channel}': fixture}}\n"
         )
     } else {
         String::new()
@@ -227,10 +227,13 @@ async fn u_local_row_identity_pg() {
 }
 
 #[tokio::test]
-async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
+async fn u_host_scope_hosted_legacy_disconnected_quiet_row_is_absent_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let (owner, herdr) = (test_owner(CHANNEL), HostKindMarker::Known(HostKind::Herdr));
+    let (owner, hosted) = (
+        test_owner(CHANNEL),
+        HostKindMarker::Known(HostKind::HerdrCore),
+    );
     let key =
         adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
     crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
@@ -240,7 +243,7 @@ async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
     let mut disconnected = None;
     for (status, marker) in [
         ("disconnected", HostKindMarker::Absent),
-        ("disconnected", herdr),
+        ("disconnected", hosted),
         ("idle", HostKindMarker::Absent),
     ] {
         let set = sqlx::query("UPDATE sessions SET status = $1 WHERE session_key = $2");
@@ -259,7 +262,7 @@ async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
             Ok(e),
             marker,
         );
-        assert_eq!(got == Scope::HerdrFirstCreate, absent, "{status} {got:?}");
+        assert_eq!(got == Scope::HostedFirstCreate, absent, "{status} {got:?}");
         assert!(absent || got == Scope::Hold("hosted_active_or_unknown"));
     }
 }
@@ -305,7 +308,7 @@ fn u_thread_scope_ends_at_the_binding_gate() {
         Ok(evidence(&missing, &key, &own.logical_key)),
         HostKindMarker::Absent,
     );
-    assert_eq!(first, Scope::HerdrFirstCreate);
+    assert_eq!(first, Scope::HostedFirstCreate);
 }
 
 #[path = "retired_unplaced_tests.rs"]

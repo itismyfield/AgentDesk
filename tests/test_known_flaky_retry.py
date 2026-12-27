@@ -441,7 +441,7 @@ class Parser(unittest.TestCase):
         self.assertFalse(retry.gate_failure([
             "Fake Discord E2E: fake_e2e: 'failure' but expected to run: true",
             "Process completed with exit code 1.",
-        ], [{"name": "fake_e2e / Fake Discord and Herdr"}]))
+        ], [{"name": "fake_e2e / Fake Discord and hc"}]))
         for job_id in retry.JOB_NAMES:
             rendered = jobs[job_id]["name"].replace("${{ matrix.worker }}", "1").replace(
                 "${{ matrix.shard }}", "1").replace("${{ matrix.os }}", "windows-latest")

@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
-pub(super) fn bound_codex_herdr(
+pub(super) fn bound_codex_hosted(
     provider: &ProviderKind,
     host: &TurnHost,
     session: &str,
@@ -49,7 +49,7 @@ pub(super) async fn survived_restart(
             .collect()
     };
     if open_turns.is_empty()
-        || crate::services::discord::recovery_engine::herdr_reader::first_input_hold(
+        || crate::services::discord::recovery_engine::session_reader::first_input_hold(
             shared, provider, id, None,
         )
         .await
@@ -93,7 +93,7 @@ fn provider_turn_open(
             observe_busy(channel, session, host, &shared.token_hash).state() == BusyState::Busy
         }
         ProviderKind::Codex => {
-            bound_codex_herdr(provider, host, session).is_some_and(|(path, _)| {
+            bound_codex_hosted(provider, host, session).is_some_and(|(path, _)| {
                 matches!(
                     read_turn(std::path::Path::new(&path)),
                     Some(TurnVerdict::KnownModelTurn(_) | TurnVerdict::NonSteerable(_))

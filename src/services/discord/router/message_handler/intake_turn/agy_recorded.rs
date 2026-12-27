@@ -21,7 +21,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{self, O
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
-use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
+use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::tui_o::{
     cutover,
@@ -377,7 +377,7 @@ impl Candidate {
             (session, &shared.token_hash),
             &request,
             launch_context,
-            (&transition, gateway, HERDR_OWNER_PORT),
+            (&transition, gateway),
         )
         .await
         .map_err(recorded_failure)?;
@@ -969,48 +969,6 @@ mod tests {
         }
     }
 
-    struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
-
-    impl crate::services::herdr_launch::HerdrLaunchHost for AbsentHost {
-        fn launch_evidence(
-            &self,
-            _: &crate::services::herdr_launch::EvidenceProbe,
-        ) -> Result<
-            crate::db::dispatched_sessions::hosted_execution::ExpectedExecution,
-            crate::services::session_host::EvidenceGap,
-        > {
-            panic!("boot never adopts an absent pane")
-        }
-
-        fn unplaced_witness(
-            &self,
-            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-            nonce: &str,
-        ) -> Result<crate::services::session_host::ServerWitness, String> {
-            crate::services::tui_prompt_dedupe::binding_context::execution_context(
-                "antigravity",
-                nonce,
-            )?;
-            self.0
-                .load(Ordering::Relaxed)
-                .then(|| crate::services::session_host::ServerWitness::for_test(1))
-                .ok_or_else(|| "fixture witness unavailable".into())
-        }
-
-        fn channel_panes(
-            &self,
-            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-            _: &str,
-            witness: &crate::services::session_host::ServerWitness,
-        ) -> Result<Vec<crate::services::herdr_launch::unplaced::ChannelPane>, String> {
-            assert_eq!(
-                *witness,
-                crate::services::session_host::ServerWitness::for_test(1)
-            );
-            Ok(Vec::new())
-        }
-    }
-
     fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
         let frames = std::fs::read_to_string(root.join("acp-received")).unwrap();
         frames.lines().filter(|line| line.contains(text)).count()
@@ -1269,7 +1227,6 @@ mod tests {
         use serde_json::json;
         use uuid::Uuid;
 
-        let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let stop_probe = bot == Some(STOP_JOIN_PROBE);
         let booted = restart || stop_probe;
@@ -1292,10 +1249,17 @@ mod tests {
         };
         let channel_name = channel.to_string();
         let logical = restart_live.unwrap_or(channel.get());
-        let _hosts = crate::config::session_hosts::force_for_test(
-            Some("agy-fixture"),
-            &[(logical, "agy-fixture")],
+        use crate::services::session_host::{
+            HostKind,
+            registry::session_core_rig_tests::{FakeCore, boot_config},
+        };
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let hosted = boot_config(
+            ("agy-fixture", &logical.to_string(), &provider),
+            core.kind(),
+            &[&core],
         );
+        let _hosts = crate::config::session_hosts::force_config_for_test(&hosted);
         assert!(recorded_endpoint(channel.get(), logical).is_some());
         let config = serde_json::from_value(json!({
             "server": {},
@@ -1366,7 +1330,8 @@ mod tests {
         binding.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
         let location = binding.location.as_mut().unwrap();
         location.execution_node = owner.owner_node.clone();
-        location.socket_addr = root.path().join("absent-herdr.sock").display().to_string();
+        location.host = core.kind().as_str().into();
+        location.socket_addr = core.socket().display().to_string();
         binding.source_ref.initial_source =
             Some(format!("{}:{}", header.log_id, relay_dir.display()));
         let workspace = root.path().join("workspace").display().to_string();
@@ -1600,13 +1565,7 @@ mod tests {
                             serenity::ChannelId::new(destination),
                         )
                         .unwrap();
-                    Ok(Some((
-                        transition,
-                        (
-                            crate::services::discord::HERDR_OWNER_PORT,
-                            Arc::new(AbsentHost(Arc::clone(&witnessed))),
-                        ),
-                    )))
+                    Ok(Some(transition))
                 },
             )
         };
@@ -1990,7 +1949,7 @@ mod tests {
             (24, true, false, HostedState::Retired),
             (25, true, true, HostedState::Pending),
         ] {
-            use crate::services::herdr_launch::unplaced::QUIET;
+            use crate::services::hosted_launch::unplaced::QUIET;
             use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
             let incarnation = PreparedIncarnation::prepare(
                 &owner.provider,
@@ -2037,6 +1996,15 @@ mod tests {
                 assert!(launch.dir().exists());
             }
             let mut pending = test_support::record(&owner, &nonce, expected);
+            pending.launch = Some(
+                crate::db::dispatched_sessions::hosted_execution::HostedLaunch {
+                    host: core.kind().as_str().into(),
+                    endpoint_config_key: "core".into(),
+                    socket_addr: core.socket().display().to_string(),
+                    model: None,
+                    effort: None,
+                },
+            );
             pending.source_ref.initial_source = launch.cancel_source();
             if expected == HostedState::Retired {
                 pending.location = None;
@@ -2046,12 +2014,13 @@ mod tests {
             if placed {
                 let endpoint = &launch.plan().endpoint;
                 let mut location = test_support::location("pane-1");
+                location.host = core.kind().as_str().into();
                 location.execution_node.clone_from(&endpoint.execution_node);
                 location
                     .endpoint_config_key
                     .clone_from(&endpoint.config_key);
                 location.socket_addr.clone_from(&endpoint.socket_addr);
-                location.named_session.clone_from(&endpoint.herdr_session);
+                location.named_session.clone_from(&endpoint.session_name);
                 pending.location = Some(location);
             }
             if expected == HostedState::Pending && !placed {
@@ -2072,8 +2041,6 @@ mod tests {
             } else {
                 store_fixture(&pending).await;
             }
-            witnessed.store(true, Ordering::Relaxed);
-
             reserve(incoming, execution, None);
             let before = sink.0.lock().unwrap().len();
             recover().await;
@@ -2089,11 +2056,11 @@ mod tests {
             }
             let prior = QUIET.replace(Some(std::time::Duration::ZERO));
             if expected == HostedState::Pending {
-                witnessed.store(false, Ordering::Relaxed);
+                core.world().down = true;
                 recover().await;
                 assert_eq!(stored_state().await, "pending");
             }
-            witnessed.store(true, Ordering::Relaxed);
+            core.world().down = false;
             recover().await;
             QUIET.set(prior);
             recover().await;
@@ -3343,7 +3310,7 @@ mod tests {
                     result = &mut clear => panic!("clear returned before settlement: {:?}", result.unwrap()),
                     () = tokio::time::sleep(adk_test_support::test_support::wait::WAIT_CAP) => panic!("clear did not start"),
                     () = async {
-                        while crate::services::herdr_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
+                        while crate::services::hosted_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
                             tokio::task::yield_now().await;
                         }
                     } => {}
@@ -3393,7 +3360,7 @@ mod tests {
                     result = &mut finish => panic!("writer escaped held settlement: {result:?}"),
                     result = &mut clear => panic!("clear returned before deadline: {:?}", result.unwrap()),
                     () = async {
-                        while crate::services::herdr_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
+                        while crate::services::hosted_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
                             tokio::task::yield_now().await;
                         }
                     } => {}
@@ -4207,11 +4174,11 @@ mod tests {
             &root.join("ar"),
             RecordedStdio {
                 logical_channel: placed,
-                endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
                     execution_node: owner.owner_node.clone(),
-                    config_key: "herdr.default".into(),
-                    socket_addr: root.join("absent-herdr.sock").display().to_string(),
-                    herdr_session: "agentdesk".into(),
+                    config_key: "hosted.default".into(),
+                    socket_addr: root.join("absent-hosted.sock").display().to_string(),
+                    session_name: "agentdesk".into(),
                 },
                 owner,
                 identity: SessionIdentityKind::DiscordChannel,
@@ -4260,10 +4227,7 @@ mod tests {
             state: Box::new(state),
             port: GatewayPort::new(http.clone(), 9),
             http,
-            placement: Placement::for_test(
-                Arc::new(launch),
-                Arc::new(AbsentHost(Default::default())),
-            ),
+            placement: Placement::for_test(Arc::new(launch)),
             request,
             cancel,
             lease,
