@@ -40,6 +40,7 @@ use crate::db::projects::{
 use crate::domain::pipeline::Owner;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
+use crate::services::git::project_repo;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
@@ -156,6 +157,17 @@ impl Scope {
         card.ok_or_else(|| error(missing("project", id)))
     }
 
+    async fn response(&self, id: &str, repo: Option<String>) -> AppResult<ProjectResponse> {
+        let local_repo_warning = match repo {
+            Some(id) => project_repo(&self.config, id).await.err(),
+            None => None,
+        };
+        Ok(ProjectResponse {
+            project: self.card(id).await?,
+            local_repo_warning,
+        })
+    }
+
     fn sync(&self, project: &Project) {
         static SYNCING: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
         let (pool, config, id) = (self.pool.clone(), self.config.clone(), project.id.clone());
@@ -251,6 +263,9 @@ pub struct ProjectListResponse {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectResponse {
     project: ProjectCard,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    local_repo_warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -324,8 +339,7 @@ pub async fn list(scope: Scope, headers: HeaderMap, query: Asked<Wanted>) -> App
 }
 
 pub async fn get(scope: Scope, headers: HeaderMap, Path(id): Path<String>) -> AppResult<Response> {
-    let project = scope.card(&id).await?;
-    revalidated(&headers, ProjectResponse { project })
+    revalidated(&headers, scope.response(&id, None).await?)
 }
 
 pub async fn sync(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
@@ -373,8 +387,10 @@ pub async fn create(
     if project.umbrella_issue.is_some() {
         scope.sync(&project);
     }
-    let project = scope.card(&project.id).await?;
-    Ok((StatusCode::CREATED, Json(ProjectResponse { project })))
+    Ok((
+        StatusCode::CREATED,
+        Json(scope.response(&project.id, project.repo).await?),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -391,6 +407,7 @@ pub async fn patch(
     body: Body<Patch>,
 ) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
+    let starting = body.fields.get("status") == Some(&json!("active"));
     let moved = ["repo", "umbrella_issue"].map(|field| body.fields.contains_key(field));
     if let Some(agent) = body.fields.get("decision_agent") {
         let project = scope.project(&id).await?;
@@ -402,8 +419,8 @@ pub async fn patch(
     if moved.contains(&true) && project.umbrella_issue.is_some() {
         scope.sync(&project);
     }
-    let project = scope.card(&id).await?;
-    Ok(Json(ProjectResponse { project }))
+    let repo = project.repo.filter(|_| starting);
+    Ok(Json(scope.response(&id, repo).await?))
 }
 
 async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, String)> {
@@ -545,9 +562,8 @@ pub async fn resume(
     let body = strict_body(body)?;
     explained(&body.reason)?;
     let resumed = control::resume(&scope.pool, &id, &actor, body).await;
-    resumed.map_err(error)?;
-    let project = scope.card(&id).await?;
-    Ok(Json(ProjectResponse { project }))
+    let project = resumed.map_err(error)?;
+    Ok(Json(scope.response(&id, project.repo).await?))
 }
 
 #[derive(Deserialize)]
@@ -573,6 +589,5 @@ pub async fn own(
     let workspaces = &scope.config.workspaces;
     let owned = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
     owned.map_err(error)?;
-    let project = scope.card(&id).await?;
-    Ok(Json(ProjectResponse { project }))
+    Ok(Json(scope.response(&id, None).await?))
 }
