@@ -426,16 +426,34 @@ mod movement_tests {
         let pool = db.connect_and_migrate().await;
         let provider = ProviderKind::Antigravity;
         let (parent, child) = (723410_u64, 723411_u64);
+        let core = FakeCore::start(HerdrCore);
         let mut config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":NODE,"gateway_preferred_instance_id":NODE},
-            "agents":[{"id":"one","name":"One","channels":{"agy":parent.to_string()}}],
+            "agents":[{"id":"one","name":"One","channels":{"antigravity":parent.to_string()}}],
             "agy_acp":{"enabled":true},
+            "session_hosts":{"herdr_core":{
+                "default_endpoint":"core",
+                "endpoints":{"core":{"execution_node":NODE,"socket_path":core.socket()}}
+            }},
             "tui_o":{"writer":{"channels":[parent]}}
         }))
         .unwrap();
         config.data.dir = _runtime.root.path().join("data");
         let (http, shared, _root) = runtime(&pool, &provider);
+        let mut owner = test_support::owner(&parent.to_string());
+        owner.provider = provider.as_str().into();
+        owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+        let bound = || {
+            let nonce = Uuid::new_v4().to_string();
+            let mut record = test_support::record(&owner, &nonce, HostedState::Bound);
+            record.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+            let journal = std::path::Path::new(&owner.runtime_root).join("ar/ended");
+            record.source_ref.initial_source =
+                Some(format!("{}:{}", Uuid::new_v4(), journal.display()));
+            record
+        };
+        test_support::insert_session(&pool, &bound()).await;
         let mut pick = NodePickerPending {
             owner: 42.into(),
             target_channel_id: parent.into(),
@@ -454,9 +472,30 @@ mod movement_tests {
             assert!(boot.record_agy_thread(&thread));
             let _boot = force_boot(boot);
             let mut cleared = false;
+            if here == NODE {
+                drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
+                core.world().refuse_destroy = true;
+                let refused =
+                    movement::apply(IdleClear(&http, &shared), &pick, next, false, &mut cleared);
+                assert!(refused.await.is_err());
+                core.world().refuse_destroy = false;
+                let report = discord::commands::control::clear_channel_session_state(
+                    &http,
+                    &shared,
+                    &provider,
+                    parent.into(),
+                    "/clear",
+                );
+                assert!(report.await.unwrap().confirmed());
+                drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
+            }
             let result =
                 movement::apply(IdleClear(&http, &shared), &pick, next, false, &mut cleared).await;
-            assert!(matches!(result.unwrap(), WriteOutcome::Applied(_)));
+            assert!(
+                matches!(result, Ok(WriteOutcome::Applied(_))),
+                "{result:?}, cleared={cleared}"
+            );
+            assert!(core.world().sessions.iter().all(|session| !session.live));
             assert_eq!(
                 channel_node_override(&pool, &provider, child.into())
                     .await
