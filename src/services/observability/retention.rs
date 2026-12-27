@@ -6,7 +6,7 @@ use sqlx::{AssertSqlSafe, PgPool};
 
 use crate::utils::retention_days::env_retention_days_or_off;
 
-use super::worker::storage_handles;
+use super::worker::pg_pool;
 use super::{
     DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS, DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS,
     DEFAULT_QUALITY_EVENT_RETENTION_DAYS, ObservabilityRuntime,
@@ -16,7 +16,7 @@ const EVENT_RETENTION_BATCH: i64 = 5_000;
 const EVENT_RETENTION_BUDGET: Duration = Duration::from_secs(30);
 
 pub(super) fn spawn_retention_sweep(runtime: &Arc<ObservabilityRuntime>) {
-    let Some(pool) = storage_handles(runtime).pg_pool else {
+    let Some(pool) = pg_pool(runtime) else {
         return;
     };
     if runtime.sweep_running.swap(true, Ordering::AcqRel) {
