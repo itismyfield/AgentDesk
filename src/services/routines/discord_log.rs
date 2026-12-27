@@ -436,10 +436,9 @@ fn parse_channel_id(value: &str) -> Option<u64> {
 }
 
 fn log_channel_id(agent_id: &str, channel: &str) -> Result<u64, String> {
-    crate::config::channel_snowflake(channel)
-        .ok_or_else(|| {
-            format!("agent {agent_id} primary channel is invalid for routine log: {channel}")
-        })
+    crate::config::channel_snowflake(channel).ok_or_else(|| {
+        format!("agent {agent_id} primary channel is invalid for routine log: {channel}")
+    })
 }
 
 async fn create_routine_thread(
@@ -450,7 +449,10 @@ async fn create_routine_thread(
     title: &str,
 ) -> Result<(u64, String)> {
     let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id).await?;
-    let thread = resolved.target.open_log_thread(parent_channel_id, title).await?;
+    let thread = resolved
+        .target
+        .open_log_thread(parent_channel_id, title)
+        .await?;
     Ok((thread, resolved.bot))
 }
 

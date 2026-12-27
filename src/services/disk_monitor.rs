@@ -34,7 +34,10 @@ pub(crate) fn atomic_write_error(failure: crate::domain::atomic_write::NotPublis
 pub fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
     use crate::domain::atomic_write::{Published, prepare};
     let prepared = prepare(path, data).map_err(atomic_write_error)?;
-    prepared.publish().map(|Published| ()).map_err(atomic_write_error)
+    prepared
+        .publish()
+        .map(|Published| ())
+        .map_err(atomic_write_error)
 }
 
 pub fn seconds_since_last_enospc() -> Option<u64> {

@@ -26,14 +26,26 @@ pub struct RoutineInputTarget {
 impl RoutineInputTarget {
     pub fn new(
         owner: Arc<dyn Send + Sync>,
-        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
-        parent: impl Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (bool, String)>> + Send + Sync + 'static,
+        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>>
+        + Send
+        + Sync
+        + 'static,
+        parent: impl Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (bool, String)>>
+        + Send
+        + Sync
+        + 'static,
         reopen: impl Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
         category: impl Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
         notice: impl Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
     ) -> Self {
-        Self { owner, open: Box::new(open), parent: Box::new(parent),
-            reopen: Box::new(reopen), category: Box::new(category), notice: Box::new(notice) }
+        Self {
+            owner,
+            open: Box::new(open),
+            parent: Box::new(parent),
+            reopen: Box::new(reopen),
+            category: Box::new(category),
+            notice: Box::new(notice),
+        }
     }
 
     pub fn owns(&self, owner: Arc<dyn Send + Sync>) -> bool {

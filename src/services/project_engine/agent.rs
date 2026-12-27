@@ -8,8 +8,9 @@ use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
-use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, State};
+use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
 use crate::services::discord::internal_api;
+use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
@@ -58,14 +59,8 @@ fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i
     profiles.iter().map(reset).min().flatten()
 }
 
-async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
+async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> Result<String> {
     use crate::services::git::worktree_resolver::project_tree;
-    let def = &open.case.definition;
-    let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
-    let Some(stage) = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none()) else {
-        return Ok(None);
-    };
-    let repo = open.item.repo.clone().context("project repository")?;
     let branch = stage.commits().then(|| work::item_branch(&open.item));
     let name = format!("project-{}", run.item_uid);
     let (name, base) = match stage.judges() {
@@ -77,7 +72,7 @@ async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
     };
     let base = base.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
-        project_tree(&repo, &name, branch.as_deref(), base.as_deref()).map(Some)
+        project_tree(repo, &name, branch.as_deref(), base.as_deref())
     })
     .await?
 }
@@ -88,7 +83,9 @@ async fn opened(
     known: Option<u64>,
     name: &str,
 ) -> Result<u64> {
-    if let Some(known) = known && target.reopen_thread(known).await? {
+    if let Some(known) = known
+        && target.reopen_thread(known).await?
+    {
         return Ok(known);
     }
     target.open_thread(parent, name).await
@@ -287,6 +284,30 @@ impl Engine {
         };
         let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
         let target = bots.input_target(&provider, parent, true).await?;
+        let def = &open.case.definition;
+        let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
+        let stage = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none());
+        let tree = if let Some(stage) = stage {
+            let id = open.item.repo.clone().context("project repository")?;
+            let repo = project_repo(config, id).await;
+            let why = repo.as_ref().err();
+            if run.evidence["error"].as_str() != why.map(String::as_str)
+                && (why.is_some() || run.evidence["error_at"].is_null())
+            {
+                mark(&self.pool, config, run, |run, _| {
+                    run.evidence["error"] = json!(why);
+                    run.evidence["error_at"] = Value::Null;
+                })
+                .await?;
+                if let Some(error) = why {
+                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+                }
+            }
+            let Ok(repo) = repo else { return Ok(()) };
+            Some((stage, repo))
+        } else {
+            None
+        };
         let mut run = run.clone();
         if run.state == State::Reserved {
             let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
@@ -297,7 +318,10 @@ impl Engine {
             *slots -= 1;
             run = taken;
         }
-        let cwd = workspace(open, &run).await?;
+        let cwd = match tree {
+            Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
+            None => None,
+        };
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
             let same = old

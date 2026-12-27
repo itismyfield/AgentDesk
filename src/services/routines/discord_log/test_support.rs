@@ -88,8 +88,14 @@ mod tests {
                 Box::pin(async move {
                     self.0.lock().unwrap().push(bot.to_string());
                     if bot == "notify" {
-                        Ok(RoutineInputTarget::new(Arc::new(()), |_, _, _, _| panic!("no thread creation expected"), |_| panic!("no parent read expected"), |_| panic!("no thread reopening expected"),
-                            |_| panic!("no category check expected"), |_, _| panic!("no notice expected")))
+                        Ok(RoutineInputTarget::new(
+                            Arc::new(()),
+                            |_, _, _, _| panic!("no thread creation expected"),
+                            |_| panic!("no parent read expected"),
+                            |_| panic!("no thread reopening expected"),
+                            |_| panic!("no category check expected"),
+                            |_, _| panic!("no notice expected"),
+                        ))
                     } else {
                         Err(("400 Bad Request", "unknown bot".to_string()))
                     }

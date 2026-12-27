@@ -262,11 +262,21 @@ pub(super) async fn targets(
     }) {
         return Err(denied.into());
     }
-    let (channels, guild_create) =
-        guild_channel_access(id.get(), command, tokens, body.notify_token.as_deref(), denied).await?;
+    let (channels, guild_create) = guild_channel_access(
+        id.get(),
+        command,
+        tokens,
+        body.notify_token.as_deref(),
+        denied,
+    )
+    .await?;
     resolve_targets(body, checkpoint, &channels, |scope, creating| {
         scope.map_or(guild_create, |channel| {
-            if creating { channel.create_allowed } else { channel.use_allowed }
+            if creating {
+                channel.create_allowed
+            } else {
+                channel.use_allowed
+            }
         })
     })
 }
@@ -371,7 +381,8 @@ mod tests {
         };
         let body = request();
         assert_eq!(body.provider, None);
-        let (status, Json(response)) = super::super::complete(state.pg_pool_ref(), &state.config, body).await;
+        let (status, Json(response)) =
+            super::super::complete(state.pg_pool_ref(), &state.config, body).await;
         let response = json!(response);
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -400,7 +411,8 @@ mod tests {
         };
         let mut body = request();
         body.channels.clear();
-        let (status, Json(response)) = super::super::complete(state.pg_pool_ref(), &state.config, body).await;
+        let (status, Json(response)) =
+            super::super::complete(state.pg_pool_ref(), &state.config, body).await;
         let response = json!(response);
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(response["error"].as_str().unwrap().contains("PostgreSQL"));
@@ -497,7 +509,10 @@ mod tests {
         };
         let mut body = request();
         let channel = GuildChannelAccess {
-            id: 777, name: "dev-gem".into(), text: true, ..Default::default()
+            id: 777,
+            name: "dev-gem".into(),
+            text: true,
+            ..Default::default()
         };
         body.channels[0].category = None;
         body.channels[0].channel_id = "777".into();
@@ -550,11 +565,17 @@ mod tests {
             .await
             .unwrap();
         let other = GuildChannelAccess {
-            id: 777, name: listed[0]["name"].as_str().unwrap().into(),
+            id: 777,
+            name: listed[0]["name"].as_str().unwrap().into(),
             parent_id: Some(listed[0]["parent_id"].as_str().unwrap().parse().unwrap()),
-            text: true, ..Default::default()
+            text: true,
+            ..Default::default()
         };
-        let category = GuildChannelAccess { id: 333, category: true, ..Default::default() };
+        let category = GuildChannelAccess {
+            id: 333,
+            category: true,
+            ..Default::default()
+        };
         let targets = resolve_targets(&body, None, &[other, category], |scope, creating| {
             creating && scope.is_some_and(|c| c.id == 333)
         })
