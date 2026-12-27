@@ -16,38 +16,15 @@ use super::respond::{self, Reply, error as refusal, present};
 use crate::db::global_stop;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::automation::list::{
-    Automations, Filter, Kind, LiveInput, LiveInputKind, LiveInputs, Viewer, forbidden,
+    Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
 };
 use crate::services::automation::stop::{InputStop, Scope};
 use crate::services::discord::health::{HealthRegistry, waiting_inputs::WaitingInputsError};
-use crate::services::routines::RoutineStore;
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, forward_json_response, resolve_forward_target,
     trusted_request,
 };
 use crate::services::turn_orchestrator::{FENCED_EXECUTION, QueuedCancelTarget};
-
-impl Automations {
-    pub(crate) fn new<R: LiveInputs + 'static>(
-        state: &crate::app_state::AppState<R>,
-    ) -> AppResult<Self> {
-        let registry = state.health_registry.clone();
-        Ok(Self {
-            store: RoutineStore::new_with_timezone_and_checkpoint_limit(
-                Arc::new(state.require_pg_pool()?.clone()),
-                state.config.routines.default_timezone.clone(),
-                state.config.routines.max_checkpoint_bytes,
-            ),
-            registry: registry.map(|registry| registry as Arc<dyn LiveInputs>),
-            nodes: ForwardCallerContext::from(state),
-            thread_parent: |id| {
-                crate::services::channel_roles::config_projection::known_thread_parent(
-                    ChannelId::new(id),
-                )
-            },
-        })
-    }
-}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct WaitingInputsQuery {
