@@ -33,7 +33,6 @@ mod tests {
 
     #[tokio::test]
     async fn confirmed_cold_injection_has_exactly_one_plus_op() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let reconciler = &shared.turn_view_reconciler;
         reconciler
@@ -56,7 +55,6 @@ mod tests {
 
     #[tokio::test]
     async fn confirmed_persisted_injection_clears_legacy_and_live_queue_markers() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         for version in [1_u32, 2, 3, 4] {
             let target = target(100_000_000_079_920 + u64::from(version));

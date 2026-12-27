@@ -34,7 +34,3 @@ fn skips_approvals(nonce: &str) -> bool {
     execution_context("codex", nonce)
         .is_ok_and(|launch| evidence::skips_approvals(&launch.tmux_session, nonce))
 }
-
-pub fn awaits_answer(pane: &dyn CodexPane, nonce: &str, rollout: &Path) -> Result<bool, HostError> {
-    Ok(pane.asks_approval()? || permission_asked(rollout, nonce))
-}

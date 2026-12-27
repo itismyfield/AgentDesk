@@ -20,7 +20,6 @@ impl Write for CapturedLogs {
 
 #[test]
 fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

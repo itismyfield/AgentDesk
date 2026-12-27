@@ -17,7 +17,6 @@ fn publish(r: &Rig, kind: HookEventKind, at: DateTime<Utc>, continuing: bool) {
 
 #[test]
 fn a_compaction_no_idle_notice_closed_or_that_work_follows_holds_both_readings() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let unclosed = |trigger: &str| {
         let mut records = compacted_tail();
         records.retain(|record| record["subtype"] != "informational");
@@ -45,7 +44,6 @@ fn a_compaction_no_idle_notice_closed_or_that_work_follows_holds_both_readings()
 #[test]
 fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() {
     use crate::services::tui_turn_state::idle_compaction_tests::manual_compaction;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     for pending in [false, true] {
         let r = Rig::new();
         r.assistant("checking the tally");
@@ -63,7 +61,6 @@ fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() 
 
 #[test]
 fn a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_turn() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let user = |meta: bool, content: &str| json!({"type":"user","isMeta":meta,"promptId":"command","message":{"role":"user","content":content}});
     let caveat = user(
         true,
@@ -113,7 +110,6 @@ fn setting_command(name: &str) -> [Value; 3] {
 
 #[test]
 fn delayed_effort_output_does_not_release_a_running_compact() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.append(end_turn());
     r.terminal();
@@ -129,7 +125,6 @@ fn delayed_effort_output_does_not_release_a_running_compact() {
 
 #[test]
 fn a_session_without_a_turn_takes_the_next_setting_command() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let marks =
         |kinds: &[&str]| -> Vec<Value> { kinds.iter().map(|kind| json!({"type":kind})).collect() };
     let mut clear = setting_command("clear");

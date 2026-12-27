@@ -81,7 +81,6 @@ fn ended(state: HostedState, name: &str) {
         return;
     };
     runtime.block_on(async {
-        let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, state).await;
         rig.core
             .host()
@@ -176,7 +175,6 @@ fn unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg() {
         return;
     };
     runtime.block_on(async {
-        let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
         rig.core.world().down = true;
         assert!(recover(&pool, &shared, &key).await.is_err());
@@ -197,7 +195,6 @@ fn restart_recovery_rechecks_dispatch_under_fence_pg() {
         return;
     };
     runtime.block_on(async {
-        let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
         rig.end();
         let (changed_pool, changed_key) = (pool.clone(), key.clone());
@@ -220,7 +217,6 @@ fn mm_final_current_change_keeps_successor_pg() {
         return;
     };
     runtime.block_on(async {
-        let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
         let mut next = rig.record(&shared.token_hash, &key);
         next.execution_nonce = uuid::Uuid::new_v4().simple().to_string();

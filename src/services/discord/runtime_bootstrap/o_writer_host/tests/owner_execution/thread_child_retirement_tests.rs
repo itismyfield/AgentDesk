@@ -62,11 +62,11 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     }
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_631, 733_696_320_000_001_u64);
-    booted(root.path(), parent, child);
+    booted(&root, parent, child);
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
     let state = discord_mock::DiscordMockState::new();
     state.allow_channel(parent);
@@ -80,7 +80,7 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     let ready = host::process_readiness();
     let mut first = ready.hosted_by(child).unwrap();
     let parent_writer = ready.hosted_by(parent).unwrap();
-    let child_dir = root.path().join("o_store").join(child.to_string());
+    let child_dir = root.join("o_store").join(child.to_string());
     let mark = || -> Option<Value> {
         let bytes = std::fs::read(child_dir.join("child_lifecycle")).ok()?;
         Some(serde_json::from_slice(&bytes).unwrap())
@@ -141,7 +141,6 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     assert!(host::channel_accepts(parent));
     assert!(
         !root
-            .path()
             .join("o_store")
             .join(parent.to_string())
             .join("child_lifecycle")
@@ -244,11 +243,11 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
     }
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::tui_o::writer::actor::{Demand, Undelivered};
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_651, 733_696_520_000_001_u64);
-    booted(root.path(), parent, child);
+    booted(&root, parent, child);
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
     let state = discord_mock::DiscordMockState::new();
     state.allow_channel(parent);
@@ -261,7 +260,7 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
     assert!(hosted(&shared, child).await);
     let ready = host::process_readiness();
     let writer = ready.hosted_by(child).unwrap();
-    let child_dir = root.path().join("o_store").join(child.to_string());
+    let child_dir = root.join("o_store").join(child.to_string());
     let mark = || std::fs::read(child_dir.join("child_lifecycle")).ok();
     let children = host::ChildStores;
 
@@ -395,11 +394,11 @@ async fn rowless_thread_start(retired: bool) {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     use poise::serenity_prelude::ChannelId;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
-    booted(root.path(), parent, child);
+    booted(&root, parent, child);
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
     shared.restart.reconcile_done.store(true, Ordering::Release);
     let api = discord_mock::DiscordMockState::new();
@@ -796,12 +795,12 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
     }
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::discord::external_adopt::binding;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_721, 733_697_220_000_001_u64);
-    stored(root.path(), parent, child);
+    stored(&root, parent, child);
     let config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture","channels":{"codex":{"id":parent.to_string(),"runtime":"tui"}}}],
@@ -812,7 +811,7 @@ async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
     native_boot(&shared);
     let _server = serve_bound_child(&shared, parent, child).await;
     let session = uuid::Uuid::new_v4().to_string();
-    let transcript = root.path().join(format!("{session}.jsonl"));
+    let transcript = root.join(format!("{session}.jsonl"));
     let meta = json!({"type":"session_meta", "payload":{"id":session,"source":"cli"}});
     std::fs::write(&transcript, format!("{meta}\n")).unwrap();
     let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
@@ -888,15 +887,15 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     use crate::test_support::wait::{WAIT_CAP, poll_within};
     use std::io::Write;
     use tower::ServiceExt;
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let _binding =
-        crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
+        crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(&root);
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_691, 733_696_920_000_001_u64);
     let session = uuid::Uuid::new_v4().to_string();
-    let transcript = root.path().join(format!("{session}.jsonl"));
+    let transcript = root.join(format!("{session}.jsonl"));
     let append = |rows: &[Value]| {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -909,9 +908,9 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     };
     append(&[json!({"type":"user","uuid":"earlier","sessionId":session,
         "message":{"role":"user","content":"before the bind"}})]);
-    stored(root.path(), parent, child);
+    stored(&root, parent, child);
     let pin = adopted::pin_transcript(&session, &transcript).unwrap();
-    let init = root.path().join(format!("o_store/{child}/init"));
+    let init = root.join(format!("o_store/{child}/init"));
     let mut registered: Value = serde_json::from_slice(&std::fs::read(&init).unwrap()).unwrap();
     registered["sources"] = json!([InitSource {
         source_id: adopted::source_id(&pin),
@@ -992,7 +991,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         json!({"type":"system","subtype":"turn_duration","uuid":"end","sessionId":session}),
     ]);
     assert_eq!(settled_bind_state(&pool, &shared).await, "released");
-    let store = OStore::existing(root.path()).unwrap();
+    let store = OStore::existing(&root).unwrap();
     let era = store.read_era().unwrap().unwrap();
     let own = store.open_channel(&era, child).unwrap().unwrap();
     let posted = (0..own.ledger().next_serial())

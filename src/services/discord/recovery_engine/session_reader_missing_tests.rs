@@ -3,7 +3,6 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::services::provider::ProviderKind;
 
 fn check(missing: bool, provider: ProviderKind) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

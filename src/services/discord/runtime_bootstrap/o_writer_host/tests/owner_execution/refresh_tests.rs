@@ -62,11 +62,11 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     }
     use crate::services::tui_o::channel_policy::Adoption;
     use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 73369496;
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &root)
         .unwrap()
         .unwrap();
     store
@@ -257,7 +257,6 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
     )) {
         return;
     }
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 73369490;
@@ -392,7 +391,6 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
     }
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, custody};
     use crate::services::tui_o::channel_policy::Adoption;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 73369493;
@@ -526,7 +524,6 @@ async fn owner_refresh_foreign_executor_after_transient_failure_stays_suspended_
     }
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, custody};
     use crate::services::tui_o::ownership::GatewayOwnership;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 73369494;
@@ -667,9 +664,9 @@ mod bind_window {
     async fn default_claude_login_is_not_pinned_to_a_config_dir() {
         use crate::services::discord::org_schema::overlay_from_tmux_session;
         use crate::services::session_host::{HostKind, thread_host};
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
-        let cwd = root.path().canonicalize().unwrap();
+        let cwd = root.canonicalize().unwrap();
         let named = cwd.join("work-login");
         let channel = 73_369_701_u64;
         let session = ProviderKind::Claude.build_tmux_session_name(&channel.to_string());
@@ -704,14 +701,14 @@ mod bind_window {
         use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
         use crate::services::discord::external_adopt::{self, AdoptRequest, binding};
         use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         crate::config::session_hosts::install_for_test(Some("mac-a"), &[]);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (parent, thread) = (73_369_711_u64, 733_697_120_000_001_u64);
         let provider = ProviderKind::Claude;
         let (health, shared) = runtime(&pool, provider.clone(), parent, "gateway").await;
-        let (cwd, id) = (root.path().canonicalize().unwrap(), thread.to_string());
+        let (cwd, id) = (root.canonicalize().unwrap(), thread.to_string());
         let mut owner = test_support::owner(&id);
         owner.owner_node = "mac-a".into();
         owner.discord_token_hash = shared.token_hash.clone();
