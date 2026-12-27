@@ -544,6 +544,10 @@ pub fn handle_restart_dcserver(
 pub(crate) mod startup;
 use startup::raise_fd_soft_limit;
 
+pub(super) struct ProcessStartupDoctorEffects {
+    pub(super) api_port: u16,
+}
+
 pub fn handle_dcserver(
     token: Option<String>,
     #[cfg(unix)]
@@ -775,6 +779,7 @@ pub fn handle_dcserver(
         });
         let reconcile = ReconcileBarrier::new(
             startup_provider_count, health_registry.clone(), api_port,
+            std::sync::Arc::new(ProcessStartupDoctorEffects { api_port }),
         );
 
         services::discord::health::spawn_watchdog(api_port);

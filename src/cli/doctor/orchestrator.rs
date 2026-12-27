@@ -17,9 +17,10 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::contract::{DoctorProfile, RunContext, SecurityExposure, Severity};
+use super::contract::{DoctorProfile, SecurityExposure, Severity};
 use super::{health, mailbox};
 use crate::domain::fix_safety::FixSafety;
+use crate::services::discord::startup_doctor::RunContext;
 
 mod api_exposure;
 mod config_dir_checks;
@@ -842,10 +843,9 @@ mod profile_filter_tests {
     use super::db_checks::{checksum_mismatch_evidence, format_checksum_mismatches};
     use super::report_assembly::build_report;
     use super::{
-        Check, CheckGroup, DoctorOptions, HealthSnapshot, check_mailbox_consistency,
-        doctor_profile_includes_check,
+        Check, CheckGroup, DoctorOptions, DoctorProfile, HealthSnapshot, RunContext,
+        check_mailbox_consistency, doctor_profile_includes_check,
     };
-    use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
 
     #[test]

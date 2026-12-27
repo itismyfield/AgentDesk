@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use crate::db::session_status::is_active_status;
 use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, ErrorCode};
-use crate::services::discord::{health, outbound};
+use crate::services::discord::{health, outbound, startup_doctor};
 use crate::services::message_outbox::source_registry::SendCallerClass;
 use crate::services::{disk_monitor, health_diagnostics};
 
@@ -116,7 +116,7 @@ fn provider_deferred_hooks_backlog_recovered(
         && !degraded_reasons.iter().any(|reason| {
             reason
                 .as_str()
-                .is_some_and(crate::cli::doctor::startup::is_provider_deferred_hooks_backlog_reason)
+                .is_some_and(startup_doctor::is_provider_deferred_hooks_backlog_reason)
         })
 }
 
@@ -144,7 +144,7 @@ struct StartupHealth {
 
 fn latest_startup_health(backlog_recovered: Option<bool>, detailed: bool) -> StartupHealth {
     let (doctor, counts) =
-        crate::cli::doctor::startup::latest_startup_doctor_health(detailed, backlog_recovered);
+        startup_doctor::latest_startup_doctor_health(detailed, backlog_recovered);
     let status = startup_status_from_doctor(&doctor);
     let mut degraded_reasons = startup_doctor_count_reasons(counts.failed, counts.warned);
     if matches!(status, "doctor_pending" | "doctor_error") {
@@ -288,7 +288,7 @@ pub async fn startup_doctor_latest_handler(
         return response;
     }
 
-    Json(crate::cli::doctor::startup::latest_startup_doctor_response_json()).into_response()
+    Json(startup_doctor::latest_startup_doctor_response_json()).into_response()
 }
 
 pub async fn stale_mailbox_repair_handler(

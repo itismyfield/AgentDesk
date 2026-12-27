@@ -372,7 +372,7 @@ pub(crate) fn execute(
                 allow_restart,
                 allow_remote,
                 profile,
-                run_context: super::doctor::contract::RunContext::ManualCli,
+                run_context: crate::services::discord::startup_doctor::RunContext::ManualCli,
                 artifact_path: None,
             };
             if json {
