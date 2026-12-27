@@ -1,22 +1,13 @@
-mod herdr;
-pub use herdr::observe as observe_herdr;
-pub(crate) use herdr::resolve_prior_hold;
+mod hosted;
+pub use hosted::observe as observe_hosted;
 #[cfg(any(test, feature = "test-support"))]
-pub use herdr::{Context, Source};
+pub use hosted::{Context, Source};
 
 use std::path::Path;
-#[cfg(any(test, feature = "test-support"))]
-use std::path::PathBuf;
 use std::sync::Arc;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::InputTarget;
 use super::{HostedPane, InputRefusal};
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::busy_inject::{Request, Screen, Veto};
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::provider::CancelToken;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
 
@@ -100,31 +91,8 @@ pub struct BusyOperation {
 
 impl BusyOperation {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn new_for_test(
-        target: InputTarget,
-        program: PathBuf,
-        timing: &'static busy_inject::Timing,
-        declared: bool,
-        cancel: Arc<CancelToken>,
-        writer: Option<String>,
-    ) -> Result<Self, String> {
-        let _ = (program, timing, declared, cancel);
-        Ok(match target {
-            InputTarget::Herdr(target) => {
-                let adapter = herdr::Adapter {
-                    target: Arc::new(target),
-                    writer,
-                    observation: None,
-                };
-                Self::on(adapter)
-            }
-            InputTarget::Refused(refusal) => Self::refused(refusal),
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub fn on_pane_for_test(target: Arc<dyn HostedPane>, writer: String) -> Self {
-        let adapter = herdr::Adapter {
+        let adapter = hosted::Adapter {
             target,
             writer: Some(writer),
             observation: None,
@@ -132,7 +100,7 @@ impl BusyOperation {
         Self::on(adapter)
     }
 
-    fn on(adapter: herdr::Adapter) -> Self {
+    fn on(adapter: hosted::Adapter) -> Self {
         Self {
             host_tag: Some(adapter.target.host()),
             submit: Box::new(move |request| adapter.submit(request)),
@@ -180,15 +148,15 @@ enum_labels!(
 
 #[derive(Clone)]
 pub struct BusyObservation {
-    context: Option<Arc<herdr::Context>>,
+    context: Option<Arc<hosted::Context>>,
     state: BusyState,
     held_reason: Option<HeldReason>,
-    source: Option<herdr::Source>,
+    source: Option<hosted::Source>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl BusyObservation {
-    pub fn context_for_test(&self) -> Option<&herdr::Context> {
+    pub fn context_for_test(&self) -> Option<&hosted::Context> {
         self.context.as_deref()
     }
 
@@ -284,7 +252,7 @@ impl BusyObservation {
         let Some(context) = self.context.as_ref() else {
             return BusyOperation::refused(InputRefusal::Unknown);
         };
-        let adapter = herdr::Adapter {
+        let adapter = hosted::Adapter {
             target: context.target.clone(),
             writer: Some(context.writer.clone()),
             observation: Some(self.clone()),

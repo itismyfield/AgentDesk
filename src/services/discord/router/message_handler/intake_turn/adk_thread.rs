@@ -146,7 +146,7 @@ mod route_claim_tests {
             crate::services::tui_o::channel_policy::install(&boot).unwrap();
             let channel = ChannelId::new(6_342_221);
             let alternate = ChannelId::new(6_342_222);
-            let _herdr = discord::health::HerdrReadyChannel::codex(channel.get());
+            let _hosted = discord::health::HostedReadyChannel::codex(channel.get());
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let (shared, api) = runtime(channel, alternate, root.path(), pool).await;
