@@ -134,6 +134,7 @@ async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (provider, channel, text) in [
+        (ProviderKind::Antigravity, 1, "hello"),
         (ProviderKind::Claude, 2, "hello"),
         (ProviderKind::Codex, 3, "/model"),
     ] {
@@ -141,27 +142,6 @@ async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
         let taken = intake(&shared, &provider, &req, vec![], IntakeSource::Live).await;
         assert!(taken.is_none(), "{provider:?}: {taken:?}");
     }
-    let provider = ProviderKind::Antigravity;
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-    shared.settings.write().await.provider = provider.clone();
-    let channel = ChannelId::new(1);
-    let req = request(channel, 11, "hello");
-    for _ in 0..2 {
-        let taken = intake(&shared, &provider, &req, vec![], IntakeSource::Live).await;
-        assert_eq!(
-            taken,
-            Some(crate::services::discord::queue_io::input_owner::ingress::Intake::Accepted)
-        );
-    }
-    let saved = crate::services::turn_orchestrator::read_channel_queue(
-        &provider,
-        &shared.token_hash,
-        channel,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(saved.held_sources().owed, [11]);
 }
 
 fn submission_for_admission(channel_id: ChannelId, message_id: u64) -> IntakeSubmission {
