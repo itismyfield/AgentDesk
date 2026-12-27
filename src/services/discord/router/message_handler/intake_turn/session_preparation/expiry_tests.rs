@@ -598,7 +598,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
             (root.as_path(), shared.token_hash.as_str()),
             (channel.get(), Some(key.as_str())),
         );
-        recorded_resume_selector(&pool, scope, row)
+        recorded_resume_selector(&pool, &provider, scope, row)
     };
     let transition = shared
         .session_transition_locks

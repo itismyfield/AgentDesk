@@ -9,6 +9,8 @@ use crate::services::discord::commands::{
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
 use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
+#[cfg(unix)]
+use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
 
 mod adk_thread;
@@ -988,8 +990,9 @@ impl TurnStart<'_> {
         #[cfg(unix)]
         let agy_resume = match self.recorded.as_mut() {
             Some(candidate) if !session.expired && !session.cleared => {
+                let known = session.session_id.is_some();
                 candidate
-                    .prompt_selector(shared, session.key.as_deref())
+                    .prompt_selector(shared, session.key.as_deref(), known)
                     .await
             }
             _ => None,
@@ -1233,10 +1236,18 @@ impl TurnStart<'_> {
         let mode = ExecutionMode::for_request(provider, channel.get(), tmux);
         let existing =
             || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);
+        let fast_mode = native_fast_mode_override_for_turn(
+            provider,
+            channel_fast_mode_setting(shared, session.fast_mode_channel).await,
+        );
+        let compact_token_limit =
+            adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
         #[cfg(not(unix))]
         let host: TurnHost = existing().await;
         #[cfg(unix)]
-        let (recorded, host): (_, TurnHost) = if *provider == ProviderKind::Antigravity {
+        let (recorded, host): (_, TurnHost) = if self.recorded.is_some()
+            || uses_relay(provider, channel.get())
+        {
             let handoff = match self.recorded {
                 Some(candidate) => {
                     candidate.stamp_target(&mut turn);
@@ -1245,6 +1256,8 @@ impl TurnStart<'_> {
                         system: &system,
                         model: model.as_deref(),
                         effort: effort.as_deref(),
+                        fast: fast_mode,
+                        compact_token_limit,
                         cwd: &session.path,
                         allowed_tools: &allowed_tools,
                         cancel: &cancel,
@@ -1293,12 +1306,6 @@ impl TurnStart<'_> {
                 shared: shared.clone(),
             })));
         }
-        let fast_mode = native_fast_mode_override_for_turn(
-            provider,
-            channel_fast_mode_setting(shared, session.fast_mode_channel).await,
-        );
-        let compact_token_limit =
-            adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
         let timing = crate::logging::intake_timing::carry();
         #[cfg(unix)]
         let native_context = turn.stored();

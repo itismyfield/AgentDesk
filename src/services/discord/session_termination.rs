@@ -212,7 +212,8 @@ pub async fn capture_turn(
     if state.active_turn_kind.is_background() || matches!(provider, ProviderKind::Unsupported(_)) {
         return Err("unsupported active turn without a row".into());
     }
-    if *provider == ProviderKind::Antigravity && !recorded_turn_open(channel, id, &nonce) {
+    let relayed = crate::services::session_host::surface_policy::uses_relay;
+    if relayed(provider, channel.get()) && !recorded_turn_open(channel, id, &nonce) {
         return Err("active turn differs from delivery record".into());
     }
     Ok(Some(CapturedTurn {
@@ -303,6 +304,7 @@ pub async fn retire_confirmed(
     };
     match outcome {
         Ok(HostedCasOutcome::Written) => {
+            crate::services::hosted_launch::note_ended(owner);
             crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &record.owner.logical_key,
                 Some(&record.execution_nonce),

@@ -110,6 +110,7 @@ impl Activity {
             Record::WriteResult {
                 accepted_start,
                 complete,
+                ..
             } => match self.writes.remove(accepted_start) {
                 None => self.unreadable = true,
                 Some(true) => self.setup_write_failed |= !complete,
@@ -463,6 +464,7 @@ mod tests {
             &Record::WriteResult {
                 accepted_start: 5,
                 complete: true,
+                unsent: false,
             },
             10,
             now,
@@ -529,6 +531,7 @@ mod tests {
         let written = Record::WriteResult {
             accepted_start: id,
             complete: true,
+            unsent: false,
         };
         idle.record(&written, id, now);
     }
@@ -684,6 +687,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: setup.start,
                         complete,
+                        unsent: false,
                     })
                     .unwrap();
             }
@@ -692,6 +696,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: setup.start - 1,
                         complete: false,
+                        unsent: false,
                     })
                     .unwrap();
             }
@@ -718,6 +723,7 @@ mod tests {
                     .append(Record::WriteResult {
                         accepted_start: admitted.start,
                         complete: true,
+                        unsent: false,
                     })
                     .unwrap();
                 state

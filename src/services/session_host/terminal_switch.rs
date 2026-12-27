@@ -7,11 +7,13 @@ use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
+use super::surface_policy::mode;
+use super::terminal_choice::{withheld, withhold_modes};
 use super::thread_host::{
-    PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, registration,
-    switch_resume, switching,
+    PolicyHost, begin_switch, install_choices, install_modes, note_live, order, parent_policy,
+    registration, switch_resume, switching,
 };
-use super::thread_launch::host_of;
+use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -19,16 +21,43 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
+    TerminalMove, begin_terminal_move, end_terminal_move, surfaces, terminal_moves, terminals,
 };
 use crate::services::provider::ProviderKind;
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
+    let restored = restore(pool).await;
+    withhold_modes(restored.as_ref().err().cloned());
+    restored
+}
+
+pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
+    let Err(held) = mode(channel) else {
+        return Ok(());
+    };
+    match withheld() {
+        true => restore_choices(pool).await?,
+        false => restore_modes(pool).await?,
+    }
+    mode(channel).map(drop).map_err(|_| held)
+}
+
+async fn restore_modes(pool: &PgPool) -> Result<(), String> {
+    let read = surfaces(pool).await?.into_iter();
+    install_modes(
+        read.map(|(channel, read)| (channel, read.map(|surface| surface.mode)))
+            .collect(),
+    );
+    Ok(())
+}
+
+async fn restore(pool: &PgPool) -> Result<(), String> {
     let Some(node) = local_node().filter(|_| !local_cores().is_empty()) else {
         return Ok(());
     };
+    restore_modes(pool).await?;
     let saved = terminals(pool).await?.into_iter();
     let registered = |name: &str| hosted_kinds().find(|kind| kind.as_str() == name);
     let known = |(channel, host): (u64, String)| Some((channel, registered(&host)?));
@@ -65,7 +94,7 @@ async fn live_sessions(
             && let Some(host) = host_of(&record)
             && let Ok(channel) = record.owner.channel_id.parse()
         {
-            note_live(channel, Some(host));
+            note_live(channel, Some((host, running_mode(&record))));
             live.push((channel, host, record));
         }
     }

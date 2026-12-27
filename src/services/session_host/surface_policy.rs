@@ -1,6 +1,37 @@
 use poise::serenity_prelude::ChannelId;
 
+use super::terminal_choice::{Mode, choices};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+
+pub fn mode(channel: u64) -> Result<Mode, String> {
+    let relation = relation(channel);
+    let choices = choices();
+    if let Some(error) = &choices.unread {
+        return Err(error.clone());
+    }
+    let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
+    let own = saved(channel)?;
+    let live = choices.live.get(&channel).map(|(_, mode)| *mode);
+    match (live.or(own), relation) {
+        (Some(mode), _) => Ok(mode),
+        (None, Relation::NotChild) => Ok(Mode::default()),
+        (None, Relation::Child { parent }) => Ok(saved(parent)?.unwrap_or_default()),
+        (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
+    }
+}
+
+pub fn relayed(channel: u64) -> bool {
+    mode(channel) == Ok(Mode::Stream)
+}
+
+pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
+    match provider {
+        ProviderKind::Antigravity => true,
+        ProviderKind::Claude | ProviderKind::Codex => relayed(channel),
+        _ => false,
+    }
+}
 
 pub(crate) fn policy_channel(channel: u64) -> u64 {
     match relation(channel) {

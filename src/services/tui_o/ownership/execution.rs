@@ -330,7 +330,7 @@ pub async fn read_observation_on(
         executor,
         generation,
         session_ref,
-        gate: Arc::new(OwnershipGate::for_execution(generation)),
+        gate: OwnershipGate::for_execution(generation).shared(),
     })))
 }
 

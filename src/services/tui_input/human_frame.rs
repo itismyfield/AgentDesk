@@ -81,6 +81,16 @@ fn is_nonce(text: &str) -> bool {
     text.len() == 8 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+pub fn author_and_body(framed: &str) -> Option<(std::num::NonZeroU64, &str)> {
+    let (header, body) = framed.strip_prefix("[User: ")?.split_once(']')?;
+    let (_, author) = untagged(header)
+        .0
+        .strip_suffix(')')?
+        .rsplit_once(" (ID: ")?;
+    let body = body.strip_prefix([' ', '\n']).unwrap_or(body);
+    Some((author.parse().ok()?, body))
+}
+
 pub fn untagged(inner: &str) -> (&str, &str) {
     match inner.rsplit_once(" · ") {
         Some((who, nonce)) if who.ends_with(')') && is_nonce(nonce) => (who, nonce),

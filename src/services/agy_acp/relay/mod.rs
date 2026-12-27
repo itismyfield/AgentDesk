@@ -822,25 +822,30 @@ async fn pump(
         .await??;
         reader = next;
         if let Some((accepted_start, raw)) = pending {
+            let mut sent = 0;
             if writable {
                 writable = tokio::select! {
                     biased;
                     _ = progress.wait_for(|p| p.retiring || p.exited) => false,
                     res = async {
-                        stdin.write_all(&raw).await?;
+                        while sent < raw.len() {
+                            sent += match stdin.write(&raw[sent..]).await? {
+                                0 => return Err(io::ErrorKind::WriteZero.into()),
+                                written => written,
+                            };
+                        }
                         stdin.flush().await
                     } => res.is_ok(),
                 };
-            } else {
-                writable = false;
             }
-            let complete = writable;
+            let (complete, unsent) = (writable, sent == 0);
             shared
                 .with(move |s| {
                     s.input_failed |= !complete;
                     s.append(Record::WriteResult {
                         accepted_start,
                         complete,
+                        unsent,
                     })
                 })
                 .await?;
@@ -857,7 +862,6 @@ async fn pump(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod steering_tests {
-    use super::super::dialect::Dialect;
     use super::super::recorded_steering::SteeringSeat;
     use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -898,11 +902,14 @@ pub mod steering_tests {
         gateway: u64,
     ) -> impl Drop + use<> {
         let mut end = controller.frontier().await.unwrap();
-        while output::recorded_prompt(dir, header, key).unwrap().is_none() {
+        let dialect = loop {
+            if let Some(prompt) = output::recorded_prompt(dir, header, key).unwrap() {
+                break prompt.output.dialect;
+            }
             end = controller.after(end).await.unwrap();
-        }
+        };
         let epoch = controller.steering_epoch().unwrap();
-        SteeringSeat::register(dir, header, key, epoch, (Dialect::Agy, gateway), None)
+        SteeringSeat::register(dir, header, key, epoch, (dialect, None, gateway), None)
     }
 
     pub fn assert_steered(dir: &Path, header: &Header, key: TurnKey, message: u64) {

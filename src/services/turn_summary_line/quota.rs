@@ -331,6 +331,22 @@ fn profile_quota(
     fresh(*fetched, now).then_some(*quota)?.current(now)
 }
 
+pub(crate) fn for_profile(
+    (provider, profile): (&str, &str),
+    channel: u64,
+    now: DateTime<Utc>,
+) -> Option<Quota> {
+    let cache = CACHE.try_read().ok()?;
+    if (provider, profile) != ("claude", "default") {
+        return profile_quota(&cache, provider, profile, now);
+    }
+    let launched = cache.profiles.get(&(provider.to_string(), channel))?;
+    let account = launched.default_claude_account?;
+    drop(cache);
+    let response = CswapService::global().cached_accounts_for_summary()?;
+    (response.active_account_number == Some(account)).then(|| claude(&response, now))?
+}
+
 pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
     let cache = CACHE.try_read().ok()?;
     profile_quota(&cache, "codex", profile, Utc::now())

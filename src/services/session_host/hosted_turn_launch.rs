@@ -9,6 +9,7 @@ use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted::transport::socket_witness;
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
+use super::terminal_choice::{Mode, note_live};
 use super::thread_host::{end_switch, hosted_parent, switch_resume, switching};
 use super::traits::InteractiveSessionHost;
 use super::{
@@ -401,6 +402,8 @@ impl<'a> Place<'a> {
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };
+        let mode = Mode::running(&self.owner.provider, self.relay.is_some());
+        note_live(self.channel, Some((self.kind, mode)));
         match self.record_evidence(&row, &nonce, (handle, process)) {
             Ok(location) => Ok(HostedLaunchOutcome::Launched {
                 execution_nonce: nonce,

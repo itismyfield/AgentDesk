@@ -335,7 +335,7 @@ where
         let channel = actor.writer.channel();
         let hosted = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
         if hosted
-            || crate::services::tui_o::turn_mode::transcript_turns(channel)
+            || crate::services::tui_o::turn_mode::confirmed(channel)
             || crate::services::tui_o::cutover::thread_child(channel)
         {
             let asked = owing.demand.asked();

@@ -244,6 +244,8 @@ pub enum Record {
     WriteResult {
         accepted_start: u64,
         complete: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsent: bool,
     },
     Barrier {
         frozen_epoch: u64,

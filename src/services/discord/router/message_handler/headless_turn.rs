@@ -181,7 +181,7 @@ async fn start_reserved_headless_turn_admitted(
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
-    if reservation.agy_compact && (!recorded_ready || provider != ProviderKind::Antigravity) {
+    if reservation.agy_compact && !recorded_ready {
         return Err(HeadlessTurnStartError::InvalidTarget(
             "agy recorded writer unavailable".into(),
         ));

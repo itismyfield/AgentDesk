@@ -7,7 +7,7 @@ mod child_record;
 pub mod dialect;
 mod idle;
 pub mod retention;
-pub use idle::{IdleRelay, close_relay, end_relay};
+pub use idle::{IdleRelay, close_relay, end_relay, leave_quiet};
 mod model;
 pub use model::{ModelOptions, effort_suffix};
 pub mod plan;
@@ -91,9 +91,10 @@ impl Launch {
             return Ok(());
         };
         let path = resolution.resolved_path.as_deref().unwrap_or_default();
-        let (version, _) = crate::services::platform::binary_resolver::probe_resolved_binary_version(
-            path, resolution,
-        );
+        let (version, _) =
+            crate::services::platform::binary_resolver::probe_resolved_binary_version(
+                path, resolution,
+            );
         let number = version.as_deref().map(|text| {
             let start = text.find(|c: char| c.is_ascii_digit());
             &text[start.unwrap_or(text.len())..]

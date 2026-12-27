@@ -608,6 +608,12 @@ pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> 
     )
 }
 
+pub fn note_ended(owner: &HostedOwner) {
+    if let Ok(channel) = owner.channel_id.parse() {
+        session_host::terminal_choice::note_live(channel, None);
+    }
+}
+
 async fn retire_own_pending_as(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
@@ -624,9 +630,11 @@ async fn retire_own_pending_as(
                 && record.location.as_ref() == placed
                 && record.expected.is_none() =>
         {
-            retire_pg(pool, &current, owner, nonce)
-                .await
-                .map_err(|e| format!("{e:?}"))
+            let retired = retire_pg(pool, &current, owner, nonce).await;
+            if retired == Ok(HostedCasOutcome::Written) {
+                note_ended(owner);
+            }
+            retired.map_err(|e| format!("{e:?}"))
         }
         _ => Err("the row is no longer this launch's Pending".into()),
     }

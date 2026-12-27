@@ -184,8 +184,9 @@ impl HostedExecution {
     ) -> Result<bool, sqlx::Error> {
         let owner = &self.owner;
         sqlx::query(
-            "UPDATE sessions SET raw_provider_session_id=NULL
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
+            "UPDATE sessions SET raw_provider_session_id=NULL,
+                    claude_session_id=CASE WHEN provider='antigravity' THEN claude_session_id END
+               WHERE provider=$7 AND identity_kind='discord_channel'
                  AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
                  AND hosted_execution=$4 AND raw_provider_session_id=$5
                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
@@ -196,6 +197,7 @@ impl HostedExecution {
         .bind(Json(self))
         .bind(selector)
         .bind(turn_nonce)
+        .bind(&owner.provider)
         .execute(pool)
         .await
         .map(|result| result.rows_affected() == 1)
@@ -211,8 +213,11 @@ impl HostedExecution {
         let owner = &self.owner;
         sqlx::query(
             "UPDATE sessions SET raw_provider_session_id=$1, status='turn_active',
-                    active_turn_nonce=$7, last_heartbeat=NOW()
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                    active_turn_nonce=$7, last_heartbeat=NOW(), provider_resume_fence=NULL,
+                    claude_session_id=CASE WHEN provider='antigravity' THEN claude_session_id ELSE $1 END,
+                    claude_session_id_recorded_at=CASE WHEN provider='antigravity' OR claude_session_id=$1
+                        THEN claude_session_id_recorded_at ELSE NOW() END
+               WHERE provider=$8 AND identity_kind='discord_channel'
                  AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
                  AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))",
@@ -224,6 +229,7 @@ impl HostedExecution {
         .bind(Json(self))
         .bind(previous)
         .bind(turn_nonce)
+        .bind(&owner.provider)
         .execute(pool)
         .await
         .map(|result| result.rows_affected() == 1)
@@ -238,7 +244,7 @@ impl HostedExecution {
         let owner = &self.owner;
         sqlx::query(
             "UPDATE sessions SET last_heartbeat=NOW()
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
+               WHERE provider=$7 AND identity_kind='discord_channel'
                  AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
                  AND hosted_execution=$4 AND raw_provider_session_id=$5
                  AND active_turn_nonce=$6 AND status='turn_active'",
@@ -249,6 +255,7 @@ impl HostedExecution {
         .bind(Json(self))
         .bind(selector)
         .bind(turn_nonce)
+        .bind(&owner.provider)
         .execute(pool)
         .await
         .map(|result| result.rows_affected() == 1)

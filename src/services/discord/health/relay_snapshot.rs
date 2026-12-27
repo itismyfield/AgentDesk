@@ -1,6 +1,8 @@
 use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
+#[cfg(unix)]
+use crate::services::{provider::ProviderKind, session_host::surface_policy::uses_relay};
 
 pub(super) struct RelayHealthBuildInput {
     pub(super) provider: String,
@@ -29,13 +31,13 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
     let observed_at_ms = chrono::Utc::now().timestamp_millis();
     #[cfg(unix)]
     let writer_active = input.mailbox_has_cancel_token
-        && match input.provider.as_str() {
-            "claude" | "codex" => {
+        && match ProviderKind::from_str(&input.provider) {
+            Some(provider) if uses_relay(&provider, input.channel_id) => {
+                crate::services::tui_o::writer::agy_delivery::custody_open(input.channel_id)
+            }
+            Some(ProviderKind::Claude | ProviderKind::Codex) => {
                 crate::services::tui_o::cutover::owns_output(input.channel_id)
                     && crate::services::tui_o::writer::host::channel_accepts(input.channel_id)
-            }
-            "antigravity" => {
-                crate::services::tui_o::writer::agy_delivery::custody_open(input.channel_id)
             }
             _ => false,
         };

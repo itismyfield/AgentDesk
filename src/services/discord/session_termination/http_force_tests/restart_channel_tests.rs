@@ -1855,7 +1855,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         assert_eq!(cwd, own);
         assert_eq!(
             agy_delivery::recorded_resume_selector(
-                &node.pool, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
+                &node.pool, &provider, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
             )
             .await
             .as_deref(),
@@ -1880,7 +1880,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         assert!(untouched.elapsed().unwrap() > Duration::from_secs(2 * 86_400));
         assert_eq!(
             agy_delivery::recorded_resume_selector(
-                &node.pool, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
+                &node.pool, &provider, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
             )
             .await
             .as_deref(),

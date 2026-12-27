@@ -97,6 +97,14 @@ pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleR
     Ok(relay)
 }
 
+pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
+    let scope = record.clone();
+    match tokio::task::spawn_blocking(move || inspect(&scope)).await?? {
+        Some((dir, header, _, end)) => relay::retire_quiet(&dir, header, end).await,
+        None => Ok(false),
+    }
+}
+
 pub async fn close_relay(record: &HostedExecution) -> io::Result<bool> {
     match tokio::time::timeout(CLOSE_LIMIT, end_relay(record, false)).await {
         Ok(relay) => Ok(relay? == IdleRelay::Sealed),

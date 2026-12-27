@@ -156,7 +156,9 @@ pub async fn prompt_recorded(
         }
     };
     match result {
-        Err(PromptFailure::Unsent(reason)) if handed_off => Err(PromptFailure::Held(reason)),
+        Err(PromptFailure::Unsent(reason)) if handed_off && reason != output::UNSENT => {
+            Err(PromptFailure::Held(reason))
+        }
         other => other,
     }
     .map_err(|failure| failure.naming(dialect))
@@ -227,10 +229,8 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
 
 impl output::RecordedPrompt {
     pub(crate) fn recover_display(&self, dir: &Path, header: &Header, authority: Authority<'_>) {
-        if !self.output.dialect.streams() {
-            begin_display((dir, header, self.ownership().0), authority, false);
-            self.display(authority.1);
-        }
+        begin_display((dir, header, self.ownership().0), authority, false);
+        self.display(authority.1);
     }
 
     fn display(&self, epoch: u64) {
@@ -334,9 +334,7 @@ async fn drive(
 ) -> Result<(), PromptFailure> {
     let steering = observer.steering_enabled() && request.prompt != "/compact";
     let relay = (launch.dir(), launch.header(), request.key);
-    if dialect == Dialect::Agy {
-        begin_display(relay, authority, true);
-    }
+    begin_display(relay, authority, true);
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), steering)
         .await
@@ -549,7 +547,6 @@ async fn drive(
             }
             if let Some(setup_done) = setup_done.take() {
                 let _ = setup_done.send(());
-                observer.on_handed_off();
             }
             let seat = driver.seat(relay, observer.steering_cancel());
             let heartbeat_interval = observer.heartbeat_interval();
@@ -590,10 +587,11 @@ async fn drive(
                     .as_mut()
                     .ok_or("agy foreground receipt changed")?;
                 let retry = reader.classify(baseline.as_ref());
-                if reader.write_confirmed()
-                    && let Some(token) = recovery_capture.take()
-                {
-                    token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
+                if reader.write_confirmed() {
+                    observer.on_handed_off();
+                    if let Some(token) = recovery_capture.take() {
+                        token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
+                    }
                 }
                 advanced |= progress > seen;
                 seen = progress;
@@ -622,7 +620,11 @@ async fn drive(
                 }
             }
         };
-        if !drive_with_cancel(relay, &control, request.cancel, authority, forward).await? {
+        let again = drive_with_cancel(relay, &control, request.cancel, authority, forward).await;
+        if *handed_off && !matches!(&again, Err(reason) if reason == output::UNSENT) {
+            observer.on_handed_off();
+        }
+        if !again? {
             return Ok(());
         }
     }
@@ -735,19 +737,13 @@ async fn reattach_prompt(
     }
     let (pending, cancelling) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
-    let registered = Dialect::ALL
-        .into_iter()
-        .map(|d| (d, crate::services::tui_o::ownership::gate(d.id())))
-        .find(|(_, gate)| std::ptr::eq(gate.as_ref(), authority.0));
     let mut driver = Driver {
         controller,
         prompt_reader: Some(reader),
         prefix: Prefix::open(dir, header).map_err(error)?,
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
-        dialect: registered
-            .as_ref()
-            .map_or(Dialect::Agy, |(dialect, _)| *dialect),
+        dialect: prompt.output.dialect,
         cancelling,
         cancel: cancel.map(Arc::as_ref),
         authority,
@@ -755,7 +751,7 @@ async fn reattach_prompt(
     let stop = cancel
         .cloned()
         .unwrap_or_else(|| Arc::new(CancelToken::new()));
-    if let Some((_, gate)) = registered
+    if let Some(gate) = authority.0.handle()
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
         driver.reply_pending(pending).await?;
@@ -1204,7 +1200,7 @@ impl Driver<'_> {
             source.1,
             source.2,
             self.controller.steering_epoch()?,
-            (self.dialect, self.authority.1),
+            (self.dialect, self.authority.0.handle(), self.authority.1),
             cancel,
         ))
     }

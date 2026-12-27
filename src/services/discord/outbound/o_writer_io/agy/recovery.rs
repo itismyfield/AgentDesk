@@ -2,7 +2,7 @@ use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::
 use crate::services::discord::{SharedData, serenity::Http};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::{
-    ownership,
+    cutover::{intake_route::relay_gate, with_boot_channels},
     writer::agy_delivery::{LatePort, autonomous, boot_recovery},
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
@@ -42,16 +42,18 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     };
     let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
     for relay in recover_channels(shared, only, connect).await {
-        if autonomous::watched(relay.1.destination, relay.1.execution_nonce) {
+        let channel = relay.1.destination;
+        let gate = with_boot_channels(|boot| relay_gate(boot?, provider.as_str(), channel));
+        let Some(gate) = gate.filter(|_| !autonomous::watched(channel, relay.1.execution_nonce))
+        else {
             continue;
-        }
+        };
         let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
         let Some(port) = connect.await else {
             return;
         };
         let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
         let projection = o_writer_io::agy::AgyProjection(shared.clone());
-        let gate = ownership::gate(provider.as_str());
         autonomous::watch(root.clone(), relay, gate, (port, lease, projection));
     }
 }
@@ -110,7 +112,7 @@ pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) -> Vec<u64> {
     };
     use serenity::{ChannelId, UserId};
 
-    if shared.provider != ProviderKind::Antigravity {
+    if Dialect::named(shared.provider.as_str()).is_none() {
         return Vec::new();
     }
     let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {

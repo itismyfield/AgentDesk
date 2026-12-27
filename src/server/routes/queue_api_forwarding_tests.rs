@@ -368,6 +368,7 @@ async fn recorded_cancel_case(provider: crate::services::provider::ProviderKind)
                         if let Record::WriteResult {
                             accepted_start,
                             complete,
+                            ..
                         } = entry.record
                             && accepted_start == accepted.start
                         {

@@ -108,7 +108,8 @@ pub async fn load_local_codex_retained_sources_pg(
         "SELECT DISTINCT hosted_execution->'source_ref'->>'initial_source'
          FROM sessions WHERE provider = 'codex'
          AND hosted_execution->'owner'->>'owner_node' = $2
-         AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL AND {TRANSCRIPT_RETAINED}",
+         AND hosted_execution->'source_ref'->>'initial_source' !~ '^[0-9a-f-]{{36}}:'
+         AND {TRANSCRIPT_RETAINED}",
     )))
     .bind(idle_limit.as_secs_f64())
     .bind(local_node)

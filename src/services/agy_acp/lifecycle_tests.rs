@@ -528,7 +528,7 @@ mod recorded_relay {
             server.await.unwrap().unwrap();
             let end = std::fs::metadata(dir.join(LOG)).unwrap().len();
             assert!(rows(&dir, &id, end).iter().any(|row| matches!(row.record,
-                Record::WriteResult { accepted_start, complete: true } if accepted_start == accepted.start)));
+                Record::WriteResult { accepted_start, complete: true, .. } if accepted_start == accepted.start)));
             assert_eq!(std::fs::read(dir.join("received")).unwrap(), raw);
         }).await.unwrap();
     }
@@ -783,7 +783,7 @@ os._exit(0)"#;
             loop {
                 let prefix = rows(&dir, &id, client.frontier().await.unwrap());
                 assert!(!prefix.iter().any(|e| matches!(e.record, Record::Exit { .. })));
-                if prefix.iter().any(|e| matches!(e.record, Record::WriteResult { accepted_start, complete: false } if accepted_start == accepted.start)) {
+                if prefix.iter().any(|e| matches!(e.record, Record::WriteResult { accepted_start, complete: false, .. } if accepted_start == accepted.start)) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;

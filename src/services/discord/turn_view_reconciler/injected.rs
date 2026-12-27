@@ -197,11 +197,9 @@ impl TurnViewReconciler {
                 return delivery;
             }
         }
-        let observed = *provider == crate::services::provider::ProviderKind::Antigravity
-            || crate::services::discord::turn_presence::supervisor::observes(
-                provider,
-                target.channel_id.get(),
-            );
+        let channel = target.channel_id.get();
+        let observed = crate::services::session_host::surface_policy::uses_relay(provider, channel)
+            || crate::services::discord::turn_presence::supervisor::observes(provider, channel);
         self.note_busy_injected(shared, target, identity, observed)
             .await
     }

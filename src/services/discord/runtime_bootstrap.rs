@@ -334,6 +334,8 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         spawns::run_bot_spawn_execution_runtime_tasks(&shared, &provider);
         run_bot_spawn_sigterm_handler(&shared, provider.clone());
         o_writer_host::spawn_execution(&shared, &provider, Some(tui_o));
+        #[cfg(unix)]
+        spawns::run_bot_spawn_recorded_recovery(&shared).await;
         queued_recovery::restore_worker_queues(&shared, &provider).await;
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         reconcile.arrive(Some(&provider)).await;
@@ -405,6 +407,8 @@ pub(in crate::services::discord) async fn start_standby_runtime(
     token_hash: &str,
     handback_breaker: GatewayHandbackBreaker,
 ) {
+    #[cfg(unix)]
+    spawns::run_bot_spawn_recorded_recovery(shared).await;
     register_standby_and_settle_reconcile(health_registry, provider, shared, || {
         o_writer_host::spawn_execution(shared, provider, Some(tui_o));
         spawns::run_bot_spawn_execution_runtime_tasks(shared, provider);

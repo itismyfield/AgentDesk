@@ -633,7 +633,7 @@ async fn adapter_options_follow_advertised_capabilities() {
 async fn steering_waits_for_the_recorded_outcome() {
     for (dialect, answer, expected) in [
         (Dialect::Claude, Some("injected"), Steered::Joined),
-        (Dialect::Codex, Some("startedNewTurn"), Steered::Joined),
+        (Dialect::Codex, Some("startedNewTurn"), Steered::Started),
         (Dialect::Claude, Some("promptRequired"), Steered::Declined),
         (Dialect::Codex, Some("failed"), Steered::Declined),
         (Dialect::Codex, None, Steered::Refused),
@@ -704,7 +704,7 @@ async fn steering_waits_for_the_recorded_outcome() {
             assert_eq!(prompt.output.body, "answer");
             assert_eq!(
                 prompt.steered.contains(&404),
-                expected == Steered::Joined,
+                matches!(expected, Steered::Joined | Steered::Started),
                 "{answer:?}"
             );
         })

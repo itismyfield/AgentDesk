@@ -448,6 +448,7 @@ async fn retire_idle_agy(
         == HostedCasOutcome::Written
     {
         tx.commit().await.map_err(db)?;
+        crate::services::hosted_launch::note_ended(&record.owner);
         crate::services::tui_prompt_dedupe::withhold_hosted_execution(
             &record.owner.logical_key,
             Some(candidate_nonce),
@@ -674,6 +675,7 @@ mod agy_idle_tests {
         assert_eq!(selector.cwd.as_deref(), Some("/workspace"));
         let resume = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
             &pool,
+            &Antigravity,
             (root.path(), &owned.discord_token_hash),
             (channel, Some(key)),
         )

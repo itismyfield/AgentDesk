@@ -19,7 +19,7 @@ pub enum PolicyHost {
 }
 
 use super::terminal_choice::{Choices, choices};
-pub use super::terminal_choice::{registration, switch_resume};
+pub use super::terminal_choice::{Mode, install_modes, note_live, registration, switch_resume};
 
 #[cfg(unix)]
 pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -55,15 +55,6 @@ pub fn end_switch(channel: u64, committed: bool) {
     }
 }
 
-pub fn note_live(channel: u64, host: Option<HostKind>) {
-    let mut choices = choices();
-    let live = &mut choices.live;
-    match host {
-        Some(host) => live.insert(channel, host),
-        None => live.remove(&channel),
-    };
-}
-
 fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
     let choices = choices();
     let Choices {
@@ -72,7 +63,7 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         live,
         ..
     } = &*choices;
-    let live = parent.and_then(|_| live.get(&channel));
+    let live = parent.and_then(|_| live.get(&channel).map(|(host, _)| host));
     let moving = |channel| switching.get(&channel).map(|(host, _)| host);
     let own = moving(channel).or(live);
     let inherited = || moving(parent?).or_else(|| saved.get(&parent?));

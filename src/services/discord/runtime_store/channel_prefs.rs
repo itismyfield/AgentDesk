@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use crate::db::postgres::shared_config::{delete_kv_meta, put_kv_meta};
 use crate::domain::host_observation::EffortResume;
+use crate::services::session_host::terminal_choice::Mode;
 
 pub(super) async fn load(pool: &PgPool, key: &str) -> Result<Option<String>, String> {
     sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
@@ -56,6 +57,28 @@ async fn by_channel(pool: &PgPool, prefix: &str) -> Result<HashMap<u64, String>,
 
 pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, String>, String> {
     by_channel(pool, TERMINAL).await
+}
+
+const SURFACE: &str = "channel_pref:tuimode:";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Surface {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(default)]
+    pub applied: Mode,
+}
+
+pub async fn surfaces(pool: &PgPool) -> Result<HashMap<u64, Result<Surface, String>>, String> {
+    let saved = by_channel(pool, SURFACE).await?.into_iter();
+    let read = |(channel, value): (u64, String)| {
+        let read = serde_json::from_str(&value);
+        (
+            channel,
+            read.map_err(|error| format!("channel mode: {error}")),
+        )
+    };
+    Ok(saved.map(read).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

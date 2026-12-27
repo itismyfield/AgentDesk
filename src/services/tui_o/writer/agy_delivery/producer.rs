@@ -6,7 +6,9 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{Journal, LiveReplay, LiveTransport, Plan, TurnLease, translate::Translations};
+use super::{
+    Journal, LiveReplay, LiveTransport, Plan, Projection, TurnLease, translate::Translations,
+};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -186,7 +188,7 @@ pub(super) async fn resolve_pending(
         .parse()
         .map_err(|_| "agy Pending destination is invalid")?;
     let target = crate::services::tui_o::cutover::boot_snapshot()
-        .and_then(|boot| boot.agy_target(channel))
+        .and_then(|boot| boot.relay_target(channel))
         .ok_or("agy Pending destination is not authorized")?;
     let endpoint = recorded_channel_endpoint(channel, target.logical_channel())
         .ok_or("agy Pending endpoint is not local")?;
@@ -293,19 +295,21 @@ pub(super) async fn inspect_bound(
 
 pub async fn recorded_resume_selector(
     pool: &PgPool,
+    provider: &ProviderKind,
     (root, token_hash): (&Path, &str),
     (channel, session_key): (u64, Option<&str>),
 ) -> Option<String> {
-    let owner = turn_host::expected_owner(&ProviderKind::Antigravity, channel, session_key)
-        .filter(|owner| {
-            owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
-        })?;
+    let dialect = Dialect::named(provider.as_str())?;
+    let owner = turn_host::expected_owner(provider, channel, session_key).filter(|owner| {
+        owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
+    })?;
     let HostedLookup::Found(current) =
         load_hosted_execution_pg(pool, lookup(&owner, SessionIdentityKind::DiscordChannel)).await
     else {
         return None;
     };
-    if !matches!(&current.record, HostedRecord::Known(record) if record.owner == owner && record.source_ref.initial_source.is_some())
+    if !matches!(&current.record, HostedRecord::Known(record) if record.owner == owner
+        && (dialect.streams() || record.source_ref.initial_source.is_some()))
     {
         return None;
     }
@@ -314,7 +318,20 @@ pub async fn recorded_resume_selector(
         .await
         .ok()??
         .raw_provider_session_id
-        .filter(|id| agy_acp::session_files::is_native_session_id(id))
+        .filter(|id| dialect.is_session_id(id))
+}
+
+async fn replace_quiet(
+    pool: &PgPool,
+    current: &HostedObservation,
+) -> Result<HostedObservation, ProduceFailure> {
+    let HostedRecord::Known(record) = &current.record else {
+        return Err("agy recorded session is unreadable".into());
+    };
+    if !agy_acp::leave_quiet(record).await.map_err(problem)? {
+        return Err("activity_not_quiet".into());
+    }
+    Ok(retire(pool, current, record).await?)
 }
 
 pub async fn prepare_recorded(
@@ -322,7 +339,7 @@ pub async fn prepare_recorded(
     pool: &PgPool,
     (channel, logical_channel): (u64, u64),
     (session_key, token_hash): (&str, &str),
-    request: &ProviderTurnRequest,
+    (request, resume): (&ProviderTurnRequest, Option<bool>),
     context: ProviderExecutionContext,
     admission: PendingAdmission<'_>,
 ) -> Result<(Placement, TurnHost), ProduceFailure> {
@@ -342,7 +359,8 @@ pub async fn prepare_recorded(
     let mut source = None;
     let mut selector = None;
     if let HostedRecord::Known(record) = &current.record {
-        if record.source_ref.initial_source.is_some() {
+        let recorded = record.source_ref.initial_source.is_some();
+        if (dialect.streams() && resume == Some(true)) || (!dialect.streams() && recorded) {
             selector = current
                 .provider_session_ids(pool)
                 .await?
@@ -432,16 +450,20 @@ pub async fn prepare_recorded(
     };
     let mut resident_launch = None;
     if let Some(source) = source {
-        let launch = RelayLaunch::reopen(&root, place.clone(), &source, &provider_launch)
-            .map_err(problem)?;
-        if let Some(retired) = inspect_bound(pool, &current, &launch, selector.as_deref()).await? {
+        let reopened = RelayLaunch::reopen(&root, place.clone(), &source, &provider_launch);
+        let retired = match &reopened {
+            Ok(launch) => inspect_bound(pool, &current, launch, selector.as_deref()).await?,
+            Err(_) if dialect.streams() => Some(replace_quiet(pool, &current).await?),
+            Err(error) => return Err(problem(error).into()),
+        };
+        if let Some(retired) = retired {
             current = retired;
             place.execution_nonce = Uuid::new_v4();
         } else {
-            resident_launch = Some(launch)
+            resident_launch = reopened.ok();
         }
     }
-    let enabled = agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let enabled = dialect.streams() || agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     let execution =
         ExecutionPlan::select(enabled, request.provider == provider, Some(place.clone()));
     if execution.recorded.is_none() {
@@ -542,6 +564,7 @@ pub async fn produce_recorded<'a>(
     turn: ApprovedTurn<'a>,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
+    projection: &(impl Projection + Sync),
 ) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let plan = turn.placement.launch.plan();
     if turn.placement.execution.driver != Driver::Acp
@@ -552,6 +575,7 @@ pub async fn produce_recorded<'a>(
             "agy recorded execution was not approved".into(),
         ));
     }
+    let streams = Dialect::named(&plan.owner.provider).is_some_and(Dialect::streams);
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
     let reserve = || Journal::live_recorded(turn.root, turn.lease, source, turn.origin, true);
     let mut live = LiveReplay::start(
@@ -563,13 +587,14 @@ pub async fn produce_recorded<'a>(
     .map_err(problem)?;
     let channel = turn.lease.key.destination.get();
     let cancel = turn.cancel.clone();
-    let failure = match launch_and_prompt(turn, port, delivery, &mut live).await {
+    let failure = match launch_and_prompt(turn, (port, delivery, projection), &mut live).await {
         Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
         ProduceFailure::Refused(_) => false,
+        ProduceFailure::Unsent(reason) if streams => !agy_acp::login_required(reason),
         ProduceFailure::Unsent(reason) => matches!(
             reason.as_str(),
             "relay_ended"
@@ -578,6 +603,7 @@ pub async fn produce_recorded<'a>(
                 | "activity_not_quiet"
                 | "session_mismatch"
                 | "setup_incomplete"
+                | "prompt_unsent"
                 | "cli_launch_failed"
                 | "agy recorded turn awaits custody recovery"
         ),
@@ -590,7 +616,7 @@ pub async fn produce_recorded<'a>(
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
         ProduceFailure::Refused(notice) => live.seal_refused(notice),
-        ProduceFailure::Unsent(reason) if crate::services::agy_acp::login_required(reason) => {
+        ProduceFailure::Unsent(reason) if agy_acp::login_required(reason) => {
             live.seal_unsent(FailureCause::Authentication)
         }
         _ => live.seal_unsent(FailureCause::Other),
@@ -672,8 +698,11 @@ pub(super) async fn launch_bound(
 
 async fn launch_and_prompt(
     turn: ApprovedTurn<'_>,
-    port: &impl LiveTransport,
-    delivery: &impl DeliveryLease,
+    (port, delivery, projection): (
+        &impl LiveTransport,
+        &impl DeliveryLease,
+        &(impl Projection + Sync),
+    ),
     live: &mut LiveReplay<'_>,
 ) -> Result<Plan, ProduceFailure> {
     if crate::services::provider::cancel_requested(turn.cancel.as_deref()) {
@@ -722,6 +751,7 @@ async fn launch_and_prompt(
         live,
         port,
         delivery,
+        projection,
         pool: turn.pool,
         record: *record,
         raw,
@@ -760,7 +790,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
     format!("agy recorded custody held: {error:?}")
 }
 
-struct Writer<'a, 'b, P, L> {
+struct Writer<'a, 'b, P, L, J> {
     translations: Translations,
     heartbeat_interval: std::time::Duration,
     root: &'a Path,
@@ -768,6 +798,7 @@ struct Writer<'a, 'b, P, L> {
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
+    projection: &'a J,
     pool: &'a PgPool,
     record: HostedExecution,
     raw: Option<String>,
@@ -786,17 +817,21 @@ pub async fn footer_quota(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
+    use crate::services::turn_summary_line::quota;
+    if !usage_footer::enabled(Some(pool), channel).await {
         return None;
     }
-    crate::services::turn_summary_line::quota::antigravity::for_prompt(
-        Some(DEFAULT_PROFILE_ID),
-        model,
-        now,
-    )
+    if overlay.provider != ProviderKind::Antigravity {
+        let profile = (overlay.provider.as_str(), overlay.profile_id.as_str());
+        return quota::for_profile(profile, channel, now);
+    }
+    let profile = overlay.is_default().then_some(DEFAULT_PROFILE_ID)?;
+    quota::antigravity::for_prompt(Some(profile), model, now)
 }
 
-impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
+    for Writer<'_, '_, P, L, J>
+{
     fn may_recover(&self) -> bool {
         self.plan.is_none() && self.live.may_recover()
     }
@@ -895,10 +930,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             tracing::warn!(?error, "agy activity remains in custody");
         }
         if prompt.terminal.is_some() {
-            let (key, execution) = prompt.ownership();
-            let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
-                .await
-                .map_err(problem)?;
+            let steering = self.projection.steering(prompt).await?;
             let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
             let quota = footer_quota(
                 self.pool,
@@ -910,10 +942,10 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             .await;
             let plan = self
                 .live
-                .seal(prompt, Some((self.started, ended)), &members, quota)
+                .seal(prompt, Some((self.started, ended)), steering, quota)
                 .map_err(problem)?;
             std::mem::take(&mut self.translations)
-                .park((key, execution), plan.done_body().is_some());
+                .park(prompt.ownership(), plan.done_body().is_some());
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));
             }
