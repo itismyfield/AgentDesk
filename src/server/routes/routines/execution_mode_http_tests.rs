@@ -274,9 +274,11 @@ impl PromptInputProbe {
 impl RoutineBotHttpPort for PromptInputProbe {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
-            Ok(crate::services::discord::health::routine_http_target(
-                self.http.clone(),
-            ))
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
         })
     }
     fn input_target<'a>(
@@ -287,9 +289,11 @@ impl RoutineBotHttpPort for PromptInputProbe {
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         Box::pin(async move {
             assert_eq!((provider, parent, thread), self.route);
-            Ok(crate::services::discord::health::routine_http_target(
-                self.http.clone(),
-            ))
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
         })
     }
     fn post_notice<'a>(

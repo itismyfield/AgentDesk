@@ -17,7 +17,7 @@ use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
 use crate::services::discord::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::discord::router::HeadlessTurnStartError;
-use crate::services::discord::session_runtime::resolve_channel_name;
+use crate::services::discord::session_runtime::{read_thread_parent, resolve_channel_name};
 use crate::services::discord::settings::validate_bot_channel_routing;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
@@ -122,21 +122,6 @@ pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
             Box::pin(async move { post_routine_notice(&http, channel, content).await })
         },
     )
-}
-
-pub(crate) async fn read_thread_parent(
-    http: &poise::serenity_prelude::Http,
-    thread: poise::serenity_prelude::ChannelId,
-) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
-    use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
-    use poise::serenity_prelude::{Channel, ChannelId};
-    match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
-        Channel::Guild(channel) if channel.id == thread => {
-            crate::services::channel_roles::config_projection::remember_channel_identity(&channel);
-            Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))
-        }
-        _ => Ok(None),
-    }
 }
 
 impl RoutineBotHttpPort for HealthRegistry {
