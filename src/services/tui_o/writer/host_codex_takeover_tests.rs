@@ -248,6 +248,7 @@ async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
 async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_rejects_saved_session_pg()
  {
     use crate::services::session_host::surface_policy::VerifiedSurface;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -275,7 +276,23 @@ async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_
         let io = TestIo::for_late_adoption(&harness);
         *io.intake_pool.lock().unwrap() = Some(pool.clone());
         let tasks = start_codex(&harness, &io, &Arc::default());
-        polls(3).await;
+        poll_within(
+            async || {
+                let calls = io.calls();
+                let attempts = calls.iter().filter(|c| **c == ("fence", channel)).count();
+                if saved && attempts == 1 {
+                    drop(cutover::pause_codex_first(channel).unwrap());
+                }
+                let seeded = harness.store.peek_binding_checkpoint(channel);
+                (matches!(seeded, Ok(Some(_))) || saved && attempts > 1)
+                    .then_some(())
+                    .ok_or_else(|| format!("{seeded:?} {calls:?}"))
+            },
+            WAIT_CAP,
+            "the first init attempt commits or is refused",
+        )
+        .await
+        .unwrap();
         let init = harness.store.read_init(channel).unwrap();
         if saved {
             assert!(init.is_none());
