@@ -11,14 +11,16 @@ use crate::services::agy_acp::relay::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::claude_command::ClaudeBinary;
+use crate::services::discord::runtime_store::channel_prefs::{change_surface, restore_direct_mode};
 use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::registry::{
     self,
     session_core_rig_tests::{World, boot_config},
 };
-use crate::services::session_host::terminal_choice::{Mode, end_switch};
-use crate::services::session_host::thread_host::{DIRECT_FOR_TEST, begin_move};
+use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::terminal_choice::Mode;
+use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override, ownership};
 use std::os::unix::fs::PermissionsExt;
@@ -460,8 +462,6 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
             root.join("acp-agents/node_modules/.bin").join(adapter),
             ADAPTER,
         );
-        begin_move(channel, HostKind::HerdrCore, None, Some(Mode::Stream));
-        end_switch(channel, true);
         agy_acp::CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
     }
     let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -498,6 +498,16 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
     runtime.block_on(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
+        let parent = channel - 1;
+        let _thread = (direct && dialect.streams())
+            .then(|| force_relation_for_test(channel, Relation::Child { parent }));
+        if dialect.streams() {
+            let policy = if direct { parent } else { channel };
+            change_surface(&pool, policy, |saved| saved.mode = Some(Mode::Stream))
+                .await
+                .unwrap();
+            restore_direct_mode(&pool, channel).await.unwrap();
+        }
         let turns = async {
             let gate = match dialect {
                 Dialect::Agy if !direct => Arc::new(OwnershipGate::default()),
@@ -569,6 +579,9 @@ fn settled_on(dialect: Dialect, direct: bool, first: &str, check: impl AsyncFnOn
         };
         await_within(turns, WAIT_CAP).await;
     });
+    if direct {
+        DIRECT_FOR_TEST.lock().unwrap().remove(&channel);
+    }
 }
 
 async fn interrupted(rig: &Rig, log: &Log) -> PathBuf {
@@ -639,6 +652,8 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
         restarted(rig).await;
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
+        let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
+        assert_eq!(settled, Some(SettledInput::Reported));
         std::fs::remove_file(&hold).unwrap();
 
         let (next, answered) = rig.send("two", rig.channel + 12).await;
@@ -668,7 +683,7 @@ fn a_relay_whose_start_was_not_saved_is_adopted_instead_of_started_twice_pg() {
                  FOR EACH ROW EXECUTE FUNCTION lose_start();",
         )
         .await;
-        let (_, unsent) = rig.send("two", rig.channel + 11).await;
+        let (started_relay, unsent) = rig.send("two", rig.channel + 11).await;
         assert!(
             matches!(unsent, Err(ProduceFailure::Unsent(_))),
             "{unsent:?}"
@@ -693,6 +708,7 @@ fn a_relay_whose_start_was_not_saved_is_adopted_instead_of_started_twice_pg() {
         let (started, answered) = rig.send("two", rig.channel + 11).await;
         answered.unwrap();
         assert!(started.is_none());
+        assert_eq!(started_relay.unwrap().sent().1, 1);
         assert_eq!(
             stored(&rig.pool, &rig.owner).await.execution_nonce,
             pending.execution_nonce

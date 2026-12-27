@@ -10,9 +10,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::mode;
-use super::terminal_choice::{
-    Mode, Moving as Pending, Restored, changes, switch_mode, withheld, withhold_modes,
-};
+use super::terminal_choice::{Mode, Moving as Pending, Restored, choices, switch_mode};
 use super::thread_host::{
     PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
     switch_resume, switching,
@@ -25,7 +23,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
+    TerminalMove, begin_terminal_move, end_terminal_move, restore_surfaces, terminal_moves,
+    terminals,
 };
 use crate::services::provider::ProviderKind;
 
@@ -36,12 +35,12 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         Some(node) => restore(pool, node).await,
         None => Ok(()),
     };
-    withhold_modes(restored.as_ref().err().cloned());
-    restored
+    super::terminal_choice::restored(restored)
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
-    match withheld() {
+    let withheld = choices().unread.is_some();
+    match withheld {
         true => restore_choices(pool).await?,
         false => reread(pool, local_node(), Some(channel)).await?,
     }
@@ -49,9 +48,7 @@ pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
 }
 
 async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
-    loop {
-        let seen = changes();
-        let mut saved = super::surface_policy::saved_surfaces(pool).await?;
+    restore_surfaces(pool, async |saved: &mut Restored| {
         let mut moves = HashMap::new();
         for (channel, moved) in terminal_moves(pool).await? {
             match moved {
@@ -60,12 +57,11 @@ async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Resul
             }
         }
         if let Some(node) = &node {
-            read_moves(pool, node, only, moves, &mut saved).await?;
+            read_moves(pool, node, only, moves, saved).await?;
         }
-        if saved.install(seen) {
-            return Ok(());
-        }
-    }
+        Ok(())
+    })
+    .await
 }
 
 fn registered(name: &str) -> Option<HostKind> {

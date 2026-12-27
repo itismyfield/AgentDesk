@@ -186,16 +186,16 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     let selection = prepare_session_hosts_boot(candidate, pool).await;
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
     install_boot_snapshots(config, selection)?;
-    #[cfg(unix)]
     if let Some(pool) = pool {
+        #[cfg(windows)]
+        use crate::services::discord::runtime_store::channel_prefs::restore_direct_choices as restore_choices;
+        #[cfg(unix)]
+        use crate::services::session_host::terminal_switch::restore_choices;
+        #[cfg(unix)]
         crate::services::discord::external_adopt::binding::retire_released(pool).await?;
-        if let Err(error) =
-            crate::services::session_host::terminal_switch::restore_choices(pool).await
-        {
-            tracing::warn!(%error, "saved /terminal choices were not restored");
+        if let Err(error) = restore_choices(pool).await {
+            tracing::warn!(%error, "saved channel choices were not restored");
         }
-    }
-    if let Some(pool) = pool {
         crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup(pool).await;
     }
     for sync in [

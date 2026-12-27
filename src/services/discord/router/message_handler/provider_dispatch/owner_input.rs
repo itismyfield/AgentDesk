@@ -857,11 +857,9 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
     return native_input::recover(shared, channel).await;
     #[cfg(windows)]
     {
-        if !uses_relay(&shared.provider, channel.get()) {
-            return false;
-        }
-        match ingress::adopt(shared, &shared.provider, channel).await {
-            Ok(adopted) => adopted,
+        use crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue;
+        match adopt_waiting_queue(shared, &shared.provider, channel).await {
+            Ok((_, adopted)) => adopted,
             Err(error) => {
                 tracing::warn!(%channel, %error, "recorded queue recovery held");
                 false

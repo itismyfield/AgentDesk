@@ -3288,6 +3288,7 @@ mod tests {
     }
 
     enum FooterOverlap {
+        Direct,
         Settlement { releases: bool },
         SlowReaction,
         ActiveCancel,
@@ -3320,6 +3321,21 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn clear_agy_waits_for_the_record_after_mailbox_release_pg() {
         Box::pin(clear_after_footer(FooterOverlap::ReleasedQueue)).await;
+    }
+
+    #[test]
+    fn direct_relay_clear_settles_the_answer_and_forgets_the_old_session_pg() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(|| {
+                std::mem::forget(crate::config::session_hosts::force_for_test(
+                    Some("test-node"),
+                    &[],
+                ))
+            })
+            .build()
+            .unwrap()
+            .block_on(clear_after_footer(FooterOverlap::Direct));
     }
 
     async fn clear_after_footer(overlap: FooterOverlap) {
@@ -3380,8 +3396,12 @@ mod tests {
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
             let (db, pool) = postgres().await;
             let channel = ChannelId::new(833_900_001);
+            let direct = matches!(overlap, FooterOverlap::Direct);
             let hosts = [(channel.get(), "test-node")];
-            let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &hosts);
+            let _hosts = crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                if direct { &[] } else { &hosts },
+            );
             let provider = ProviderKind::Antigravity;
             let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
                 Some(pool.clone()),
@@ -3405,6 +3425,16 @@ mod tests {
             retired.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
             retired.location.as_mut().unwrap().socket_addr =
                 root.path().join("absent.sock").display().to_string();
+            if direct {
+                retired.state = HostedState::Bound;
+                retired.direct = true;
+                retired.location = None;
+                retired.expected.as_mut().unwrap().root.pid = 2_000_000_000;
+                retired.source_ref.initial_source = Some(format!(
+                    "{execution}:{}",
+                    root.path().join("exited-relay").display()
+                ));
+            }
             sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind,
                 discord_token_hash, channel_id, hosted_execution, raw_provider_session_id, claude_session_id)
                 VALUES ($1,'antigravity','idle','discord_channel',$2,$3,$4,$5,$5)")
@@ -3421,6 +3451,7 @@ mod tests {
             assert_eq!(resume().await.as_deref(), Some(selector.as_str()));
 
             let (releases, released_queue) = match overlap {
+                FooterOverlap::Direct => (true, false),
                 FooterOverlap::Settlement { releases } => (releases, false),
                 FooterOverlap::ReleasedQueue => (true, true),
                 other => {

@@ -305,7 +305,6 @@ async fn clear_channel_session_state_with_audit(
         channel_id.get(),
     );
     let relayed = uses_relay(provider, channel_id.get());
-    #[cfg(unix)]
     if relayed {
         let deadline =
             tokio::time::Instant::now() + adk_runtime::services::discord_http::REQUEST_LIMIT;
@@ -385,14 +384,13 @@ async fn clear_channel_session_state_with_audit(
     if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
         audit.record_session_key(session_key).await;
     }
-    let session = (tmux_name.as_deref(), session_key.as_deref());
-    let transition = transition_guard.take();
+
     Box::pin(clear_teardown::end_session(
         shared,
         provider,
         channel_id,
-        session,
-        transition,
+        (session_key.as_deref(), relayed),
+        transition_guard.take(),
         (&clear_epoch, captured_turn && stopped),
         &mut report,
     ))

@@ -89,7 +89,7 @@ pub(super) async fn end_session(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    (_, session_key): (Option<&str>, Option<&str>),
+    (session_key, relayed): (Option<&str>, bool),
     mut transition: Option<OwnedMutexGuard<()>>,
     (clear_epoch, stopped_turn): (
         &crate::services::hosted_launch::clear_epoch::ClearGuard,
@@ -97,14 +97,12 @@ pub(super) async fn end_session(
     ),
     report: &mut ClearReport,
 ) {
-    let host = crate::services::discord::admin_host_guard::host_decision_of;
-    let decision = host(shared, provider, channel_id.get()).await;
-    #[cfg(unix)]
-    let configured =
-        decision != crate::services::session_host::host_decision::HostDecision::Unconfigured;
+    use crate::services::session_host::host_decision::HostDecision;
+    use crate::services::turn_host::ExecutionMode;
+    let decision = super::host_decision_of(shared, provider, channel_id.get()).await;
+    let configured = decision != HostDecision::Unconfigured;
     let endpoint = decision.endpoint();
-    #[cfg(unix)]
-    if configured {
+    if configured || relayed {
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
         if endpoint.is_none()
             && matches!(
@@ -130,7 +128,7 @@ pub(super) async fn end_session(
         )
         .await
         {
-            HostedEnd::NoExecution if endpoint.is_some() => {}
+            HostedEnd::NoExecution if endpoint.is_some() || !configured => {}
             HostedEnd::NoExecution => {
                 report.end_unconfirmed = true;
                 return;
@@ -138,17 +136,9 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    #[cfg(not(unix))]
-    let _ = (
-        shared,
-        channel_id,
-        session_key,
-        &mut transition,
-        clear_epoch,
-    );
-    let row_end_confirmed = endpoint.is_some()
-        || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
-            == crate::services::turn_host::ExecutionMode::NonTerminal;
+    let row_end_confirmed = relayed
+        || endpoint.is_some()
+        || ExecutionMode::for_channel(provider, channel_id.get()) == ExecutionMode::NonTerminal;
     report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row =
@@ -189,7 +179,6 @@ fn record_hosted_end(
     }
 }
 
-#[cfg(unix)]
 pub(super) async fn settle_relay_before_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -263,7 +252,6 @@ pub(super) async fn close_agy_journal(
         .await
 }
 
-#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum HostedEnd {
     Ended,
@@ -271,7 +259,6 @@ pub(super) enum HostedEnd {
     Unconfirmed,
 }
 
-#[cfg(unix)]
 pub(super) async fn end_hosted(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -280,10 +267,11 @@ pub(super) async fn end_hosted(
     report: &mut ClearReport,
     expected_child: Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
 ) -> HostedEnd {
+    #[cfg(unix)]
     use super::super::super::session_termination::{
         OperatorTerminate, TerminationResult, retired_recovery, terminate_explicit_session,
     };
-    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
+    use crate::db::dispatched_sessions::hosted_execution::http_force;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
@@ -297,19 +285,13 @@ pub(super) async fn end_hosted(
         report.end_unconfirmed = true;
         HostedEnd::Unconfirmed
     };
-    let transition = match transition.take() {
-        Some(guard) => guard,
-        None => {
-            let Ok(guard) = shared
-                .session_transition_locks
-                .acquire(serenity::ChannelId::new(channel))
-                .await
-            else {
-                return unconfirmed(report);
-            };
-            guard
-        }
-    };
+    if transition.is_none() {
+        let locks = &shared.session_transition_locks;
+        let Ok(guard) = locks.acquire(serenity::ChannelId::new(channel)).await else {
+            return unconfirmed(report);
+        };
+        *transition = Some(guard);
+    }
     let parent = match parent_policy(channel) {
         PolicyHost::Hosted { via_parent, .. } => via_parent,
         PolicyHost::Unknown(_) => return unconfirmed(report),
@@ -318,14 +300,17 @@ pub(super) async fn end_hosted(
     if expected_child.is_some() && parent.is_none() {
         return unconfirmed(report);
     }
+    let orphan = async |report: &mut ClearReport, ended| {
+        if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
+            report.fail("agy_delivery_clear", &error);
+            return unconfirmed(report);
+        }
+        ended
+    };
     let row = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) if expected_child.is_none_or(|expected| *expected == row) => row,
         HostedLookup::Missing if expected_child.is_none() => {
-            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
-                report.fail("agy_delivery_clear", &error);
-                return unconfirmed(report);
-            }
-            return HostedEnd::NoExecution;
+            return orphan(report, HostedEnd::NoExecution).await;
         }
         _ => return unconfirmed(report),
     };
@@ -339,11 +324,7 @@ pub(super) async fn end_hosted(
             record
         }
         HostedRecord::Legacy if parent.is_none() => {
-            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
-                report.fail("agy_delivery_clear", &error);
-                return unconfirmed(report);
-            }
-            return HostedEnd::NoExecution;
+            return orphan(report, HostedEnd::NoExecution).await;
         }
         HostedRecord::Legacy if expected_child.is_none() => {
             use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
@@ -365,22 +346,26 @@ pub(super) async fn end_hosted(
             if tx.commit().await.is_err() {
                 return unconfirmed(report);
             }
-            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
-                report.fail("agy_delivery_clear", &error);
-                return unconfirmed(report);
-            }
-            return HostedEnd::Ended;
+            return orphan(report, HostedEnd::Ended).await;
         }
         _ => return unconfirmed(report),
     };
-    if parent.is_some() {
-        if let Err(reason) =
-            retired_recovery::check_child_clear(&shared.token_hash, pool, &row).await
+    if parent.is_none() && (record.direct || record.state == HostedState::Retired) {
+        use crate::services::tui_o::writer::agy_delivery;
+        use crate::services::turn_host::expected_owner;
+        if record.direct
+            && expected_owner(provider, channel, Some(key)).as_ref() != Some(&record.owner)
         {
-            tracing::warn!(session_key = key, %reason, "child end unconfirmed");
             return unconfirmed(report);
         }
-    } else if record.state == HostedState::Retired {
+        if record.state != HostedState::Retired {
+            agy_delivery::autonomous::stop(channel).await;
+            if let Err(error) = agy_delivery::retire_recorded(pool, &row, record).await {
+                report.fail("agy_relay_end", &error);
+                return unconfirmed(report);
+            }
+        }
+        #[cfg(unix)]
         if let Err(reason) = record_hosted_end(channel, record) {
             report.fail("codex_retirement_capture", &reason);
         }
@@ -388,71 +373,87 @@ pub(super) async fn end_hosted(
             close_agy_journal(shared, provider, channel, Some(&record.execution_nonce)).await
         {
             report.fail("agy_delivery_clear", &error);
+            return unconfirmed(report);
         }
-        let cleared = clear_retired_selector_pg(pool, &row).await;
+        let cleared = if record.state == HostedState::Retired {
+            http_force::clear_retired_selector_pg(pool, &row).await
+        } else {
+            http_force::clear_after_retirement_pg(pool, session_id, record).await
+        };
         note_retired_selector(cleared, report);
         report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
         return HostedEnd::Ended;
     }
-    let execution_nonce = record.execution_nonce.clone();
-    let child = parent.map(|_| (key.to_owned(), record.clone()));
-    let (answer, forgotten) = tokio::sync::oneshot::channel();
-    let selector_pool = pool.clone();
-    let clear_shared = shared.clone();
-    let clear_provider = provider.clone();
-    let request = OperatorTerminate {
-        session_key: key.to_owned(),
-        execution_nonce,
-    }
-    .after_retire(move |exclusion| async move {
-        if let Some(record) = exclusion.execution() {
-            if let Some((key, mut expected)) = child {
-                if *record != *expected {
-                    return TerminationResult::Refused("child execution changed".into());
+    #[cfg(not(unix))]
+    return unconfirmed(report);
+    #[cfg(unix)]
+    {
+        if parent.is_some()
+            && let Err(reason) =
+                retired_recovery::check_child_clear(&shared.token_hash, pool, &row).await
+        {
+            tracing::warn!(session_key = key, %reason, "child end unconfirmed");
+            return unconfirmed(report);
+        }
+        let execution_nonce = record.execution_nonce.clone();
+        let child = parent.map(|_| (key.to_owned(), record.clone()));
+        let (answer, forgotten) = tokio::sync::oneshot::channel();
+        let selector_pool = pool.clone();
+        let clear_shared = shared.clone();
+        let clear_provider = provider.clone();
+        let request = OperatorTerminate {
+            session_key: key.to_owned(),
+            execution_nonce,
+        }
+        .after_retire(move |exclusion| async move {
+            if let Some(record) = exclusion.execution() {
+                if let Some((key, mut expected)) = child {
+                    if *record != *expected {
+                        return TerminationResult::Refused("child execution changed".into());
+                    }
+                    expected.state = HostedState::Retired;
+                    let reread = load_hosted_execution_pg(&selector_pool, HostedLookupKey::SessionKey(&key)).await;
+                    if !matches!(reread, HostedLookup::Found(row)
+                        if row.session_id() == session_id && row.record == HostedRecord::Known(expected)) {
+                        return TerminationResult::Refused("retired child execution changed".into());
+                    }
                 }
-                expected.state = HostedState::Retired;
-                let reread = load_hosted_execution_pg(&selector_pool, HostedLookupKey::SessionKey(&key)).await;
-                if !matches!(reread, HostedLookup::Found(row)
-                    if row.session_id() == session_id && row.record == HostedRecord::Known(expected)) {
-                    return TerminationResult::Refused("retired child execution changed".into());
-                }
+                let channel = exclusion.channel().get();
+                let end = record_hosted_end(channel, record);
+                let delivery = close_agy_journal(&clear_shared, &clear_provider, channel, Some(&record.execution_nonce)).await;
+                let cleared = http_force::clear_after_retirement_pg(&selector_pool, session_id, record).await;
+                let _ = answer.send((cleared, end, delivery));
             }
-            let channel = exclusion.channel().get();
-            let end = record_hosted_end(channel, record);
-            let delivery = close_agy_journal(&clear_shared, &clear_provider, channel, Some(&record.execution_nonce)).await;
-            let cleared = crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg(&selector_pool, session_id, record).await;
-            let _ = answer.send((cleared, end, delivery));
+            drop(exclusion);
+            TerminationResult::Retired
+        })
+        .for_clear();
+        drop(transition.take());
+        let result = terminate_explicit_session(request, shared.clone(), pool).await;
+        let mut settled = false;
+        if let Ok((cleared, end, delivery)) = forgotten.await {
+            settled = note_retired_selector(cleared, report) && end.is_ok() && delivery.is_ok();
+            if let Err(error) = delivery {
+                report.fail("agy_delivery_clear", &error);
+            }
+            if let Err(reason) = end {
+                report.fail("codex_retirement_capture", &reason);
+            }
         }
-        drop(exclusion);
-        TerminationResult::Retired
-    })
-    .for_clear();
-    drop(transition);
-    let result = terminate_explicit_session(request, shared.clone(), pool).await;
-    let mut settled = false;
-    if let Ok((cleared, end, delivery)) = forgotten.await {
-        settled = note_retired_selector(cleared, report) && end.is_ok() && delivery.is_ok();
-        if let Err(error) = delivery {
-            report.fail("agy_delivery_clear", &error);
+        if parent.is_some() && (!settled || result != TerminationResult::Retired) {
+            return unconfirmed(report);
         }
-        if let Err(reason) = end {
-            report.fail("codex_retirement_capture", &reason);
+        if result == TerminationResult::Retired {
+            report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
+        } else {
+            let (outcome, detail) = result.outcome();
+            tracing::warn!(session_key = key, outcome, %detail, "hosted clear could not end its execution");
+            report.end_unconfirmed = true;
         }
+        HostedEnd::Ended
     }
-    if parent.is_some() && (!settled || result != TerminationResult::Retired) {
-        return unconfirmed(report);
-    }
-    if result == TerminationResult::Retired {
-        report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
-    } else {
-        let (outcome, detail) = result.outcome();
-        tracing::warn!(session_key = key, outcome, %detail, "hosted clear could not end its execution");
-        report.end_unconfirmed = true;
-    }
-    HostedEnd::Ended
 }
 
-#[cfg(unix)]
 pub(super) fn note_retired_selector(
     cleared: Result<bool, String>,
     report: &mut ClearReport,

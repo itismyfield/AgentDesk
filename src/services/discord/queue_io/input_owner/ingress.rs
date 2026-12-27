@@ -435,8 +435,9 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
 
 pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     use super::origin::{Execution, InputOrigin};
-    let execution = execution(provider, channel);
-    (cfg!(unix) || execution == Execution::Acp) && execution.owner_takes(InputOrigin::HttpStart)
+    let exec = execution(provider, channel);
+    (exec == Execution::Acp || cfg!(unix) && exec == Execution::LocalTui)
+        && exec.owner_takes(InputOrigin::HttpStart)
 }
 
 pub async fn adopt(

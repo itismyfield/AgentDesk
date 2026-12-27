@@ -143,34 +143,29 @@ fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Re
     ))
 }
 
-#[cfg(windows)]
 fn detached_command() -> io::Result<std::process::Command> {
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
-    };
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
-        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
-        .env_remove(DETACH_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    Ok(command)
-}
-
-#[cfg(all(unix, test))]
-fn detached_command() -> io::Result<std::process::Command> {
-    use std::os::unix::process::CommandExt;
-    let module = module_path!().split_once("::").unwrap().1;
-    let entry = format!("{module}::recorded_tests::relay_started_without_a_terminal");
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    command
-        .args(["--exact", &entry])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    crate::services::process::configure_child_process_group(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+        };
+        command
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+            .env_remove(DETACH_ENV);
+    }
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    {
+        let module = module_path!().split_once("::").unwrap().1;
+        let entry = format!("{module}::recorded_tests::relay_started_without_a_terminal");
+        command.args(["--exact", &entry]);
+    }
     Ok(command)
 }
 
@@ -387,7 +382,6 @@ impl RelayLaunch {
         Ok(())
     }
 
-    #[cfg(any(windows, test))]
     pub(crate) fn start_direct(&self) -> io::Result<ProcessStamp> {
         let spec = self.dir.with_file_name(SPEC);
         let context = context_path(&self.plan.owner.provider, &self.plan.nonce())?;
@@ -401,11 +395,6 @@ impl RelayLaunch {
             let _ = relay.kill().and_then(|()| relay.wait());
             io::Error::other(format!("{error:?}"))
         })
-    }
-
-    #[cfg(not(any(windows, test)))]
-    pub(crate) fn start_direct(&self) -> io::Result<ProcessStamp> {
-        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub async fn attach(&self, within: Duration) -> io::Result<Controller> {

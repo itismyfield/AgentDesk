@@ -273,6 +273,15 @@ async fn retire(
     current: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<HostedObservation, String> {
+    retire_recorded(pool, current, record).await?;
+    settled_row(pool, record, HostedState::Retired).await
+}
+
+pub async fn retire_recorded(
+    pool: &PgPool,
+    current: &HostedObservation,
+    record: &HostedExecution,
+) -> Result<(), String> {
     if record.is_recorded() && !agy_acp::close_relay(record).await.map_err(problem)? {
         return Err("recorded execution left its tools running".into());
     }
@@ -282,8 +291,8 @@ async fn retire(
     }
     registry::retire(pool, current, hosted_launch::retire::Scope::Ended)
         .await
-        .map_err(problem)?;
-    settled_row(pool, record, HostedState::Retired).await
+        .map(drop)
+        .map_err(problem)
 }
 
 async fn settled_row(
