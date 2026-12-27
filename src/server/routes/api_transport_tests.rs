@@ -495,6 +495,84 @@ async fn get(
     )
 }
 
+#[tokio::test]
+async fn skill_catalog_sync_and_ranking_pg() {
+    use serde_json::Value;
+    use std::fs;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _home = root.set_value("HOME", root.path().to_str().unwrap());
+    let _source = root.set_value("AGENTDESK_OBSIDIAN_SKILL_ROOT", "");
+    let commands = root.path().join(".claude/commands");
+    fs::create_dir_all(&commands).unwrap();
+    fs::write(commands.join("deploy.md"), "Deploy").unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = app(root.path(), pool.clone(), None, "127.0.0.1");
+    sqlx::query(
+        "INSERT INTO skill_usage (skill_id, agent_id, used_at) VALUES
+         ('deploy', 'ops', to_timestamp(100)), ('/deploy', 'ops', to_timestamp(200)),
+         ('deploy', NULL, to_timestamp(300))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let fetch = async |path: &str| {
+        let (status, _, body) = get(&app, path, "identity", None).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    let version = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM skills WHERE id = 'deploy' AND deleted_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let catalog = "/api/skills/catalog";
+    let first = fetch(catalog).await;
+    let row = &first["catalog"][0];
+    assert_eq!(row["name"], "deploy");
+    assert_eq!(row["total_calls"], 3);
+    assert_eq!(row["last_used_at"], 300_000);
+    let original = version().await;
+    assert_eq!(fetch(catalog).await, first);
+    assert_eq!(version().await, original);
+
+    let ranking = fetch("/api/skills/ranking?window=all").await;
+    let overall = &ranking["overall"];
+    assert_eq!(overall.as_array().unwrap().len(), 1);
+    assert_eq!(overall[0]["skill_name"], "deploy");
+    assert_eq!(overall[0]["calls"], 3);
+    assert_eq!(overall[0]["last_used_at"], 300_000);
+    let agents = &ranking["byAgent"];
+    assert_eq!(agents.as_array().unwrap().len(), 1);
+    assert_eq!(agents[0]["agent_role_id"], "ops");
+    assert_eq!(agents[0]["skill_name"], "deploy");
+    assert_eq!(agents[0]["calls"], 2);
+    assert_eq!(agents[0]["last_used_at"], 200_000);
+    assert_eq!(version().await, original);
+
+    fs::rename(&commands, root.path().join("offline")).unwrap();
+    fs::write(&commands, "").unwrap();
+    assert_eq!(fetch(catalog).await["catalog"], json!([]));
+    assert_eq!(version().await, original);
+    fs::remove_file(&commands).unwrap();
+    let stale = fetch("/api/skills/catalog?include_stale=true").await;
+    assert_eq!(stale["catalog"][0]["disk_present"], false);
+    assert_eq!(stale["catalog"][0]["total_calls"], 3);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT deleted_at IS NOT NULL FROM skills WHERE id = 'deploy'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+}
+
 fn varies_encoding(headers: &HeaderMap) -> bool {
     headers.get_all(header::VARY).iter().any(|value| {
         value
