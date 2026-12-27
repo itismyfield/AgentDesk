@@ -85,12 +85,16 @@ impl RoutineDiscordLogger {
             "routine:{}:consecutive_failures:{}",
             routine.id, outcome.run_id
         );
+        let message = presentation::attention_message(
+            &routine,
+            &format!("{threshold}회 연속 실패 · 점검이 필요합니다"),
+        );
         let posted = self
             .log_to_routine_target(
                 subject,
                 CONSECUTIVE_FAILURES_REASON_CODE,
                 &session_key,
-                &consecutive_failures_message(&routine, threshold),
+                &message,
                 LogDedupe::AlertTtl(CONSECUTIVE_FAILURES_ALERT_TTL_SECS),
             )
             .await;
@@ -105,11 +109,4 @@ impl RoutineDiscordLogger {
         }
         posted
     }
-}
-
-fn consecutive_failures_message(routine: &RoutineRecord, threshold: u32) -> String {
-    presentation::attention_message(
-        routine,
-        &format!("{threshold}회 연속 실패 · 점검이 필요합니다"),
-    )
 }

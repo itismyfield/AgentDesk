@@ -2,11 +2,10 @@ use super::super::{TaskCardEvent, content_hash};
 use super::*;
 
 pub(in crate::services::discord::task_notification_delivery) async fn claim_event(
-    pool: Option<&PgPool>,
+    pool: &PgPool,
     event: &TaskCardEvent,
     bot: &str,
 ) -> Result<CardClaim, String> {
-    let pool = required_store(pool)?;
     if event.payload.is_monitor() {
         return monitor::claim(pool, event, bot).await;
     }
@@ -23,7 +22,7 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
     if let Some(claim) = repin(pool, event, bot, &content, &hash).await? {
         return Ok(claim);
     }
-    claim_card(Some(pool), &event.scope, bot, &content, &hash).await
+    claim_card_pg(pool, &event.scope, bot, &content, &hash).await
 }
 
 async fn repin(

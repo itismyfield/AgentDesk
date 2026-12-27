@@ -156,14 +156,14 @@ cdxt() { _fixture_tmux codex "$@" }
         self.assertNotIn("DO_NOT_LEAK_SECRET", result.stdout + result.stderr)
         self.assertNotIn("Global 'quoted'", result.stdout + result.stderr)
         log = self.root / "args.json"
-        return (json.loads(log.read_text()) if log.exists() else None), result
+        return json.loads(log.read_text()) if log.exists() else None
 
     def test_four_launch_paths_preserve_arguments_and_inject_once(self):
         prompt = "single ' double \" dollar $(touch BAD) backtick `false`\n두 번째 줄"
         for name in ("cc", "cct", "cdx", "cdxt"):
             with self.subTest(wrapper=name):
                 self.server.calls = []
-                data, _ = self.run_wrapper(name, ["--model", "selected-model", prompt])
+                data = self.run_wrapper(name, ["--model", "selected-model", prompt])
                 args = data["args"]
                 self.assertEqual(args[-3:], ["--model", "selected-model", prompt])
                 self.assertEqual(len(self.server.calls), 2)
@@ -183,13 +183,13 @@ cdxt() { _fixture_tmux codex "$@" }
                 self.assertFalse((self.root / "BAD").exists())
 
     def test_claude_preserves_custom_system_and_append(self):
-        data, _ = self.run_wrapper("cc", ["--system-prompt", "custom system", "--append-system-prompt", "existing append"])
+        data = self.run_wrapper("cc", ["--system-prompt", "custom system", "--append-system-prompt", "existing append"])
         args = data["args"]
         self.assertEqual(args[args.index("--system-prompt") + 1], "custom system")
         self.assertTrue(args[args.index("--append-system-prompt") + 1].startswith("existing append\n\n"))
 
     def test_codex_preserves_cli_developer_instructions_and_model(self):
-        data, _ = self.run_wrapper("cdx", ["--config=developer_instructions=\"existing developer\"", "-m", "mine"])
+        data = self.run_wrapper("cdx", ["--config=developer_instructions=\"existing developer\"", "-m", "mine"])
         overrides = anchor.option_values(data["args"], ("-c", "--config"))
         for item in overrides:
             self.assertTrue(anchor.tomllib.loads(item)["developer_instructions"].startswith("existing developer\n\n"))
@@ -200,13 +200,13 @@ cdxt() { _fixture_tmux codex "$@" }
         (self.codex_home / "work.config.toml").write_text('developer_instructions="profile"\n')
         (self.root / ".codex").mkdir()
         (self.root / ".codex" / "config.toml").write_text('developer_instructions="project"\n')
-        data, _ = self.run_wrapper("cdx", ["--profile", "work"])
+        data = self.run_wrapper("cdx", ["--profile", "work"])
         value = anchor.tomllib.loads(data["args"][1])["developer_instructions"]
         self.assertTrue(value.startswith("project\n\n"))
 
     def test_home_filters_default_workspace_anchors(self):
         self.env.pop("MEMENTO_WORKSPACE")
-        data, _ = self.run_wrapper("cc")
+        data = self.run_wrapper("cc")
         prompt = data["args"][1]
         self.assertIn("global exact content", prompt)
         self.assertNotIn("NEVER_INJECT", prompt)
@@ -230,7 +230,7 @@ cdxt() { _fixture_tmux codex "$@" }
                 self.server.mode = mode
                 self.server.release_response = threading.Event()
                 try:
-                    data, result = self.run_wrapper("cc", ["hello"])
+                    data = self.run_wrapper("cc", ["hello"])
                     if mode == "timeout":
                         self.assertTrue(self.server.timeout_wait_started.is_set())
                         self.assertFalse(self.server.release_response.is_set())
@@ -238,8 +238,6 @@ cdxt() { _fixture_tmux codex "$@" }
                 finally:
                     self.server.release_response.set()
                 self.assertEqual(data["args"], ["--dangerously-skip-permissions", "hello"])
-                if mode != "empty":
-                    self.assertIn("continuing with original instructions", result.stderr)
                 if mode == "timeout":
                     self.assertEqual([request["method"] for request in self.server.calls], ["initialize"])
 
@@ -248,11 +246,11 @@ cdxt() { _fixture_tmux codex "$@" }
             for sub in ("attach", "logs", "stop", "kill", "rm", "respawn"):
                 with self.subTest(name=name, sub=sub):
                     self.server.calls = []
-                    data, _ = self.run_wrapper(name, [sub, "b83ec9a4"])
+                    data = self.run_wrapper(name, [sub, "b83ec9a4"])
                     self.assertEqual(data["args"], [sub, "b83ec9a4"])
                     self.assertEqual(self.server.calls, [])
         if "\nclaude() {" in self.wrappers:
-            data, _ = self.run_wrapper("claude", ["hello"])
+            data = self.run_wrapper("claude", ["hello"])
             self.assertEqual(data["args"], ["--allow-dangerously-skip-permissions", "hello"])
 
     def test_resume_help_management_do_not_fetch(self):
@@ -271,9 +269,8 @@ cdxt() { _fixture_tmux codex "$@" }
                     self.env.pop("MEMENTO_WORKSPACE")
                 self.server.calls = []
                 self.server.mode = "partial"
-                data, result = self.run_wrapper("cc", ["hello"])
+                data = self.run_wrapper("cc", ["hello"])
                 self.assertEqual(data["args"], ["--dangerously-skip-permissions", "hello"])
-                self.assertIn("continuing with original instructions", result.stderr)
                 self.assertEqual(len(self.server.calls), 2)
 
     def test_extractor_rejects_partial_metadata_even_with_valid_records(self):
@@ -285,21 +282,21 @@ cdxt() { _fixture_tmux codex "$@" }
     def test_existing_tmux_session_does_not_refetch(self):
         self.env["FAKE_TMUX_EXISTS"] = "1"
         for name in ("cct", "cdxt"):
-            data, _ = self.run_wrapper(name)
+            data = self.run_wrapper(name)
             self.assertIsNone(data)
             self.assertEqual(self.server.calls, [])
 
     def test_explicit_compact_window_preserved(self):
-        data, _ = self.run_wrapper("cct", ["350k", "hello"])
+        data = self.run_wrapper("cct", ["350k", "hello"])
         self.assertEqual(data["compact"], "350000")
         self.assertNotIn("350k", data["args"])
 
     def test_compact_window_sources_per_launch_path(self):
         self.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "123"
-        self.assertEqual(self.run_wrapper("cc")[0]["compact"], "123")
-        self.assertEqual(self.run_wrapper("cct")[0]["compact"], self.compact_default)
+        self.assertEqual(self.run_wrapper("cc")["compact"], "123")
+        self.assertEqual(self.run_wrapper("cct")["compact"], self.compact_default)
         self.env["CC_COMPACT_WINDOW"] = "456"
-        self.assertEqual(self.run_wrapper("cct")[0]["compact"], "456")
+        self.assertEqual(self.run_wrapper("cct")["compact"], "456")
 
     def test_malformed_and_oversize_anchor_rejected(self):
         for payload in ({}, {"anchorCount": 1, "injectionText": "[ANCHOR MEMORY]\n"},

@@ -1,108 +1,135 @@
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { price, type MeteredModel, type Usage } from './model_config.ts'
 
 export const defaults = { callMs: 60 * 60_000, monthlyMicros: 20_000_000, experimentMicros: 10_000_000 }
-type Totals = { months: Record<string, number>; experiment: number }
 const validMicros = (n: number) => Number.isSafeInteger(n) && n >= 0
+const fresh = 'created > voice_now() - 2592000'
 
-export class FileBudget {
-  private dir: string
-  constructor(dir: string) {
-    const stat = lstatSync(dir)
-    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077) throw new Error('private voice budget directory required')
-    this.dir = dir
-  }
-  change(fn: (totals: Totals) => void) {
-    const lock = join(this.dir, 'budget.lock'), file = join(this.dir, 'budget.json')
-    mkdirSync(lock, { mode: 0o700 })
-    try {
-      let totals: Totals = { months: {}, experiment: 0 }
-      let fd: number | undefined
-      try {
-        fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)
-        const stat = fstatSync(fd)
-        if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size > 65_536) throw new Error()
-        totals = JSON.parse(readFileSync(fd, 'utf8'))
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('invalid voice budget')
-      } finally { if (fd !== undefined) closeSync(fd) }
-      if (!validMicros(totals.experiment) || !totals.months || Array.isArray(totals.months)
-        || !Object.entries(totals.months).every(([month, value]) => /^\d{4}-\d{2}$/.test(month) && validMicros(value))) {
-        throw new Error('invalid voice budget')
-      }
-      fn(totals)
-      const pending = join(lock, 'pending')
-      writeFileSync(pending, JSON.stringify(totals), { flag: 'wx', mode: 0o600, flush: true })
-      renameSync(pending, file)
-      const dir = openSync(this.dir, constants.O_RDONLY | constants.O_DIRECTORY)
-      try { fsyncSync(dir) } finally { closeSync(dir) }
-    } finally { rmdirSync(lock) }
-  }
+export function prune(db: DatabaseSync) {
+  db.exec(`DELETE FROM voice_requests WHERE NOT (${fresh});
+    DELETE FROM voice_log WHERE NOT (${fresh})`)
+  db.prepare('DELETE FROM identifies WHERE at<=?').run(Date.now() - 86_400_000)
+}
+
+export function openVoiceDb(dir: string, exclusive = false) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077) throw new Error('private voice directory required')
+  const file = join(dir, 'voice.sqlite')
+  const fd = openSync(file, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== stat.uid || info.mode & 0o077) throw new Error('private voice file required')
+  } finally { closeSync(fd) }
+  const db = new DatabaseSync(file)
+  try {
+    if (exclusive) db.exec('PRAGMA locking_mode=EXCLUSIVE')
+    db.function('voice_now', () => Math.floor(Date.now() / 1000))
+    db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS identifies(at INTEGER);
+      CREATE TABLE IF NOT EXISTS voice_usage(
+        month TEXT, call TEXT, model TEXT, experiment INTEGER, micros INTEGER NOT NULL CHECK(micros>=0),
+        input INTEGER, output INTEGER, thought INTEGER, audio_ms REAL, limited INTEGER DEFAULT 0) STRICT;
+      CREATE TABLE IF NOT EXISTS voice_log(
+        ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (voice_now())) STRICT;
+      CREATE TABLE IF NOT EXISTS voice_requests(
+        ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
+        state TEXT, message TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
+      CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
+      CREATE VIEW IF NOT EXISTS recent_voice_requests AS SELECT * FROM voice_requests WHERE ${fresh}`)
+    prune(db)
+    return db
+  } catch (error) { db.close(); throw error }
 }
 
 export interface VoiceBudgetOptions {
   callMs?: number
   monthlyMicros?: number
   experiment?: { approved: true; previousMicros: number }
+  onLimit?: () => void
 }
 export class VoiceBudget {
   readonly deadline: number
+  readonly db: DatabaseSync
+  readonly callId = randomUUID()
+  private month: string
   private monthly: number
   private experiment?: { approved: true; previousMicros: number }
   private blocked = false
-  private ledger: FileBudget
+  private onLimit?: () => void
   private now: () => number
   private monotonic: () => number
   private monotonicEnd: number
-  constructor(ledger: FileBudget, options: VoiceBudgetOptions = {}, now = Date.now, monotonic = () => performance.now()) {
-    this.ledger = ledger
+  constructor(db: DatabaseSync, options: VoiceBudgetOptions = {}, now = Date.now, monotonic = () => performance.now()) {
+    this.db = db
     this.now = now
+    this.onLimit = options.onLimit
     const duration = options.callMs ?? defaults.callMs
     this.monthly = options.monthlyMicros ?? defaults.monthlyMicros
     this.experiment = options.experiment ? { ...options.experiment } : undefined
     if (!validMicros(duration) || !duration || duration > 86_400_000 || !validMicros(this.monthly)
       || (this.experiment && (this.experiment.approved !== true || !validMicros(this.experiment.previousMicros)))) throw new Error('invalid voice budget settings')
-    this.deadline = now() + duration
+    const start = new Date(now())
+    this.month = start.toISOString().slice(0, 7)
+    this.deadline = Math.min(+start + duration, Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1))
     this.monotonic = monotonic
-    this.monotonicEnd = monotonic() + duration
+    this.monotonicEnd = monotonic() + this.deadline - +start
+  }
+  private block() {
+    if (this.blocked) return
+    this.blocked = true
+    this.onLimit?.()
   }
   remaining() { return this.blocked ? 0 : Math.max(0, Math.floor(Math.min(this.deadline - this.now(), this.monotonicEnd - this.monotonic()))) }
+  totals() {
+    const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,
+      coalesce(sum(micros) FILTER (WHERE experiment=1),0) AS experiments FROM voice_usage`).get(this.month)!
+    return { monthly: Number(row.monthly), experiments: Number(row.experiments) + (this.experiment?.previousMicros ?? 0) }
+  }
+  usage() {
+    return this.db.prepare(`SELECT model,sum(micros) AS charged,sum(limited) AS limited,count(input) AS generated,
+      sum(input) AS input,sum(output) AS output,sum(thought) AS thought,sum(audio_ms) AS audio_ms,
+      sum(CASE WHEN input IS NOT NULL THEN micros ELSE 0 END) AS measured
+      FROM voice_usage WHERE call=? GROUP BY model`).all(this.callId)
+  }
   reserve(model: MeteredModel, maxInput: number) {
     const now = this.now(), remaining = this.remaining()
-    if (!remaining) throw new Error('voice budget exhausted')
-    const month = new Date(now).toISOString().slice(0, 7)
-    if (new Date(this.deadline).toISOString().slice(0, 7) !== month) throw new Error('voice budget month boundary')
-    const rate = price(model, this.deadline)
+    if (!remaining || !validMicros(maxInput)) throw new Error('voice budget exhausted')
+    if (new Date(now).toISOString().slice(0, 7) !== this.month) {
+      this.block()
+      throw new Error('voice budget month changed')
+    }
+    const rate = price(model, now)
     const maximum = Math.ceil(maxInput * rate.input + rate.maxOutput * rate.output)
     const experiment = this.experiment
+    let id: number | bigint
     try {
-      this.ledger.change(totals => {
-        const previous = totals.months[month] ?? 0
-        if (previous + maximum > this.monthly || (experiment &&
-          experiment.previousMicros + totals.experiment + maximum > defaults.experimentMicros)) throw new Error('voice budget exhausted')
-        totals.months[month] = previous + maximum
-        if (experiment) totals.experiment += maximum
-      })
-    } catch { this.blocked = true; throw new Error('voice budget unavailable or exhausted') }
-    let settled = false
-    return (usage?: Usage) => {
-      if (settled || !usage) return
-      settled = true
-      const { inputTokens, outputTokens, thoughtTokens, audioMs } = usage
-      if (![inputTokens, outputTokens, thoughtTokens].every(validMicros)) { this.blocked = true; return }
-      const audioTokens = audioMs === undefined ? 0 : Math.ceil(audioMs * 25 / 1000)
-      const actual = Math.ceil(inputTokens * rate.input + Math.max(outputTokens + thoughtTokens, audioTokens) * rate.output)
-      if (!validMicros(actual)) { this.blocked = true; return }
-      if (actual > maximum) this.blocked = true
+      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros)
+        SELECT ?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
+        AND (?=0 OR (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE experiment=1)<=?)`)
+        .run(this.month, this.callId, model, Number(!!experiment), maximum, this.month, this.monthly - maximum,
+          Number(!!experiment), defaults.experimentMicros - (experiment?.previousMicros ?? 0) - maximum)
+      if (!row.changes || !validMicros(maximum)) throw new Error()
+      id = row.lastInsertRowid
+    } catch { this.block(); throw new Error('voice budget unavailable or exhausted') }
+    return (usage?: Usage, status?: number) => {
       try {
-        this.ledger.change(totals => {
-          const refund = maximum - actual
-          if ((totals.months[month] ?? 0) < maximum || (experiment && totals.experiment < maximum)) throw new Error()
-          totals.months[month] -= refund
-          if (experiment) totals.experiment -= refund
-        })
-      } catch { this.blocked = true }
+        if (status === 429) this.db.prepare('UPDATE voice_usage SET limited=1 WHERE rowid=? AND input IS NULL').run(id)
+        if (usage) {
+          const { inputTokens, outputTokens, thoughtTokens, audioMs = 0 } = usage
+          const audioTokens = Math.ceil(audioMs * 25 / 1000)
+          const actual = Math.ceil(inputTokens * rate.input + Math.max(outputTokens + thoughtTokens, audioTokens) * rate.output)
+          if (![inputTokens, outputTokens, thoughtTokens, actual].every(validMicros) || audioMs < 0) return this.block()
+          const changed = this.db.prepare(`UPDATE voice_usage SET micros=?,input=?,output=?,thought=?,audio_ms=?
+            WHERE rowid=? AND input IS NULL AND limited=0`).run(actual, inputTokens, outputTokens, thoughtTokens, audioMs, id)
+          if (changed.changes && actual > maximum) this.block()
+        }
+        const totals = this.totals()
+        if (totals.monthly >= this.monthly || (experiment && totals.experiments >= defaults.experimentMicros)) this.block()
+      } catch { this.block() }
     }
   }
 }

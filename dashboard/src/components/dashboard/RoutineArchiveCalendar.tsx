@@ -3,10 +3,10 @@ import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { getRoutineRunArchive, type RoutineRecord, type RoutineRunArchive } from "../../api/routines";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
-import { SectionCard, StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
+import { SectionCard, StatusDot, toneText } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import { RoutineSkipReason } from "./RoutineSkipReason";
-import { compactResultText, routineDisplay, runInputQueued, runStatusTone, summarizeRoutineRunResult, type RoutineTone } from "./routineModel";
+import { compactResultText, routineDisplay, runInputQueued, runStatusTone, summarizeRoutineRunResult, DOT_TONE } from "./routineModel";
 
 type Period = "month" | "week";
 type Day = RoutineRunArchive["days"][number];
@@ -64,8 +64,6 @@ function useArchive(from: string, to: string, date: string | null, reloadKey: nu
   return { days: current?.days, runs: current?.date === date && state === "ready" ? current.runs : undefined, state };
 }
 
-const tones: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
-
 function RunRow({ run, routine, t, time, onOpen }: {
   run: Run;
   routine?: RoutineRecord;
@@ -74,12 +72,11 @@ function RunRow({ run, routine, t, time, onOpen }: {
   onOpen?: ArchiveProps["onOpen"];
 }) {
   const [expanded, setExpanded] = useState(false);
-  const status = run.status === "error" ? "failed" : run.status;
   const result = summarizeRoutineRunResult(run.result_json);
   const summary = run.status === "skipped" || runInputQueued(run) ? null : result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
   const error = run.status === "skipped" ? "" : compactResultText(run.error ?? "");
   const { title, description } = routineDisplay(routine, t);
-  const tone = tones[runStatusTone(status)];
+  const tone = DOT_TONE[runStatusTone(run.status)];
 
   return (
     <li className="flex min-w-0 flex-col px-3 py-1.5 text-[13px] leading-5 [overflow-wrap:anywhere] sm:px-4">

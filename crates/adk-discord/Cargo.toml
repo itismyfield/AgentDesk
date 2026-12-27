@@ -32,7 +32,6 @@ adk-base = { path = "../adk-base" }
 adk-engine = { path = "../adk-engine" }
 adk-failure-policy = { path = "../adk-failure-policy" }
 adk-runtime = { path = "../adk-runtime" }
-adk-store = { path = "../adk-store" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 anyhow = "1"
 async-trait = "0.1"

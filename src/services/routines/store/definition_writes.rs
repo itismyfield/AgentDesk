@@ -258,7 +258,6 @@ impl RoutineStore {
                         'quiet_until', checkpoint #> '{$adk,quiet_until}',
                         'checkpoint', CASE WHEN $9 IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($9) END))
                 END,
-                -- A new agent or provider gets its own thread under its own channel.
                 discord_thread_id = CASE WHEN $10 THEN $11
                                          WHEN $21::text IS DISTINCT FROM agent_id AND $21 IS NOT NULL
                                            OR ($22 AND $23::text IS DISTINCT FROM provider) THEN NULL

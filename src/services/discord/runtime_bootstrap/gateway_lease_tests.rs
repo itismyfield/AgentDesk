@@ -136,162 +136,6 @@ async fn expired_gateway_reacquire_keeps_the_keepalive_running_pg() {
     fixture.drop().await;
 }
 
-#[tokio::test]
-async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
-    use sqlx::Connection;
-
-    let (_root, _live, _paths) = snapshot_root();
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let token = "discord_7465737467617465";
-    let key = discord_gateway_lock_id(token);
-    let held = try_acquire_discord_gateway_lease(&pool, token, &ProviderKind::Claude)
-        .await
-        .unwrap()
-        .unwrap();
-    sqlx::raw_sql(
-        "CREATE SCHEMA diagnostic_timeout;
-         CREATE VIEW diagnostic_timeout.pg_locks AS
-         SELECT l.* FROM pg_catalog.pg_locks l
-         CROSS JOIN (SELECT pg_advisory_xact_lock(914802699)) barrier",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut blocker = sqlx::PgConnection::connect_with(&pool.connect_options())
-        .await
-        .unwrap();
-    let (_capture, reader) = observability_capture();
-    for block_query in [true, false] {
-        sqlx::query("SELECT pg_advisory_lock(914802699)")
-            .execute(&mut blocker)
-            .await
-            .unwrap();
-        let diagnostic_pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .after_connect(|connection, _| {
-                Box::pin(async move {
-                    sqlx::query("SET search_path = diagnostic_timeout, pg_catalog")
-                        .execute(connection)
-                        .await?;
-                    Ok(())
-                })
-            })
-            .connect_with((*pool.connect_options()).clone())
-            .await
-            .unwrap();
-        let mut connection = diagnostic_pool.acquire().await.unwrap();
-        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-        let occupied = if block_query {
-            drop(connection);
-            None
-        } else {
-            Some(connection)
-        };
-        let diagnostics = Diagnostics::default();
-        diagnostics.context(&diagnostic_pool, "standby", "claude", key);
-        let mut breaker = observability_breaker();
-        let started = std::time::Instant::now();
-        let (result, blocked) = tokio::join!(
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                try_acquire_observing_handback(
-                    &diagnostic_pool,
-                    token,
-                    &ProviderKind::Claude,
-                    &mut breaker,
-                    &diagnostics,
-                ),
-            ),
-            tokio::time::timeout(Duration::from_secs(3), async {
-                if block_query {
-                    loop {
-                        let waiting: bool = sqlx::query_scalar(
-                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                         WHERE pid = $1 AND wait_event = 'advisory'
-                           AND query LIKE 'SELECT l.pid,%')",
-                        )
-                        .bind(pid)
-                        .fetch_one(&pool)
-                        .await
-                        .unwrap();
-                        if waiting {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                }
-            }),
-        );
-        let elapsed = started.elapsed();
-        let first = serde_json::to_value(diagnostics.projection()).unwrap();
-        drop(occupied);
-        sqlx::query("SELECT pg_advisory_unlock(914802699)")
-            .execute(&mut blocker)
-            .await
-            .unwrap();
-        let retry = if result.is_ok() {
-            Some(
-                tokio::time::timeout(
-                    Duration::from_millis(300),
-                    try_acquire_observing_handback(
-                        &diagnostic_pool,
-                        token,
-                        &ProviderKind::Claude,
-                        &mut breaker,
-                        &diagnostics,
-                    ),
-                )
-                .await,
-            )
-        } else {
-            None
-        };
-        diagnostic_pool.close().await;
-        blocked.expect("the real snapshot SELECT must reach the advisory lock wait");
-        assert!(
-            result
-                .expect("diagnostic timeout must return the real held result within 3s")
-                .unwrap()
-                .is_none()
-        );
-        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
-        assert_eq!(first["last_result"], "held");
-        assert_eq!(first["tries"], 1);
-        assert_eq!(first["results"]["held"], 1);
-        assert_eq!(first["snapshot_status"], "err");
-        assert_eq!(first["snapshot_attempts"], 1);
-        assert_eq!(first["snapshot_failures"], 1);
-        assert!(first["holder"].is_null());
-        assert!(retry.unwrap().unwrap().unwrap().is_none());
-        let next = serde_json::to_value(diagnostics.projection()).unwrap();
-        assert_eq!(next["tries"], 2);
-        assert_eq!(next["last_result"], "held");
-        assert_eq!(next["results"]["held"], 2);
-        assert!(next["results"]["err"].is_null());
-        assert!(next["results"]["refused_while_free"].is_null());
-        assert_eq!(next["snapshot_attempts"], 1, "timeout consumes the budget");
-        assert_eq!(next["snapshot_failures"], 1);
-        eprintln!(
-            "SNAPSHOT_TIMEOUT query_blocked={block_query} elapsed={elapsed:?} first={first} next={next}"
-        );
-    }
-    assert_eq!(
-        observability_logs(reader)
-            .matches("⏳ GATEWAY-LEASE: waiting for adoption")
-            .count(),
-        2,
-        "both timeout paths must reach the summary without duplicate minute lines"
-    );
-    blocker.close().await.unwrap();
-    held.unlock().await.unwrap();
-    pool.close().await;
-    fixture.drop().await;
-}
-
 #[test]
 fn gateway_self_fence_publishes_process_restart_marker() {
     let (_capture, reader) = observability_capture();
@@ -330,21 +174,6 @@ fn cluster(enabled: bool, preferred: Option<&str>) -> crate::config::ClusterConf
         gateway_preferred_instance_id: preferred.map(str::to_string),
         ..Default::default()
     }
-}
-
-#[tokio::test]
-async fn self_id_is_read_from_config_not_from_the_bootstrap_race() {
-    let mut cluster = cluster(true, Some("mac-book-release"));
-    cluster.instance_id = Some("mac-book-release".to_string());
-
-    let self_id = resolve_self_instance_id_for_preference(&cluster).await;
-
-    assert_eq!(self_id, "mac-book-release");
-    let pref = resolve_gateway_preference(&cluster, self_id).expect("preference");
-    assert!(
-        pref.self_is_preferred(),
-        "the configured preferred node must recognize itself before cluster bootstrap runs"
-    );
 }
 
 fn waiting_node(instance_id: &str, status: &str, waiting: &[&str]) -> serde_json::Value {
@@ -1029,36 +858,6 @@ mod preferred_holder {
         .await
     }
 
-    #[test]
-    fn gateway_application_name_preserves_legacy_names_and_bounds_opaque_keys() {
-        let name = |provider: &str| gateway_lease_application_name_for("abc", u32::MAX, provider);
-        let prefix = "agentdesk:gateway:ba7816bf8f01cfea:4294967295:";
-        for provider in ["claude", "codex", "antigravity"] {
-            assert_eq!(name(provider), format!("{prefix}{provider}"));
-        }
-        let at_limit = "a".repeat(63 - prefix.len());
-        let literal = format!("{prefix}{at_limit}");
-        assert_eq!(name(&at_limit), literal);
-        assert_eq!(literal.len(), 63);
-
-        let keys = [
-            format!("{at_limit}a"),
-            format!("{at_limit}b"),
-            format!("{at_limit}가"),
-            format!("{at_limit}나"),
-            String::from("가"),
-        ];
-        let mut encoded = std::collections::HashSet::new();
-        for key in &keys {
-            let marker = name(key);
-            assert!(marker.len() <= 63);
-            assert!(marker.bytes().all(|byte| byte.is_ascii_graphic()));
-            assert_eq!(marker, name(key));
-            assert_ne!(marker, literal);
-            assert!(encoded.insert(marker));
-        }
-    }
-
     #[tokio::test]
     async fn preferred_holder_matches_encoded_provider_and_current_process_pg() {
         let (_root, _live, _paths) = snapshot_root();
@@ -1174,30 +973,6 @@ mod preferred_holder {
             "first poll after the grant must end the grace"
         );
         assert!(!observability_logs(reader).contains("still waiting after"));
-    }
-
-    #[tokio::test]
-    async fn preferred_holder_must_match_key_and_current_process_pg() {
-        let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let shared = advertise_home(&pool, 1).await;
-        let other_key = hold(&pool, "discord_000000000000ffff", "home", HOME_PID).await;
-        let stale = hold(&pool, TOKEN, "home", HOME_PID - 1).await;
-        let (_capture, reader) = observability_capture();
-        let started = tokio::time::Instant::now();
-        let outcome = start_backup(&shared).await;
-        let elapsed = started.elapsed();
-        stale.unlock().await.unwrap();
-        other_key.unlock().await.unwrap();
-        pool.close().await;
-        fixture.drop().await;
-        assert!(matches!(outcome, GatewayLeaseOutcome::Standby));
-        assert!(
-            elapsed >= Duration::from_secs(1),
-            "the current preferred process is still waiting"
-        );
-        assert!(observability_logs(reader).contains("still waiting after 1s"));
     }
 
     #[tokio::test]

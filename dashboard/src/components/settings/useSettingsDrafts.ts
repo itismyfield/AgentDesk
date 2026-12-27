@@ -68,12 +68,8 @@ export function useRuntimeConfigDraft() {
     setExplicit(new Set(saved.explicit));
   }, [saved]);
 
-  const persist = useCallback(async (updates: RuntimeConfigMap, explicitByKey: Record<string, boolean>) => {
-    const start = { values, explicit };
-    const unsaved = new Set([...changedKeys].filter((key) => !(key in updates)));
-    const patch = Object.fromEntries(Object.entries(updates).map(([key, value]) => [
-      key, explicitByKey[key] ? value : null,
-    ]));
+  const persist = useCallback(async (patch: Record<string, RuntimeConfigValue | null>) => {
+    const unsaved = new Set([...changedKeys].filter((key) => !(key in patch)));
     const snapshot = await api.patchRuntimeConfig(patch);
     const nextValues = snapshot.current;
     const nextExplicit = new Set(snapshot.explicit_keys);
@@ -82,14 +78,14 @@ export function useRuntimeConfigDraft() {
     setValues((current) => {
       const next = { ...nextValues };
       for (const key of Object.keys(current)) {
-        if (unsaved.has(key) || current[key] !== start.values[key]) next[key] = current[key];
+        if (unsaved.has(key) || current[key] !== values[key]) next[key] = current[key];
       }
       return next;
     });
     setExplicit((current) => {
       const next = new Set(nextExplicit);
-      for (const key of new Set([...current, ...start.explicit, ...unsaved])) {
-        if (!unsaved.has(key) && current.has(key) === start.explicit.has(key)) continue;
+      for (const key of new Set([...current, ...explicit, ...unsaved])) {
+        if (!unsaved.has(key) && current.has(key) === explicit.has(key)) continue;
         if (current.has(key)) next.add(key);
         else next.delete(key);
       }
@@ -98,12 +94,11 @@ export function useRuntimeConfigDraft() {
   }, [changedKeys, explicit, values]);
 
   const save = useCallback(() => persist(
-    Object.fromEntries([...changedKeys].map((key) => [key, values[key]])),
-    Object.fromEntries([...changedKeys].map((key) => [key, explicit.has(key)])),
+    Object.fromEntries([...changedKeys].map((key) => [key, explicit.has(key) ? values[key] : null])),
   ), [changedKeys, explicit, persist, values]);
 
   const saveKey = useCallback(
-    (key: string, value: RuntimeConfigValue, isExplicit: boolean) => persist({ [key]: value }, { [key]: isExplicit }),
+    (key: string, value: RuntimeConfigValue, isExplicit: boolean) => persist({ [key]: isExplicit ? value : null }),
     [persist],
   );
 
