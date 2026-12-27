@@ -33,17 +33,28 @@ fn try_custody<T>(result: Result<T, Error>, step: &str) -> Result<Option<T>, Sto
     }
 }
 
+#[cfg(windows)]
+pub fn scan_recorded_custody(root: &Path) -> Result<(), StoreError> {
+    let channels = crate::services::tui_o::store::agy_delivery::journal_channels(root)?;
+    scan_channels(root, channels)
+}
+
 pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>) {
-    if channels
-        .into_iter()
-        .any(|channel| survey(root, channel).is_err())
-    {
-        return;
+    if let Err(error) = scan_channels(root, channels) {
+        tracing::warn!(?error, "recorded journal scan failed");
     }
-    CUSTODY_SCANNED
+}
+
+fn scan_channels(root: &Path, channels: impl IntoIterator<Item = u64>) -> Result<(), StoreError> {
+    let mut scanned = CUSTODY_SCANNED
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(root.to_owned());
+        .unwrap_or_else(PoisonError::into_inner);
+    scanned.remove(root);
+    for channel in channels {
+        survey(root, channel)?;
+    }
+    scanned.insert(root.to_owned());
+    Ok(())
 }
 
 pub fn idle_scan_complete(root: &Path) -> bool {

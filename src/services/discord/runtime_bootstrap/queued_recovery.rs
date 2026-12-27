@@ -13,9 +13,11 @@ mod s2a_tests;
 #[path = "queued_recovery_held.rs"]
 mod held;
 
-#[cfg(unix)]
-fn owner_channels(shared: &SharedData, mut files: Vec<ChannelId>) -> Vec<ChannelId> {
-    if let Some(native) = shared.restart.native_channel_owners.get() {
+fn owner_channels(_shared: &SharedData, files: Vec<ChannelId>) -> Vec<ChannelId> {
+    #[cfg(unix)]
+    let mut files = files;
+    #[cfg(unix)]
+    if let Some(native) = _shared.restart.native_channel_owners.get() {
         files.extend(native.recovery_channels().map(ChannelId::new));
     }
     files
@@ -45,10 +47,7 @@ pub(in crate::services::discord) fn register_candidates(
     if shared.restart.channel_recovery.get().is_some() {
         return;
     }
-    #[cfg(unix)]
     let expand = |files| owner_channels(shared, files);
-    #[cfg(not(unix))]
-    let expand = std::convert::identity;
     let mut candidates = disk_candidates(shared, provider, expand);
     for (channel, _) in &candidates {
         if let Some(required) = history.get_mut(channel) {
@@ -117,7 +116,6 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             tracing::warn!(%channel, "standby queue recovery kept unproven execution held");
             continue;
         }
-        #[cfg(unix)]
         if super::super::router::message_handler::owner_recover(shared, channel).await {
             shared.finish_restart_work(channel, RestartWork::Owner);
             shared.finish_restart_work(channel, RestartWork::History);
@@ -132,21 +130,28 @@ pub(super) async fn restore_queued_work(
 ) {
     register_candidates(shared, provider, Default::default());
     crate::services::turn_orchestrator::report_queue_recovery(provider, &shared.token_hash);
-    #[cfg(unix)]
     {
         let files = crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash);
         let channels: std::collections::HashSet<_> = owner_channels(shared, files)
             .into_iter()
             .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
             .collect();
+        #[cfg(windows)]
+        let (native, ordinary) = (Vec::new(), channels.iter().copied().collect::<Vec<_>>());
+        #[cfg(unix)]
         let owners = shared.restart.native_channel_owners.get();
+        #[cfg(unix)]
         let (native, ordinary): (Vec<_>, Vec<_>) = channels.iter().copied().partition(|channel| {
             *provider == ProviderKind::Claude
                 && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
                     || owners.is_some_and(|owners| owners.knows(channel.get())))
         });
         let recover = |channel| async move {
-            super::super::router::message_handler::owner_recover(shared, channel).await;
+            let recovered =
+                super::super::router::message_handler::owner_recover(shared, channel).await;
+            if cfg!(windows) && !recovered {
+                return;
+            }
             shared.finish_restart_work(channel, RestartWork::Owner);
         };
         futures::future::join(
@@ -158,9 +163,11 @@ pub(super) async fn restore_queued_work(
             },
         )
         .await;
+        #[cfg(unix)]
         for channel in shared.remaining_restart_work(RestartWork::Owner) {
             shared.finish_restart_work(channel, RestartWork::Owner);
         }
+        #[cfg(unix)]
         super::super::queue_io::input_owner::early_pending::sweep_boot_outside_recovery(
             shared, &channels,
         )
@@ -170,7 +177,6 @@ pub(super) async fn restore_queued_work(
 
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
-    #[cfg(unix)]
     for channel in
         crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash)
     {
