@@ -1281,7 +1281,7 @@ mod tests {
         let relay = Relay::create(&dir, header.clone()).unwrap();
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&dir, &header).await.unwrap();
-        let hello = (json!("initialize"), "initialize".to_owned());
+        let hello = (json!("initialize"), "setup:1".to_owned());
         send(&mut controller, hello, Some(1), ("initialize", json!({}))).await;
         poll_within(
             async || {
@@ -1318,7 +1318,7 @@ mod tests {
         let sessions = host.codex_home.path().join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         let path = sessions.join(format!("rollout-2026-12-27T00-00-00-{THREAD}.jsonl"));
-        let meta = json!({"type":"session_meta","payload":{"id":THREAD}});
+        let meta = json!({"type":"session_meta","payload":{"id":THREAD,"cwd":"/tmp"}});
         let before = format!("{meta}\n{}", turn("t0"));
         std::fs::write(&path, &before).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
