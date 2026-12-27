@@ -106,26 +106,17 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             "prompt_manifest_retention",
             fields_of::<PromptManifestRetentionConfig>(),
         ),
-        (
-            "tui_o",
-            fields_of::<crate::services::tui_o::shadow::tap::TuiOConfig>(),
-        ),
+        ("tui_o", fields_of::<crate::config::TuiOConfig>()),
         (
             "tui_o.writer",
-            fields_of::<crate::services::tui_o::shadow::tap::WriterChannelsConfig>(),
+            fields_of::<crate::config::WriterChannelsConfig>(),
         ),
         (
             "tui_o.tool_cards",
-            fields_of::<crate::services::tui_o::shadow::tap::ToolCardsConfig>(),
+            fields_of::<crate::config::ToolCardsConfig>(),
         ),
-        (
-            "tui_o.turn",
-            fields_of::<crate::services::tui_o::turn_mode::TurnConfig>(),
-        ),
-        (
-            "agy_acp",
-            fields_of::<crate::services::agy_acp::AgyAcpConfig>(),
-        ),
+        ("tui_o.turn", fields_of::<crate::config::TurnConfig>()),
+        ("agy_acp", fields_of::<crate::config::AgyAcpConfig>()),
         ("session_idle", fields_of::<SessionIdleConfig>()),
         ("session_hosts", fields_of::<SessionHostsConfig>()),
     ]

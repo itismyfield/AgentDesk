@@ -109,6 +109,22 @@ pub mod tests {
     }
 }
 
+fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let location = info
+                .location()
+                .map(|at| format!("{}:{}", at.file(), at.line()));
+            let thread = std::thread::current().name().map(str::to_string);
+            let panic = crate::utils::observed_task::panic_payload_summary(info.payload());
+            tracing::error!(target: "adk_runtime::services::resident_loops", location, thread, %panic, "panic");
+            previous(info);
+        }));
+    });
+}
+
 fn init_tracing_once() -> Result<()> {
     crate::utils::redact::register_common_env_secrets();
     tracing_subscriber::fmt()
@@ -116,7 +132,7 @@ fn init_tracing_once() -> Result<()> {
         .with_writer(RedactingStdout)
         .try_init()
         .map_err(|error| anyhow::anyhow!("Failed to initialize tracing subscriber: {error}"))?;
-    crate::services::resident_loops::install_panic_hook();
+    install_panic_hook();
     Ok(())
 }
 
@@ -157,7 +173,7 @@ fn init_dcserver_tracing_once() -> Result<()> {
             anyhow::anyhow!("Failed to initialize dcserver tracing subscriber: {error}")
         })?;
     log::set_max_level(log_max);
-    crate::services::resident_loops::install_panic_hook();
+    install_panic_hook();
     Ok(())
 }
 

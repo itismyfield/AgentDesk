@@ -49,7 +49,10 @@ fn break_workspace(fixture: &CanaryFixture) {
         "an unvalidated disk edit keeps the last published workspace"
     );
     assert!(matches!(
-        crate::config_live_reload::reload_from_path(&config),
+        crate::config_live_reload::reload_from_path(
+            &config,
+            crate::services::tui_o::channel_policy::writer_boot
+        ),
         crate::config_live_reload::ReloadOutcome::Applied { .. }
     ));
 }

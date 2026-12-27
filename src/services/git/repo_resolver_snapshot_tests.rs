@@ -24,7 +24,10 @@ fn relative_repo_dir_retains_legacy_snapshot_source_parent() {
             )
         );
         assert!(matches!(
-            crate::config_live_reload::reload_from_path(&canonical_path),
+            crate::config_live_reload::reload_from_path(
+                &canonical_path,
+                crate::services::tui_o::channel_policy::writer_boot
+            ),
             crate::config_live_reload::ReloadOutcome::Applied { .. }
         ));
         assert_eq!(

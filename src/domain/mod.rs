@@ -20,6 +20,7 @@ pub mod provider_auth_profile;
 pub mod provider_error;
 pub mod replay_evidence;
 pub mod retry_wait;
+pub mod runtime_handoff;
 pub mod session_identity;
 pub mod tmux_cleanup;
 pub mod token_usage;

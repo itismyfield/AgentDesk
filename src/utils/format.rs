@@ -37,3 +37,7 @@ pub fn expand_tilde_path(path: &str) -> std::path::PathBuf {
         .flatten()
         .unwrap_or_else(|| std::path::PathBuf::from(path))
 }
+
+pub fn shell_escape(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}

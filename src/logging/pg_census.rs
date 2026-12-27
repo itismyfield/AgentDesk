@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use super::intake_timing;
-use crate::db::postgres::backpressure::{PressureSnapshot, pressure_snapshot};
+use crate::db::postgres::PressureSnapshot;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -66,8 +66,14 @@ pub fn record_owner_refresh(
     }
 }
 
-pub async fn sampling_pool_while<T>(pool: &PgPool, work: impl Future<Output = T>) -> T {
-    production().sample_while(pool, SAMPLE_PERIOD, work).await
+pub async fn sampling_pool_while<T>(
+    pool: &PgPool,
+    snapshot: fn(&PgPool) -> PressureSnapshot,
+    work: impl Future<Output = T>,
+) -> T {
+    production()
+        .sample_while(pool, SAMPLE_PERIOD, snapshot, work)
+        .await
 }
 
 pub fn register_runtime_pool(pool: &PgPool) {
@@ -93,11 +99,20 @@ where
     production().layer()
 }
 
-pub fn health_json(pool: Option<&PgPool>) -> Value {
-    census_json(PRODUCTION.get(), pool)
+pub fn health_json(
+    pool: Option<&PgPool>,
+    snapshot: fn(&PgPool) -> PressureSnapshot,
+    boot_id: fn() -> &'static str,
+) -> Value {
+    census_json(PRODUCTION.get(), pool, snapshot, boot_id)
 }
 
-fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
+fn census_json(
+    census: Option<&Census>,
+    pool: Option<&PgPool>,
+    snapshot: fn(&PgPool) -> PressureSnapshot,
+    boot_id: fn() -> &'static str,
+) -> Value {
     let counts = census.map(Census::snapshot);
     let sql = counts.as_ref().map(|counts| {
         counts
@@ -116,7 +131,7 @@ fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
     let sampled = counts
         .as_ref()
         .filter(|c| Some(c.sampled_pool) == pool.map(pool_key));
-    let pressure = pool.map(pressure_snapshot).map(|snapshot| {
+    let pressure = pool.map(snapshot).map(|snapshot| {
         json!({
             "pool_size": snapshot.pool_size,
             "pool_idle": snapshot.pool_idle,
@@ -126,7 +141,7 @@ fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
     });
     json!({
         "census_started_at": census.map(|census| census.inner.started_at),
-        "boot_incarnation": &crate::services::process_boot::initialize().id,
+        "boot_incarnation": boot_id(),
         "sql": sql,
         "paths": paths,
         "overflow_events": counts.as_ref().map(|counts| counts.overflow_events),
@@ -245,6 +260,7 @@ impl Census {
         &self,
         pool: &PgPool,
         period: Duration,
+        snapshot: fn(&PgPool) -> PressureSnapshot,
         work: impl Future<Output = T>,
     ) -> T {
         let mut work = pin!(work);
@@ -255,7 +271,7 @@ impl Census {
                 biased;
                 output = &mut work => return output,
                 _ = ticks.tick() => {
-                    self.sample(pool_key(pool), pressure_snapshot(pool));
+                    self.sample(pool_key(pool), snapshot(pool));
                 }
             }
         }
@@ -506,7 +522,11 @@ pub mod test_access {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::db::postgres::pressure_snapshot;
     use crate::db::test_postgres_db::TestPostgresDb;
+    fn boot_id() -> &'static str {
+        crate::services::process_boot::initialize().id.as_str()
+    }
     use crate::logging::{intake_timing, test_capture};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use sqlx::postgres::PgPoolOptions;
@@ -659,7 +679,7 @@ pub(crate) mod tests {
         census.sample(pool_key(&bridge), snapshot(2));
         census.sample(pool_key(&runtime), snapshot(0));
 
-        let json = census_json(Some(&census), Some(&runtime));
+        let json = census_json(Some(&census), Some(&runtime), pressure_snapshot, boot_id);
         let sample = &json["pool_samples"][0];
         assert_eq!(
             (
@@ -679,7 +699,7 @@ pub(crate) mod tests {
                 true,
             )
         );
-        let other = census_json(Some(&census), Some(&bridge));
+        let other = census_json(Some(&census), Some(&bridge), pressure_snapshot, boot_id);
         assert_eq!(
             (&other["pool_samples"], &other["last_yield"]),
             (&Value::Null, &Value::Null)
@@ -708,9 +728,12 @@ pub(crate) mod tests {
             }
             drop(held);
         };
-        let drain = census.sample_while(&pool, std::time::Duration::from_millis(20), async {
-            pool.acquire().await.map(drop)
-        });
+        let drain = census.sample_while(
+            &pool,
+            std::time::Duration::from_millis(20),
+            pressure_snapshot,
+            async { pool.acquire().await.map(drop) },
+        );
         let ((), acquired) = await_within(async { tokio::join!(release, drain) }, WAIT_CAP).await;
         acquired.unwrap();
         pool.close().await;
@@ -744,7 +767,7 @@ pub(crate) mod tests {
         assert!(!after.should_yield());
         census.sample(key, after);
 
-        let json = census_json(Some(&census), Some(&pool));
+        let json = census_json(Some(&census), Some(&pool), pressure_snapshot, boot_id);
         pool.close().await;
         db.drop().await;
         assert_eq!(
@@ -804,7 +827,7 @@ pub(crate) mod tests {
         first.close().await.unwrap();
         second.close().await.unwrap();
         assert!(!background_should_yield(&runtime));
-        let burst = health_json(Some(&runtime));
+        let burst = health_json(Some(&runtime), pressure_snapshot, boot_id);
         assert_eq!(burst["pool_samples"], json!([]));
         assert_eq!(
             burst["last_yield"]["open_paths"],
@@ -812,17 +835,22 @@ pub(crate) mod tests {
         );
 
         tokio::time::pause();
-        sampling_pool_while(&runtime, tokio::time::sleep(SAMPLE_PERIOD / 2)).await;
+        sampling_pool_while(
+            &runtime,
+            pressure_snapshot,
+            tokio::time::sleep(SAMPLE_PERIOD / 2),
+        )
+        .await;
         tokio::time::resume();
-        let sampled = health_json(Some(&runtime));
+        let sampled = health_json(Some(&runtime), pressure_snapshot, boot_id);
         assert_eq!(sampled["pool_samples"].as_array().map(Vec::len), Some(1));
         assert_eq!(sampled["last_yield"], burst["last_yield"]);
 
         assert!(background_should_yield(&other));
-        let after = health_json(Some(&runtime));
+        let after = health_json(Some(&runtime), pressure_snapshot, boot_id);
         assert_eq!(after["pool_samples"], sampled["pool_samples"]);
         assert_eq!(after["last_yield"], burst["last_yield"]);
-        assert!(health_json(Some(&other))["last_yield"].is_null());
+        assert!(health_json(Some(&other), pressure_snapshot, boot_id)["last_yield"].is_null());
         held.close().await.unwrap();
         other.close().await;
         runtime.close().await;
