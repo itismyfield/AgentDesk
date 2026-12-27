@@ -208,12 +208,14 @@ if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
     _send_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
     STAGING_PHASE_STARTED="$SECONDS"
     . "$WORK/leader-stage-block"
-    _pin_cluster_target_to_built_source
+    _doctor_migration_snapshot() { echo ' pending=[] '; }
+    _migration_floor_may_advance() { return 1; }
+    _prepare_release_migrations "$@"
     if [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
         cp "$STAGED_BINARY" "$ADK_REL/bin/installed-fixture"
     fi
     echo leader-ready >>"$TRACE"
-    _finish_cluster_stage "$@"
+    _finish_cluster_stage
 fi
 _clean_release_build_cache_after_staging
 echo stage >>"$TRACE"
