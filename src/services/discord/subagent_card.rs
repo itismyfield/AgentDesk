@@ -294,7 +294,9 @@ fn observe_tail(
             }
         }
         .await;
-        if let Err(error) = result {
+        if let Err(error) = result
+            && !matches!(&error, serenity::Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             tracing::warn!(%channel, %error, "background subagent card observation deferred");
         }
     }))

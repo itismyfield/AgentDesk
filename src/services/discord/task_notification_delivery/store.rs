@@ -10,9 +10,10 @@ use sqlx::{PgPool, Row};
 
 use super::{TaskCardScope, stable_nonce};
 
+pub(super) use card_claim::claim_card_pg;
+use card_claim::find_terminal_delivery_pg;
 #[cfg(test)]
 pub(super) use card_claim::install_new_terminal_claim_race_hook;
-use card_claim::{claim_card_pg, find_terminal_delivery_pg};
 use retention::cleanup_old_rows_pg;
 #[cfg(test)]
 pub(super) use retention::cleanup_old_rows_pg_checked;
@@ -23,7 +24,7 @@ const LEASE_SECONDS: i64 = 30;
 pub(super) const RETENTION_DAYS: i64 = 7;
 const RETENTION_DELETE_LIMIT: i64 = 64;
 
-fn required_store(pool: Option<&PgPool>) -> Result<&PgPool, String> {
+pub(super) fn required_store(pool: Option<&PgPool>) -> Result<&PgPool, String> {
     pool.ok_or_else(|| {
         "task card PostgreSQL authority is unavailable without a database pool".to_string()
     })
@@ -72,110 +73,6 @@ pub(super) async fn record_footer_only(
     record_footer_only_pg(required_store(pool)?, scope, content, content_hash).await
 }
 
-pub(super) async fn claim_card(
-    pool: Option<&PgPool>,
-    scope: &TaskCardScope,
-    preferred_bot_key: &str,
-    seed_content: &str,
-    seed_hash: &str,
-) -> Result<CardClaim, String> {
-    claim_card_pg(
-        required_store(pool)?,
-        scope,
-        preferred_bot_key,
-        seed_content,
-        seed_hash,
-    )
-    .await
-}
-
-pub(super) async fn mark_posted(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-    message_id: u64,
-    content: &str,
-    content_hash: &str,
-) -> Result<(), String> {
-    mark_posted_pg(
-        required_store(pool)?,
-        claimed,
-        message_id,
-        content,
-        content_hash,
-    )
-    .await
-}
-
-pub(super) async fn begin_card_post(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-) -> Result<CardPostAttempt, String> {
-    begin_card_post_pg(required_store(pool)?, claimed).await
-}
-
-pub(super) async fn mark_edited(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-    message_id: u64,
-    content: &str,
-    content_hash: &str,
-) -> Result<(), String> {
-    mark_edited_pg(
-        required_store(pool)?,
-        claimed,
-        message_id,
-        content,
-        content_hash,
-    )
-    .await
-}
-
-pub(super) async fn mark_post_failure(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-    error: &str,
-) -> Result<(), String> {
-    mark_failure_pg(required_store(pool)?, claimed, None, "posting", error).await
-}
-
-pub(super) async fn mark_edit_failure(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-    message_id: u64,
-    error: &str,
-) -> Result<(), String> {
-    mark_failure_pg(
-        required_store(pool)?,
-        claimed,
-        Some(message_id),
-        "card_posted",
-        error,
-    )
-    .await
-}
-
-pub(super) async fn prepare_replacement(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-    missing_message_id: u64,
-    content: &str,
-    content_hash: &str,
-) -> Result<ClaimedCard, String> {
-    let mut replacement = prepare_replacement_pg(
-        required_store(pool)?,
-        claimed,
-        missing_message_id,
-        content,
-        content_hash,
-    )
-    .await?;
-    replacement.monitor = claimed.monitor.clone();
-    replacement.update_count = claimed.update_count;
-    replacement.scope.terminal_delivery_fingerprint =
-        claimed.scope.terminal_delivery_fingerprint.clone();
-    Ok(replacement)
-}
-
 fn claimed_from_row(
     scope: &TaskCardScope,
     lease_owner: String,
@@ -201,7 +98,7 @@ fn claimed_from_row(
     })
 }
 
-async fn begin_card_post_pg(
+pub(super) async fn begin_card_post(
     pool: &PgPool,
     claimed: &ClaimedCard,
 ) -> Result<CardPostAttempt, String> {
@@ -248,7 +145,7 @@ async fn begin_card_post_pg(
     })
 }
 
-async fn mark_posted_pg(
+pub(super) async fn mark_posted(
     pool: &PgPool,
     claimed: &ClaimedCard,
     message_id: u64,
@@ -348,7 +245,7 @@ async fn mark_posted_pg(
     Ok(())
 }
 
-async fn mark_edited_pg(
+pub(super) async fn mark_edited(
     pool: &PgPool,
     claimed: &ClaimedCard,
     message_id: u64,
@@ -382,14 +279,15 @@ async fn mark_edited_pg(
     exact_change(changed, "commit edited task card")
 }
 
-async fn mark_failure_pg(
+pub(super) async fn mark_failure(
     pool: &PgPool,
     claimed: &ClaimedCard,
-    message_id: Option<u64>,
-    expected_state: &str,
     error: &str,
 ) -> Result<(), String> {
-    let message_id = message_id.map(|id| db_id(id, "message_id")).transpose()?;
+    let (expected_state, message_id) = match claimed.action {
+        ClaimAction::Post => ("posting", None),
+        ClaimAction::Edit { message_id } => ("card_posted", Some(db_id(message_id, "message_id")?)),
+    };
     let changed = sqlx::query(
         "UPDATE task_notification_card_state
          SET lease_owner = NULL, lease_expires_at = NULL, last_error = $7,
@@ -413,7 +311,7 @@ async fn mark_failure_pg(
     exact_change(changed, "record task card transport failure")
 }
 
-async fn prepare_replacement_pg(
+pub(super) async fn prepare_replacement(
     pool: &PgPool,
     claimed: &ClaimedCard,
     missing_message_id: u64,
@@ -449,12 +347,15 @@ async fn prepare_replacement_pg(
     .await
     .map_err(|error| format!("prepare missing task card replacement: {error}"))?
     .ok_or_else(|| "task card replacement lost its exact message/lease ownership".to_string())?;
-    claimed_from_row(
+    let mut replacement = claimed_from_row(
         &claimed.scope,
         claimed.lease_owner.clone(),
         &row,
         ClaimAction::Post,
-    )
+    )?;
+    replacement.monitor = claimed.monitor.clone();
+    replacement.update_count = claimed.update_count;
+    Ok(replacement)
 }
 
 fn db_id(id: u64, field: &str) -> Result<i64, String> {

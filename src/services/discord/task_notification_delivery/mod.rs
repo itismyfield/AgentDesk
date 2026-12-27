@@ -3,7 +3,6 @@ mod card_render;
 mod footer_only_marker;
 mod gateway;
 mod inline_delivery;
-mod response_chunks;
 mod store;
 mod terminal_identity;
 
@@ -257,28 +256,6 @@ pub(super) struct TaskCardScope {
     terminal_delivery_fingerprint: Option<String>,
 }
 
-impl TaskCardScope {
-    fn new(
-        channel_id: u64,
-        provider: impl Into<String>,
-        session_key: impl Into<String>,
-        event_key: impl Into<String>,
-    ) -> Self {
-        Self {
-            channel_id,
-            provider: provider.into().trim().to_ascii_lowercase(),
-            session_key: session_key.into(),
-            event_key: event_key.into(),
-            terminal_delivery_fingerprint: None,
-        }
-    }
-
-    fn with_terminal_delivery_fingerprint(mut self, fingerprint: String) -> Self {
-        self.terminal_delivery_fingerprint = Some(fingerprint);
-        self
-    }
-}
-
 pub fn provider_bot_key(provider: &str) -> String {
     format!("provider:{}", provider.trim().to_ascii_lowercase())
 }
@@ -365,6 +342,7 @@ async fn ensure_card<T: TaskCardTransport>(
     let preferred = clients.for_event(event).ok_or_else(|| {
         CardEnsureError::Transient("required task surface bot is unavailable".to_string())
     })?;
+    let pool = store::required_store(pool).map_err(CardEnsureError::Store)?;
     for attempt in 0..20 {
         let claim = store::claim_event(pool, event, &preferred.key)
             .await
@@ -464,8 +442,4 @@ fn clean_line(value: &str) -> String {
 
 fn clean_optional(value: Option<&str>) -> Option<String> {
     value.map(clean_line).filter(|value| !value.is_empty())
-}
-
-fn clean_owned(value: String) -> Option<String> {
-    clean_optional(Some(&value))
 }

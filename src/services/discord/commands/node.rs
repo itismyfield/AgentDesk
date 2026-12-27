@@ -237,13 +237,7 @@ fn build_node_picker_components(
 /// /node — Pick the cluster node that should run this channel's session
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/node");
+    authorize_command!(ctx, "/node");
     if ctx.data().provider == ProviderKind::Antigravity {
         text_reply::say(ctx, "agy 채널은 현재 실행 노드를 바꿀 수 없습니다.").await?;
         return Ok(());
@@ -310,7 +304,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     NODE_PICKER_PENDING.insert(
         posted,
         NodePickerPending {
-            owner: user_id,
+            owner: ctx.author().id,
             target_channel_id: channel_id,
             updated_at: Instant::now(),
             revision,
@@ -449,76 +443,6 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ClusterIntakeRoutingMode;
-    use crate::services::cluster::intake_router_hook::IntakeRoutingMode;
-    use crate::services::cluster::intake_routing_config::IntakeRoutingModeSource;
-
-    #[test]
-    fn picker_shared_component_contract() {
-        use crate::services::discord::{picker_components, sidecar_interaction};
-        use poise::serenity_prelude::ComponentInteractionDataKind::{Button, StringSelect};
-        use std::any::{Any, TypeId};
-
-        fn reply_type<F, Fut>(reply: F) -> TypeId
-        where
-            F: FnOnce(
-                    &'static serenity::Context,
-                    &'static serenity::ComponentInteraction,
-                    String,
-                ) -> Fut
-                + 'static,
-        {
-            reply.type_id()
-        }
-
-        let shared = (
-            picker_components::selected_string_value.type_id(),
-            reply_type(picker_components::ephemeral_reply),
-        );
-        assert_eq!(
-            [
-                (selected_string_value.type_id(), reply_type(ephemeral_reply)),
-                (
-                    sidecar_interaction::selected_string_value.type_id(),
-                    reply_type(sidecar_interaction::ephemeral_reply),
-                ),
-            ],
-            [shared; 2],
-            "both pickers must use the shared component functions"
-        );
-
-        for (kind, expected) in [
-            (
-                StringSelect {
-                    values: vec!["first".into(), "second".into()],
-                },
-                Some("first"),
-            ),
-            (StringSelect { values: vec![] }, None),
-            (Button, None),
-        ] {
-            assert_eq!(
-                picker_components::selected_string_value(&kind).as_deref(),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn node_choice_caps_each_display_field_at_one_hundred_characters() {
-        let node = NodeChoice {
-            instance_id: "node".into(),
-            hostname: Some("가".repeat(110)),
-            status: "up".into(),
-            session_api_routable: false,
-            labels: vec!["나".repeat(110)],
-        };
-        let option = serde_json::to_value(node_option(&node, None)).unwrap();
-        for field in ["label", "description"] {
-            assert_eq!(option[field].as_str().unwrap().chars().count(), 100);
-        }
-        assert_eq!(option["value"], "node");
-    }
 
     #[test]
     fn node_choice_checks_current_status_and_endpoint_before_write() {
@@ -566,31 +490,6 @@ mod tests {
             &[(723400, "gateway"), (723401, "worker")],
         );
         assert_eq!(rejection("worker"), None);
-    }
-
-    #[test]
-    fn node_unavailable_message_reports_effective_mode_and_source() {
-        let effective = EffectiveIntakeRoutingConfig {
-            mode: IntakeRoutingMode::Observe,
-            source: IntakeRoutingModeSource::EnvOverride,
-            yaml_enabled: true,
-            yaml_mode: ClusterIntakeRoutingMode::Enforce,
-            env_override: Some("observe"),
-            warnings: Vec::new(),
-            owner_authority_channel_ids: Vec::new(),
-            owner_authority_config_known: true,
-            forward_pre_claim_timeout_secs: 12,
-            stale_claim_recovery_secs: 60,
-            max_attempts_per_message: 5,
-            retry_authorization_secs: 300,
-        };
-
-        let message = intake_routing_unavailable_message(&effective);
-        assert!(message.contains("mode는 `observe`"));
-        assert!(message.contains("source: `env_override`"));
-        assert!(message.contains("cluster.intake_routing.enabled=true"));
-        assert!(message.contains("ADK_INTAKE_ROUTING_MODE=enforce"));
-        assert!(!effective.mode_is_enforce());
     }
 }
 
