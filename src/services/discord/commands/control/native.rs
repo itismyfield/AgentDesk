@@ -18,12 +18,9 @@ pub(super) async fn clear_session_memory(
             session.cleared = true;
         }
     }
-    super::super::config::clear_fast_mode_reset_pending_for_channel(shared, channel_id);
     let overrides = &shared.overrides;
     overrides.model_session_reset_pending.remove(&channel_id);
-    overrides.session_reset_pending.remove(&channel_id);
-    super::clear_all_fast_mode_reset_markers(shared, channel_id).await;
-    super::release_relaunch_pending(shared, channel_id).await;
+    super::clear_saved_reset_markers(shared, channel_id).await;
     #[cfg(unix)]
     if let Some(pool) = &shared.pg_pool {
         use crate::services::session_host::terminal_switch::forget_conversation;

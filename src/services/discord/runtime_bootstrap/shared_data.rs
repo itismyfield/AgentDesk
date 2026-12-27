@@ -41,8 +41,6 @@ pub(super) fn run_bot_build_shared_data(
         global_finalizing,
         shutdown_remaining,
     } = counters;
-    let (fast_mode_session_reset_pending, session_reset_pending) =
-        restored_fast_mode_resets(&bot_settings);
     let process_generation = runtime_store::allocate_process_generation();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
@@ -105,9 +103,7 @@ pub(super) fn run_bot_build_shared_data(
                 restore_model_overrides(&map, restored_model_overrides);
                 map
             },
-            fast_mode_session_reset_pending,
             model_session_reset_pending: dashmap::DashSet::new(),
-            session_reset_pending,
             model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),

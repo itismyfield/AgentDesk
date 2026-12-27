@@ -416,7 +416,10 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
-        let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
+        let pending_at_save = shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel);
         for _ in 0..3 {
             reset_provider_session_if_pending(
                 &discord.http,
@@ -446,7 +449,12 @@ mod truthful_tests {
         );
         assert_eq!(response["data"]["flags"], 4);
         assert!(!pending_at_save);
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        assert!(
+            !shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel)
+        );
         assert_eq!(
             shared.core.lock().await.sessions[&channel]
                 .session_id
@@ -546,6 +554,5 @@ mod truthful_tests {
                 .model_session_reset_pending
                 .contains(&channel)
         );
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

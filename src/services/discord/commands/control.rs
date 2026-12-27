@@ -12,7 +12,6 @@ use super::super::session_transition::SessionTransitionLease;
 use super::config::provider_settings::feature_settings_parent;
 use cancel_queued::autocomplete_cancel_queued;
 mod cancel_queued;
-use super::super::settings::save_bot_settings;
 use super::super::{Context, Error, SharedData, check_auth, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
 pub(super) mod clear_audit;
@@ -26,8 +25,8 @@ pub(in crate::services::discord) use clear_report::ClearReport;
 mod model_catalog_observation_tests;
 pub(crate) mod native;
 use super::config::{
-    clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
-    fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
+    fast_mode_reset_entry_matches_channel, fast_mode_reset_entry_matches_provider,
+    fast_mode_reset_pending_for_provider,
 };
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
@@ -103,28 +102,73 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     fast_mode_channel_id: serenity::ChannelId,
     start: Option<ResetStart<'_>>,
 ) -> Option<ManagedReset> {
-    let fast_mode_reset_pending =
-        fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
-    let model_reset_pending = shared
-        .overrides
-        .model_session_reset_pending
-        .contains(&channel_id);
-    let relaunch_pending =
-        matches!(provider, ProviderKind::Claude) && relaunch_pending_for(shared, channel_id).await;
-    let pending = fast_mode_reset_pending || model_reset_pending || relaunch_pending;
+    let pending = {
+        let settings = shared.settings.read().await;
+        fast_mode_reset_pending_for_provider(&settings, fast_mode_channel_id, provider)
+            || shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel_id)
+            || (*provider == ProviderKind::Claude
+                && settings
+                    .channel_relaunch_pending
+                    .contains(&channel_id.to_string()))
+    };
     if !pending {
-        sync_session_reset_pending(shared, channel_id);
-        if fast_mode_channel_id != channel_id {
-            sync_session_reset_pending(shared, fast_mode_channel_id);
-        }
         return None;
     }
+    let transition = if start.is_none() {
+        shared
+            .session_transition_locks
+            .lock(channel_id)
+            .try_lock_owned()
+            .ok()
+    } else {
+        None
+    };
+    let start = start.or(transition.as_ref().map(|guard| (guard, None)));
+    let feature_transition = (fast_mode_channel_id != channel_id)
+        .then(|| SessionTransitionLease::try_acquire(&**shared, fast_mode_channel_id).ok())
+        .flatten();
+    if start.is_none()
+        || provider_reset_transition(shared, channel_id, start).is_none()
+        || (fast_mode_channel_id != channel_id && feature_transition.is_none())
+    {
+        let reset = ManagedReset::Refused("세션 전환 중이라 초기화하지 않았어요".into());
+        reset.report(http, channel_id, SETTINGS_CHANGE).await;
+        return Some(reset);
+    }
+    let fast_mode_channel_id = {
+        let settings = shared.settings.read().await;
+        let channel = if settings
+            .channel_fast_modes
+            .contains_key(&channel_id.to_string())
+        {
+            channel_id
+        } else {
+            fast_mode_channel_id
+        };
+        if !fast_mode_reset_pending_for_provider(&settings, channel, provider)
+            && !shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel_id)
+            && !(*provider == ProviderKind::Claude
+                && settings
+                    .channel_relaunch_pending
+                    .contains(&channel_id.to_string()))
+        {
+            return None;
+        }
+        channel
+    };
+    let feature = Some(fast_mode_channel_id);
     if host_decision_of(shared, provider, channel_id.get())
         .await
         .endpoint()
         .is_some()
     {
-        if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
+        if consume_pending_settings(shared, provider, channel_id, feature).await
             && let Err(error) = crate::services::discord::http::send_channel_message(
                 http,
                 channel_id,
@@ -137,72 +181,62 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         return None;
     }
     let reset = reset_channel_provider_state(http, shared, provider, channel_id, true, start).await;
-    if reset.report(http, channel_id, SETTINGS_CHANGE).await {
-        return Some(reset);
-    }
-    if fast_mode_reset_pending {
-        clear_fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
-        persist_fast_mode_reset_marker(shared, fast_mode_channel_id, provider).await;
-    }
-    if model_reset_pending {
-        shared
-            .overrides
-            .model_session_reset_pending
-            .remove(&channel_id);
-    }
-    if relaunch_pending {
-        release_relaunch_pending(shared, channel_id).await;
-    }
-    sync_session_reset_pending(shared, channel_id);
-    if fast_mode_channel_id != channel_id {
-        sync_session_reset_pending(shared, fast_mode_channel_id);
+    if !reset.report(http, channel_id, SETTINGS_CHANGE).await {
+        consume_pending_settings(shared, provider, channel_id, feature).await;
     }
     Some(reset)
 }
 
-async fn defer_session_settings(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    feature_channel_id: serenity::ChannelId,
+async fn persist_consumed_markers(
+    shared: &SharedData,
+    remove: impl FnOnce(&mut super::super::DiscordBotSettings) -> bool,
 ) -> bool {
     let mut settings = shared.settings.write().await;
-    let channel_key = channel_id.to_string();
-    let relaunch =
-        *provider == ProviderKind::Claude && settings.channel_relaunch_pending.remove(&channel_key);
-    let model = shared
+    let mut candidate = settings.clone();
+    if !remove(&mut candidate) {
+        return false;
+    }
+    let Some(token) = shared.http.cached_bot_token.get() else {
+        return false;
+    };
+    match candidate.try_save_bot_settings(token) {
+        Ok(()) => {
+            *settings = candidate;
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to persist consumed reset markers");
+            false
+        }
+    }
+}
+
+async fn consume_pending_settings(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    feature: Option<serenity::ChannelId>,
+) -> bool {
+    let stored = persist_consumed_markers(shared, |settings| {
+        let before = settings.channel_fast_mode_reset_pending.len();
+        if let Some(feature) = feature {
+            settings
+                .channel_fast_mode_reset_pending
+                .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, feature, provider));
+        }
+        let relaunch = *provider == ProviderKind::Claude
+            && settings
+                .channel_relaunch_pending
+                .remove(&channel_id.to_string());
+        relaunch || before != settings.channel_fast_mode_reset_pending.len()
+    })
+    .await;
+    shared
         .overrides
         .model_session_reset_pending
         .remove(&channel_id)
-        .is_some();
-    let fast = fast_mode_reset_pending_for_provider(shared, feature_channel_id, provider);
-    let is_fast_marker =
-        |entry: &str| fast_mode_reset_entry_matches_provider(entry, feature_channel_id, provider);
-    shared
-        .overrides
-        .fast_mode_session_reset_pending
-        .retain(|entry| !is_fast_marker(entry));
-    let stored_fast = settings.channel_fast_mode_reset_pending.len();
-    settings
-        .channel_fast_mode_reset_pending
-        .retain(|entry| !is_fast_marker(entry));
-    let stored_fast = stored_fast != settings.channel_fast_mode_reset_pending.len();
-    sync_session_reset_pending(shared, channel_id);
-    if feature_channel_id != channel_id {
-        sync_session_reset_pending(shared, feature_channel_id);
-    }
-    let stored = relaunch || stored_fast;
-    if let Some(token) = shared.http.cached_bot_token.get().filter(|_| stored) {
-        save_bot_settings(token, &settings);
-    }
-    stored || model || fast
-}
-
-async fn relaunch_pending_for(shared: &SharedData, channel_id: serenity::ChannelId) -> bool {
-    let settings = shared.settings.read().await;
-    settings
-        .channel_relaunch_pending
-        .contains(&channel_id.get().to_string())
+        .is_some()
+        || stored
 }
 
 #[cfg(unix)]
@@ -211,43 +245,21 @@ pub(super) async fn consume_reflected(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) {
-    let mut settings = shared.settings.write().await;
-    let key = channel_id.get().to_string();
-    let mut removed = settings.channel_relaunch_pending.remove(&key);
-    let own = settings.channel_fast_modes.contains_key(&key);
+    let own = shared
+        .settings
+        .read()
+        .await
+        .channel_fast_modes
+        .contains_key(&channel_id.to_string());
     let parent = feature_settings_parent(channel_id).filter(|_| !own);
-    let fast_channel = parent.unwrap_or(channel_id);
-    let fast = clear_fast_mode_reset_pending_for_provider(shared, fast_channel, provider);
-    if fast {
-        let marker = fast_mode_reset_pending_key(fast_channel, provider);
-        removed |= settings.channel_fast_mode_reset_pending.remove(&marker);
-        let legacy = fast_channel.get().to_string();
-        removed |= settings.channel_fast_mode_reset_pending.remove(&legacy);
-    }
-    let model = shared
-        .overrides
-        .model_session_reset_pending
-        .remove(&channel_id);
-    if fast || model.is_some() || removed {
-        sync_session_reset_pending(shared, channel_id);
-        sync_session_reset_pending(shared, fast_channel);
-    }
-    if let Some(token) = shared.http.cached_bot_token.get().filter(|_| removed) {
-        save_bot_settings(token, &settings);
-    }
-}
-
-pub(super) async fn release_relaunch_pending(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) {
-    let mut settings = shared.settings.write().await;
-    let removed = settings
-        .channel_relaunch_pending
-        .remove(&channel_id.get().to_string());
-    if let Some(token) = shared.http.cached_bot_token.get().filter(|_| removed) {
-        save_bot_settings(token, &settings);
-    }
+    let feature_transition =
+        parent.and_then(|parent| SessionTransitionLease::try_acquire(&**shared, parent).ok());
+    let feature = if parent.is_none() {
+        Some(channel_id)
+    } else {
+        parent.filter(|_| feature_transition.is_some())
+    };
+    consume_pending_settings(shared, provider, channel_id, feature).await;
 }
 
 pub(in crate::services::discord) async fn clear_channel_session_state(
@@ -634,42 +646,18 @@ mod clear_persist_failure_tests;
 #[cfg(all(test, unix))]
 mod relaunch_tests;
 
-async fn persist_fast_mode_reset_marker(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-) {
-    let Some(token) = shared.http.cached_bot_token.get() else {
-        return;
-    };
-
-    let channel_key = channel_id.get().to_string();
-    let provider_key = fast_mode_reset_pending_key(channel_id, provider);
-    let mut settings = shared.settings.write().await;
-    settings
-        .channel_fast_mode_reset_pending
-        .remove(&channel_key);
-    settings
-        .channel_fast_mode_reset_pending
-        .remove(&provider_key);
-    save_bot_settings(token, &settings);
-}
-
-async fn clear_all_fast_mode_reset_markers(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) {
-    let Some(token) = shared.http.cached_bot_token.get() else {
-        return;
-    };
-
-    let channel_key = channel_id.get().to_string();
-    let suffix = format!(":{channel_key}");
-    let mut settings = shared.settings.write().await;
-    settings
-        .channel_fast_mode_reset_pending
-        .retain(|entry| entry != &channel_key && !entry.ends_with(&suffix));
-    save_bot_settings(token, &settings);
+async fn clear_saved_reset_markers(shared: &Arc<SharedData>, channel_id: serenity::ChannelId) {
+    persist_consumed_markers(shared, |settings| {
+        let before = settings.channel_fast_mode_reset_pending.len();
+        settings
+            .channel_fast_mode_reset_pending
+            .retain(|entry| !fast_mode_reset_entry_matches_channel(entry, channel_id));
+        let relaunch = settings
+            .channel_relaunch_pending
+            .remove(&channel_id.to_string());
+        relaunch || before != settings.channel_fast_mode_reset_pending.len()
+    })
+    .await;
 }
 
 #[cfg(unix)]

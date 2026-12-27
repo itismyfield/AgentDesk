@@ -13,12 +13,14 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
 
 pub async fn finish_provider_reset(
     pool: Option<&sqlx::PgPool>,
-    api_port: u16,
     key: &str,
     close_row: bool,
 ) -> Result<Option<String>, String> {
     let Some(pool) = pool else {
-        clear_provider_session_id(key, api_port).await;
+        super::super::internal_api::clear_session_id(key).await?;
+        if let Some(legacy) = legacy_session_key_from_namespaced(key) {
+            super::super::internal_api::clear_session_id(&legacy).await?;
+        }
         return Ok(None);
     };
     let clear = crate::db::dispatched_sessions::reset_provider_session_pg;

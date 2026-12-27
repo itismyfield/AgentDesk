@@ -39,7 +39,20 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
     let notice = error.to_string();
     assert!(notice.contains("정리되지 않은 소유 기록"), "{notice}");
     assert!(notice.contains("offline-owner"), "{notice}");
-    assert!(!shared.overrides.session_reset_pending.contains(&channel));
+    assert!(
+        !shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel)
+    );
+    assert!(
+        shared
+            .settings
+            .read()
+            .await
+            .channel_fast_mode_reset_pending
+            .is_empty()
+    );
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('local-setting-owner', 'codex', '648670', $1, 'idle')")
         .bind(local).execute(&pool).await.unwrap();
@@ -81,7 +94,20 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
             .await
             .unwrap();
     assert_eq!(sessions, 0);
-    assert!(!shared.overrides.session_reset_pending.contains(&channel));
+    assert!(
+        !shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel)
+    );
+    assert!(
+        shared
+            .settings
+            .read()
+            .await
+            .channel_fast_mode_reset_pending
+            .is_empty()
+    );
     pool.close().await;
     db.drop().await;
 }

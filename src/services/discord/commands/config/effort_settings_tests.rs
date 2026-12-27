@@ -160,7 +160,12 @@ fn capability_false_or_unknown_has_zero_save_stop() {
                         .channel_relaunch_pending
                         .contains(&channel.to_string())
                 );
-                assert!(!shared.overrides.session_reset_pending.contains(&channel));
+                assert!(
+                    !shared
+                        .overrides
+                        .model_session_reset_pending
+                        .contains(&channel)
+                );
             }
             assert!(
                 !crate::services::discord::runtime_store::bot_settings_path()
@@ -506,7 +511,10 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
                 }
                 if level != "high" {
                     assert_eq!(
-                        shared.overrides.session_reset_pending.contains(&channel),
+                        shared
+                            .overrides
+                            .model_session_reset_pending
+                            .contains(&channel),
                         supported
                     );
                 }
@@ -568,7 +576,12 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
                     .channel_effort_levels
                     .contains_key(&channel.to_string())
             );
-            assert!(!shared.overrides.session_reset_pending.contains(&channel));
+            assert!(
+                !shared
+                    .overrides
+                    .model_session_reset_pending
+                    .contains(&channel)
+            );
         })
     });
 }

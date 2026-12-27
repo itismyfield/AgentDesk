@@ -113,50 +113,140 @@ impl Managed {
 
 #[tokio::test]
 async fn provider_reset_archives_subagent_threads_only_when_the_session_is_replaced_pg() {
-    use super::{ManagedReset, reset_channel_provider_state};
+    use super::{ManagedReset, reset_channel_provider_state, reset_provider_session_if_pending};
+    use crate::services::discord::commands::ProviderSettingsExt;
+    use crate::services::discord::settings::load_bot_settings;
     use crate::services::discord::test_fixtures::archive_tests::ArchiveMock;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
     let (db, pool) = postgres().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(871_593);
-    let managed = Managed::start(
-        &shared,
-        &pool,
-        &provider,
-        (channel, "archive-on-reset-fixture"),
-    )
-    .await;
-    let archive = ArchiveMock::start(channel.get()).await;
-    let http = &archive.discord.http;
-    let preserved =
-        reset_channel_provider_state(http, &shared, &provider, channel, false, None).await;
-    assert!(matches!(preserved, ManagedReset::Applied(_)));
-    assert_eq!(
-        stored_selectors(&pool, &managed.key).await.0.as_deref(),
-        Some(OLD_SESSION)
-    );
-    archive.no_new_archive(0).await;
-    sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID").execute(&pool).await.unwrap();
-    let failed = reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
-    assert!(matches!(failed, ManagedReset::Applied(_)));
-    assert_eq!(
-        stored_selectors(&pool, &managed.key).await.0.as_deref(),
-        Some(OLD_SESSION)
-    );
-    archive.no_new_archive(0).await;
-    sqlx::query("ALTER TABLE sessions DROP CONSTRAINT fixture_no_reset")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let reset = reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
-    assert!(matches!(reset, ManagedReset::Applied(_)));
-    assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
-    archive.archived_once().await;
-    let repeated =
-        reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
-    assert!(matches!(repeated, ManagedReset::Applied(_)));
-    archive.no_new_archive(1).await;
+    for (i, (provider, other)) in [
+        (ProviderKind::Claude, ProviderKind::Codex),
+        (ProviderKind::Codex, ProviderKind::Claude),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let token = "test-token";
+        shared.http.cached_bot_token.set(token.to_owned()).unwrap();
+        let channel = ChannelId::new(871_600 + i as u64);
+        let parent = ChannelId::new(871_700 + i as u64);
+        let name = format!("reset-once-{i}");
+        let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
+        let archive = ArchiveMock::start(channel.get()).await;
+        let http = &archive.discord.http;
+        let other_key = format!("{}:{channel}", other.as_str());
+        let own_key = format!("{}:{channel}", provider.as_str().to_uppercase());
+        let parent_key = format!("{}:{parent}", provider.as_str());
+        let mut saved = crate::services::discord::DiscordBotSettings::default();
+        saved.channel_fast_modes.insert(parent.to_string(), true);
+        saved.channel_fast_modes.insert(channel.to_string(), false);
+        saved.channel_fast_mode_reset_pending.extend([
+            own_key,
+            channel.to_string(),
+            other_key.clone(),
+            parent_key.clone(),
+        ]);
+        saved.try_save_bot_settings(token).unwrap();
+        *shared.settings.write().await = load_bot_settings(token);
+        let feature = shared
+            .feature_settings_channel_id(channel, Some(parent))
+            .await;
+        assert_eq!(feature, channel);
+        let preserved =
+            reset_channel_provider_state(http, &shared, &provider, channel, false, None).await;
+        assert!(matches!(preserved, ManagedReset::Applied(_)));
+        assert_eq!(
+            stored_selectors(&pool, &managed.key).await.0.as_deref(),
+            Some(OLD_SESSION)
+        );
+        archive.no_new_archive(0).await;
+        sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID")
+            .execute(&pool).await.unwrap();
+        let reset =
+            reset_provider_session_if_pending(http, &shared, &provider, channel, feature, None)
+                .await;
+        assert!(matches!(reset, Some(ManagedReset::Refused(_))));
+        assert_eq!(
+            load_bot_settings(token)
+                .channel_fast_mode_reset_pending
+                .len(),
+            4
+        );
+        assert_eq!(
+            stored_selectors(&pool, &managed.key).await.0.as_deref(),
+            Some(OLD_SESSION)
+        );
+        assert_eq!(
+            shared.core.lock().await.sessions[&channel]
+                .session_id
+                .as_deref(),
+            Some(OLD_SESSION)
+        );
+        archive.no_new_archive(0).await;
+        sqlx::query("ALTER TABLE sessions DROP CONSTRAINT fixture_no_reset")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let reset =
+            reset_provider_session_if_pending(http, &shared, &provider, channel, feature, None)
+                .await;
+        assert!(matches!(reset, Some(ManagedReset::Applied(_))));
+        let remaining: std::collections::HashSet<_> = [other_key, parent_key].into_iter().collect();
+        assert_eq!(
+            load_bot_settings(token).channel_fast_mode_reset_pending,
+            remaining
+        );
+        assert_eq!(
+            shared.settings.read().await.channel_fast_mode_reset_pending,
+            remaining
+        );
+        assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
+        assert_eq!(
+            reset_provider_session_if_pending(http, &shared, &provider, channel, feature, None)
+                .await,
+            None
+        );
+        if provider == ProviderKind::Claude {
+            archive.archived_once().await;
+        }
+        let repeated =
+            reset_channel_provider_state(http, &shared, &provider, channel, true, None).await;
+        assert!(matches!(repeated, ManagedReset::Applied(_)));
+        archive
+            .no_new_archive(if provider == ProviderKind::Claude {
+                1
+            } else {
+                0
+            })
+            .await;
+        shared
+            .settings
+            .write()
+            .await
+            .channel_fast_modes
+            .remove(&channel.to_string());
+        assert_eq!(
+            shared
+                .feature_settings_channel_id(channel, Some(parent))
+                .await,
+            parent
+        );
+        let _parent_transition = shared
+            .session_transition_locks
+            .acquire(parent)
+            .await
+            .unwrap();
+        let reset =
+            reset_provider_session_if_pending(http, &shared, &provider, channel, parent, None)
+                .await;
+        assert!(matches!(reset, Some(ManagedReset::Refused(_))));
+        assert_eq!(
+            load_bot_settings(token).channel_fast_mode_reset_pending,
+            remaining
+        );
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -294,7 +384,7 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
     occupy_session(&pool, key, "different-turn").await;
 
     assert_eq!(
-        finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
+        finish_provider_reset(shared.pg_pool.as_ref(), key, false)
             .await
             .unwrap()
             .as_deref(),
@@ -306,15 +396,10 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
         ("turn_active".into(), Some("different-turn".into()))
     );
     assert!(
-        finish_provider_reset(
-            shared.pg_pool.as_ref(),
-            shared.api_port,
-            "missing-row",
-            true,
-        )
-        .await
-        .unwrap()
-        .is_none()
+        finish_provider_reset(shared.pg_pool.as_ref(), "missing-row", true,)
+            .await
+            .unwrap()
+            .is_none()
     );
     pool.close().await;
     db.drop().await;

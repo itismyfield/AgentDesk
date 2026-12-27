@@ -239,6 +239,7 @@ impl<'a> Command<'a> {
         &self,
         token: &str,
         (setting, model): (LiveSetting, Option<String>),
+        store: ChannelId,
         save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
     ) -> Result<SettingApplied, SettingError> {
         let (shared, channel) = (self.shared, self.channel);
@@ -281,6 +282,21 @@ impl<'a> Command<'a> {
         if applied.relaunch.is_some() {
             return Ok(applied);
         }
+        let _store_transition = if store != channel {
+            Some(
+                shared
+                    .session_transition_locks
+                    .lock(store)
+                    .try_lock_owned()
+                    .map_err(|_| {
+                        SettingError::Unconfirmed(
+                            "부모 채널 전환 중이라 설정 저장을 확인하지 못했어요".into(),
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
         let mut settings = shared.settings.write().await;
         let mut candidate = settings.clone();
         save(applied.setting, &mut candidate);
@@ -299,7 +315,7 @@ impl<'a> Command<'a> {
     ) -> Result<String, SettingError> {
         let key = self.channel.get().to_string();
         let setting = LiveSetting::Effort(level);
-        let applied = self.apply(token, (setting, None), |_, settings| {
+        let applied = self.apply(token, (setting, None), self.channel, |_, settings| {
             settings
                 .channel_effort_levels
                 .insert(key, level.to_string());
@@ -316,7 +332,7 @@ impl<'a> Command<'a> {
     ) -> Result<(bool, SettingApplied), String> {
         let mut enabled = false;
         let setting = LiveSetting::Fast(desired);
-        let applied = self.apply(token, (setting, model), |taken, settings| {
+        let applied = self.apply(token, (setting, model), store, |taken, settings| {
             enabled = taken == LiveSetting::Fast(Some(true));
             settings
                 .channel_fast_modes

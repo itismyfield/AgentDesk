@@ -228,6 +228,11 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     provider: &ProviderKind,
     next_override: Option<String>,
 ) -> io::Result<Option<ModelChange>> {
+    let _transition = shared
+        .session_transition_locks
+        .acquire(channel_id)
+        .await
+        .map_err(|_| io::Error::other("세션 전환 중이라 설정을 저장하지 않았어요"))?;
     shared.check_settings_owner(provider, channel_id).await?;
     let (channel_name, cwd) = super::effort::session_facts(shared, channel_id).await;
     let endpoint = session_endpoint(shared, provider, channel_id).await;
@@ -294,7 +299,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
             .model_session_reset_pending
             .remove(&channel_id);
     }
-    sync_session_reset_pending(shared, channel_id);
     Ok(Some(ModelChange { effort_reset }))
 }
 
@@ -306,17 +310,19 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     enabled: bool,
     runtime_channel_id: serenity::ChannelId,
 ) -> io::Result<bool> {
+    let busy = |_| io::Error::other("세션 전환 중이라 설정을 저장하지 않았어요");
+    let held = shared
+        .session_transition_locks
+        .acquire(runtime_channel_id)
+        .await
+        .map_err(busy)?;
     shared
         .check_settings_owner(provider, runtime_channel_id)
         .await?;
     let endpoint = session_endpoint(shared, provider, runtime_channel_id).await;
-    let transition;
-    let mut _held = None;
     if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
         use super::super::tui_passthrough::hosted_settings;
         channel_id = settings_store_channel(runtime_channel_id, async { channel_id }).await;
-        transition = shared.session_transition_locks.lock(runtime_channel_id);
-        let held = transition.lock().await;
         if !hosted_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
             let command = hosted_settings::Command::begin(shared, runtime_channel_id).await;
@@ -325,11 +331,18 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
                 .map(|(_, applied)| applied.changed)
                 .map_err(io::Error::other);
         }
-        _held = Some(held);
     }
-    if runtime_channel_id != channel_id {
+    let _feature_transition = if runtime_channel_id != channel_id {
+        let guard = shared
+            .session_transition_locks
+            .acquire(channel_id)
+            .await
+            .map_err(busy)?;
         shared.check_settings_owner(provider, channel_id).await?;
-    }
+        Some(guard)
+    } else {
+        None
+    };
     let mut settings = shared.settings.write().await;
     let key = channel_id.to_string();
     if settings.channel_fast_modes.get(&key) == Some(&enabled) {
@@ -348,14 +361,6 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
-    clear_fast_mode_reset_pending_for_provider(shared, channel_id, provider);
-    if reset {
-        shared
-            .overrides
-            .fast_mode_session_reset_pending
-            .insert(fast_mode_reset_pending_key(channel_id, provider));
-    }
-    sync_session_reset_pending(shared, channel_id);
     Ok(true)
 }
 
@@ -382,7 +387,11 @@ mod truthful_tests {
         assert!(rt.block_on(save).is_err());
         let current = channel_fast_mode_setting(&shared, channel);
         assert!(rt.block_on(current).is_none());
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        assert!(
+            rt.block_on(shared.settings.read())
+                .channel_fast_mode_reset_pending
+                .is_empty()
+        );
 
         let channel = serenity::ChannelId::new(6486);
         let result = rt.block_on(update_channel_model_override(
@@ -394,7 +403,12 @@ mod truthful_tests {
         ));
         assert!(result.is_err());
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        assert!(
+            !shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel)
+        );
     }
 
     #[cfg(unix)]
@@ -428,7 +442,20 @@ mod truthful_tests {
             "{error}"
         );
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        assert!(
+            !shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel)
+        );
+        assert!(
+            shared
+                .settings
+                .read()
+                .await
+                .channel_fast_mode_reset_pending
+                .is_empty()
+        );
         pool.close().await;
         db.drop().await;
     }

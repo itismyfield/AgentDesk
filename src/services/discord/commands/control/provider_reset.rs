@@ -52,6 +52,25 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     {
         return unverified_reset();
     }
+    if reset_provider_state {
+        let Some(key) = resolve_session_key_for_clear(http, shared, channel_id, provider).await
+        else {
+            return ManagedReset::Refused("세션 기록을 특정하지 못했어요".into());
+        };
+        let finish = crate::services::discord::adk_session::finish_provider_reset;
+        match finish(shared.pg_pool.as_ref(), &key, false).await {
+            Ok(previous) => shared.archive_replaced_session(
+                provider,
+                channel_id,
+                (previous.as_deref(), None),
+                Some(http),
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "session reset write failed");
+                return ManagedReset::Refused("세션 기록 초기화를 확인하지 못했어요".into());
+            }
+        }
+    }
     let tmux_name = {
         let mut data = shared.core.lock().await;
         data.sessions.get_mut(&channel_id).and_then(|session| {
@@ -64,23 +83,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
                 .map(|channel_name| provider.build_tmux_session_name(channel_name))
         })
     };
-
-    if reset_provider_state {
-        let key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
-        let finish = crate::services::discord::adk_session::finish_provider_reset;
-        if let Some(key) = key {
-            match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
-                Ok(previous) => shared.archive_replaced_session(
-                    provider,
-                    channel_id,
-                    (previous.as_deref(), None),
-                    Some(http),
-                ),
-                Err(error) => tracing::warn!(%error, "session reset write failed"),
-            }
-        }
-    }
-
     ManagedReset::Applied(tmux_name)
 }
 

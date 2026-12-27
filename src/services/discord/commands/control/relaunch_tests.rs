@@ -20,7 +20,6 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
         .await
         .unwrap();
     shared.overrides.model_session_reset_pending.insert(channel);
-    sync_session_reset_pending(&shared, channel);
 
     for _ in 0..3 {
         reset_provider_session_if_pending(
@@ -39,7 +38,12 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     let notice = &notices[0];
     assert!(notice.contains("다음 세션"), "{notice}");
     assert!(!notice.contains("reset pending"), "{notice}");
-    assert!(!shared.overrides.session_reset_pending.contains(&channel));
+    assert!(
+        !shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel)
+    );
     let saved = crate::services::discord::settings::load_bot_settings(token);
     assert!(saved.channel_fast_mode_reset_pending.is_empty());
     assert!(saved.channel_fast_modes[&channel.to_string()]);

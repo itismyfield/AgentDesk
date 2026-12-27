@@ -161,9 +161,8 @@ pub(in crate::services::discord) async fn channel_fast_mode_setting(
 }
 
 pub(in crate::services::discord) use super::super::shared_state::{
-    clear_fast_mode_reset_pending_for_channel, clear_fast_mode_reset_pending_for_provider,
-    fast_mode_reset_entry_matches_provider, fast_mode_reset_pending_for_provider,
-    fast_mode_reset_pending_key, sync_session_reset_pending,
+    fast_mode_reset_entry_matches_channel, fast_mode_reset_entry_matches_provider,
+    fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key,
 };
 pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,
@@ -673,7 +672,11 @@ mod session_override_cluster_characterization_tests {
         assert!(result.is_err());
         let current = channel_fast_mode_setting(&shared, channel);
         assert!(rt.block_on(current).is_none());
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        assert!(
+            rt.block_on(shared.settings.read())
+                .channel_fast_mode_reset_pending
+                .is_empty()
+        );
     }
 }
 
