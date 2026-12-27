@@ -135,7 +135,7 @@ fn execute_inner(
                 owner.front().clone(),
                 owner.claim().number(),
             );
-            return hosted::with_claimed_original(channel, claim, || {
+            return herdr::with_claimed_original(channel, claim, || {
                 owner_input::execute_owned(turn, sender, owner)
             });
         }
@@ -179,7 +179,7 @@ fn hosted_turn(
 ) -> Result<(), String> {
     #[cfg(unix)]
     if plan.switched_on(turn.provider) {
-        return hosted::execute(turn, plan, sender);
+        return herdr::execute(turn, plan, sender);
     }
     let refusal = HostedRefusal::ExecutorNotWired;
     tracing::warn!(endpoint = %plan.endpoint.config_key, bootstrap = plan.bootstrap, "{refusal}");
@@ -187,7 +187,7 @@ fn hosted_turn(
 }
 
 #[cfg(unix)]
-mod hosted {
+mod herdr {
     use std::path::Path;
     use std::sync::{Arc, mpsc::Sender};
 
