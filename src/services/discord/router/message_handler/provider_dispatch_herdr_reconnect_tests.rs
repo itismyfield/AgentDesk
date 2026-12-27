@@ -150,3 +150,54 @@ async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
     rig.turn().unwrap();
     assert_ne!(rig.conversation(), original);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() {
+    use crate::services::discord::recovery_engine::session_reader::{
+        first_input_waits, reconnect_restarted_sessions_forced,
+    };
+    for (kind, channel) in [(HostKind::HerdrCore, 75832306), (HostKind::Rex, 75832307)] {
+        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        let record = rig.record();
+        let logical = &record.owner.logical_key;
+        let nonce = &record.execution_nonce;
+        dedupe::release_hosted_execution(logical, nonce);
+        dedupe::binding_events::forget_channel_for_tests(channel);
+        let mut shared = shared_for(&rig);
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 1;
+        let reconnect = || {
+            tokio::task::block_in_place(|| {
+                reconnect_restarted_sessions_forced(&shared, &rig.provider)
+            })
+        };
+        let id = poise::serenity_prelude::ChannelId::new(channel);
+        let core = rig.core(kind);
+        core.world().down = true;
+        reconnect();
+        assert!(!dedupe::admitted_hosted_source_at(channel, logical, nonce));
+        assert!(
+            first_input_waits(&shared, &rig.provider, id).await,
+            "{kind:?}"
+        );
+        assert_eq!(rig.record().state, HostedState::Bound);
+        assert_eq!(core.world().sessions[0].typed.len(), 1);
+        core.world().down = false;
+        reconnect();
+        assert!(
+            dedupe::admitted_hosted_source_at(channel, logical, nonce),
+            "{kind:?}: {:?}",
+            reconnect_counts()
+        );
+        assert!(!first_input_waits(&shared, &rig.provider, id).await);
+        rig.turn().unwrap();
+        assert_eq!(&rig.record().execution_nonce, nonce);
+        let world = core.world();
+        assert_eq!(world.sessions.len(), 1);
+        assert_eq!(world.sessions[0].typed.len(), 2);
+    }
+}
