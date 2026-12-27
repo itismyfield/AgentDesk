@@ -8,7 +8,7 @@ use crate::services::tui_o::shadow::ShadowProvider;
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum OmitReason {
+    pub enum OmitReason {
         TooLarge => "too_large",
         UnsupportedType => "unsupported_type",
         ExternalRef => "external_ref",
@@ -17,7 +17,7 @@ enum_labels!(
 );
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ImageBody {
+pub enum ImageBody {
     Inline {
         media_type: String,
         sha256: String,
@@ -27,9 +27,9 @@ pub(crate) enum ImageBody {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ToolImage {
+pub struct ToolImage {
     pub(crate) call_id: String,
-    pub(crate) body: ImageBody,
+    pub body: ImageBody,
 }
 
 pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage> {
@@ -63,7 +63,7 @@ pub(crate) fn recorded(result: &Value) -> Vec<ToolImage> {
     )
 }
 
-pub(super) fn image_label(mime: &str, hash: &str, text: Option<&str>) -> Option<(String, String)> {
+pub fn image_label(mime: &str, hash: &str, text: Option<&str>) -> Option<(String, String)> {
     let ext = mime.strip_prefix("image/")?;
     let filename = format!("{}.{ext}", &hash[..12]);
     let payload = format!("-# 🖼️ {}", text.unwrap_or("도구 이미지"));

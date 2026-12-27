@@ -21,7 +21,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
 ) -> bool {
     #[cfg(windows)]
     if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_some() {
-        use crate::services::tui_o::writer::agy_delivery::scan_recorded_custody;
+        use crate::services::discord::agy_delivery::scan_recorded_custody;
         if shared.restart.reconcile_done.load(Ordering::Acquire) {
             return false;
         }
@@ -58,8 +58,13 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
                 let root = ActivationRoot::activate(&owned, &base, &namespace)?;
                 let active = ChannelOwners::new(root)?.with_clear_ports(clear_ports());
-                let custody = crate::services::tui_o::writer::agy_delivery::boot_recovery::scan_journal_custody(&provider);
-                Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((active, custody))
+                let custody =
+                    crate::services::discord::agy_delivery::boot_recovery::scan_journal_custody(
+                        &provider,
+                    );
+                Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((
+                    active, custody,
+                ))
             })
             .await;
             let active = match activated {

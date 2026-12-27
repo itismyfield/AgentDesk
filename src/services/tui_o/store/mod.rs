@@ -129,7 +129,7 @@ impl StoreError {
         })
     }
 
-    pub(in crate::services::tui_o) fn would_block(&self) -> bool {
+    pub fn would_block(&self) -> bool {
         matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
     }
 }
@@ -162,7 +162,7 @@ impl From<StoreError> for Halt {
     }
 }
 
-pub(super) fn damage(detail: impl Into<String>) -> StoreError {
+pub fn damage(detail: impl Into<String>) -> StoreError {
     StoreError::halt(HaltReason::StoreDamage, detail.into())
 }
 

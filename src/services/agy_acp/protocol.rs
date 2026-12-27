@@ -81,7 +81,7 @@ pub fn parse_resume(result: &Value) -> Result<(), String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct RecordedToolSpan {
+pub struct RecordedToolSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordinal: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,7 +100,7 @@ pub(crate) struct RecordedToolSpan {
     pub exit_code: Option<i64>,
 }
 
-pub(crate) fn tool_ended(status: Option<&str>) -> bool {
+pub fn tool_ended(status: Option<&str>) -> bool {
     matches!(status, Some("completed" | "failed" | "cancelled"))
 }
 

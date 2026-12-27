@@ -124,7 +124,7 @@ impl CancelToken {
             .map(|(instructions, _)| instructions)
     }
 
-    pub(crate) fn fallback_instructions_with_pairs(
+    pub fn fallback_instructions_with_pairs(
         &self,
         provider: ProviderKind,
         system: Option<&str>,

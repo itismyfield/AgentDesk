@@ -38,7 +38,7 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
     }
 }
 
-pub(crate) fn failure_notice(
+pub fn failure_notice(
     provider: &ProviderKind,
     cause: FailureCause,
     reset: Option<DateTime<Utc>>,
