@@ -1,13 +1,4 @@
-"""Herdr expected failures and YAML `known_failing` rows share the KNOWN_GAP/UNEXPECTED_PASS result shape."""
-
-
-def herdr_profile(scenario, cell):
-    if cell in {"claude-herdr", "codex-herdr"} and scenario == "E-54-C":
-        return {"profile": "herdr_expected_failure", "issue": "#8128 U"}
-    return None
-
-
-def apply_herdr_result(result, profile, *, passed):
+def apply_result(result, profile, *, passed):
     classification = "UNEXPECTED_PASS" if passed else "KNOWN_GAP"
     result.setdefault("known_gaps", []).append({**profile, "classification": classification,
                                                "observed_reason": result.get("reason")})
@@ -38,5 +29,5 @@ def apply_known_failing(scenario, result, run_id):
         timed_out = {item.get("needle") for item in result.get("wait_timeouts") or [] if isinstance(item, dict)}
         if (result.get("failure_attribution") or {}).get("source") != "assertion" or marker not in timed_out:
             return
-    apply_herdr_result(result, {"profile": "scenario_known_failing", "issue": spec["issue"]},
+    apply_result(result, {"profile": "scenario_known_failing", "issue": spec["issue"]},
                        passed=result["status"] == "pass")

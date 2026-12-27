@@ -162,14 +162,14 @@ pub async fn release_cancelled_child_turn(
 }
 
 #[cfg(unix)]
-pub async fn release_cancelled_herdr_turn(
+pub async fn release_cancelled_hosted_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     expected: &Arc<CancelToken>,
 ) {
     use std::sync::atomic::Ordering;
-    if super::host_liveness::herdr_turn_end::confirmed(shared, provider, channel.get(), expected)
+    if super::host_liveness::hosted_turn_end::confirmed(shared, provider, channel.get(), expected)
         .await
         .is_none()
     {

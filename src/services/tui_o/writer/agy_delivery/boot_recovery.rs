@@ -33,7 +33,7 @@ pub async fn bound_executions(
     let records = local_records(scope, node.as_deref(), None).await?;
     Ok(records
         .iter()
-        .filter_map(|record| {
+        .filter_map(|(record, _)| {
             Some((
                 record.owner.channel_id.parse().ok()?,
                 uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
@@ -46,7 +46,7 @@ async fn local_records(
     scope: &RecoveryScope<'_>,
     node: Option<&str>,
     only: Option<u64>,
-) -> Result<Vec<HostedExecution>, sqlx::Error> {
+) -> Result<Vec<(HostedExecution, Value)>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, Value)>(
         "SELECT channel_id, hosted_execution FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
          AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
@@ -55,7 +55,9 @@ async fn local_records(
     Ok(rows
         .into_iter()
         .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
-            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(*r),
+            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => {
+                Some((*r, raw))
+            }
             _ => None,
         })
         .collect())
@@ -77,14 +79,15 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
 }
 
 fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
-    use crate::services::session_host::{HerdrExecutionReader, NoHerdrEndpoint, SocketHerdrReader};
-    record.location.as_ref()?;
-    let socket = SocketHerdrReader::of(record);
-    let reader: &dyn HerdrExecutionReader = match &socket {
-        Some(reader) => reader,
-        None => &NoHerdrEndpoint,
-    };
-    Some(crate::services::session_host::recover(record, reader))
+    use crate::services::session_host::{HostRecovery, registry};
+    if record.state == HostedState::Retired {
+        return Some(HostRecovery::Gone);
+    }
+    let reader = registry::reader_of(record)?;
+    Some(crate::services::session_host::recover(
+        record,
+        reader.as_ref(),
+    ))
 }
 
 pub struct RecoveryScope<'a> {
@@ -136,10 +139,11 @@ async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
 pub(super) async fn check_owner(
     pool: &sqlx::PgPool,
     record: &HostedExecution,
+    raw: &Value,
     timer: Option<super::TurnLease>,
 ) -> Result<bool, sqlx::Error> {
     record
-        .claim_turn_pg(pool, timer.map(|turn| turn.key.nonce.to_string()))
+        .claim_turn_pg(pool, raw, timer.map(|turn| turn.key.nonce.to_string()))
         .await
 }
 
@@ -211,7 +215,7 @@ where
     };
     let mut connect = std::pin::pin!(connect);
     let transport = tokio::sync::OnceCell::new();
-    for record in records {
+    for (record, raw) in records {
         let Some((channel, log_id, dir)) = relay_source(&record) else {
             continue;
         };
@@ -271,7 +275,14 @@ where
         } else {
             None
         };
-        match super::guarded(&gate, epoch, check_owner(pool, &record, timer), || Ok(())).await {
+        match super::guarded(
+            &gate,
+            epoch,
+            check_owner(pool, &record, &raw, timer),
+            || Ok(()),
+        )
+        .await
+        {
             Ok(Ok(true)) => {}
             Ok(Err(error)) => {
                 tracing::warn!(channel, %error, "agy recovery execution could not be rechecked");
@@ -447,7 +458,7 @@ pub async fn stop_autonomous(
     let records = local_records(scope, node.as_deref(), Some(channel))
         .await
         .map_err(|error| error.to_string())?;
-    let Some((_, log_id, dir)) = records.first().and_then(relay_source) else {
+    let Some((_, log_id, dir)) = records.first().and_then(|(r, _)| relay_source(r)) else {
         return Ok(None);
     };
     let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id)
@@ -466,7 +477,7 @@ pub async fn close_orphaned<O>(
 where
     O: Future<Output = Result<bool, String>> + Send,
 {
-    use crate::services::herdr_launch::unplaced::launch_in_flight;
+    use crate::services::hosted_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
     let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
     for turn in turns
@@ -558,7 +569,7 @@ where
         _ => false,
     };
     if !orphaned
-        || crate::services::herdr_launch::unplaced::launch_in_flight(
+        || crate::services::hosted_launch::unplaced::launch_in_flight(
             &turn.execution.simple().to_string(),
         )
         || mailbox_active(channel).await?
@@ -625,7 +636,7 @@ where
             uuid::Uuid::parse_str(&record.execution_nonce).ok() == Some(*execution)
                 && uuid::Uuid::parse_str(&turn_nonce).ok() == Some(lease.key.nonce)
         })
-        || crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce)
+        || crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce)
         || mailbox_active(channel).await?
     {
         return Ok(());
@@ -781,7 +792,7 @@ async fn unadmitted(
     if record.source_ref.initial_source.is_none() {
         return no_local_launch(root, turn.execution).map_err(|error| error.to_string());
     }
-    if crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce) {
+    if crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce) {
         return Ok(false);
     }
     let (record, key) = (record.clone(), turn.lease.key);
@@ -803,7 +814,7 @@ async fn unadmitted(
 
 fn no_local_launch(root: &Path, execution: uuid::Uuid) -> std::io::Result<bool> {
     let nonce = execution.simple().to_string();
-    if execution.is_nil() || crate::services::herdr_launch::unplaced::launch_in_flight(&nonce) {
+    if execution.is_nil() || crate::services::hosted_launch::unplaced::launch_in_flight(&nonce) {
         return Ok(false);
     }
     let mut dir = root.to_owned();

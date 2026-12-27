@@ -23,7 +23,7 @@ use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, enforce_receiver_fence, is_forwarded_request,
     resolve_forward_target, trusted_request,
 };
-use crate::services::session_host::herdr_host::{
+use crate::services::session_host::idle_cleanup::{
     HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg, idle_cleanup_support,
 };
 use crate::services::session_host::operation_policy::HOSTED_IDLE_POLICY;

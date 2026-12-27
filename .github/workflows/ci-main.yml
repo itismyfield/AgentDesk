@@ -328,29 +328,30 @@ jobs:
           --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst"
           --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA"
           --record "$RUNNER_TEMP/nextest-result"
-      # The real-Herdr fixture tests read this pinned binary; the key carries version and digest.
-      - name: Restore herdr test binary
-        id: herdr_cache
+      - name: Restore hc test binary
+        id: hc_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/herdr-test-bin
-          key: herdr-0.9.5-14d9e8bc8b4a-linux-x86_64
+          path: ${{ runner.temp }}/hc-test-bin
+          key: hc-0.1.23-10efdba04b80-linux-x86_64
       # A download outage fails here, before any test, with the line the infra rerun classifier matches.
-      - name: Install herdr test binary
-        id: herdr
+      - name: Install hc test binary
+        id: hc
         shell: bash
         env:
-          HERDR_CACHE_HIT: ${{ steps.herdr_cache.outputs.cache-hit }}
+          HC_CACHE_HIT: ${{ steps.hc_cache.outputs.cache-hit }}
         run: |
-          expected=14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
-          bin="$RUNNER_TEMP/herdr-test-bin/herdr-0.9.5"
-          if [ "$HERDR_CACHE_HIT" != true ]; then
-            mkdir -p "$RUNNER_TEMP/herdr-test-bin"
-            code=$(curl --fail --location --retry 3 --silent --show-error --output "$bin" --write-out '%{http_code}' \
-              https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64) || {
-              echo "::error title=herdr download failed::herdr test binary download failed: HTTP ${code:-000}"
+          expected=10efdba04b80f46be9c13a68fc28f9293084456f778f60c49f1ed0e4e6eedbee
+          bin="$RUNNER_TEMP/hc-test-bin/hc-0.1.23"
+          if [ "$HC_CACHE_HIT" != true ]; then
+            mkdir -p "$RUNNER_TEMP/hc-test-bin"
+            code=$(curl --fail --location --retry 3 --silent --show-error --output "$bin.tar.gz" --write-out '%{http_code}' \
+              https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz) || {
+              echo "::error title=hc download failed::hc test binary download failed: HTTP ${code:-000}"
               exit 1
             }
+            echo "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  $bin.tar.gz" | sha256sum --check
+            tar -xzOf "$bin.tar.gz" herdr-core > "$bin"
           fi
           echo "$expected  $bin" | sha256sum --check
           chmod 700 "$bin"
@@ -360,7 +361,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          ADK_TEST_HERDR_BIN: ${{ steps.herdr.outputs.bin }}
+          ADK_TEST_HC_BIN: ${{ steps.hc.outputs.bin }}
         run: |
           set +e
           NEXTEST_DIR="$RUNNER_TEMP/nextest"

@@ -238,10 +238,11 @@ Each bot identity has a distinct role so message intent stays unambiguous:
 ### Hosted Terminal Sessions
 Claude Code and Codex channels run as interactive terminal sessions (`providers.<provider>.runtime: tui`, the default). A channel turn without a managed terminal is refused before it starts; only one-shot calls run the provider CLI directly.
 
-- **New managed TUI channels** — Configure a Herdr endpoint for the execution node in `session_hosts` and enable `runtime.herdr_turn_enabled` (Claude) or `runtime.herdr_codex_turn_enabled` (Codex). Use `agentdesk herdr status` to inspect Herdr sessions.
+- **New managed TUI channels** — [Onboarding](docs/onboarding.md) selects the only responding engine. With both available it offers hc first and asks you to choose. Threads inherit their parent channel’s selection unless assigned separately.
+- **Session permissions** — Interrupts and operator termination are available by default, subject to authorization checks. Set `runtime.session_cancel_enabled` to `false` to disable interrupts or `runtime.session_terminate_enabled` to `false` to disable termination and automatic expiry. A previous `runtime.herdr_cancel_enabled: false` or `runtime.herdr_terminate_enabled: false` still disables that operation unless the corresponding new setting is present.
 - **Terminal input in Discord** — Supported TUI paths relay input typed in the terminal and its output to the bound channel. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) tracks the remaining differences between hosts.
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.
-- **After a `dcserver` restart** — AgentDesk can reattach to a surviving Herdr pane only when the recorded endpoint, pane binding and process identity match. Where the provider supports resume, a new CLI process can continue the conversation using its saved provider session ID.
+- **After a `dcserver` restart** — AgentDesk can reattach to a surviving session only when the recorded endpoint, session binding and process identity match. Where the provider supports resume, a new CLI process can continue the conversation using its saved provider session ID.
 - **Antigravity** — `agy` channels run through a recorded ACP relay (`src/services/agy_acp/`) on Unix. `agy_acp.enabled` turns it on and is off by default; without it a channel turn is refused before it starts.
 
 ### Routines
@@ -287,9 +288,8 @@ AgentDesk is planned in the open: goals and decisions are recorded in this repos
 - **Kept for good** — Antigravity (`agy`), multinode, mirroring terminal direct input, Windows, `/model`, and TUI mode ([#9307](https://github.com/itismyfield/AgentDesk/issues/9307)).
 - **Retired** — The kanban card flow, the old dispatch and auto-queue, review automation, the QuickJS policy engine with its `policies/` files, the Gemini, Grok, OpenCode, and Qwen providers, and the Kakao calendar integration ([#8705](https://github.com/itismyfield/AgentDesk/issues/8705), [#8466](https://github.com/itismyfield/AgentDesk/issues/8466)). Leftovers that are still in the tree, such as the `kanban:` config section, go with the remaining deletion bundles.
 
-### 2. One Session Host
-- **Herdr everywhere** — One managed host for threads, API turns, routines, Windows, and `agy` is the goal, not the current coverage ([#8963](https://github.com/itismyfield/AgentDesk/issues/8963)).
-- **Host retirement** — The old pipe driver and the `ProcessBackend` session fallback have been removed. Herdr still has to close the gaps tracked in [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) and [#8709](https://github.com/itismyfield/AgentDesk/issues/8709). Other hosts can implement the same contract ([#7583](https://github.com/itismyfield/AgentDesk/issues/7583)).
+### 2. Session Hosts
+- **Terminal selection** — Claude and Codex use hc and rex through a shared session interface ([#7583](https://github.com/itismyfield/AgentDesk/issues/7583)).
 - **State from hooks, not from the screen** — Busy, stopped, and idle are judged from provider hooks and transcripts instead of reading the terminal screen ([#8081](https://github.com/itismyfield/AgentDesk/issues/8081)).
 - **Antigravity over ACP** — `agy` channels move to `agy acp` so they survive restarts ([#8339](https://github.com/itismyfield/AgentDesk/issues/8339)).
 - **Structured streams later** — Driving Claude and Codex over structured streams may be added as another host implementation. It is not rushed, and interactive TUI mode stays ([#8834](https://github.com/itismyfield/AgentDesk/issues/8834)).
@@ -316,7 +316,7 @@ These are open issues, not commitments: turn progress that shows up in Discord p
 Start with [`agentdesk.example.yaml`](agentdesk.example.yaml), the canonical schema-synced example. The default file is `~/.adk/release/config/agentdesk.yaml`; use `AGENTDESK_CONFIG` to select another file. Fill in the sections your node uses and configure credentials through onboarding or in the protected local file.
 
 - `decision_gate` configures the decision API and its deadline.
-- `session_hosts` selects hosts for channel bindings. See the [Herdr operator runbook](docs/agent-maintenance/herdr-runbook.md) for host preparation and the Claude/Codex switches.
+- `session_hosts.herdr_core` and `session_hosts.rex` hold endpoints and channel assignments. Set `default_endpoint` in one section for unassigned channels.
 - `tui_o` configures transcript output selection, turn policy, and tool cards. The boot-time `agy_acp.enabled` switch is off in the example.
 - Enable `routines` after configuring PostgreSQL. Use `mcp_servers` for connector settings and `memory` for file or Memento selection.
 - `cluster` is off by default. Members share PostgreSQL and use distinct, stable `instance_id` values. See [node terminology](docs/operations/node-terminology.md), [runner setup](docs/operations/worker-runtime-profile.md), and [preferred execution devices](docs/operations/agent-execution-node.md).
@@ -440,7 +440,6 @@ agentdesk dcserver                               # Start Discord control plane
 agentdesk onboarding                             # Inspect setup and required fields
 agentdesk doctor [--fix] [--profile quick|deep|security]
 agentdesk dashboard                              # Open the dashboard or print its URL over SSH
-agentdesk herdr status                           # Herdr session host state
 agentdesk send --target channel:<ID> --content <TEXT>
 agentdesk decision ask --json-file <FILE>        # Store a decision request
 agentdesk api GET /api/health                    # Call any API endpoint
@@ -462,7 +461,7 @@ server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn
 it posts to `/api/agents/{id}/handoff` instead, without an announcement.
 Both modes honor `--channel-kind` and `--no-prefix`.
 
-To stop a session, use the dashboard or the authenticated `POST /api/sessions/{key}/force-kill` operation. Confirm the target first: the server enforces host-specific termination policy and may stop a verified Herdr execution.
+To stop a session, use the dashboard or the authenticated `POST /api/sessions/{key}/force-kill` operation. Confirm the target first: the server enforces host-specific termination policy and may stop a verified terminal execution.
 
 If the server is unreachable, `send` and `send-to-agent` print one error line to
 stderr and exit with status 1. None falls back to direct database or Discord access.
@@ -526,7 +525,7 @@ Full API documentation is grouped by category. The public health summary exposes
 │  └────┬────────────────┬──────────────────────────────────────┘  │
 │       │                │                                         │
 │  ┌────┴─────┐   ┌──────┴────────────────────┐                    │
-│  │ Database │   │ TUI: Herdr                │                    │
+│  │ Database │   │ TUI: hc, rex              │                    │
 │  │(Postgres)│   │ Headless: provider CLI    │                    │
 │  └──────────┘   └──────┬────────────────────┘                    │
 └────────────────────────┼─────────────────────────────────────────┘
@@ -549,7 +548,7 @@ The dashboard is a static React build served by the Full server. Execution-only 
 - **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk onboarding`, but native runtime setup is still a manual path.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
-- **Recovery is tied to the original host** — A session name alone cannot identify a live Herdr pane. If the host or its process has been replaced, restarting `dcserver` does not bring that pane back.
+- **Recovery is tied to the original host** — A session name alone cannot identify a live terminal session. If the host or its process has been replaced, restarting `dcserver` does not bring that pane back.
 - **Leftovers from retired features** — Some configuration keys, tables, and documents still mention kanban, dispatch, or policies until the remaining deletion bundles land. [`FEATURES.md`](FEATURES.md) describes the supported product surface.
 - **Single PostgreSQL control plane** — Multiple AgentDesk nodes can share one PostgreSQL instance. Multi-PostgreSQL HA, sharding, and split-brain recovery are outside the current design.
 - **Provider CLI required** — AI providers (Claude Code, Codex, Antigravity) must be installed and authenticated on the host machine for agents to function.
@@ -570,7 +569,7 @@ AgentDesk/
 │   │   └── routes/             # HTTP route handlers (list: docs/generated/route-inventory.md)
 │   └── services/               # Provider integrations + platform abstractions
 │       ├── discord/            # Serenity/Poise gateway, router, recovery
-│       ├── session_host/       # Session host abstraction (Herdr)
+│       ├── session_host/       # Session host abstraction (hc, rex)
 │       ├── tui_o/              # Session output relay
 │       ├── routines/           # Routine loader and runtime
 │       ├── decision_gate/      # Decision requests
