@@ -38,7 +38,10 @@ fn boot_membership_survives_reload_until_restart() {
     crate::config_live_reload::install(original);
     write("[42]");
     for _ in 0..2 {
-        let outcome = crate::config_live_reload::reload_from_path(&path);
+        let outcome = crate::config_live_reload::reload_from_path(
+            &path,
+            crate::services::tui_o::channel_policy::writer_boot,
+        );
         assert!(
             matches!(outcome, crate::config_live_reload::ReloadOutcome::Applied { restart_required } if restart_required.contains(&"tui_o.writer.channels"))
         );
@@ -57,11 +60,14 @@ fn boot_membership_survives_reload_until_restart() {
     assert!(install(&crate::config::load_from_path(&path).unwrap()).is_err());
     write("[41]");
     assert!(
-        matches!(crate::config_live_reload::reload_from_path(&path), crate::config_live_reload::ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.channels"))
+        matches!(crate::config_live_reload::reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot), crate::config_live_reload::ReloadOutcome::Applied { restart_required } if !restart_required.contains(&"tui_o.writer.channels"))
     );
     write("[0]");
     assert!(matches!(
-        crate::config_live_reload::reload_from_path(&path),
+        crate::config_live_reload::reload_from_path(
+            &path,
+            crate::services::tui_o::channel_policy::writer_boot
+        ),
         crate::config_live_reload::ReloadOutcome::Rejected { .. }
     ));
     assert!(owns_output(
@@ -587,7 +593,7 @@ fn external_callers_must_be_configured_agents() {
             }
         }))
         .unwrap();
-        BootChannels::validate(&config)
+        crate::config::runtime_validation::validate_writer(&config)
             .unwrap()
             .validate_remote_agents(&config)
     };

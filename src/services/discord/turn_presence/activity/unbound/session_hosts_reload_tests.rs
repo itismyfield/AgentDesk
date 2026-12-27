@@ -39,7 +39,7 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
     .await;
     let path = write_config(&rig, other, &[]);
     assert!(matches!(
-        reload_from_path(&path),
+        reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot),
         ReloadOutcome::Applied { .. }
     ));
     let idle = observed(Activity::Idle, "no_session");
@@ -56,7 +56,9 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
     for mapped in [vec![other], vec![other, id]] {
         let path = write_config(&rig, other, &mapped);
         assert_eq!(probe(&rig, ProviderKind::Claude, id).await, local);
-        let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
+        let ReloadOutcome::Applied { restart_required } =
+            reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot)
+        else {
             panic!("the session_hosts edit was rejected: {mapped:?}");
         };
         assert!(

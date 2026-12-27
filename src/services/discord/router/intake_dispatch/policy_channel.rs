@@ -173,7 +173,10 @@ mod tests {
                 )
                 .unwrap();
                 let crate::config_live_reload::ReloadOutcome::Applied { restart_required } =
-                    crate::config_live_reload::reload_from_path(&path)
+                    crate::config_live_reload::reload_from_path(
+                        &path,
+                        crate::services::tui_o::channel_policy::writer_boot,
+                    )
                 else {
                     panic!("valid channel policy was rejected");
                 };

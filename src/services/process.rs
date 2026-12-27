@@ -274,9 +274,7 @@ pub fn kill_child_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-pub fn shell_escape(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub use crate::utils::format::shell_escape;
 
 #[cfg(all(test, unix))]
 mod process_group_tests {

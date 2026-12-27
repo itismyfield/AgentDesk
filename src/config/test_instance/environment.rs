@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::slots;
 use super::{checked_path, current, json_path, json_text, rejected, requested, require_exact_keys};
 use crate::domain::provider::ProviderKind;
-use crate::services::provider_auth_profile::{ProviderAuthOverlay, provider_credential_env_keys};
+use crate::domain::provider_auth_profile::{ProviderAuthOverlay, provider_credential_env_keys};
 
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
 #[cfg(unix)]
@@ -409,7 +409,7 @@ impl Environment {
 
 fn exports<'a>(vars: impl Iterator<Item = (&'a String, &'a String)>, separator: &str) -> String {
     vars.map(|(key, value)| {
-        let value = crate::services::process::shell_escape(value);
+        let value = crate::utils::format::shell_escape(value);
         format!("export {key}={value}{separator}")
     })
     .collect()
@@ -587,7 +587,9 @@ pub(crate) enum LoginRelay {
 impl LoginRelay {
     pub(crate) fn command(
         self,
-        config: &crate::services::claude_tui::hook_bundle::HookBundleConfig,
+        agentdesk_exe: &str,
+        endpoint: &str,
+        configured_provider: &str,
         event: &str,
         session_id: &str,
         quote: fn(&str) -> String,
@@ -608,12 +610,12 @@ impl LoginRelay {
             ),
         };
         let command = [
-            quote(&config.agentdesk_exe),
+            quote(agentdesk_exe),
             format!("{provider}-hook-relay"),
             "--endpoint".into(),
-            quote(&config.endpoint),
+            quote(endpoint),
             "--provider".into(),
-            quote(&config.provider),
+            quote(configured_provider),
             "--event".into(),
             quote(event),
             "--session-id".into(),
@@ -623,7 +625,7 @@ impl LoginRelay {
         let Some(snapshot) = snapshot else {
             return command;
         };
-        if config.endpoint != snapshot.api || config.provider != provider {
+        if endpoint != snapshot.api || configured_provider != provider {
             return "/usr/bin/false".into();
         }
         let mut prefix = prefix.to_owned();
@@ -689,8 +691,6 @@ fn bounded_success(command: &mut Command, timeout: std::time::Duration) -> bool 
         }
     }
 }
-
-pub(crate) use crate::services::provider_auth_profile::extra_account_home_at as expected_profile_home;
 
 pub(crate) fn claude_login_enabled_checked() -> Result<bool, String> {
     Ok(claude_login()?.is_some())
@@ -792,13 +792,13 @@ pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
     };
     if let Some(slot) = &login.slot {
         let credentials = slot.join(".credentials.json");
-        let credentials = crate::services::process::shell_escape(&credentials.to_string_lossy());
+        let credentials = crate::utils::format::shell_escape(&credentials.to_string_lossy());
         return Ok(format!("test -s {credentials} || exit 1\n"));
     }
     let command = admission_command(login);
     let line = std::iter::once(command.get_program())
         .chain(command.get_args())
-        .map(|part| crate::services::process::shell_escape(&part.to_string_lossy()))
+        .map(|part| crate::utils::format::shell_escape(&part.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ");
     Ok(format!("{line} || exit 1\n"))
