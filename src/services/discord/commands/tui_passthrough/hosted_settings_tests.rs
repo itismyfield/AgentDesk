@@ -302,9 +302,7 @@ impl SettingsFixture {
 
 #[test]
 fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
-    use super::super::{
-        config::update_channel_fast_mode, fast_save_notice,
-    };
+    use super::super::{config::update_channel_fast_mode, fast_save_notice};
     use crate::services::discord::settings::load_bot_settings;
 
     let settings = SettingsFixture::new(false);

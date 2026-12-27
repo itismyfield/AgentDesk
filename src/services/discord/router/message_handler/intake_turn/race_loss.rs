@@ -15,8 +15,7 @@ pub(super) async fn restore_uploads(
     if restore.0.is_empty() && restore.1.is_none() {
         return Ok(());
     }
-    if shared.return_intake_input(channel, restore).await
-    {
+    if shared.return_intake_input(channel, restore).await {
         Ok(())
     } else {
         Err("could not restore session uploads after deferred intake".into())

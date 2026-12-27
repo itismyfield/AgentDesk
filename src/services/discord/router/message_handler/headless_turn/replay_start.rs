@@ -5,10 +5,10 @@ use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
 #[cfg(unix)]
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
-use crate::services::discord::turn_presence::activity::external_turn_hold;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
 };
+use crate::services::discord::turn_presence::activity::external_turn_hold;
 use crate::services::turn_host::{ExecutionMode, HostedRefusal};
 
 pub(super) struct Request<'a> {

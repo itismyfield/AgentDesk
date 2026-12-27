@@ -4,9 +4,9 @@ use super::*;
 use crate::db::projects::runs::{ThreadSession, thread_session};
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
 use crate::services::discord::commands::{reset_provider_session_if_pending, turn_launch_settings};
-use crate::services::discord::session_transition::ResetStart;
 use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
+use crate::services::discord::session_transition::ResetStart;
 use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
 #[cfg(unix)]
@@ -1237,7 +1237,9 @@ impl TurnStart<'_> {
             || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);
         let fast_mode = native_fast_mode_override_for_turn(
             provider,
-            shared.channel_fast_mode_setting(session.fast_mode_channel).await,
+            shared
+                .channel_fast_mode_setting(session.fast_mode_channel)
+                .await,
         );
         let compact_token_limit =
             adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;

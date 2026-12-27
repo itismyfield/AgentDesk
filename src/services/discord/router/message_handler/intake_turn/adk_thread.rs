@@ -42,7 +42,9 @@ pub(super) async fn turn_binding(
     if let Some((count, cleared)) = taken {
         let queued = uploads.split_off(count);
         let original = std::mem::replace(uploads, queued);
-        shared.return_intake_input(channel, (original, Some(cleared))).await;
+        shared
+            .return_intake_input(channel, (original, Some(cleared)))
+            .await;
     }
     let reject = matches.contains(&Some(false))
         && crate::services::discord::e2e_control::is_e2e_channel(channel);

@@ -5,8 +5,8 @@ use poise::serenity_prelude::ChannelId;
 
 use super::super::channel_settings::{SettingOutcome::*, SettingResult};
 use super::super::tui_passthrough::effort_saved;
-use crate::services::discord::queue_io::resume_intent;
 use super::intent::{self, Step, cancel_pending};
+use crate::services::discord::queue_io::resume_intent;
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum Restart {
     Restarted { continues: bool, told: bool },
@@ -200,15 +200,22 @@ async fn restart(
         },
         None => None,
     };
-    let operation =
-        match resume_intent::record_hosted(shared, channel, &target.record, native, episode).await {
-            Ok(operation) => operation,
-            Err(reason) => {
-                return kept(format!(
-                    "자동 이어하기를 미리 기록하지 못했습니다({reason})"
-                ));
-            }
-        };
+    let operation = match resume_intent::record_hosted(
+        shared,
+        channel,
+        &target.record,
+        native,
+        episode,
+    )
+    .await
+    {
+        Ok(operation) => operation,
+        Err(reason) => {
+            return kept(format!(
+                "자동 이어하기를 미리 기록하지 못했습니다({reason})"
+            ));
+        }
+    };
     let Some(registry) = shared.health_registry() else {
         cancel_pending(shared, channel, &operation).await;
         return kept("종료 경로를 사용할 수 없습니다".into());

@@ -110,16 +110,14 @@ impl SharedData {
         true
     }
 
-    pub async fn channel_fast_mode_setting(
-        &self,
-        channel_id: ChannelId,
-    ) -> Option<bool> {
+    pub async fn channel_fast_mode_setting(&self, channel_id: ChannelId) -> Option<bool> {
         let settings = self.settings.read().await;
         settings
             .channel_fast_modes
             .get(&channel_id.get().to_string())
             .or_else(|| {
-                crate::services::channel_roles::config_projection::known_thread_parent(channel_id).map(ChannelId::new)
+                crate::services::channel_roles::config_projection::known_thread_parent(channel_id)
+                    .map(ChannelId::new)
                     .and_then(|parent| settings.channel_fast_modes.get(&parent.get().to_string()))
             })
             .copied()
@@ -131,7 +129,9 @@ impl SharedData {
         parent_id: Option<ChannelId>,
     ) -> ChannelId {
         if let Some(parent) = parent_id {
-            crate::services::channel_roles::config_projection::remember_thread_parent(channel_id, parent);
+            crate::services::channel_roles::config_projection::remember_thread_parent(
+                channel_id, parent,
+            );
         }
         let settings = self.settings.read().await;
         if settings

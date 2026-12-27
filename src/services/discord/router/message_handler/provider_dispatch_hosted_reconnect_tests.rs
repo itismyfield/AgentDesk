@@ -122,7 +122,7 @@ async fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
-    use crate::services::discord::{queue_io::resume_intent, mailbox_clear_channel};
+    use crate::services::discord::{mailbox_clear_channel, queue_io::resume_intent};
     let hc = HostKind::HerdrCore;
     let rig = Rig::start(hc, ProviderKind::Codex, 75832305).await;
     rig.answers();

@@ -3,11 +3,11 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::intent::{Step, cancel_pending};
-use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use super::{notice, witness};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
+use crate::services::discord::queue_io::resume_intent::{Intent, record, stored};
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
 pub(in crate::services::discord) async fn resume_owed(
