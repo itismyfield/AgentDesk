@@ -22,11 +22,6 @@ struct CellAlarm {
     channel_id: u64,
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord) fn is_e2e_cell(channel_id: u64) -> bool {
-    E2eCells::is_configured_cell(channel_id)
-}
-
 impl E2eCells {
     pub(super) fn new() -> Self {
         let mut bindings = BTreeMap::new();
