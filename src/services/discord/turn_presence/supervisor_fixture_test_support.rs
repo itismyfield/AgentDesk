@@ -23,13 +23,11 @@ pub struct LiveSupervisor {
     inner: Supervisor<LiveEffects>,
     provider: ProviderKind,
     channel: u64,
-    last_kick_at: Mutex<Option<Instant>>,
     _started: Started,
 }
 
 impl LiveSupervisor {
     pub const SUPERVISOR_TICK: Duration = super::TICK;
-    pub const SUPERVISOR_HELD_CHECK_AFTER: Duration = super::HELD_CHECK_AFTER;
 
     pub fn new(shared: Arc<SharedData>, provider: ProviderKind, channel: u64) -> Self {
         register(&provider, &[channel]);
@@ -43,7 +41,6 @@ impl LiveSupervisor {
             inner,
             provider,
             channel,
-            last_kick_at: Mutex::default(),
             _started: started,
         }
     }
@@ -53,20 +50,11 @@ impl LiveSupervisor {
     }
 
     pub async fn tick_at(&self, at: Instant) {
-        let kicks = || lock(&self.inner.channels[&self.channel]).kickoffs_total;
-        let before = kicks();
         self.inner.tick(at).await;
-        if kicks() > before {
-            *lock(&self.last_kick_at) = Some(at);
-        }
     }
 
     pub fn state(&self) -> serde_json::Value {
         lock(&self.inner.channels[&self.channel]).json()
-    }
-
-    pub fn last_kick_at(&self) -> Option<Instant> {
-        *lock(&self.last_kick_at)
     }
 
     pub fn woken_head(&self) -> Option<u64> {
@@ -93,162 +81,6 @@ impl Drop for LiveSupervisor {
         {
             presence.remove(&self.channel);
         }
-    }
-}
-
-#[cfg(unix)]
-pub mod recovery {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread::ThreadId;
-    use tokio::sync::{Notify, oneshot};
-    use tokio::task::JoinHandle;
-
-    use super::{Arc, Instant, LiveSupervisor, Mutex};
-
-    pub struct RecoveryDriver {
-        task: Option<JoinHandle<()>>,
-        pub ticks: Arc<AtomicUsize>,
-        pub wakes: Arc<Mutex<Vec<Instant>>>,
-        changed: Arc<Notify>,
-        pub last_woken_head: Arc<Mutex<Option<u64>>>,
-    }
-
-    impl RecoveryDriver {
-        pub fn start(supervisor: Arc<LiveSupervisor>, periodic_only: bool) -> Self {
-            let mut driver = Self {
-                task: None,
-                ticks: Arc::new(AtomicUsize::new(1)),
-                wakes: Arc::default(),
-                changed: Arc::default(),
-                last_woken_head: Arc::default(),
-            };
-            if !periodic_only {
-                driver.spawn_ticks(supervisor);
-            }
-            driver
-        }
-
-        pub async fn wake_changed_head(
-            &mut self,
-            supervisor: &Arc<LiveSupervisor>,
-            entered: &mut oneshot::Receiver<ThreadId>,
-        ) {
-            if self.task.is_some() {
-                return;
-            }
-            use crate::test_support::wait::{WAIT_CAP, await_within};
-
-            let first = supervisor.last_kick_at().unwrap();
-            assert!(
-                matches!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
-                "FIFO B must not enter before the supervisor sees the new head"
-            );
-            let at = Instant::now();
-            await_within(supervisor.tick_at(at), WAIT_CAP).await;
-            trace_supervisor_tick(supervisor, self.next_tick(), first);
-            assert_eq!(
-                supervisor.last_kick_at(),
-                Some(at),
-                "the next tick must wake the changed head"
-            );
-            *self.last_woken_head.lock().unwrap() = supervisor.woken_head();
-            self.wakes.lock().unwrap().push(at);
-            self.spawn_ticks(supervisor.clone());
-        }
-
-        fn next_tick(&self) -> usize {
-            self.ticks.fetch_add(1, Ordering::SeqCst) + 1
-        }
-
-        fn spawn_ticks(&mut self, supervisor: Arc<LiveSupervisor>) {
-            let ticks = self.ticks.clone();
-            let wakes = self.wakes.clone();
-            let changed = self.changed.clone();
-            let woken = self.last_woken_head.clone();
-            let mut previous = supervisor.last_kick_at().unwrap();
-            let first = previous;
-            self.task = Some(tokio::spawn(async move {
-                let period = LiveSupervisor::SUPERVISOR_TICK;
-                let mut interval = tokio::time::interval_at(Instant::now() + period, period);
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    interval.tick().await;
-                    let tick = ticks.fetch_add(1, Ordering::SeqCst) + 1;
-                    supervisor.tick().await;
-                    if let Some(at) = supervisor.last_kick_at().filter(|at| *at != previous) {
-                        previous = at;
-                        *woken.lock().unwrap() = supervisor.woken_head();
-                        wakes.lock().unwrap().push(at);
-                        changed.notify_waiters();
-                    }
-                    trace_supervisor_tick(&supervisor, tick, first);
-                }
-            }));
-        }
-
-        pub fn wakes_after(&self, anchor: Instant) -> usize {
-            self.wakes
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|wake| **wake >= anchor)
-                .count()
-        }
-
-        pub async fn boundary_after(&self, anchor: Instant, limit: usize) {
-            loop {
-                let changed = self.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if self.wakes_after(anchor) > limit {
-                    return;
-                }
-                changed.await;
-            }
-        }
-
-        pub async fn stop(mut self) -> usize {
-            let task = self.task.take().unwrap();
-            task.abort();
-            if let Err(error) = task.await {
-                assert!(
-                    error.is_cancelled(),
-                    "live supervisor driver failed: {error}"
-                );
-            }
-            self.ticks.load(Ordering::SeqCst)
-        }
-    }
-
-    impl Drop for RecoveryDriver {
-        fn drop(&mut self) {
-            if let Some(task) = self.task.take() {
-                task.abort();
-            }
-        }
-    }
-
-    pub fn trace_supervisor_tick(
-        supervisor: &LiveSupervisor,
-        recovery_tick: usize,
-        first_wake: Instant,
-    ) {
-        let state = supervisor.state();
-        let safe = serde_json::json!({
-            "activity": state["activity"],
-            "reason": state["reason"],
-            "generation": state["generation"],
-            "kickoffs_total": state["kickoffs_total"],
-            "queue_held": state["queue_held"]["reason"],
-        });
-        let last_kick_after_a_ms = supervisor
-            .last_kick_at()
-            .unwrap()
-            .duration_since(first_wake)
-            .as_millis();
-        eprintln!(
-            "A2_SUPERVISOR_TICK recovery_tick={recovery_tick} last_kick_after_a_ms={last_kick_after_a_ms} state={safe}"
-        );
     }
 }
 

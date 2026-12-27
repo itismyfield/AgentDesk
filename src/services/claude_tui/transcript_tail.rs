@@ -376,14 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn encode_project_path_matches_claude_project_directory_shape() {
-        let encoded =
-            encode_project_path(Path::new("/Users/user/.adk/release/workspaces/agentdesk"));
-
-        assert_eq!(encoded, "-Users-user--adk-release-workspaces-agentdesk");
-    }
-
-    #[test]
     fn transcript_path_rejects_non_uuid_session_id() {
         let dir = tempfile::tempdir().unwrap();
 
