@@ -82,7 +82,6 @@ pub async fn execute_claimed_script_run(
         .await;
     }
     let from_hook = hook_trigger.is_some();
-    let mut detection = String::new();
     let mut trigger = match (claimed.screen_generation, hook_trigger) {
         (Some(generation), _) => Some(
             json!({"source": "human_gate", "type": "screen", "outcome": "done", "generation": generation}),
@@ -114,7 +113,6 @@ pub async fn execute_claimed_script_run(
         .await?
         {
             Ok((result, window_end)) => {
-                detection.push_str(result["stdout"].as_str().unwrap_or_default());
                 trigger = Some(result);
                 quiet_until = window_end;
             }
@@ -231,9 +229,7 @@ pub async fn execute_claimed_script_run(
                 json!({"action": "skip", "reason": "hook_not_declared"}),
             );
         }
-        loader
-            .execute_loaded_tick(&script, context)
-            .map(|action| action.with_detection(&detection))
+        loader.execute_loaded_tick(&script, context)
     });
     finish_tick(
         store,
