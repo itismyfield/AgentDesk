@@ -817,7 +817,7 @@ impl PriorExecution<'_> {
         if nonce.is_some_and(|nonce| self.retired(nonce))
             || self.resumed_by_retired(logical, session)
         {
-            Some("hosted_retired")
+            Some("herdr_retired")
         } else if reboot_handoff && self.marked_before_boot(logical, nonce) {
             Some("host_rebooted")
         } else {
@@ -1753,7 +1753,7 @@ mod tests {
         };
         assert_eq!(
             prior.end_reason(log.logical, (Some("old-execution"), &session), true),
-            Some("hosted_retired")
+            Some("herdr_retired")
         );
         assert_eq!(
             select_session(log.channel, log.logical, None, &mut prior)

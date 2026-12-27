@@ -58,7 +58,7 @@ pub(crate) fn before_sync(path: &Path) -> io::Result<()> {
 pub fn hold_path(nonce: &str) -> PathBuf {
     crate::config::runtime_root()
         .unwrap()
-        .join("runtime/hosted_input_holds")
+        .join("runtime/herdr_input_holds")
         .join(nonce)
 }
 
@@ -119,7 +119,7 @@ fn retired_hold_metadata_error_is_preserved_without_cleanup() {
     let path = hold_path("unreadable-n1");
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink("hosted_input_holds", dir).unwrap();
+    std::os::unix::fs::symlink("herdr_input_holds", dir).unwrap();
     assert!(std::fs::symlink_metadata(&path).is_err());
     let fault = SyncFault::new(&path);
     assert!(matches!(

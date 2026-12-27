@@ -295,7 +295,7 @@ fn agy_http_force(name: &str, kill: bool) {
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1", Some(&original_root)).await;
         let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
         assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(reply["lifecycle_path"], "hosted-terminate", "{reply}");
+        assert_eq!(reply["lifecycle_path"], "herdr-terminate", "{reply}");
         assert_eq!(reply["tmux_killed"], false, "{reply}");
         let after = node.killed(&rig).await;
         assert_eq!(after.closes(), before.closes() + 1);

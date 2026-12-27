@@ -298,7 +298,7 @@ pub fn hold_path(nonce: &str) -> Result<PathBuf, String> {
 
 fn holds_dir() -> Result<PathBuf, String> {
     let root = crate::config::runtime_root().ok_or("hosted turn: no runtime root")?;
-    Ok(root.join("runtime/hosted_input_holds"))
+    Ok(root.join("runtime/herdr_input_holds"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

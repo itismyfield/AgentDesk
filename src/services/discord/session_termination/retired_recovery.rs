@@ -234,7 +234,7 @@ pub async fn close_expired_bound(
     transition: &tokio::sync::OwnedMutexGuard<()>,
     holds: impl std::future::Future<Output = bool>,
 ) -> Result<(), &'static str> {
-    let not_closed = "expired_session_not_closed";
+    let not_closed = "expired_herdr_not_closed";
     let HostedRecord::Known(record) = &row.record else {
         return Err(not_closed);
     };
@@ -249,7 +249,7 @@ pub async fn close_expired_bound(
     let row_held = async { current(pool, row).await.is_ok() && holds.await };
     let (authority, target) = CloseAuthority::for_expired_bound(record).ok_or(not_closed)?;
     if !authority.enabled() {
-        return Err("expired_session_termination_disabled");
+        return Err("expired_herdr_termination_disabled");
     }
     guard_child_close(pool, row).await.map_err(|_| not_closed)?;
     let fence = close_target_execution(target, row_held)
@@ -257,5 +257,5 @@ pub async fn close_expired_bound(
         .map_err(|_| not_closed)?;
     let retirement = retire_confirmed(pool, row, record).await;
     drop(fence);
-    retirement.map_err(|_| "expired_session_retirement_changed")
+    retirement.map_err(|_| "expired_herdr_retirement_changed")
 }

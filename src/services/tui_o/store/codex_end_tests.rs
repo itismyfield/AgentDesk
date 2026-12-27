@@ -3,6 +3,14 @@ use std::io::ErrorKind;
 use super::*;
 use crate::services::tui_o::store::fault::{self, Step};
 
+#[test]
+fn an_end_written_before_the_rename_still_reads() {
+    let raw = r#""herdr_clear""#;
+    let basis: EndBasis = serde_json::from_str(raw).unwrap();
+    assert_eq!(basis, EndBasis::HostedClear);
+    assert_eq!(serde_json::to_string(&basis).unwrap(), raw);
+}
+
 fn context(channel: u64) -> BindingContext {
     BindingContext {
         schema: 1,

@@ -947,7 +947,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     db.drop().await;
     let exits: Vec<_> = log
         .lines()
-        .filter(|line| line.contains("hosted_provider_exit"))
+        .filter(|line| line.contains("herdr_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
     let status = exits[0].contains("exit_code=37");
@@ -955,9 +955,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     if !row_ended_first {
         for field in [
             if core.is_some() {
-                "hosted_event=\"session_ended\""
+                "herdr_event=\"session_ended\""
             } else {
-                "hosted_event=\"pane_missing\""
+                "herdr_event=\"pane_missing\""
             },
             "provider_pid=",
             "provider_start=",

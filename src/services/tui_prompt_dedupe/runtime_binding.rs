@@ -156,7 +156,7 @@ pub(crate) fn provider_session_is_registered(provider: &str, provider_session_id
 pub(crate) fn hosted_bootstrap_vacant(channel: u64) -> Result<(), &'static str> {
     use crate::services::codex_tui::canary::CANARY_TMUX;
     if !crate::services::hosted_launch::hosted_canary(channel) {
-        return Err("not_hosted_canary");
+        return Err("not_herdr_canary");
     }
     if STATE
         .lock()

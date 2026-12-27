@@ -35,7 +35,7 @@ pub fn spawn(
         std::thread::sleep(PUT_BACK);
         let run = clear_put_back(&*target, &logical, &transcript, submitted_at);
         tracing::info!(
-            event = "hosted_stop_restored_input",
+            event = "herdr_stop_restored_input",
             logical = %logical,
             ?run,
             "hosted composer emptied after an unanswered stop"

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn hosted_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stops() {
     let root = tempfile::tempdir().unwrap();
-    let stop = root.path().join("hosted").join("admission-off");
+    let stop = root.path().join("herdr").join("admission-off");
     let admission = Admission::new(true, Some(stop.clone()));
     assert_eq!(admission.check(), Ok(()), "no env value and no stop file");
     std::fs::create_dir_all(stop.parent().unwrap()).unwrap();

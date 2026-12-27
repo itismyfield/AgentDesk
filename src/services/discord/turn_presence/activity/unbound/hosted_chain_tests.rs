@@ -380,6 +380,6 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     .await;
     assert_eq!(
         reading().await.notice_observation().hold_leaf,
-        Some("hosted_owner_mismatch")
+        Some("herdr_owner_mismatch")
     );
 }

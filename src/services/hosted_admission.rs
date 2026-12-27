@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const ADMISSION_ENV: &str = "ADK_HOSTED_ADMISSION";
-const STOP_FILE: [&str; 2] = ["hosted", "admission-off"];
+pub const ADMISSION_ENV: &str = "ADK_HERDR_ADMISSION";
+const STOP_FILE: [&str; 2] = ["herdr", "admission-off"];
 
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

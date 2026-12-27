@@ -191,7 +191,7 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(
             reply,
             json!({"ok": true, "tmux_killed": false, "inflight_cleared": true,
-                "lifecycle_path": "hosted-terminate", "queued_remaining": 1, "queue_preserved": true,
+                "lifecycle_path": "herdr-terminate", "queued_remaining": 1, "queue_preserved": true,
                 "termination": result("retired", "retired")})
         );
         let after = node.killed(&rig).await;

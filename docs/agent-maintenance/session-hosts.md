@@ -18,6 +18,6 @@ An old terminal record can remain in storage. A new message uses the current hos
 
 ## Control admission and termination
 
-The server reads `ADK_HOSTED_ADMISSION` at startup. Setting it to `off` stops admission. When the server sees `hosted/admission-off` under the runtime root, admission stays stopped until the file is removed and the server restarts. A failed check of that file blocks the current operation.
+The server reads `ADK_HERDR_ADMISSION` at startup. Setting it to `off` stops admission. When the server sees `herdr/admission-off` under the runtime root, admission stays stopped until the file is removed and the server restarts. A failed check of that file blocks the current operation.
 
 To disable cancellation or termination explicitly, set `runtime.session_cancel_enabled` or `runtime.session_terminate_enabled` to `false`. Missing settings leave the operation available subject to its normal authorization checks. A termination veto also blocks automatic expiry.

@@ -75,15 +75,15 @@ fn expired_live_hosted_cannot_close_or_retire_without_terminate_opt_in() {
     assert!(CloseAuthority::expiry_switch_permits_for_test(None));
     assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
     assert_eq!(
-        super::retained_expiry_reason("expired_session_termination_disabled"),
+        super::retained_expiry_reason("expired_herdr_termination_disabled"),
         Some("termination_disabled"),
     );
     assert_eq!(
-        super::retained_expiry_reason("expired_session_not_closed"),
+        super::retained_expiry_reason("expired_herdr_not_closed"),
         Some("live_pane_retained")
     );
     assert_eq!(
-        super::retained_expiry_reason("expired_session_retirement_changed"),
+        super::retained_expiry_reason("expired_herdr_retirement_changed"),
         None
     );
 }
@@ -674,7 +674,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
         [
             (Ok(false), Some(current)),
             (Ok(true), None),
-            (Err("expired_session_row_changed"), Some(rebound)),
+            (Err("expired_herdr_row_changed"), Some(rebound)),
             (Ok(true), None),
         ]
     );

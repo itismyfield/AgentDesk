@@ -221,7 +221,7 @@ pub(crate) fn before_payload(
     crate::services::claude_tui::owner_input::vetoed(detail);
     SubmissionError::Held(crate::services::claude_tui::input::PreparationHold {
         target: logical.into(),
-        reason: "hosted_composer_not_ready",
+        reason: "herdr_composer_not_ready",
         phase: crate::services::claude_tui::input::EffectPhase::BeforePayload,
         detail: detail.into(),
         unproven,

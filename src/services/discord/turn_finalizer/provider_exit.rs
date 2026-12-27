@@ -107,14 +107,14 @@ impl Exited<'_> {
             .map(|expected| &expected.provider_process);
         let exit_code = shell_status(provider, nonce);
         tracing::info!(
-            event = "hosted_provider_exit",
+            event = "herdr_provider_exit",
             channel_id = channel.get(),
             provider,
             execution_nonce = nonce,
             provider_pid = process.map(|process| process.pid),
             provider_start = process.map(|process| process.start.as_str()),
             exit_code,
-            hosted_event,
+            herdr_event = hosted_event,
             responding,
             "provider execution ended"
         );

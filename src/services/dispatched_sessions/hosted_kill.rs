@@ -15,7 +15,7 @@ use crate::services::turn_cancel_finalizer::{
 use crate::services::turn_lifecycle::{TurnLifecycleTarget, cleanup_policy_observability_surface};
 use crate::services::turn_orchestrator::{Expected, Released, RetiredExclusion};
 
-pub(super) const HOSTED_TERMINATE: &str = "hosted-terminate";
+pub(super) const HOSTED_TERMINATE: &str = "herdr-terminate";
 
 pub(super) struct HostedKill<'a> {
     pub(super) hosted: Option<&'a ForceKillHosted>,
@@ -182,7 +182,7 @@ impl<R: QueueCancelPort + 'static> Released for HostedKillEffects<R> {
                 return self;
             };
             let registry = state.health_registry.as_ref();
-            let reason = "force_kill_session_hosted";
+            let reason = "force_kill_session_herdr";
             self.queued_remaining =
                 schedule_post_cancel_queue_drain(registry, &target, reason).await;
             self

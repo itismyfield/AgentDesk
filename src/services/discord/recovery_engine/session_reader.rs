@@ -628,7 +628,7 @@ async fn wake_first_input(shared: &Arc<SharedData>, channel: ChannelId) {
     if owned(shared, channel).await {
         wake_waiting_owner(shared, channel).await;
     } else {
-        closed(shared, &shared.provider, channel, "hosted_reattached");
+        closed(shared, &shared.provider, channel, "herdr_reattached");
     }
 }
 

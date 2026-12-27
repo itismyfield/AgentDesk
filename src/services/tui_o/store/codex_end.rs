@@ -34,6 +34,7 @@ static WRITE: Mutex<()> = Mutex::new(());
 pub enum EndBasis {
     ExplicitClear,
     DirectReplacement,
+    #[serde(rename = "herdr_clear")]
     HostedClear,
 }
 

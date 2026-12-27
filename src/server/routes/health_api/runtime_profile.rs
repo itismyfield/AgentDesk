@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(hosts(&live).get("reconnect"), None);
         let holds = crate::config::runtime_root()
             .unwrap()
-            .join("runtime/hosted_input_holds");
+            .join("runtime/herdr_input_holds");
         std::fs::create_dir_all(&holds).unwrap();
         std::fs::write(holds.join("n1"), "2026-10-05T07:00:00+00:00").unwrap();
 

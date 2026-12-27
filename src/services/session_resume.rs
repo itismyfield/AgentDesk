@@ -330,7 +330,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             let transition = _transition_guard.ok_or_else(refusal)?;
             let lifecycle_path = match provider {
                 ProviderKind::Antigravity => "agy-rebound",
-                _ => "hosted-retired",
+                _ => "herdr-retired",
             };
             let request = HostedResumeRequest {
                 row_id,

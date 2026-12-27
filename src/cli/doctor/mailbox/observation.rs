@@ -41,7 +41,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         Ok(tmux || process)
     } else {
         Err(FieldIssue::new(
-            "hosted_execution_liveness",
+            "herdr_execution_liveness",
             None,
             "measured per-mailbox liveness",
         ))
