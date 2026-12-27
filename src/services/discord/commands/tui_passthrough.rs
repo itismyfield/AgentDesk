@@ -7,7 +7,7 @@ use crate::services::session_host::{SettingError, surface_policy::uses_relay};
 mod compact;
 pub(super) mod hosted_settings;
 
-use super::super::{Context, Error, SharedData, check_auth};
+use super::super::{Context, Error, SharedData};
 use super::channel_settings::{SettingOutcome::*, SettingResult, Target};
 use super::config::feature_target;
 use super::effort_capability::DEFAULT_EFFORT;
@@ -276,22 +276,7 @@ pub(in crate::services::discord) async fn cmd_effort(
     #[autocomplete = "autocomplete_effort"]
     level: String,
 ) -> Result<(), Error> {
-    let user_name = &ctx.author().name;
-    if !check_auth(
-        ctx.author().id,
-        user_name,
-        &ctx.data().shared,
-        &ctx.data().token,
-    )
-    .await
-    {
-        return Ok(());
-    }
-    log_command_received!(
-        ctx.channel_id().get(),
-        user_name,
-        format!("/effort {}", level.escape_debug())
-    );
+    authorize_command!(ctx, format!("/effort {}", level.escape_debug()));
     ctx.defer().await?;
     let (provider, _) = feature_target(ctx).await;
     let (shared, token) = (&ctx.data().shared, &ctx.data().token);

@@ -38,22 +38,14 @@ fn scoped_runtime_root() -> ScopedRuntimeRoot {
 }
 
 fn queue_exit_intervention(message_id: MessageId) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id,
-        queued_generation: 91,
-        source_message_ids: vec![message_id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "queued text".to_string(),
-        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+    use crate::services::turn_orchestrator::test_support::queue_input;
+    queue_input(
+        message_id.get(),
+        7,
+        91,
+        "queued text",
+        std::time::Instant::now,
+    )
 }
 
 #[tokio::test]

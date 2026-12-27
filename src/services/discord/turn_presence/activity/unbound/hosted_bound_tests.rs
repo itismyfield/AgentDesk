@@ -13,9 +13,8 @@ use crate::services::discord::turn_presence::activity::{Activity, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::NoticeProbe;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
+use crate::services::turn_orchestrator::Intervention;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-use poise::serenity_prelude::{MessageId, UserId};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,21 +33,10 @@ enum Case {
 }
 
 fn queued(id: u64) -> Intervention {
+    use crate::services::turn_orchestrator::test_support::queue_input;
     Intervention {
-        author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
         source_message_ids: Vec::new(),
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("queued {id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queue_input(id, 1, 1, format!("queued {id}"), std::time::Instant::now)
     }
 }
 

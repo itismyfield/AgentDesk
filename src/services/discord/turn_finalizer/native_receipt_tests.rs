@@ -1678,6 +1678,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     use crate::services::claude_tui::owner_input;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::services::turn_orchestrator::test_support::queue_item;
     use discord::{
         queue_io::cancel_backstop_test_support as probe, tui_prompt_relay::relay_e2e::discord_mock,
     };
@@ -1820,11 +1821,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
             .phase,
         AttemptPhase::Receipted { .. }
     ));
-    let original = serde_json::from_value(json!({
-        "author_id":7, "message_id":message+1, "channel_id":CHANNEL,
-        "queued_generation":2, "source_message_ids":[message+1], "text":ORIGINAL
-    }))
-    .unwrap();
+    let original = queue_item(CHANNEL, message + 1, 7, 2, ORIGINAL);
     let admitted = admission::AdmissionTicket::new();
     assert_eq!(
         admission::admit(&mailbox, &original, admitted.clone()).await,
