@@ -163,10 +163,9 @@ impl Fixture {
         rig: &SessionFixture,
         core: &FakeCore,
     ) -> (Self, crate::config::session_hosts::ForcedSessionHosts) {
-        let fx = Self::new(rig, HostedState::Bound).await;
-        let mut record = fx.execution.clone();
+        let mut fx = Self::new(rig, HostedState::Bound).await;
         let pool = fx.shared.pg_pool.as_ref().unwrap();
-        let hosts = core.take_over_stored(pool, &mut record, &[]).await;
+        let hosts = core.take_over_stored(pool, &mut fx.execution, &[]).await;
         let session = &mut core.world().sessions[0];
         session.cwd = json!("/work");
         session.report("idle");
@@ -299,10 +298,8 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
     use crate::services::discord::settings::load_bot_settings;
 
     let settings = SettingsFixture::new(false);
-    let (rig, core) = (
-        SessionFixture::start(),
-        FakeCore::start(HostKind::HerdrCore),
-    );
+    let rig = SessionFixture::start();
+    let core = FakeCore::start(HostKind::HerdrCore);
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
     let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
     runtime_with(&rig, threads).block_on(async {
@@ -326,10 +323,8 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         let error = await_within(live, WAIT_CAP).await.unwrap_err();
         assert_eq!(core.world().sessions[0].typed, ["/fast on"]);
         assert!(error.to_string().contains("채널 설정 저장 실패"), "{error}");
-        assert_eq!(
-            channel_fast_mode_setting(shared, channel).await,
-            Some(false)
-        );
+        let current = channel_fast_mode_setting(shared, channel).await;
+        assert_eq!(current, Some(false));
         assert!(!save_off().await.unwrap());
         let saved = load_bot_settings(token);
         assert!(!saved.channel_fast_modes[&channel.to_string()]);
@@ -337,11 +332,8 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         let discord = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
         for target in [&provider, &codex] {
             let reset = super::super::reset_provider_session_if_pending;
-            assert!(
-                reset(&discord.http, shared, target, channel, channel, None)
-                    .await
-                    .is_none()
-            );
+            let pending = reset(&discord.http, shared, target, channel, channel, None);
+            assert!(pending.await.is_none());
         }
         assert!(discord.take().is_empty());
         fx.finish().await;

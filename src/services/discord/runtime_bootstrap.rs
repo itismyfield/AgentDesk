@@ -60,9 +60,7 @@ pub(in crate::services::discord) use self::restored_state::{
 };
 #[cfg(test)]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
-use self::shared_data::{
-    ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data,
-};
+use self::shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data};
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};

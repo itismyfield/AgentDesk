@@ -377,9 +377,11 @@ mod truthful_tests {
         let rt = test_rt();
         let channel = serenity::ChannelId::new(648611);
         let provider = ProviderKind::Codex;
-        let save = update_channel_fast_mode(&shared, "test-token", channel, &provider, true, channel);
+        let save =
+            update_channel_fast_mode(&shared, "test-token", channel, &provider, true, channel);
         assert!(rt.block_on(save).is_err());
-        assert_eq!(rt.block_on(channel_fast_mode_setting(&shared, channel)), None);
+        let current = channel_fast_mode_setting(&shared, channel);
+        assert!(rt.block_on(current).is_none());
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
 
         let channel = serenity::ChannelId::new(6486);
