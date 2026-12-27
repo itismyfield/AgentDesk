@@ -12,11 +12,11 @@ pub fn judge_next_as(target: StopTarget) {
 type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 thread_local! {
-    pub static AFTER_HERDR_JUDGE: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+    pub static AFTER_HOSTED_JUDGE: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
 }
 
-pub async fn after_herdr_judge() {
-    if let Some(step) = AFTER_HERDR_JUDGE.with_borrow_mut(Option::take) {
+pub async fn after_hosted_judge() {
+    if let Some(step) = AFTER_HOSTED_JUDGE.with_borrow_mut(Option::take) {
         step.await;
     }
 }

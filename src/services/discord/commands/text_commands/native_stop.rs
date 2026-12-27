@@ -54,7 +54,7 @@ pub(super) async fn handle(
                 .await;
             }
             #[cfg(unix)]
-            CommandStop::Herdr(stop) => {
+            CommandStop::Hosted(stop) => {
                 let _ = crate::services::discord::http::send_channel_message_reply(
                     &ctx.http,
                     msg,

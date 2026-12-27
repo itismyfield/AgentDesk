@@ -9,9 +9,9 @@ services::discord::stall_recovery::ke_queue_tests::hang_forensics::
 services::discord::health::recovery::self_watchdog
 services::health_diagnostics::tests
 
-[High-risk recovery: Herdr recovery and admission regressions]
-services::discord::krx_session_host_test_host::herdr_gate::root_replaced_tests::
-services::discord::router::message_handler::provider_dispatch::herdr_tests::reconnect::root_replaced_recovery_tests::
+[High-risk recovery: Hosted recovery and admission regressions]
+services::hosted_admission::tests::
+services::discord::dl_turn_presence_test_host::live_review_tests::collection_publication_tests::retired_codex_runtime_marker_tests::
 services::tui_prompt_dedupe::hosted_source::tests::
 
 [High-risk recovery: Operational alert intake admission regressions]
@@ -45,11 +45,11 @@ services::discord::router::message_handler::intake_turn::race_loss::
 services::discord::queue_io::
 
 [High-risk recovery: Codex resume ownership regressions]
-services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::
+services::tui_prompt_dedupe::runtime_binding::codex_hook::hosted_resume_tests::
 services::codex::tui_session_launch::launch_policy::resume_tests::
 services::discord::runtime_bootstrap::o_writer_host::fence_tests::b1b_fresh_launch_tests::ordinary_restart_tests::
 services::discord::krx_tui_o_test_host::host_start::first_init::
-services::discord::krx_claude_tests::codex_herdr_turn_restart_resume::
+services::discord::krx_claude_tests::codex_hosted_turn_restart_resume::
 services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_tests::
 services::tui_o::store::codex_end::tests::
 

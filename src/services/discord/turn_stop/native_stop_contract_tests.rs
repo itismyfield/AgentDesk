@@ -29,7 +29,7 @@ fn planned(
             "identity": {"primary": input, "queued_generation":generation,
                 "sources":[{"message_id":input,"queued_generation":generation}]},
             "attempt": {"nonce":key,"provider":"claude","source":{"kind":"pre_source"},
-                "target":{"host":"herdr","owner":"pane","root":"/test",
+                "target":{"host":"herdr_core","owner":"pane","root":"/test",
                     "execution_nonce":format!("execution-{key}")}},
         },
         "owning_episode":{"user_message_id":input,"turn_nonce":actor.turn_nonce().unwrap(),

@@ -9,11 +9,6 @@ pub use preparation_hold::PreparationHold;
 
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
-pub(crate) const PASTE_STEP: &str = "paste-buffer";
-
-pub(super) const POST_LITERAL_SETTLE: Duration = Duration::from_millis(200);
-pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200);
-
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 pub const PROMPT_READY_CANCELLED_ERROR: &str = super::host_input::LegacyInput::Claude.cancelled();
@@ -59,30 +54,9 @@ impl PromptReadinessKind {
     }
 }
 
-pub(super) fn literal_action_needs_post_settle(
-    current: &TuiInputAction,
-    next: Option<&TuiInputAction>,
-) -> bool {
-    matches!(
-        (current, next),
-        (TuiInputAction::Literal(_), Some(TuiInputAction::Enter))
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn single_line_literal_settles_before_enter() {
-        let actions = plan_prompt_submit("abc").unwrap();
-        assert_eq!(actions.last(), Some(&TuiInputAction::Enter));
-        assert!(literal_action_needs_post_settle(
-            &actions[actions.len() - 2],
-            actions.last(),
-        ));
-        assert!(POST_LITERAL_SETTLE > Duration::ZERO);
-    }
 
     #[test]
     fn empty_prompt_is_rejected() {

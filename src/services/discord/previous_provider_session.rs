@@ -6,7 +6,45 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
-use super::recovery_engine::herdr_server_replaced::{canonical_lookup, canonical_row};
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::{
+    self as hosted, HostedLookup, HostedLookupKey, HostedObservation,
+};
+#[cfg(unix)]
+async fn canonical_row(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<HostedObservation> {
+    match canonical_lookup(pool, token_hash, provider, channel).await {
+        HostedLookup::Found(row) => Some(row),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+async fn canonical_lookup(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> HostedLookup {
+    let channel = channel.get().to_string();
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: token_hash,
+            channel_id: &channel,
+        },
+    };
+    hosted::load_hosted_execution_pg(pool, key).await
+}
+
 use super::{SharedData, session_identity::SessionIdentity, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
 use crate::db::session_transcripts::{
@@ -526,7 +564,7 @@ pub async fn expire_before_resume(
         };
         let (vacated, row) = match &host {
             None => (
-                turn.vacate_herdr(
+                turn.vacate_hosted(
                     recorded.as_ref(),
                     recorded_agy_endpoint(channel).as_ref(),
                     target.transition,
@@ -536,7 +574,7 @@ pub async fn expire_before_resume(
             ),
             Some(TurnHost::NonTerminal) => (turn.require_expired().await, None),
             Some(TurnHost::Hosted(plan)) => (
-                turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
+                turn.vacate_hosted(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                     .await,
                 plan.row.as_ref(),
             ),
@@ -552,7 +590,7 @@ pub async fn expire_before_resume(
                         crate::db::dispatched_sessions::hosted_execution::HostedRecord::Legacy
                     ) =>
                 {
-                    super::herdr_terminate::root_replaced::current(pool, row)
+                    super::session_termination::retired_recovery::current(pool, row)
                         .await
                         .is_ok()
                         && turn.hosted_selector_matches(pool, row).await
@@ -755,14 +793,14 @@ impl ExpiryTurn {
     }
 
     #[cfg(unix)]
-    async fn vacate_herdr(
+    async fn vacate_hosted(
         &self,
         row: Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
-        endpoint: Option<&crate::services::herdr_launch::HerdrLaunchEndpoint>,
+        endpoint: Option<&crate::services::hosted_launch::HostedLaunchEndpoint>,
         lease: &tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-        use crate::services::discord::herdr_terminate::{self, ExecutionEnd, root_replaced};
+        use crate::services::discord::session_termination::{self, ExecutionEnd, retired_recovery};
         use crate::services::session_host::registry;
         let Some(row) = row else {
             return self.require_expired().await;
@@ -789,7 +827,7 @@ impl ExpiryTurn {
             return Err("expired_herdr_owner_changed");
         }
         let pool = self.expiry_pool()?;
-        if root_replaced::current(pool, row).await.is_err()
+        if retired_recovery::current(pool, row).await.is_err()
             || !self.hosted_selector_matches(pool, row).await
         {
             return Err("expired_herdr_row_changed");
@@ -803,7 +841,7 @@ impl ExpiryTurn {
         match record.state {
             HostedState::Retired => {
                 if !matches!(
-                    crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                    crate::services::claude::hosted_turn::input_held(&record.execution_nonce),
                     Ok(false)
                 ) {
                     return Err("expired_herdr_retirement_held");
@@ -819,30 +857,18 @@ impl ExpiryTurn {
         if at.execution_node != endpoint.execution_node
             || at.endpoint_config_key != endpoint.config_key
             || at.socket_addr != endpoint.socket_addr
-            || at.named_session != endpoint.herdr_session
+            || at.named_session != endpoint.session_name
         {
             return Err("expired_herdr_endpoint_changed");
         }
         if !self.still_expired().await || !self.quiet().await {
             return Err("expired_herdr_evidence_changed");
         }
-        if let Some(result) =
-            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(
-                &self.shared,
-                row,
-                Some(lease),
-                self.current.is_some(),
-            )
-            .await
-        {
-            result?;
-            return self.require_expired().await;
-        }
         let proof = registry::prove(row)
             .await
             .map_err(|_| "expired_herdr_end_unverified")?;
         if proof.ended {
-            if herdr_terminate::execution_end((**record).clone()).await != ExecutionEnd::Ended {
+            if session_termination::execution_end((**record).clone()).await != ExecutionEnd::Ended {
                 return Err("expired_herdr_end_unverified");
             }
             if !self.cached_selector_matches().await
@@ -855,17 +881,17 @@ impl ExpiryTurn {
             let retired = registry::retire_proven(pool, row, record, &proof)
                 .await
                 .map_err(|_| "expired_herdr_retirement_changed")?;
-            if retired.hold != crate::services::claude::herdr_turn::HoldRelease::Released {
+            if retired.hold != crate::services::claude::hosted_turn::HoldRelease::Released {
                 return Err("expired_herdr_retirement_held");
             }
-            crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+            crate::services::tui_prompt_dedupe::withhold_hosted_execution(
                 &self.logical,
                 Some(&record.execution_nonce),
             );
             return Ok(());
         }
 
-        self.close_live_herdr(pool, row, record, lease).await
+        self.close_live_hosted(pool, row, record, lease).await
     }
 
     #[cfg(unix)]
@@ -889,28 +915,32 @@ impl ExpiryTurn {
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-        use crate::db::dispatched_sessions::provider_resume_fence::set_for_execution_pg;
         let HostedRecord::Known(record) = &row.record else {
             return Ok(());
         };
-        let mut retired = record.clone();
-        retired.state = HostedState::Retired;
         let pool = self.expiry_pool()?;
-        match set_for_execution_pg(pool, row.session_id(), &retired, Some(&self.id)).await {
+        let current = if record.state == HostedState::Retired {
+            row.clone()
+        } else {
+            HostedObservation::retired_pg(pool, row.session_id(), record)
+                .await
+                .ok_or("expired_herdr_row_changed")?
+        };
+        match current.set_resume_fence_pg(pool, Some(&self.id)).await {
             Ok(true) => Ok(()),
-            _ => Err("expired_session_row_changed"),
+            _ => Err("expired_herdr_row_changed"),
         }
     }
 
     #[cfg(unix)]
-    async fn close_live_herdr(
+    async fn close_live_hosted(
         &self,
         pool: &sqlx::PgPool,
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
         lease: &tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), &'static str> {
-        use crate::services::discord::herdr_terminate;
+        use crate::services::discord::session_termination;
 
         if self.provider == ProviderKind::Antigravity {
             use super::session_idle_cleanup::{agy_delivery_idle, end_agy_relay};
@@ -926,13 +956,13 @@ impl ExpiryTurn {
                 Ok(IdleRelay::Retiring) => return Err("expired_herdr_close_unfinished"),
                 Ok(IdleRelay::Pending) | Err(_) => return Err("expired_herdr_not_closed"),
             }
-            return herdr_terminate::retire_confirmed(pool, row, record)
+            return session_termination::retire_confirmed(pool, row, record)
                 .await
                 .map_err(|_| "expired_herdr_retirement_changed");
         }
         let holds = async {
             matches!(
-                crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                crate::services::claude::hosted_turn::input_held(&record.execution_nonce),
                 Ok(false)
             ) && self.unoccupied(pool, row).await
                 && self
@@ -943,7 +973,7 @@ impl ExpiryTurn {
                 && self.unoccupied(pool, row).await
                 && self.still_expired().await
         };
-        herdr_terminate::root_replaced::close_expired_bound(
+        session_termination::retired_recovery::close_expired_bound(
             &self.shared,
             self.channel,
             row,
@@ -957,7 +987,7 @@ impl ExpiryTurn {
 #[cfg(unix)]
 fn recorded_agy_endpoint(
     channel: ChannelId,
-) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint> {
+) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint> {
     let target = crate::services::tui_o::cutover::boot_snapshot()?.agy_target(channel.get())?;
     crate::services::turn_host::recorded_endpoint(channel.get(), target.logical_channel())
 }
