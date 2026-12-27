@@ -15,23 +15,26 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   let request: { id: number; userId: string } | undefined
   let serial = 0, revision = 0, sequence: number | undefined
   let active: Clip | undefined
+  let last: Clip | undefined
   let paused: Clip | undefined
   let base = 0
   let timer: NodeJS.Timeout | undefined
   let late = 0
   let waiting: string | undefined
 
+  const current = () => active ?? paused ?? (sequence === undefined ? undefined : last)
+
   function cancelTimer() { clearTimeout(timer); timer = undefined }
 
   function discard() {
     cancelTimer()
+    if (active || sequence !== undefined) { active = undefined; call.stopPlayback() }
     revision++
     sequence = undefined
     waiting = undefined
     request = undefined
     queue.length = 0
     paused = undefined
-    if (active) { active = undefined; call.stopPlayback() }
   }
 
   function schedule() {
@@ -58,10 +61,10 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     paused = undefined
     if (!clip) return schedule()
     sequence = clip.sequence
-    if (clip.done) { sequence = undefined; return pump() }
+    if (clip.done) { sequence = undefined; call.stopPlayback(); return pump() }
     if (clip.offset === clip.pcm16.length && clip.stream !== 'end') { finish(clip); return pump() }
     base = clip.offset
-    active = clip
+    last = active = clip
     if (!call.play({ generation, userId: clip.userId, pcm16: clip.pcm16.subarray(base), stream: clip.stream })) {
       active = undefined
       discard()
@@ -91,7 +94,8 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       const id = ++serial
       pending.set(event.userId, id)
       cancelTimer()
-      if (active) { paused = active; active = undefined; call.stopPlayback() }
+      if (active) { paused = active; active = undefined }
+      call.stopPlayback()
       return id
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
       if (Number.isSafeInteger(event.acceptedBytes) && event.acceptedBytes % 2 === 0
@@ -128,7 +132,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
         if (!open) id = ++serial
       }, { close() { if (open) enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); open = false; closed = true } })
     },
-    playing: () => (active ?? paused)?.text ?? '',
+    playing: () => current()?.text ?? '',
     speechDecision(source: number, userId: string, id: number, decision: SpeechDecision) {
       if (source !== generation || pending.get(userId) !== id) return
       pending.delete(userId)
@@ -150,7 +154,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       if (request?.id === id && request.userId === userId) say(clip, source, userId)
     },
     echoCandidate(text: string) {
-      const clip = active ?? paused
+      const clip = current()
       const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
       const probe = normalize(text)
       if (!clip || probe.length < 8) return false
