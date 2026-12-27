@@ -3134,8 +3134,10 @@ def run_one_cell(
                 if not getattr(args, "isolated_server", False):
                     raise ValueError("restart requires --isolated-server")
                 def capture(label):
-                    return clear_fresh_session.capture(_read_api_json, base_url=client.base_url, channel_id=channel_id,
-                                                       provider=cell_provider(cell), label=label, record=record)
+                    provider = cell_provider(cell)
+                    session = clear_fresh_session.capture(_read_api_json, base_url=client.base_url, channel_id=channel_id,
+                                                          provider=provider, label=label, record=record)
+                    return session | clear_fresh_session.terminal_identity(args.queue_runtime_root, provider, channel_id)
                 before = capture("before_restart")
             record.setdefault("restart_incarnations", []).append(restart_dcserver_for_e2e(
                 target=target,
@@ -3149,7 +3151,7 @@ def run_one_cell(
                 after = capture("after_restart")
                 record["session_continuity"] = {"before": before, "after": after, "channel_id": channel_id}
                 if before != after:
-                    raise assertions.AssertionError("native session changed across restart")
+                    raise assertions.AssertionError("native session or hc terminal changed across restart")
         elif clear_fresh_session.owns(step):
             clear_fresh_session.run_step(sys.modules[__name__], step, base_url=client.base_url,
                                          channel_id=channel_id, cell=cell, record=record)

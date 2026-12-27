@@ -9,14 +9,14 @@ feature_coverage:
   schema: 1
   references:
     - feature_id: herdr-handoff
-      scope: Claude/Codex의 재시작 전후 문맥·응답 연속성을 참조한다. 입력은 legacy_automation, output_path는 unspecified다. pane ID와 실행 nonce가 유지되는지는 확인하지만 동일 세션 취소까지 증명하지 않는다.
+      scope: Claude/Codex의 재시작 전후 문맥·응답 연속성을 참조한다. 입력은 legacy_automation, output_path는 unspecified다. hc 터미널 주소와 adk_op가 유지되는지는 확인하지만 동일 세션 취소까지 증명하지 않는다.
       needs_live: true
 destructive: true
 acceptance_criteria:
   - Give the live TUI session a secret token before restart without relaying it.
-  - Capture the native provider session ID before restart.
+  - Capture the provider session ID, live hc terminal address and adk_op before restart.
   - Restart dcserver with the existing destructive guard.
-  - Assert the native provider session ID is unchanged and reconnect has published the row.
+  - Assert all three values are unchanged and reconnect has published the row.
   - Verify a post-restart prompt recalls the secret token and the resolved cell mailbox is idle.
 notes: |
   Concrete #2942/#2943 coverage for #2800/#2854 class regressions. It fails

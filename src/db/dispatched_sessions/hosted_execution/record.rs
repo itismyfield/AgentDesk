@@ -297,20 +297,16 @@ impl HostedRecord {
         let Some(raw) = raw else {
             return Self::Legacy;
         };
-        let known = raw
-            .is_object()
-            .then(|| serde_json::from_value::<Box<HostedExecution>>(raw.clone()).ok())
-            .flatten()
-            .filter(|record| record.is_consistent());
-        known.map_or_else(
-            || Self::Unknown(raw.clone()),
-            |mut record| {
-                if record.on_retired_host() {
-                    record.state = HostedState::Retired;
-                }
-                Self::Known(record)
-            },
-        )
+        let Ok(mut record) = serde_json::from_value::<Box<HostedExecution>>(raw.clone()) else {
+            return Self::Unknown(raw.clone());
+        };
+        if !raw.is_object() || !record.is_consistent() {
+            return Self::Unknown(raw.clone());
+        }
+        if record.on_retired_host() {
+            record.state = HostedState::Retired;
+        }
+        Self::Known(record)
     }
 
     pub(crate) fn deletable(&self) -> bool {

@@ -107,10 +107,13 @@ class FixtureValidation(unittest.TestCase):
         self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
 
     def test_restart_requires_the_same_session_and_a_new_boot(self):
-        for changed in ("session", "boot"):
+        for changed in ("session_id", "address", "adk_op", "boot"):
             evidence = copy.deepcopy(smoke._FIXTURE_PASS)
-            if changed == "session":
-                evidence["session_continuity"]["after"]["session_id"] = "other"
+            if changed != "boot":
+                evidence["session_continuity"]["after"][changed] = "other"
+                self.assertTrue(smoke.validate_fixture_evidence(evidence))
+                for point in ("before", "after"):
+                    del evidence["session_continuity"][point][changed]
             else:
                 evidence["restart_incarnations"][0]["after"] = "boot-1"
             self.assertTrue(smoke.validate_fixture_evidence(evidence))

@@ -86,9 +86,9 @@ provider, host or output-profile differences. References contribute zero to
 claim satisfying the exact row combination and every required assertion can
 fill a feature cell.
 
-E-9 and E-19 compare the native provider session ID across a confirmed
-dcserver restart. E-19 also checks recall in the first post-restart reply.
-These observations do not establish process identity.
+E-9 and E-19 require the same live hc terminal address, `adk_op` execution label
+and provider session ID across a confirmed dcserver restart. E-19 also checks
+recall in the first post-restart reply.
 
 The separate S0 catalog is absent from this main baseline. This change does
 not create a handwritten substitute for that catalog. When it lands, refresh

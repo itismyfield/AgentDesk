@@ -74,8 +74,8 @@ _FIXTURE_PASS = {
     "cell": "claude-hc",
     "channel_id": "222",
     "restart_incarnations": [{"before": "boot-1", "after": "boot-2"}],
-    "session_continuity": {"channel_id":"222", "before":{"provider":"claude","session_id":"session-1"},
-                           "after":{"provider":"claude","session_id":"session-1"}},
+    "session_continuity": {"channel_id":"222", "before":{"provider":"claude","session_id":"session-1","address":"hc-1","adk_op":"op-1"},
+                           "after":{"provider":"claude","session_id":"session-1","address":"hc-1","adk_op":"op-1"}},
     "discord": {
         "local_output_after_restart_seen": True,
         "post_restart_marker_seen": True,
@@ -571,7 +571,8 @@ def _continuity_violations(scope: dict[str, Any], proof: dict[str, Any]) -> list
     if cell not in RESTART_CELLS or not str(channel).isdecimal():
         return ["hc restart continuity target missing"]
     before, after = continuity.get("before"), continuity.get("after")
-    if (not isinstance(before, dict) or before != after or not before.get("session_id")
+    if (not isinstance(before, dict) or before != after
+            or not all(isinstance(before.get(k), str) and before[k].strip() for k in ("session_id", "address", "adk_op"))
             or before.get("provider") != _cell_provider(cell) or continuity.get("channel_id") != channel):
         return ["native session changed or missing"]
     boots = proof.get("restart_incarnations")

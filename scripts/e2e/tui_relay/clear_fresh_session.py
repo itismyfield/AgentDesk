@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import re
+import socket
 import time
 import urllib.parse
 import uuid
@@ -23,6 +24,21 @@ CELLS = {"E-50": ["claude-hc"], "E-51": ["codex-hc"]}
 ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
                  "previous_session_reference", "restored_pairs_reported")
 PAIR_COUNT = re.compile(r"\(최근 대화 [1-9]\d*개를 읽어들였습니다\)")
+
+
+def terminal_identity(runtime_root, provider, channel_id):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(os.environ.get("HC_SOCKET") or str(Path(runtime_root).parent / "hc"))
+        client.sendall(b'{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}\n')
+        with client.makefile("rb") as stream:
+            rows = json.loads(stream.readline())["result"]["terminals"]
+    live = [row for row in rows if row.get("state") == "live"
+            and row.get("labels", {}).get("adk_channel") == str(channel_id)
+            and row["labels"].get("adk_provider") == provider]
+    if len(live) != 1 or not live[0].get("address") or not live[0]["labels"].get("adk_op"):
+        raise assertions.AssertionError("hc terminal identity missing or ambiguous")
+    return {"address": live[0]["address"], "adk_op": live[0]["labels"]["adk_op"]}
 
 
 def plan(scenario, *, cell):
