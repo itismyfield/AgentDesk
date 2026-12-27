@@ -61,11 +61,6 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     false
 }
 
-pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: ChannelId) {
-    let shared = shared.clone();
-    tokio::spawn(async move { resume_owed(&shared, channel).await });
-}
-
 pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Option<Intent>, bool) {
     let Some(mailbox) = shared.mailbox_peek(channel) else {
         return (None, false);

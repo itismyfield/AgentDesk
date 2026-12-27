@@ -13,6 +13,9 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     open_conversation: |_, _, _, _, _| unexpected_port("open_conversation"),
     owner_wake: |_, _| unexpected_port("owner_wake"),
+    is_e2e_channel: |_| unexpected_port("is_e2e_channel"),
+    #[cfg(unix)]
+    resume_effort_owed: |_, _| unexpected_port("resume_effort_owed"),
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     owned_original: |_, _, _, _| unexpected_port("owned_original"),
     #[cfg(unix)]

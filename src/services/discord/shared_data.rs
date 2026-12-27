@@ -11,7 +11,9 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
-use crate::services::channel_roles::config_projection::{known_thread_parent, remember_thread_parent};
+use crate::services::channel_roles::config_projection::{
+    known_thread_parent, remember_thread_parent,
+};
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
@@ -128,9 +130,7 @@ impl SharedData {
         parent_id: Option<ChannelId>,
     ) -> ChannelId {
         if let Some(parent) = parent_id {
-            crate::services::channel_roles::config_projection::remember_thread_parent(
-                channel_id, parent,
-            );
+            remember_thread_parent(channel_id, parent);
         }
         let settings = self.settings.read().await;
         if settings

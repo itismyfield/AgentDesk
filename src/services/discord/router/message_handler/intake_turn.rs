@@ -414,7 +414,7 @@ pub(super) async fn handle_text_message(
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 
-        let provider = if route.role.is_some() || super::super::super::e2e_control::is_e2e_channel(channel_id) {
+        let provider = if route.role.is_some() || (shared.router_ports.is_e2e_channel)(channel_id) {
             role_binding
                 .as_ref()
                 .and_then(|rb| rb.provider.clone())

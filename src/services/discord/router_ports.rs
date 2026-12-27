@@ -53,6 +53,9 @@ pub struct RouterPorts {
     #[cfg(unix)]
     pub open_conversation: AgyCompact,
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
+    pub is_e2e_channel: fn(ChannelId) -> bool,
+    #[cfg(unix)]
+    pub resume_effort_owed: for<'a> fn(&'a Arc<SharedData>, ChannelId) -> PortFuture<'a, ()>,
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,

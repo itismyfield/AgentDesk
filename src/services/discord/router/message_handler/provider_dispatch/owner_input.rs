@@ -349,8 +349,10 @@ pub(in crate::services::discord) fn owner_drive(
             let (pool, (mailbox, provider)) = (pool.clone(), owed.clone());
             #[cfg(unix)]
             if let Some(shared) = &notice_runtime {
-                let restart = crate::services::discord::commands::effort_restart::kick;
-                restart(shared, ChannelId::new(channel));
+                let shared = shared.clone();
+                tokio::spawn(async move {
+                    (shared.router_ports.resume_effort_owed)(&shared, ChannelId::new(channel)).await
+                });
             }
             let runtime = notice_runtime.clone();
             Box::pin(async move {
