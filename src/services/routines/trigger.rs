@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::RoutineAction;
 use super::loader::{DETECTION_HEADER, LoadedRoutineScript, WAKE_PROMPT_LIMIT, wake_prompt};
+use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::services::process::{
     GroupOutput, GroupStop, capture_group_output, configure_child_process_group,
 };
@@ -39,24 +40,13 @@ pub(super) fn wake_action(
         prompt.push_str(DETECTION_HEADER);
         let room = WAKE_PROMPT_LIMIT - prompt.encode_utf16().count();
         if result["stdoutTruncated"] == true || output.encode_utf16().count() > room {
-            let mut room = room - 1;
-            prompt.extend(
-                output
-                    .chars()
-                    .take_while(|ch| match room.checked_sub(ch.len_utf16()) {
-                        Some(left) => {
-                            room = left;
-                            true
-                        }
-                        None => false,
-                    }),
-            );
+            prompt.push_str(&output[..byte_index_at_discord_message_units(output, room - 1)]);
             prompt.push('…');
         } else {
             prompt.push_str(output);
         }
     }
-    RoutineAction::validate(json!({"action": "agent", "prompt": prompt}))
+    Ok(RoutineAction::wake(prompt, output))
 }
 
 pub(super) fn run_check(script: &LoadedRoutineScript, input: Option<&Value>) -> Value {
