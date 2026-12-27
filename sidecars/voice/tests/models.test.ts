@@ -83,9 +83,9 @@ test('voice_external_failure', async t => {
   assert.equal(result.text, spoken)
   assert.deepEqual(clips, [])
   assert.ok(w.charged() >= 915 + 16_384 * 6)
-  const usage = w.budget.usage()
-  assert.equal(usage.find(r => r.model === 'gemini-helium')?.thought, 100)
-  const tts = usage.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
+  const recorded = w.budget.usage()
+  assert.equal(recorded.find(r => r.model === 'gemini-helium')?.thought, 100)
+  const tts = recorded.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
   assert.equal(tts.limited, 1)
   assert.equal(tts.generated, 0)
 })
