@@ -366,7 +366,7 @@ async fn resolve(
         preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
     match launch {
         ThreadLaunch::Hosted { endpoint, kind } => {
-            if execution && let Err(refusal) = check_placement(&row, &endpoint) {
+            if let Err(refusal) = check_placement(&row, &endpoint) {
                 return (TurnHost::Refused(refusal), false);
             }
             if *provider == ProviderKind::Antigravity
