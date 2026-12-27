@@ -52,7 +52,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let shared_clone = shared.clone();
     let reconcile_for_setup = reconcile.clone();
 
-    let mut slash_commands = run_bot_build_slash_commands();
+    let mut slash_commands = commands::registration::slash_commands();
     let _ = shared
         .known_slash_commands
         .set(slash_commands.iter().map(|c| c.name.to_string()).collect());
@@ -62,13 +62,11 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let framework = poise::Framework::builder()
         .options(run_bot_framework_options(slash_commands))
         .setup(move |ctx, _ready, framework| {
-            let shared_for_migrate = shared_clone.clone();
             let provider_for_setup = provider_for_framework.clone();
             Box::pin(run_bot_framework_setup(
                 ctx,
                 _ready,
                 framework,
-                shared_for_migrate,
                 shared_clone,
                 provider_for_setup,
                 token_owned,
@@ -187,7 +185,7 @@ impl serenity::Framework for CommandBot {
                     Err(_) => tracing::warn!("Command gateway channel names unavailable"),
                 }
                 if self.leader() {
-                    framework_setup::register_commands(&ctx, self.guild, &self.options.commands)
+                    commands::registration::register(&ctx, self.guild, &self.options.commands)
                         .await;
                 }
             }
@@ -218,7 +216,7 @@ impl CommandBot {
             guild,
             manager: None,
             options: poise::FrameworkOptions {
-                commands: run_bot_build_slash_commands(),
+                commands: commands::registration::slash_commands(),
                 ..Default::default()
             },
         }

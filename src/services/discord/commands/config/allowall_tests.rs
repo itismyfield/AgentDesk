@@ -1,7 +1,7 @@
 use crate::services::discord::commands::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action_with_options,
 };
-use crate::services::discord::runtime_bootstrap::run_bot_build_slash_commands;
+use crate::services::discord::commands::registration::slash_commands;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude as serenity;
@@ -11,7 +11,7 @@ const MANAGED_CONFIG: &[u8] = b"server: {}\ndiscord:\n  bots:\n    main:\n      
 #[test]
 fn allowall_status_reports_without_changing_public_access() {
     let allowall = || {
-        run_bot_build_slash_commands()
+        slash_commands()
             .into_iter()
             .find(|command| command.name == "allowall")
             .expect("registered /allowall")
