@@ -116,7 +116,12 @@ async fn unconfigured_channel_with_a_hosted_row_is_refused_and_a_configured_one_
         }
     }
 
-    let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
+    let _hosts = session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(CHANNEL, "test-node")],
+        "/adk/hosted.sock",
+        Some("hosted.default"),
+    );
     let _off = force_admission(Admission::new(false, None));
     assert!(matches!(
         refusal(judge().await),
