@@ -1534,7 +1534,7 @@ async fn forwarded_inputs_recovered_once_pg() {
 }
 
 #[tokio::test]
-async fn fetch_removes_checkpoint_only_for_discord_channel_unavailable_codes() {
+async fn fetch_classifies_only_confirmed_discord_channel_unavailable_codes() {
     use super::api::SerenityCatchUpDiscordApi;
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
     for (status, code, message, unavailable) in [

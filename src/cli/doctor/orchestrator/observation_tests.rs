@@ -235,7 +235,7 @@ fn offline_server_check_explains_failure_and_explicit_fix_command() {
             error: Some(detail.into()),
             failure,
         });
-        assert!(check.detail.starts_with(expected), "{check:?}");
+        assert!(check.detail.starts_with(expected), "{}", check.detail);
     }
 }
 
