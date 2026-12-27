@@ -5,44 +5,14 @@ use super::ChannelMailboxRegistry;
 use crate::services::provider::CancelToken;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct RemintFence {
+#[derive(Debug, Default)]
+struct RemintFence {
     raised: bool,
     latest_started: Option<(Option<MessageId>, Option<String>)>,
     discarded: BTreeSet<MessageId>,
 }
 
 impl RemintFence {
-    pub(super) fn note_started(
-        &mut self,
-        user_message_id: Option<MessageId>,
-        turn_nonce: Option<&str>,
-    ) {
-        self.latest_started = Some((user_message_id, turn_nonce.map(str::to_owned)));
-    }
-
-    pub(super) fn note_kickoff(
-        &mut self,
-        claimed_empty_slot: bool,
-        user_message_id: Option<MessageId>,
-        token: &CancelToken,
-    ) {
-        if claimed_empty_slot {
-            self.note_started(user_message_id, token.turn_nonce());
-        }
-    }
-
-    pub(super) fn note_exact_release(&mut self, user_message_id: MessageId, turn_nonce: &str) {
-        self.raised = true;
-        if self.is_latest_started(user_message_id, Some(turn_nonce)) {
-            self.latest_started = None;
-        }
-    }
-
-    pub(super) fn refuses(&self, user_message_id: MessageId, turn_nonce: Option<&str>) -> bool {
-        self.raised && !self.is_latest_started(user_message_id, turn_nonce)
-    }
-
     fn is_latest_started(&self, user_message_id: MessageId, turn_nonce: Option<&str>) -> bool {
         self.latest_started.as_ref().is_some_and(|(id, nonce)| {
             *id == Some(user_message_id) && nonce.as_deref() == turn_nonce
@@ -74,7 +44,9 @@ impl FenceCell {
         user_message_id: Option<MessageId>,
         turn_nonce: Option<&str>,
     ) {
-        self.with(|fence| fence.note_started(user_message_id, turn_nonce));
+        self.with(|fence| {
+            fence.latest_started = Some((user_message_id, turn_nonce.map(str::to_owned)));
+        });
     }
 
     pub(super) fn note_kickoff(
@@ -83,15 +55,22 @@ impl FenceCell {
         user_message_id: Option<MessageId>,
         token: &CancelToken,
     ) {
-        self.with(|fence| fence.note_kickoff(claimed_empty_slot, user_message_id, token));
+        if claimed_empty_slot {
+            self.note_started(user_message_id, token.turn_nonce());
+        }
     }
 
     pub(super) fn note_exact_release(&self, user_message_id: MessageId, turn_nonce: &str) {
-        self.with(|fence| fence.note_exact_release(user_message_id, turn_nonce));
+        self.with(|fence| {
+            fence.raised = true;
+            if fence.is_latest_started(user_message_id, Some(turn_nonce)) {
+                fence.latest_started = None;
+            }
+        });
     }
 
     pub(super) fn refuses(&self, user_message_id: MessageId, turn_nonce: Option<&str>) -> bool {
-        self.with(|fence| fence.refuses(user_message_id, turn_nonce))
+        self.with(|fence| fence.raised && !fence.is_latest_started(user_message_id, turn_nonce))
     }
 }
 
@@ -189,7 +168,7 @@ mod remint_fence_tests {
     #[test]
     fn only_the_episode_started_since_the_last_release_is_recoverable() {
         let (a, live) = (MessageId::new(7), MessageId::new(200));
-        let mut fence = RemintFence::default();
+        let fence = FenceCell::default();
         fence.note_started(Some(a), Some("episode-a"));
         assert!(!fence.refuses(MessageId::new(8), Some("never-started")));
         fence.note_exact_release(a, "episode-a");
