@@ -151,13 +151,15 @@ async fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
     assert_ne!(rig.conversation(), original);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() {
+#[test]
+fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once_pg() {
     use crate::services::discord::recovery_engine::session_reader::{
         first_input_waits, reconnect_restarted_sessions_forced,
     };
-    for (kind, channel) in [(HostKind::HerdrCore, 75832306), (HostKind::Rex, 75832307)] {
-        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+    use crate::services::session_host::hosted_turn_launch::tests::NODE;
+
+    async fn check(rig: Rig, kind: HostKind) {
+        let channel = rig.channel;
         rig.answers();
         rig.turn().unwrap();
         let record = rig.record();
@@ -207,6 +209,21 @@ async fn a_restart_holds_input_until_the_same_core_is_readable_then_prompts_once
         let world = core.world();
         assert_eq!(world.sessions.len(), 1);
         assert_eq!(world.sessions[0].typed.len(), 2);
+    }
+
+    for (kind, channel) in [(HostKind::HerdrCore, 75832306), (HostKind::Rex, 75832307)] {
+        let mut runtime = tokio::runtime::Builder::new_multi_thread();
+        runtime.worker_threads(2).enable_all();
+        let setup = runtime.build().unwrap();
+        let rig = setup.block_on(Rig::start(kind, ProviderKind::Claude, channel));
+        let install = rig
+            .core(kind)
+            .thread_installer((NODE, &channel.to_string(), &rig.provider), &[]);
+        runtime
+            .on_thread_start(install)
+            .build()
+            .unwrap()
+            .block_on(check(rig, kind));
     }
 }
 
