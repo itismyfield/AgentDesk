@@ -190,6 +190,8 @@ export function readableBody(body: string): string {
     .replace(FENCE, (block) => `\uE000${code.push(block) - 1}\uE000`)
     .replace(/^<!--\s*(adk-[\w-]+):start\s*-->[\s\S]*?^<!--\s*\1:end\s*-->[ \t]*\n?/gm, "")
     .replace(/^<!--[\s\S]*?-->[ \t]*\n?/gm, "")
+    .replace(/^#{1,6}[ \t]+옮기기 전 본문[ \t]*\n\s*\uE000\d+\uE000[ \t]*\n?/gm, "")
+    .replace(/<details[^>]*>\s*<summary>.*?<\/summary>\s*<\/details>/gi, "")
     .replace(/[ \t]*<summary>(.*?)<\/summary>[ \t]*/gi, "\n## $1\n")
     .replace(/^[ \t]*<\/?details[^>]*>[ \t]*/gim, "\n")
     .replace(/\uE000(\d+)\uE000/g, (_, index) => code[Number(index)]).trim();

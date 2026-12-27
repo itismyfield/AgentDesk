@@ -20,6 +20,7 @@ import { SyncNote, taskRefusalText } from "./taskModel";
 type View = "open" | "done";
 
 const OPEN_KEY = [...TASKS_KEY, "open"];
+const MACHINE_LINE = /^[^\s:]+:\d{4}-\d{2}-\d{2}:\d+[ \t]*(?:\r?\n|$)/;
 const isRefused = (error: unknown) => refusalReason(error) === "owner_required";
 
 function ReminderNotice({ state, isKo, tr }: { state: PersonalSource; isKo: boolean; tr: Tr }) {
@@ -37,6 +38,7 @@ function TaskRow({ task, isKo, tr, now, onOpen }: { task: MyTask; isKo: boolean;
   const { send, busy, refused, dialog } = usePersonalWrite({ queryKey: TASKS_KEY, tr });
   const overdue = !task.completed && task.due_at !== null && Date.parse(task.due_at) < now;
   const at = task.completed ? task.completed_at : task.due_at;
+  const notes = task.notes.replace(MACHINE_LINE, "").trim();
   return (
     <Row as="li" className="items-start">
       <Checkbox
@@ -48,7 +50,7 @@ function TaskRow({ task, isKo, tr, now, onOpen }: { task: MyTask; isKo: boolean;
       />
       <button type="button" onClick={onOpen} className="-my-3 grid min-h-11 min-w-0 flex-1 content-center gap-0.5 border-0 bg-transparent py-3 text-left">
         <span className={cn("text-[13.5px] leading-5 [overflow-wrap:anywhere]", task.completed ? "text-[var(--fg-muted)] line-through" : "text-[var(--fg)]")}>{task.title}</span>
-        {task.notes ? <Cap className="truncate">{task.notes}</Cap> : null}
+        {notes ? <Cap className="truncate">{notes}</Cap> : null}
         {at ? <Cap className={cn(overdue && "text-[var(--err-fg)]")}>{task.completed ? tr(`${momentLabel(at, isKo)} 완료`, `Done ${momentLabel(at, isKo)}`) : tr(`${momentLabel(at, isKo)}까지`, `Due ${momentLabel(at, isKo)}`)}</Cap> : null}
         <SyncNote task={task} tr={tr} />
         {refused ? <span role="alert" className="text-xs leading-4 text-[var(--err-fg)]">{taskRefusalText(refused.reason, tr)}</span> : null}
