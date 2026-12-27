@@ -9,7 +9,7 @@ mod tools;
 mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::session_host::{self, Osc7501State, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub(super) use hooks::observe_hook;
 #[cfg(any(test, feature = "test-support"))]
@@ -435,7 +435,13 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
         return None;
     }
     fold(&mut entry, &mut pending, &source, &frame);
-    let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false, None);
+    let snapshot = make_snapshot(
+        source.clone(),
+        &entry,
+        clock(&source.session),
+        false,
+        (false, false),
+    );
     (Source::recorded(binding).as_ref() == Some(&source)
         && source.stamp().as_ref() == Some(&frame.stamp))
     .then_some(snapshot)
@@ -444,7 +450,14 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
 #[cfg(unix)]
 pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
-    observe_with(session, clock(session), false, None, read_caught_up).background
+    observe_with(
+        session,
+        clock(session),
+        false,
+        (false, false),
+        read_caught_up,
+    )
+    .background
 }
 
 pub fn observe_for_stop(session: &str) -> Snapshot {
@@ -453,9 +466,15 @@ pub fn observe_for_stop(session: &str) -> Snapshot {
 }
 
 #[cfg(unix)]
-pub fn observe_restarted_stop(session: &str, reported: Option<Osc7501State>) -> Snapshot {
+pub fn observe_restarted_stop(session: &str, working: bool, asked: bool) -> Snapshot {
     poll::start();
-    observe_with(session, clock(session), true, reported, read_caught_up)
+    observe_with(
+        session,
+        clock(session),
+        true,
+        (working, asked),
+        read_caught_up,
+    )
 }
 
 fn clock(_session: &str) -> DateTime<Utc> {
@@ -484,14 +503,14 @@ pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
         .or_insert_with(chrono::Duration::zero) += by;
 }
 fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
-    observe_with(session, now, explicit_stop, None, read_source)
+    observe_with(session, now, explicit_stop, (false, false), read_source)
 }
 
 fn observe_with(
     session: &str,
     now: DateTime<Utc>,
     explicit_stop: bool,
-    reported: Option<Osc7501State>,
+    reported: (bool, bool),
     read: impl FnOnce(&Source) -> Option<Frame>,
 ) -> Snapshot {
     let Some(source) = Source::current(session) else {
@@ -533,25 +552,23 @@ fn make_snapshot(
     entry: &Entry,
     now: DateTime<Utc>,
     explicit_stop: bool,
-    reported: Option<Osc7501State>,
+    (working, asked): (bool, bool),
 ) -> Snapshot {
     let Some(frame) = &entry.frame else {
         return Snapshot::unknown();
     };
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
-    let reported = reported.filter(|_| {
-        frame.stopped == 0
-            && frame.turn.as_ref().is_some_and(|turn| {
-                let stopped = entry.stopped_prompt.as_ref().map(|(id, _)| id);
-                stopped.is_none_or(|id| turn.prompt.as_ref() != Some(id))
-            })
-    });
-    let asked = reported == Some(Osc7501State::Blocked);
+    let unstopped = frame.stopped == 0
+        && frame.turn.as_ref().is_some_and(|turn| {
+            let stopped = entry.stopped_prompt.as_ref().map(|(id, _)| id);
+            stopped.is_none_or(|id| turn.prompt.as_ref() != Some(id))
+        });
+    let asked = asked && unstopped;
     let open = explicit_stop
         && entry
             .tools
             .open_for_stop(frame, now, entry.continuation, asked);
-    let prompted = reported == Some(Osc7501State::Working)
+    let prompted = (working && unstopped)
         || (explicit_stop && entry.prompted.is_some() && entry.prompted == frame.turn);
     let active = lease.is_some() || open;
     let foreground = foreground(entry, frame, now, active, prompted);
