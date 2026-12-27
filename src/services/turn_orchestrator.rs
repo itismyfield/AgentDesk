@@ -95,6 +95,10 @@ pub use queued_head::{
 };
 pub mod restart_operation;
 pub type OwnerFront = (Option<String>, PendingQueueItem);
+pub type ResetStart<'a> = (
+    &'a tokio::sync::OwnedMutexGuard<()>,
+    Option<&'a Arc<CancelToken>>,
+);
 pub use recovery_kickoff::RecoveryKickoffResult;
 use recovery_kickoff::kickoff_refusal;
 pub use reply_results::{
