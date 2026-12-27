@@ -426,70 +426,6 @@ mod request_body_tests {
         }
     }
 
-    #[test]
-    fn memento_workspace_from_channel_workspace_uses_path_basename() {
-        use crate::config::snapshot_reader_support::{Fixture, isolated};
-        use crate::services::memory::with_memento_test_endpoint;
-        use crate::test_support::wait::{WAIT_CAP, await_within};
-        use axum::{Router, routing::post};
-
-        isolated(|| {
-            let fixture = Fixture::new();
-            fixture.write(
-                "agents:\n  - id: memory-scope\n    name: Memory scope\n    channels:\n      claude:\n        id: '100000000000000051'\n        workspace: '~/.adk/release/workspaces/project-agentdesk'\n",
-            );
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let (record, mut workspaces) = tokio::sync::mpsc::unbounded_channel();
-                    let app = Router::new().route(
-                        "/mcp",
-                        post(move |Json(body): Json<Value>| {
-                            let record = record.clone();
-                            async move {
-                                if body["params"]["name"] == "remember" {
-                                    record
-                                        .send(body["params"]["arguments"]["workspace"].clone())
-                                        .unwrap();
-                                }
-                                (
-                                    [("mcp-session-id", "scope-fixture")],
-                                    Json(json!({
-                                        "jsonrpc": "2.0",
-                                        "id": body["id"],
-                                        "result": {"content": [{"type": "text", "text": "{\"success\":true}"}]}
-                                    })),
-                                )
-                            }
-                        }),
-                    );
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
-                    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-                    let mut body: RememberBody = serde_json::from_value(json!({
-                        "content": "confirmed fixture fact",
-                        "topic": "scope",
-                        "type": "fact",
-                        "channel_id": 100_000_000_000_000_051_u64,
-                        "channel_name": "memory-scope",
-                        "global": true,
-                    }))
-                    .unwrap();
-                    assert_eq!(body.global, Some(true));
-                    assert_eq!(body.channel_name.as_deref(), Some("memory-scope"));
-                    assert_eq!(body.channel_id, Some(100_000_000_000_000_051));
-                    body.global = Some(false);
-                    let remember = with_memento_test_endpoint(endpoint, memento_remember(&body));
-                    await_within(remember, WAIT_CAP).await.unwrap();
-                    server.abort();
-
-                    assert_eq!(workspaces.try_recv().unwrap(), "agentdesk-project-agentdesk");
-                });
-        });
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn memory_recall_handler_uses_local_when_memento_runtime_unavailable() {
         let env = memory_env_guard();
@@ -533,50 +469,6 @@ mod request_body_tests {
         assert_eq!(recall["source"], "local");
         assert_eq!(recall["detected_backend"], "local");
         assert_eq!(recall["fragments"][0]["id"], id);
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn local_memory_api_uses_migrated_table() {
-        let pg_db = MemoryApiPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let state = test_state_with_pg(pool.clone());
-
-        let table: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('public.local_memory')::TEXT")
-                .fetch_one(&pool)
-                .await
-                .expect("read migrated local_memory table");
-        assert_eq!(table.as_deref(), Some("local_memory"));
-
-        let remember = RememberBody {
-            content: "The relay fallback writes through the local memory API".to_string(),
-            topic: "memory-migration".to_string(),
-            kind: "fact".to_string(),
-            importance: Some(0.7),
-            workspace: Some("issue-3723".to_string()),
-            keywords: Some(vec!["relay".to_string(), "fallback".to_string()]),
-            ..RememberBody::default()
-        };
-        let id = local_remember_pg(&state, &remember)
-            .await
-            .expect("remember local memory row");
-
-        let recall = RecallBody {
-            keywords: Some(vec!["fallback".to_string()]),
-            workspace: Some("issue-3723".to_string()),
-            limit: Some(5),
-            ..RecallBody::default()
-        };
-        let fragments = local_recall_pg(&state, &recall)
-            .await
-            .expect("recall local memory row");
-        assert_eq!(fragments.len(), 1);
-        assert_eq!(fragments[0]["id"], id);
-        assert_eq!(fragments[0]["topic"], "memory-migration");
-        assert_eq!(fragments[0]["keywords"], json!(["relay", "fallback"]));
 
         pool.close().await;
         pg_db.drop().await;

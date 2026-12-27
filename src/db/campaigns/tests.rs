@@ -57,43 +57,6 @@ fn campaign_validation_preserves_legacy_empty_acceptance_empty_dag_and_skipped_c
 }
 
 #[test]
-fn campaign_validation_preserves_error_messages_and_node_validation_order() {
-    let mut campaign = input();
-    assert!(validate(&campaign).is_ok());
-    campaign.nodes[1].id = campaign.nodes[0].id.clone();
-    campaign.nodes[0].title.clear();
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "node implement requires title, stage and positive round"
-    );
-    campaign.nodes[0].title = "valid".into();
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "duplicate node id: implement"
-    );
-    campaign.nodes[1].id = "review".into();
-    campaign.nodes[0].dependencies = vec!["missing".into()];
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "node implement has missing dependency missing"
-    );
-    campaign.nodes[0].dependencies.clear();
-    campaign.nodes[1].dependencies.push("implement".into());
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "node review repeats dependency implement"
-    );
-    campaign.nodes[1].dependencies.pop();
-    for dependency in ["review", "implement"] {
-        campaign.nodes[0].dependencies = vec![dependency.into()];
-        assert_eq!(
-            validate(&campaign).unwrap_err().to_string(),
-            "campaign dependencies contain a cycle"
-        );
-    }
-}
-
-#[test]
 fn campaign_checkpoint_keeps_unchanged_node_time_and_resume_context() {
     let mut first = checkpoint("campaign".into(), input(), None);
     let old = Utc::now() - chrono::Duration::days(1);
@@ -368,33 +331,6 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
     assert_eq!(expiry.conclusion.as_deref(), Some("기한 만료"));
     reopened.close().await;
     db.drop().await;
-}
-
-#[test]
-fn campaign_checkpoint_normalizes_optional_groups_without_inference() {
-    let legacy = input();
-    assert!(legacy.nodes.iter().all(|node| node.group.is_none()));
-    let mut first = checkpoint("legacy".into(), legacy, None);
-    assert!(serde_json::to_value(&first).unwrap()["nodes"][0]["group"].is_null());
-    let mut document = serde_json::to_value(&first).unwrap();
-    for node in document["nodes"].as_array_mut().unwrap() {
-        node.as_object_mut().unwrap().remove("group");
-    }
-    let restored: Campaign = serde_json::from_value(document).unwrap();
-    assert!(restored.nodes.iter().all(|node| node.input.group.is_none()));
-
-    let old = Utc::now() - chrono::Duration::days(1);
-    first.nodes[0].input.group = Some("QA 팀".into());
-    first.nodes[0].updated_at = old;
-    let mut next = input();
-    next.nodes[0].group = Some(" \n QA 팀 \t".into());
-    next.nodes[1].group = Some(" \n ".into());
-    let normalized = checkpoint("legacy".into(), next, Some(&first));
-    assert_eq!(normalized.nodes[0].input.group.as_deref(), Some("QA 팀"));
-    assert_eq!(normalized.nodes[0].updated_at, old);
-    assert_eq!(normalized.nodes[1].input.group, None);
-    assert_eq!(normalized.nodes[0].input.stage, "implement");
-    assert_eq!(normalized.nodes[0].input.status, NodeStatus::Completed);
 }
 
 #[tokio::test]

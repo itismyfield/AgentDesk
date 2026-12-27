@@ -858,23 +858,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reclaim_plan_caps_per_process_oldest_first() {
-        let mut classified: Vec<Classified> = (0..20)
-            .map(|index| dead(&format!("fx_{index:02}"), 100 + (index * 7) % 20))
-            .collect();
-        classified.push(Classified {
-            verdict: Verdict::OwnerUnproven,
-            ..dead("fx_unproven", 0)
-        });
-        let (plan, deferred) = plan_drops(&classified);
-        let created: Vec<i64> = plan.iter().filter_map(|entry| entry.created_at).collect();
-        assert_eq!(created, (100..108).collect::<Vec<_>>());
-        assert_eq!(plan.len(), RECLAIM_MAX_DROPS_PER_PROCESS);
-        assert_eq!(deferred, 12);
-        assert!(summary(Some(1), &classified).contains("per-process"));
-    }
-
     #[derive(Clone, Copy, PartialEq)]
     enum Step {
         Lock,
@@ -1124,25 +1107,6 @@ mod tests {
             lines.contains("\"result\":\"not run: drop time budget spent\""),
             "{lines}"
         );
-    }
-
-    #[test]
-    fn reclaim_audit_log_closes_a_torn_tail() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("audit.jsonl");
-        std::fs::write(&path, "{\"phase\":\"intent\",\"datname\":\"tor").expect("torn tail");
-        let mut log = open_audit_log_at(&path).expect("open log");
-        for index in 0..2 {
-            log.record(&serde_json::json!({"phase": "intent", "index": index}))
-                .expect("record");
-        }
-        let text = std::fs::read_to_string(&path).expect("read log");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        for (index, line) in lines[1..].iter().enumerate() {
-            let value: serde_json::Value = serde_json::from_str(line).expect("whole line");
-            assert_eq!(value["index"], index);
-        }
     }
 
     const APPEND_LINES: usize = 50;

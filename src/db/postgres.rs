@@ -14,8 +14,6 @@ use crate::config::Config;
 mod advisory_lock;
 mod agent_sync;
 pub(crate) mod backpressure;
-#[cfg(test)]
-use backpressure::should_yield_for_counters;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
 #[cfg(test)]
 mod intake_timing_pg_tests;

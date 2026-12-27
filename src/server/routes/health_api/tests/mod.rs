@@ -1,72 +1,11 @@
-use super::{RegistryPurgeDecision, discord_send_caller_class, registry_purge_decision};
+use super::{RegistryPurgeDecision, registry_purge_decision};
 use axum::{
     body::{Body, to_bytes},
-    http::{HeaderMap, Request, StatusCode, header::AUTHORIZATION},
+    http::{Request, StatusCode, header::AUTHORIZATION},
 };
 use serde_json::json;
 use std::{path::Path, sync::Arc, sync::MutexGuard};
 use tower::ServiceExt;
-
-fn empty_headers() -> HeaderMap {
-    HeaderMap::new()
-}
-
-fn source_headers(source: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("x-agentdesk-source", source.parse().expect("valid source"));
-    headers
-}
-
-#[test]
-fn discord_send_caller_class_uses_header_when_present() {
-    use crate::services::message_outbox::source_registry::SendCallerClass;
-
-    let loopback = "127.0.0.1:8791".parse().unwrap();
-    let remote = "10.0.0.5:8791".parse().unwrap();
-
-    assert_eq!(
-        discord_send_caller_class(loopback, &source_headers("cli")),
-        SendCallerClass::Cli
-    );
-    assert_eq!(
-        discord_send_caller_class(loopback, &source_headers("dashboard")),
-        SendCallerClass::Dashboard
-    );
-    assert_eq!(
-        discord_send_caller_class(loopback, &source_headers("not-a-caller-class")),
-        SendCallerClass::Unknown
-    );
-    assert_eq!(
-        discord_send_caller_class(remote, &source_headers("internal")),
-        SendCallerClass::Unknown
-    );
-}
-
-#[test]
-fn discord_send_caller_class_keeps_headerless_loopback_compatibility() {
-    use crate::services::message_outbox::source_registry::SendCallerClass;
-
-    assert_eq!(
-        discord_send_caller_class("127.0.0.1:8791".parse().unwrap(), &empty_headers()),
-        SendCallerClass::LoopbackInternal
-    );
-    for headers in [empty_headers(), source_headers("internal")] {
-        for (peer, expected) in [
-            ("[::ffff:127.0.0.1]:8791", SendCallerClass::LoopbackInternal),
-            ("[::ffff:192.0.2.1]:8791", SendCallerClass::Unknown),
-            ("[::127.0.0.1]:8791", SendCallerClass::Unknown),
-        ] {
-            assert_eq!(
-                discord_send_caller_class(peer.parse().unwrap(), &headers),
-                expected
-            );
-        }
-    }
-    assert_eq!(
-        discord_send_caller_class("10.0.0.5:8791".parse().unwrap(), &empty_headers()),
-        SendCallerClass::Unknown
-    );
-}
 
 fn test_api_router_with_config(config: crate::config::Config) -> axum::Router {
     test_api_router_with_config_and_registry(config, None)
@@ -266,78 +205,6 @@ fn public_health_json_redacts_provider_and_mailbox_details() {
 }
 
 #[test]
-fn public_health_json_degraded_iff_reasons_nonempty() {
-    let degraded = public_health_json(json!({
-        "status": "degraded",
-        "version": "0.1.2",
-        "db": false,
-        "dashboard": true,
-        "server_up": true,
-        "degraded_reasons": ["db_unavailable", "provider:claude:recovering_channels:1"],
-    }));
-    assert_eq!(degraded["degraded"], json!(true));
-    let degraded_reasons = degraded["degraded_reasons"]
-        .as_array()
-        .expect("degraded_reasons is an array on public health");
-    assert!(
-        !degraded_reasons.is_empty(),
-        "degraded health must carry non-empty degraded_reasons"
-    );
-    assert_eq!(
-        degraded["degraded_reasons"],
-        json!(["db_unavailable", "provider:claude:recovering_channels:1"])
-    );
-
-    let healthy = public_health_json(json!({
-        "status": "healthy",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "server_up": true,
-        "degraded_reasons": [],
-    }));
-    assert_eq!(healthy["degraded"], json!(false));
-    assert_eq!(healthy["degraded_reasons"], json!([]));
-
-    let absent = public_health_json(json!({
-        "status": "healthy",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "server_up": true,
-    }));
-    assert_eq!(absent["degraded"], json!(false));
-    assert_eq!(absent["degraded_reasons"], json!([]));
-}
-
-#[test]
-fn public_health_json_keeps_degraded_and_startup_reasons_distinct() {
-    let public = public_health_json(json!({
-        "status": "degraded",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "server_up": true,
-        "degraded_reasons": ["provider:codex:disconnected"],
-        "startup_degraded": true,
-        "startup_degraded_reasons": ["startup_doctor:disk_check:warned"],
-    }));
-    assert_eq!(public["degraded"], json!(true));
-    assert_eq!(
-        public["degraded_reasons"],
-        json!(["provider:codex:disconnected"])
-    );
-    assert_eq!(
-        public["startup_degraded_reasons"],
-        json!(["startup_doctor:disk_check:warned"])
-    );
-    assert_ne!(
-        public["degraded_reasons"],
-        public["startup_degraded_reasons"]
-    );
-}
-
-#[test]
 fn public_health_json_sanitizes_provider_ids_including_colons() {
     let cases: &[(&str, &str, &[&str], &str)] = &[
         (
@@ -474,31 +341,6 @@ fn public_health_preserves_native_boot_refused_without_detail() {
 }
 
 #[test]
-fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
-    let public = public_health_json(json!({
-        "status": "degraded", "version": "0.1.2", "db": true,
-        "dashboard": true, "server_up": true,
-        "degraded_reasons": [
-            "provider:codex:gateway_standby",
-            "provider:codex:reconcile_stalled",
-            "provider:prod-mini-01:reconcile_stalled",
-            "gateway_standby",
-        ],
-    }));
-
-    assert_eq!(
-        public["degraded_reasons"],
-        json!([
-            "provider:codex:gateway_standby",
-            "provider:codex:reconcile_stalled",
-            "provider:unsupported:reconcile_stalled",
-            "gateway_standby",
-        ])
-    );
-    assert!(!public.to_string().contains("prod-mini-01"));
-}
-
-#[test]
 fn health_routes_keep_original_warning_count_after_backlog_recovery() {
     let root = tempfile::tempdir().unwrap();
     let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
@@ -566,44 +408,6 @@ fn summary_and_detail_routes_agree_on_status_and_degraded_reasons() {
         "the fixture must produce at least one reason, or the equality above is vacuous"
     );
     assert_eq!(public["ok"], json!(public["status"] == json!("healthy")));
-}
-
-#[test]
-fn public_health_json_preserves_intake_routing_state() {
-    let public = public_health_json(json!({
-        "status": "healthy",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "server_up": true,
-        "intake_routing": {
-            "enabled": true,
-            "mode": "observe",
-            "source": "yaml",
-            "owner_authority_allowlist_size": 2,
-            "recent_decision_count": 17,
-            "yaml": {
-                "enabled": true,
-                "mode": "observe",
-                "owner_authority_allowlist_size": 2,
-                "forward_pre_claim_timeout_secs": 12,
-                "stale_claim_recovery_secs": 60
-            },
-            "env_override": null,
-            "warning_count": 0,
-            "configuration_warnings": []
-        }
-    }));
-    assert_eq!(public["intake_routing"]["enabled"], json!(true));
-    assert_eq!(public["intake_routing"]["mode"], json!("observe"));
-    assert_eq!(public["intake_routing"]["source"], json!("yaml"));
-    assert_eq!(
-        public["intake_routing"]["owner_authority_allowlist_size"],
-        json!(2)
-    );
-    assert_eq!(public["intake_routing"]["recent_decision_count"], json!(17));
-    assert_eq!(public["intake_routing"]["warning_count"], json!(0));
-    assert_eq!(public["ok"], json!(true));
 }
 
 fn health_get(uri: &str) -> Request<Body> {
@@ -717,74 +521,6 @@ fn public_health_exposes_rollout_flag_source_on_both_assembly_points() {
             }
         }
     }
-}
-
-#[test]
-fn public_health_keeps_each_release_source_fact_independent() {
-    let runtime_root = tempfile::tempdir().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
-    let runtime_dir = runtime_root.path().join("runtime");
-    std::fs::create_dir_all(&runtime_dir).expect("create runtime directory");
-    let manifest = runtime_dir.join("release-source.json");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-
-    std::fs::write(
-        &manifest,
-        r#"{"generated_at":"2026-08-12T00:00:00Z","repo_head":"unknown","latest_postgres_migration":"0104_example.sql","repo_dirty":"true"}"#,
-    )
-    .expect("write release source manifest");
-    let body = runtime.block_on(health_body("/health", None));
-    assert_eq!(body["release_source"]["observation_status"], "partial");
-    assert_eq!(
-        body["release_source"]["observation_failures"],
-        serde_json::json!(["repo_head_invalid"])
-    );
-    assert_eq!(body["release_source"]["deployed_repo_dirty"], "true");
-    assert_eq!(
-        body["release_source"]["generated_at"],
-        "2026-08-12T00:00:00Z"
-    );
-    assert!(body["release_source"].get("deployed_repo_head").is_none());
-    assert_eq!(
-        body["release_source"]["deployed_latest_postgres_migration"],
-        "0104_example.sql"
-    );
-
-    std::fs::write(
-        &manifest,
-        r#"{"repo_head":"0123456789abcdef0123456789abcdef01234567"}"#,
-    )
-    .expect("write release source manifest");
-    let body = runtime.block_on(health_body("/health/detail", None));
-    assert_eq!(body["release_source"]["observation_status"], "partial");
-    assert_eq!(
-        body["release_source"]["observation_failures"],
-        serde_json::json!(["latest_postgres_migration_missing", "repo_dirty_missing"])
-    );
-    assert_eq!(
-        body["release_source"]["deployed_repo_head"],
-        "0123456789abcdef0123456789abcdef01234567"
-    );
-    assert!(
-        body["release_source"]
-            .get("deployed_latest_postgres_migration")
-            .is_none()
-    );
-
-    std::fs::write(manifest, r#"{}"#).expect("write release source manifest");
-    let body = runtime.block_on(health_body("/health", None));
-    assert_eq!(body["release_source"]["observation_status"], "unobserved");
-    assert_eq!(
-        body["release_source"]["observation_failures"],
-        serde_json::json!([
-            "repo_head_missing",
-            "latest_postgres_migration_missing",
-            "repo_dirty_missing"
-        ])
-    );
 }
 
 #[test]

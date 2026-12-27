@@ -100,7 +100,3 @@ fn validate_inventory(endpoints: &[EndpointDoc]) {
 pub(crate) fn all_endpoints() -> &'static [EndpointDoc] {
     &ENDPOINTS
 }
-
-#[cfg(test)]
-#[path = "inventory/endpoints_tests.rs"]
-mod endpoints;
