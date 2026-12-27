@@ -887,14 +887,10 @@ class CellResetTest(unittest.TestCase):
     def deploy_round_trip(self, *, run_all=False):
         smoke = Path(os.environ.get("SMOKE_SH_OVERRIDE", ROOT / "scripts/e2e/post_deploy_smoke.sh"))
         release = self.root / "release"
-        approval = release / "runtime/session_hosts_approval/current.json"
-        approval.parent.mkdir(parents=True, exist_ok=True)
-        approval.write_text(json.dumps({"schema": 1, "projection": {"local_node": "here", "hosts": {
-            "herdr": {"channels": {} if "222" in self.boot_channel_endpoints else {"222": "old"}},
-            "herdr_core": {"channels": self.boot_channel_endpoints, "endpoints": {"local": {"execution_node": "here"}}}}}}))
         (release / "config").mkdir(parents=True, exist_ok=True)
         (release / "config/fixture.yaml").write_bytes(self.config.read_bytes())
         (self.root / "detail.json").write_text(json.dumps({"tui_o_writer_readiness": self.writers,
+            "session_hosts": {"channel_endpoints": self.boot_channel_endpoints},
             "session_cores": {"hc/local": self.core_status}, "mailboxes": [
             {"provider": "claude", "channel_id": "222", "has_cancel_token": True,
              "active_user_message_id": 444, "agent_turn_status": "active"}]}))

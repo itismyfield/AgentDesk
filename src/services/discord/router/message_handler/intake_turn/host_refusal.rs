@@ -12,9 +12,7 @@ pub(super) async fn admitted_owner_uploads(
     use super::super::headless_turn::planned_session_key;
     use crate::services::discord::session_runtime::is_actual_thread_kind;
     use crate::services::turn_host::HostedRefusal;
-    let refusal = if agy_ready == Some(false) {
-        Some(HostedRefusal::OWriterNotReady)
-    } else {
+    let refusal = {
         let channel_name = match channel {
             Some(serenity::Channel::Guild(guild)) if !is_actual_thread_kind(guild.kind) => {
                 Some(guild.name.as_str())
@@ -30,9 +28,12 @@ pub(super) async fn admitted_owner_uploads(
             session_key,
         )
         .await
-        .filter(|refusal| {
-            agy_ready != Some(true) || !matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
-        })
+    };
+    let refusal = match (refusal, agy_ready) {
+        (Some(reason @ HostedRefusal::HostedUnconfigured { state: Some(_) }), _) => Some(reason),
+        (_, Some(false)) => Some(HostedRefusal::OWriterNotReady),
+        (Some(HostedRefusal::ProviderUnsupported { .. }), Some(true)) => None,
+        (reason, _) => reason,
     };
     let Some(refusal) = refusal else {
         return Ok(Some(uploads));
@@ -46,7 +47,12 @@ pub(super) async fn admitted_owner_uploads(
     if owner.is_some() {
         return Err(refusal.to_string().into());
     }
-    let notice = if *provider == ProviderKind::Antigravity
+    let notice = if matches!(
+        refusal,
+        HostedRefusal::HostedUnconfigured { state: Some(_) }
+    ) {
+        crate::services::discord::queue_io::retained_notice::HOST_CHANGE
+    } else if *provider == ProviderKind::Antigravity
         && matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
     {
         if cfg!(unix) {
