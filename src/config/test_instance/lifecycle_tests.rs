@@ -16,33 +16,6 @@ const LIMIT: Duration = Duration::from_secs(10);
 #[path = "run_identity_tests.rs"]
 mod run_identity;
 
-#[test]
-fn control_request_matches_the_cross_language_vector() {
-    let key = crate::config::test_instance::lifecycle::derive_control_key([
-        ("claude_bot_token", b"fixture-claude".as_slice()),
-        ("codex_bot_token", b"fixture-codex".as_slice()),
-        ("command_bot_token", b"fixture-command".as_slice()),
-        ("notify_bot_token", b"fixture-notify".as_slice()),
-    ]);
-    assert_eq!(
-        crate::config::test_instance::lifecycle::hex_digest(key),
-        "e0bf0a1013ffd6679d34ba18dcce158cf31839136c6c05bfab6fe70dce35a684"
-    );
-    let request = json!({"schema":1,"action":"stop","root":"/tmp/adk-control-vector",
-        "instance_id":"12345678-1234-4234-8234-123456789abc",
-        "nonce":"22345678-1234-4234-8234-123456789abc",
-        "challenge":"32345678-1234-4234-8234-123456789abc"});
-    assert_eq!(
-        crate::config::test_instance::lifecycle::signed_control(
-            &key,
-            b"agentdesk-test-control-v1/request\0",
-            &request
-        )
-        .unwrap(),
-        "9f91a55cdb20671dc4e64e1517a5f84e80555c37caa32743fedd2dfb5fc038df"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn control_probe_rejects_bad_auth_scope_peer_and_changed_image() {
@@ -581,94 +554,6 @@ fn lease_admission_rejects_missing_unlocked_wrong_ofd_and_unsafe_fds() {
         }
         fixture.assert_sentinel();
         drop(holder);
-    }
-}
-
-#[test]
-fn lease_admission_binds_nonce_identity_and_safe_fixed_path() {
-    let name = concat!(
-        module_path!(),
-        "::lease_admission_binds_nonce_identity_and_safe_fixed_path"
-    );
-    if std::env::var_os(MODE).is_some() {
-        let _env = initialized_scope();
-        assert!(admit_dcserver().is_err());
-        return;
-    }
-    for case in [
-        "foreign-nonce",
-        "nil-nonce",
-        "malformed-nonce",
-        "foreign-root",
-        "foreign-instance",
-        "wrong-device",
-        "wrong-inode",
-        "unknown-field",
-        "record-nonce",
-        "oversized-record",
-        "symlink",
-        "hardlink",
-        "replaced-inode",
-        "unsafe-parent",
-        "unsafe-file",
-    ] {
-        let mut fixture = LeaseFixture::new(true);
-        let mut witness = fixture.witness.clone();
-        match case {
-            "foreign-nonce" => witness["nonce"] = json!(uuid::Uuid::new_v4().to_string()),
-            "nil-nonce" => witness["nonce"] = json!(uuid::Uuid::nil().to_string()),
-            "malformed-nonce" => witness["nonce"] = json!("not-a-nonce"),
-            "foreign-root" => witness["root"] = json!(fixture.root.join("foreign-root")),
-            "foreign-instance" => witness["instance_id"] = json!(uuid::Uuid::new_v4().to_string()),
-            "wrong-device" => witness["device"] = json!(witness["device"].as_u64().unwrap() + 1),
-            "wrong-inode" => witness["inode"] = json!(witness["inode"].as_u64().unwrap() + 1),
-            "unknown-field" => witness["foreign"] = json!(true),
-            "record-nonce" => {
-                fixture.witness["nonce"] = json!(uuid::Uuid::new_v4().to_string());
-                fixture.write_record();
-            }
-            "oversized-record" => {
-                fixture.donor.as_mut().unwrap().set_len(5000).unwrap();
-            }
-            "symlink" => {
-                let target = fixture.root.join("foreign-lease");
-                std::fs::rename(&fixture.control, &target).unwrap();
-                std::os::unix::fs::symlink(target, &fixture.control).unwrap();
-            }
-            "hardlink" => {
-                std::fs::hard_link(&fixture.control, fixture.root.join("foreign-lease")).unwrap()
-            }
-            "replaced-inode" => {
-                std::fs::rename(&fixture.control, fixture.root.join("foreign-lease")).unwrap();
-                std::fs::write(
-                    &fixture.control,
-                    serde_json::to_vec(&fixture.witness).unwrap(),
-                )
-                .unwrap();
-                std::fs::set_permissions(&fixture.control, std::fs::Permissions::from_mode(0o600))
-                    .unwrap();
-            }
-            "unsafe-parent" => std::fs::set_permissions(
-                fixture.root.parent().unwrap(),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .unwrap(),
-            "unsafe-file" => {
-                std::fs::set_permissions(&fixture.control, std::fs::Permissions::from_mode(0o644))
-                    .unwrap()
-            }
-            _ => unreachable!(),
-        }
-        let before = std::fs::read(&fixture.control).unwrap();
-        let foreign = fixture.root.join("foreign-lease");
-        let foreign_before = foreign.is_file().then(|| std::fs::read(&foreign).unwrap());
-        let child = fixture.spawn(name, case, Some(&witness), true);
-        fixture::assert_single_test_passed(&finish(child), selector(name));
-        assert_eq!(std::fs::read(&fixture.control).unwrap(), before, "{case}");
-        if let Some(before) = foreign_before {
-            assert_eq!(std::fs::read(foreign).unwrap(), before, "{case}");
-        }
-        fixture.assert_sentinel();
     }
 }
 

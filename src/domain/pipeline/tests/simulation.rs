@@ -152,31 +152,6 @@ fn a_ci_retry_requires_complete_recent_evidence_for_every_test() {
     }
 }
 
-#[test]
-fn a_failed_frame_cannot_authorize_paid_video_even_at_its_retry_limit() {
-    let mut source = yaml(FLOWS[2].2);
-    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
-    stages.find(|by| by["id"] == "frame").unwrap()["on_limit"] = json!(["retry", "stop"]);
-    let mut flow = Flow::of(source, FLOWS[2].1, 0);
-    let mut stopped = false;
-    let status = flow.drive(|flow, id| {
-        let run = flow.run(id);
-        if run.at("frame", "s02") && run.kind == Kind::Limit {
-            let choices = &run.input.ask.as_ref().unwrap().options;
-            assert!(choices.iter().all(|by| by.key.as_deref() != Some("accept")));
-            assert_eq!(flow.works("clip[s02]"), 0);
-            flow.case.choose(id, "stop", None).unwrap();
-            stopped = true;
-        } else if run.at("frame_check", "s02") {
-            return Some(flow.bad(id, "default", &[]));
-        }
-        None
-    });
-    assert!(stopped);
-    assert_eq!(status, ItemStatus::Failed);
-    assert_eq!((flow.works("frame[s02]"), flow.works("clip[s02]")), (3, 0));
-}
-
 fn redo(flow: &mut Flow) {
     let made = flow.case.runs.iter().filter(|run| run.outputs.is_some());
     let made = made.map(|run| (run.stage_id.clone(), run.instance_key.clone()));
@@ -287,11 +262,6 @@ fn chaos(name: &str, seeds: std::ops::Range<u64>) {
 #[test]
 fn code_always_ends_whatever_fails() {
     chaos("code", 0..150);
-}
-
-#[test]
-fn concept_art_always_ends_whatever_fails() {
-    chaos("concept_art", 0..150);
 }
 
 #[test]

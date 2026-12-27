@@ -1,0 +1,63 @@
+adk-engine services::krx_db_b_tests::replay_disposition_compatibility::* | removed | #11789 이미 합쳐진 재전송 스키마의 휴면 단계만 다시 실행한다. 접수와 정산의 권한 시험은 남긴다.
+adk-engine services::krx_db_b_tests::replay_disposition_consumer::* | removed | #11789 재전송 울타리의 거절을 같은 경로로 되풀이한다. 흡수된 원본이 정리와 옛 기록기를 견디는 시험은 남긴다.
+adk-engine services::krx_db_b_tests::status_check_migration::* | removed | #11789 끝난 상태값 제약과 이전 파일 하나씩의 재생이다. 옛 main DB 전체 올리기와 닫힌 세션 복구는 남긴다.
+adk-engine services::krx_db_unix_tests::turns_receipt::* | removed | #11789 끝낸 결과 하나와 접수 조회를 값만 바꿔 되풀이한다. 동시 종료, 보관 기록, 스레드 접수는 남긴다.
+adk-runtime config::agent_memory::tests::memory_group_* | removed | #11789 기억 묶음 이름의 빈 값 변형만 대조한다.
+adk-runtime config::config_path::tests::* | removed | #11789 설정 경로 찾기를 환경 변수만 바꿔 되풀이한다. 찾는 순서와 깨진 정본 거절은 남긴다.
+adk-runtime config::disk_write::snapshot_tests::* | removed | #11789 저장 후 다시 읽기를 메타 정보만으로 되풀이한다. 값과 비밀값 유실 거절은 남긴다.
+adk-runtime config::disk_write::tests::a_* | removed | #11789 저장이 파일의 값만 쓰는지를 상대 경로와 끊긴 링크로 되풀이한다. 비밀값 보존, 통째 교체, 주입 서버 제외는 남긴다.
+adk-runtime config::disk_write::tests::save_* | removed | #11789 저장이 파일의 값만 쓰는지를 상대 경로와 끊긴 링크로 되풀이한다. 비밀값 보존, 통째 교체, 주입 서버 제외는 남긴다.
+adk-runtime config::reload_classes::tests::retired_* | removed | #11789 없앤 클러스터 설정 키의 해석이다.
+adk-runtime config::runtime_root_tests::* | removed | #11789 시험용 실행 폴더 도구 자신을 시험한다. 시험이 운영 폴더를 쓰지 않는 확인은 남긴다.
+adk-runtime config::runtime_validation::tests::load_* | removed | #11789 e2e 채널 표시의 세 값 왕복만 확인한다. 옛 실행 방식 읽기는 남긴다.
+adk-runtime config::session_hosts::migration::tests::* | removed | #11789 살아 있는 세션의 호스트 이동 거절과 승인본 복구를 상황만 바꿔 되풀이한다. 행 상태 전체, 중단 재시도, 반영 실패는 남긴다.
+adk-runtime config::session_hosts::tests::* | removed | #11789 없앤 호스트 설정과 제공자 키 표기 변형이다. 채널 배정과 잘못된 배정의 격리는 남긴다.
+adk-runtime config::test_env::* | removed | #11789 시험 도구가 환경 변수를 되돌리는지 다시 시험한다.
+adk-runtime config::test_instance::tests::* | removed | #11789 시험 실행 도구와 링크 선언 거절의 변형이다. 남의 접수증, 소켓, 노드 거절은 남긴다.
+adk-runtime config::writer_channels_tests::* | removed | #11789 잘못된 채널 값 13가지의 거절을 되풀이한다. 기본 선택과 이중 기록을 막는 클러스터 거절은 남긴다.
+adk-runtime db::agents::tests::* | removed | #11789 첫 제공자 고르기를 도우미 단위로 되풀이한다. 채널 소유 충돌 거절은 남긴다.
+adk-runtime db::campaigns::tests::* | removed | #11789 캠페인 입력 검사와 기록 보관을 같은 경로로 되풀이한다. 동시 갱신, 결정 대기, 보관 한도, 옛 문서 읽기는 남긴다.
+adk-runtime db::channel_custody_lock::tests::* | removed | #11789 PostgreSQL 잠금 한 줄의 수명을 다시 시험한다. 접수 순서는 소유 울타리 시험이 본다.
+adk-runtime db::channel_home_preferences::pg_tests::* | removed | #11789 홈 채널 설정의 버전 비교와 거절값을 되풀이한다. 저장과 재시도는 남긴다.
+adk-runtime db::dispatched_session_canonical_identity::key_promotion_pg_tests::native_* | removed | #11789 연결을 몇 개 빌리는지만 센다.
+adk-runtime db::dispatched_sessions::provider_resume_fence::tests::* | removed | #11789 끝난 열 추가와 같은 울타리 거절을 되풀이한다. 옛 위치, 붙잡은 실행, 정확한 해제, codex 선택은 남긴다.
+adk-runtime db::dispatched_sessions::selector_cleanup_tests::session_authority_pg_tests::* | removed | #11789 원본 길이 기록의 초기화를 되풀이한다. 다른 원본으로 바뀔 때의 초기화는 남긴다.
+adk-runtime db::fixture_target::tests::* | removed | #11789 시험 DB 주소 해석을 값만 바꿔 되풀이한다. 주소 전체 표와 특수 문자, 미설정 거절은 남긴다.
+adk-runtime db::imsg_reply::external_admission_tests::* | removed | #11789 끝난 출처 열 이전의 재생이다.
+adk-runtime db::intake_outbox::migration_pg_tests::* | removed | #11789 끝난 접수함 이전과 유일 제약의 단위 확인이다. 실제 경합은 접수함 시험이 본다.
+adk-runtime db::intake_outbox::owner_fence_pg_tests::* | removed | #11789 옮겨진 소유자의 쓰기 거절을 다른 순서로 되풀이한다. 모든 기록기 거절과 이전 대기 뒤 새 상태 읽기는 남긴다.
+adk-runtime db::intake_outbox::postgres_tests::* | removed | #11789 접수 한 건의 상태 이동을 함수별로 되풀이한다. 취소 반환, 능력 상실, 리더 회수, 재전송 한도는 남긴다.
+adk-runtime db::intake_outbox_delivery_proof::tests::* | removed | #11789 목록 정렬과 잠금 건너뛰기를 단위로 본다. 확인 못 한 전송의 정산은 남긴다.
+adk-runtime db::intake_outbox_dispatch_stamp::tests::dispatched_row_blocks_* | removed | #11789 열린 경로 하나 제약을 되풀이한다. 상태 목록과 제약의 일치 시험은 남긴다.
+adk-runtime db::o_channel_activation::fence_tests::* | removed | #11789 활성화 울타리의 행 조건과 권한, 시험 환경 복사를 되풀이한다. 실제 정리를 막는 시험과 시작 전 울타리는 남긴다.
+adk-runtime db::postgres::advisory_lock::pooled_advisory_lock_pg_tests::* | removed | #11789 잠금 세션 폐기를 오류 종류만 바꿔 되풀이한다. 취소된 해제와 재사용은 남긴다.
+adk-runtime db::postgres::advisory_lock::tests::* | removed | #11789 임대 만료를 연결 관점에서 되풀이한다. 유지, 침묵 해제, 만료 거절은 남긴다.
+adk-runtime db::postgres::agent_sync::tests::* | removed | #11789 없앤 부서 설정을 무시하는지만 본다.
+adk-runtime db::postgres::intake_timing_pg_tests::* | removed | #11789 접수 시간 기록의 횟수만 센다.
+adk-runtime db::postgres::pool_return_pg_tests::* | removed | #11789 같은 연결 반환과 잠금 대기 거절을 되풀이한다. 다음 사용자 오염과 이전 잠금 한도는 남긴다.
+adk-runtime db::postgres::shared_config::tests::* | removed | #11789 끝난 옛 키 지우기의 재생이다.
+adk-runtime db::postgres::test_db_reclaim::tests::* | removed | #11789 시험 DB 회수 도구를 실제 서버까지 띄워 시험한다. 보호 이름, 소유자 판정, 지우기 직전 재확인은 남긴다.
+adk-runtime db::postgres::tests::* | removed | #11789 끝난 이전 하나씩의 재생과 임대 단위 확인이다. 빈 DB 전체 이전, 재시작 동기화, 시작 잠금은 남긴다.
+adk-runtime db::projects::tests::* | removed | #11789 자리와 묶음, 되돌림을 상황만 바꿔 되풀이한다. 동시 시작, 중지, 소유 하나, 유료 한도는 남긴다.
+adk-runtime db::prompt_manifests::tests::* | removed | #11789 저장 크기와 끝난 이전을 되풀이한다. 사용자 본문 가림과 보관 정리는 남긴다.
+adk-runtime db::relay_dead_letter::migration_tests::* | removed | #11789 끝난 전달 실패함 이전의 재생이다.
+adk-runtime db::relay_dead_letter::tests::redelivery_* | removed | #11789 상태값 목록 제약만 확인한다. 잃은 메시지의 저장과 보관은 남긴다.
+adk-runtime db::replay_disposition::register_tests::* | removed | #11789 재전송 등록을 필드와 오류별로 되풀이한다. 같은 키 동시 등록은 남긴다.
+adk-runtime db::replay_disposition::write_tests::* | removed | #11789 끝난 시도 번호 이전과 제약만 확인한다. 시작한 요청의 원본 재등록 거절은 남긴다.
+adk-runtime db::session_transcripts::* | removed | #11789 지우기 앞의 대화가 다시 들어가지 않는지를 잠금 순서만 바꿔 되풀이한다. 다리 소유 차례, 지우기 경계, 한 번 저장, 올리기 뒤 경계는 남긴다.
+adk-runtime domain::atomic_write::tests::* | removed | #11789 단계별 실패 시험에 이미 있는 임시 파일 정리를 되풀이한다.
+adk-runtime domain::message_split::literal_code_block::tests::ordinary_* | removed | #11789 평범한 글의 예전 모양만 고정한다.
+adk-runtime domain::pipeline::tests::definition::* | removed | #11789 정의 검사와 요약값을 단위로 되풀이한다. 깨진 정의의 거절은 남긴다.
+adk-runtime domain::pipeline::tests::rules::* | removed | #11789 다시 하기, 비용 질문, 보류 질문을 단계만 바꿔 되풀이한다. 자기 검토 금지, 비용 한도, 늦은 결과, 중지는 남긴다.
+adk-runtime domain::pipeline::tests::simulation::* | removed | #11789 같은 무작위 진행을 다른 흐름으로 되풀이한다. 코드와 영상 흐름은 남긴다.
+adk-runtime domain::session_identity::tests::parses_* | removed | #11789 새 세션 키의 필드 해석이다. 저장된 옛 키 읽기는 남긴다.
+adk-runtime domain::tool_summary::redact_boundary_tests::* | removed | #11789 같은 가림을 도구와 표시 문구만 바꿔 되풀이한다. 접두사, 경로 속 비밀값, 읽기 경로, 상위 폴더는 남긴다.
+adk-runtime services::tui_o::repost::o_piece_ledger_tests::* | removed | #11789 표의 제약과 조회를 단위로 되풀이한다. 칸 한 번 쓰기와 접수증 고정은 남긴다.
+adk-store provider_session_prompts::tests::* | removed | #11789 잠금 사용과 정리 실패를 따로 본다. 동시 보관 시험은 남긴다.
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::* | removed | #11789 세션 목록 행의 필드 옮김만 본다.
+agentdesk krx_config_unix_tests::daemon_snapshot_pg_tests::daemon_http_* | removed | #11789 시작 설정 고정을 HTTP 시작으로 되풀이한다. 시작 순서와 HTTP보다 오래 사는 감시는 남긴다.
+agentdesk krx_config_unix_tests::environment_tests::* | removed | #11789 시험 계정 칸 확인을 실행 경로와 선언 값만 바꿔 되풀이한다. 새 실행, 첫 입력 전, 키체인, 남의 환경 거절은 남긴다.
+agentdesk krx_config_unix_tests::lifecycle_tests::control_* | removed | #11789 임대와 실행 증명의 거절값을 되풀이한다. 상속 임대, 제어 인증, 자격 파일 바뀜은 남긴다.
+agentdesk krx_config_unix_tests::lifecycle_tests::lease_* | removed | #11789 임대와 실행 증명의 거절값을 되풀이한다. 상속 임대, 제어 인증, 자격 파일 바뀜은 남긴다.
+agentdesk krx_config_unix_tests::lifecycle_tests::run_identity::run_* | removed | #11789 임대와 실행 증명의 거절값을 되풀이한다. 상속 임대, 제어 인증, 자격 파일 바뀜은 남긴다.
+agentdesk krx_db_tests::canonical_identity_pg::* | removed | #11789 끝난 이전과 별칭 충돌, 정리 표시를 행만 바꿔 되풀이한다. 동시 저장, 옛 행 승격, 호스트 넘김, 지난 세션 되살림 거절은 남긴다.

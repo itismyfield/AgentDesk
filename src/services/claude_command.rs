@@ -58,7 +58,7 @@ enum ExecutionPurpose {
     VersionProbe,
     Simple,
     Agents,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     Future,
 }
 
@@ -84,30 +84,12 @@ impl ClaudeCommandBuilder {
         Self { command, purpose }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_simple_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::for_simple(binary, resolution)
-    }
-
     pub(crate) fn for_simple(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
         Self::build(binary.program(), resolution, ExecutionPurpose::Simple)
     }
 
     pub fn for_agents(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
         Self::build(binary.program(), resolution, ExecutionPurpose::Agents)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_future_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), resolution, ExecutionPurpose::Future)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_resolved_version_probe_for_test(
-        binary: &ClaudeBinary,
-        resolution: &BinaryResolution,
-    ) -> Self {
-        Self::for_resolved_version_probe(binary, resolution)
     }
 
     pub(crate) fn for_resolved_version_probe(

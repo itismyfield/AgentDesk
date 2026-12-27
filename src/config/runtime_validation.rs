@@ -395,39 +395,9 @@ pub mod test_support {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::test_support::{ResetHosting, fixture, write_config};
-    use crate::config::{AgentChannelConfig, Config};
+    use crate::config::AgentChannelConfig;
     use crate::domain::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
-
-    #[test]
-    fn load_preserves_explicit_e2e_cell_channel_markers() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        let mut yaml = serde_yaml::to_value(Config::default()).unwrap();
-        for (channel, marker) in [
-            ("{id: '42', e2e_cell: true}", Some(true)),
-            ("{id: '42', e2e_cell: false}", Some(false)),
-            ("{id: '42', name: adk-fixture-e2e}", None),
-            ("{name: adk-fixture-e2e, e2e_cell: true}", Some(true)),
-        ] {
-            yaml["agents"] = serde_yaml::from_str(&format!(
-                "[{{id: fixture, name: Fixture, channels: {{claude: {channel}}}}}]"
-            ))
-            .unwrap();
-            std::fs::write(&path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
-            let config = crate::config::load_from_path(&path).unwrap();
-            let binding = config.agents[0].channels.get("claude").unwrap();
-            assert_eq!(binding.e2e_cell, marker, "{channel}");
-            let serialized = serde_yaml::to_value(binding).unwrap();
-            assert_eq!(
-                serialized
-                    .get("e2e_cell")
-                    .and_then(serde_yaml::Value::as_bool),
-                marker
-            );
-        }
-    }
 
     #[test]
     fn strict_load_preserves_supported_unknown_and_legacy_selection() {
