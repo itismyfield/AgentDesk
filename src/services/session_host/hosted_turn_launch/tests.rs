@@ -2002,3 +2002,48 @@ pub async fn start_session(
     .await
     .unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_existing_ingress_holds_before_auth_lookup_cleanup_or_launch() {
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_SETTLEMENT_OVERRIDE;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Codex, 7_583_810).await;
+    rig.answers();
+    rig.turn().unwrap();
+    let record = rig.record();
+    let context = context_path("codex", &record.execution_nonce).unwrap();
+    let before = std::fs::read(&context).unwrap();
+    let calls = rig.core(kind).world().calls.clone();
+    let cancel = Arc::new(CancelToken::new());
+    cancel.cancelled.store(true, Ordering::Release);
+    let settle = HOSTED_SETTLEMENT_OVERRIDE.replace(true);
+    let result = rig.turn_with(cancel, None);
+    HOSTED_SETTLEMENT_OVERRIDE.set(settle);
+    assert_eq!(
+        result.unwrap_err(),
+        crate::services::codex_tui::input::PROMPT_READY_CANCELLED_ERROR
+    );
+    assert_eq!(rig.core(kind).world().calls, calls);
+    assert_eq!(std::fs::read(context).unwrap(), before);
+    assert_eq!(rig.record(), record);
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_preflight_and_archive_fail_before_any_pane_effect_pg() {
+    use crate::services::tui_prompt_dedupe::binding_context::CREATE_FAULT;
+    let kind = HostKind::HerdrCore;
+    let rig = Rig::start(kind, ProviderKind::Codex, 7_583_811).await;
+    for fault in ["file", "link", "parent"] {
+        let old = CREATE_FAULT.replace(Some(fault));
+        let result = rig.turn();
+        CREATE_FAULT.set(old);
+        assert!(
+            matches!(&result, Err(error) if error.contains(&format!("injected {fault}"))),
+            "{result:?}"
+        );
+        assert_eq!(rig.row().record, HostedRecord::Legacy);
+        assert!(rig.core(kind).world().sessions.is_empty());
+    }
+}
