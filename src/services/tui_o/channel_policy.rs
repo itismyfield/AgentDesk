@@ -254,6 +254,28 @@ fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> 
     Ok(kinds)
 }
 
+impl View {
+    fn active(permit: Arc<OwnerPermit>, candidate: Candidate) -> Self {
+        Self {
+            permit: Ok(permit),
+            candidate,
+            retained: None,
+            temporary: false,
+            remote_owner: None,
+        }
+    }
+
+    fn held(error: ReadError, candidate: Option<Candidate>) -> Self {
+        Self {
+            permit: Err(error.reason),
+            candidate: candidate.unwrap_or_else(|| Candidate::new(Adoption::Held)),
+            retained: None,
+            temporary: error.temporary,
+            remote_owner: error.remote_owner,
+        }
+    }
+}
+
 impl BootChannels {
     pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
         let remote = &config.remote_agents;

@@ -2,7 +2,7 @@ use super::OwnershipGate;
 use crate::db::dispatched_sessions::hosted_execution::record::{
     HostedExecution, HostedRecord, HostedState,
 };
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
+use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::{cluster::intake_router_hook::owner_record::OwnerIdentity, session_host};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -123,26 +123,6 @@ impl View {
                     && permit.identity.raw_channel_id() == channel.to_string()
                     && permit.gate().current().epoch().is_some()
             })
-    }
-
-    pub(crate) fn active(permit: Arc<OwnerPermit>, candidate: Candidate) -> Self {
-        Self {
-            permit: Ok(permit),
-            candidate,
-            retained: None,
-            temporary: false,
-            remote_owner: None,
-        }
-    }
-
-    pub(crate) fn held(error: ReadError, candidate: Option<Candidate>) -> Self {
-        Self {
-            permit: Err(error.reason),
-            candidate: candidate.unwrap_or_else(|| Candidate::new(Adoption::Held)),
-            retained: None,
-            temporary: error.temporary,
-            remote_owner: error.remote_owner,
-        }
     }
 
     pub fn refuses_execution(&self) -> bool {
