@@ -267,7 +267,7 @@ pub struct LiveReplay<'a> {
 }
 
 impl<'a> LiveReplay<'a> {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reserve_for_test(
         root: &Path,
         gate: &'a OwnershipGate,

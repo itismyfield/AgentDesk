@@ -87,7 +87,7 @@ pub struct RecordedPrompt {
     pub conversation: Uuid,
     pub start: u64,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
-    pub(in crate::services::agy_acp::relay) session: String,
+    pub session: String,
     pub terminal: Option<(u64, RecordedTerminal)>,
     pub terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     pub output: TurnOutput,
