@@ -33,18 +33,6 @@ pub struct Engine {
     pub bots: Option<Arc<dyn RoutineBotHttpPort>>,
 }
 
-fn excused(run: &Run) -> bool {
-    run.excused()
-}
-
-fn working(run: &Run) -> bool {
-    run.occupies_item_seat()
-}
-
-fn threaded(run: &Run) -> bool {
-    run.agent().is_some()
-}
-
 async fn mark(
     pool: &PgPool,
     config: &Config,
