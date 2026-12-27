@@ -757,7 +757,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "4887eb586e2259bb532eaea2fe173f6758ad1ea533da309d03fb891b5c300923",
+    "job_sha256" => "95bc2efbdd8136f926a92c8f388fb5684a9d7070ef40430f505415117395bbc7",
     "cargo_steps" => {
       "Verify archive and plan" => {
         "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker 0 --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-0.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -769,7 +769,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
           "mapfile -t ids < scripts/ci/pg15_required_runtime_ids.txt",
           '((${#ids[@]} > 0))',
           'for id in "${ids[@]}"; do',
-          'cargo nextest run --archive-file "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" --extract-to "$RUNNER_TEMP/nextest-pg15" --extract-overwrite --no-tests fail -E "binary_id(=adk-runtime) & test(=$id)"',
+          'cargo nextest run --archive-file "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" --no-tests fail -E "binary_id(=adk-runtime) & test(=$id)"',
           "done",
         ],
         "timeout_minutes" => 40,
