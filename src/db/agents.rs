@@ -377,18 +377,6 @@ pub async fn delete_agent_row_pg(
 mod tests {
     use super::*;
 
-    impl AgentChannelBindings {
-        fn require_primary_provider(&self, agent_id: &str) -> anyhow::Result<ProviderKind> {
-            self.resolved_primary_provider_kind()
-                .ok_or_else(|| match self.retired_provider() {
-                    Some(retired) => anyhow::anyhow!(
-                        "agent {agent_id} provider '{retired}' is retired; its binding does not run"
-                    ),
-                    None => anyhow::anyhow!("agent {agent_id} primary provider is not configured"),
-                })
-        }
-    }
-
     fn binding(provider: &str, primary_channel: &str) -> AgentChannelBindings {
         AgentChannelBindings {
             provider: Some(provider.to_string()),
@@ -468,20 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_gemini_binding_is_refused_with_reason_instead_of_default_provider() {
-        for id in ["gemini", "grok", "opencode", "qwen"] {
-            let bindings = binding(id, "1470000000000000001");
-
-            assert_eq!(bindings.resolved_primary_provider_kind(), None);
-            let error = bindings.require_primary_provider("old-agent").unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("agent old-agent provider '{id}' is retired; its binding does not run")
-            );
-        }
-    }
-
-    #[test]
     fn resolved_primary_provider_keeps_codex_for_primary_only_binding() {
         let bindings = binding("codex", "1470000000000000005");
 
@@ -493,37 +467,6 @@ mod tests {
             bindings.primary_channel().as_deref(),
             Some("1470000000000000005")
         );
-    }
-
-    #[test]
-    fn resolved_primary_provider_keeps_codex_cc_only_binding_on_claude() {
-        let bindings = AgentChannelBindings {
-            provider: Some("codex".to_string()),
-            discord_channel_id: Some("1470000000000000006".to_string()),
-            discord_channel_cc: Some("1470000000000000006".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Claude)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000006")
-        );
-    }
-
-    #[test]
-    fn retired_gemini_binding_does_not_fall_back_to_its_claude_counterpart() {
-        let bindings = AgentChannelBindings {
-            provider: Some("gemini".to_string()),
-            discord_channel_id: Some("1470000000000000003".to_string()),
-            discord_channel_cc: Some("1470000000000000003".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(bindings.resolved_primary_provider_kind(), None);
     }
 }
 

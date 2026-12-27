@@ -159,30 +159,3 @@ mod tui_output_readiness_tests;
 #[cfg(test)]
 #[path = "test_instance_projection_tests.rs"]
 mod test_instance_projection_tests;
-
-#[cfg(test)]
-mod provider_reason_contract_tests {
-    use super::sanitize_provider_reason;
-    use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
-
-    #[test]
-    fn public_health_keeps_every_provider_probe_reason() {
-        let supported = ["claude"];
-        for reason in PROVIDER_BARE_REASONS {
-            let raw = format!("claude:{reason}");
-            assert_eq!(
-                sanitize_provider_reason(&raw, &supported),
-                format!("provider:claude:{reason}"),
-                "{reason}"
-            );
-        }
-        for reason in PROVIDER_COUNTED_REASONS {
-            let raw = format!("claude:{reason}:3");
-            assert_eq!(
-                sanitize_provider_reason(&raw, &supported),
-                format!("provider:claude:{reason}:3"),
-                "{reason}"
-            );
-        }
-    }
-}

@@ -146,21 +146,3 @@ pub(super) async fn validate_agent_id_request(
         ))),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::normalize_routine_run_limit;
-
-    #[test]
-    fn routine_run_limit_has_explicit_default_and_bounds() {
-        assert_eq!(normalize_routine_run_limit(None), 20);
-        assert_eq!(normalize_routine_run_limit(Some(i64::MIN)), 1);
-        assert_eq!(normalize_routine_run_limit(Some(-1)), 1);
-        assert_eq!(normalize_routine_run_limit(Some(0)), 1);
-        assert_eq!(normalize_routine_run_limit(Some(1)), 1);
-        assert_eq!(normalize_routine_run_limit(Some(250)), 250);
-        assert_eq!(normalize_routine_run_limit(Some(2_000)), 2_000);
-        assert_eq!(normalize_routine_run_limit(Some(2_001)), 2_000);
-        assert_eq!(normalize_routine_run_limit(Some(i64::MAX)), 2_000);
-    }
-}

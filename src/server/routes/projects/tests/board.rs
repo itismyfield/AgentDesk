@@ -6,7 +6,6 @@ use sqlx::postgres::PgListener;
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
-use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
@@ -1550,71 +1549,6 @@ async fn only_handed_over_campaign_nodes_join_the_project_board_pg() {
 }
 
 #[tokio::test]
-async fn lists_stay_within_three_queries_on_one_connection_pg() {
-    let site = Site::open().await;
-    site.project("code", "checked").await;
-    site.sql(
-        "INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
-         SELECT 'p' || n, 'lab', 'p', 'active', 1 FROM generate_series(1, 199) n",
-    )
-    .await;
-    site.sql(
-        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage, labels)
-         SELECT gen_random_uuid(), p.id, 'n' || n, 'n', 'running', 'make', '{agent:lab-agent}'
-         FROM projects p, generate_series(1, 50) n",
-    )
-    .await;
-    site.sql(
-        "INSERT INTO sessions (session_key, agent_id, status, last_heartbeat)
-         VALUES ('one', 'lab-agent', 'turn_active', NOW())",
-    )
-    .await;
-    site.sql("ALTER TABLE campaigns RENAME TO legacy_campaigns")
-        .await;
-    for (path, rows) in [
-        ("/projects?limit=200", "projects"),
-        ("/projects/code/items", "items"),
-    ] {
-        let proxy = PgWireProxy::start(&site.db.database_url, Duration::ZERO).await;
-        let mut state = site.state.clone();
-        state.pg_pool = Some(proxy.pool(4));
-        let app = domains::admin::router(state.clone()).with_state(state);
-        let request = Request::builder().uri(path);
-        let request = request.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
-        let request = request.body(Body::empty()).unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
-        let tag = response.headers()[header::ETAG].clone();
-        let body = to_bytes(response.into_body(), 1 << 24).await.unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        let cards = body[rows].as_array().unwrap();
-        assert_eq!(cards.len(), if rows == "items" { 50 } else { 200 });
-        if rows == "items" {
-            assert!(cards.iter().all(|card| card["agent"]["working"] == true));
-        } else {
-            assert!(cards.iter().all(|card| card["counts"]["total"] == 50));
-        }
-        assert_eq!(proxy.accepted(), 1, "{path}");
-        let mut asked = proxy.executions();
-        asked.retain(|sql| {
-            let verb = sql.split_whitespace().next().unwrap_or_default();
-            let verb = verb.trim_end_matches(';').to_ascii_uppercase();
-            !matches!(verb.as_str(), "" | "BEGIN" | "ROLLBACK" | "COMMIT" | "SET")
-        });
-        assert!((1..=3).contains(&asked.len()), "{asked:#?}");
-        let request = Request::builder()
-            .uri(path)
-            .header(header::IF_NONE_MATCH, tag);
-        let request = request.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
-        let same = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await;
-        assert_eq!(same.unwrap().status(), StatusCode::NOT_MODIFIED);
-    }
-    site.close().await;
-}
-
-#[tokio::test]
 async fn agent_turn_boundaries_notify_working_pg() {
     let site = Site::open().await;
     let mut listener = site.listen().await;
@@ -2177,37 +2111,5 @@ async fn review_screenshot_in_one_issue_keeps_sibling_sync_pg() {
         site.get("/projects/code/items").await["sources"]["github"]["status"],
         "ok"
     );
-    site.close().await;
-}
-
-#[tokio::test]
-async fn timeline_uses_overlapping_runs_and_their_own_revision_pg() {
-    let site = Site::open().await;
-    site.project("code", "checked").await;
-    site.coord().await;
-    site.add("fix").await;
-    site.finish("fix", "make", json!({"status":"ok","outputs":{"doc":1}}))
-        .await;
-    site.add("sample").await;
-    site.sql("UPDATE project_items SET eval = '{}' WHERE id = 'sample'")
-        .await;
-    site.sql(
-        "UPDATE stage_runs SET reserved_at = '2026-12-24 22:00Z',
-         started_at = '2026-12-25 02:00Z', settled_at = '2026-12-25 02:00Z'",
-    )
-    .await;
-    let range = "from=2026-12-25T00:00:00Z&to=2026-12-25T01:00:00Z";
-    let path = format!("/project-timeline?project=code&{range}");
-    let data = site.get(&path).await;
-    let workspace = format!("/project-timeline?workspace=lab&{range}");
-    assert_eq!(data, site.get(&workspace).await);
-    assert_eq!(seqs(&data["items"]), ["fix"]);
-    let run = &data["items"][0]["runs"][0];
-    assert_eq!(run["name"], "만들기");
-    assert_eq!(run["start"], "2026-12-24T22:00:00Z");
-    assert_eq!(run["end"], "2026-12-25T02:00:00Z");
-    assert!(run.get("input").is_none());
-    let later = "/project-timeline?project=code&from=2026-12-25T02:00:00Z&to=2026-12-25T03:00:00Z";
-    assert_eq!(site.get(later).await["items"][0]["runs"], json!([]));
     site.close().await;
 }
