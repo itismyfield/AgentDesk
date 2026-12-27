@@ -1697,7 +1697,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     own.token_hash = crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN.into();
     own.api_port = api.port;
     let namespace = format!("claude/{}", own.token_hash);
-    let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
     assert!(
         own.restart
             .native_channel_owners

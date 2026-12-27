@@ -367,7 +367,7 @@ async fn antigravity_boot_keeps_native_settlement_and_the_waiting_input() {
     let base = root.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let activate = || ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+    let activate = || ActivationRoot::activate(&authority, &base, &namespace).unwrap();
     {
         let previous = activate();
         drop(previous.open(native.get()).unwrap());

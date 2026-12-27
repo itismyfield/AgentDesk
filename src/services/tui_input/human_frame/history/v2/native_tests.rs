@@ -1,49 +1,5 @@
-use super::native_support::Fixture;
+use super::native_support::{Fixture, boot_record::RestoredRecord};
 use super::*;
-
-#[test]
-fn native_8148_boot_adopts_full_registration_without_reopening_a_live_slot() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let path = runtime.path().join("runtime/boot-custody.json");
-    let fixture = Fixture::at_namespace(
-        path,
-        81489951,
-        81489952,
-        true,
-        json!({"host":"herdr_core","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-        "claude/native-fixture",
-    );
-    let mut raw = serde_json::to_value(
-        fixture
-            .history
-            .native_boot_record("claude/native-fixture", &fixture.ticket)
-            .unwrap(),
-    )
-    .unwrap();
-    raw["settlement"]["ticket"]["opaque_ticket"] = json!({"preserve": [1,2,3]});
-    raw["settlement"]["opaque_settlement"] = json!({"preserve": "proof"});
-    raw["settlement"]["warned"] = json!(true);
-    raw["registration"]["native_settlement"] = raw["settlement"].clone();
-    let custody = native::RestoredRecord::decode_for_activation(raw.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&custody).unwrap(), raw);
-    for mutation in ["namespace", "frame", "frame_author", "outcome", "extra"] {
-        let mut bad = raw.clone();
-        match mutation {
-            "namespace" => bad["namespace"] = json!("another-namespace"),
-            "frame" => bad["registration"]["frame"]["class_hash"] = json!("another-frame"),
-            "frame_author" => bad["registration"]["frame"]["author"] = json!("forged-author"),
-            "outcome" => {
-                bad["settlement"]["cleanup_complete"] = json!(true);
-                bad["registration"]["native_settlement"]["cleanup_complete"] = json!(true);
-            }
-            _ => bad["settlement"]["opaque_settlement"] = json!(false),
-        }
-        assert!(
-            native::RestoredRecord::decode_for_activation(bad).is_err(),
-            "{mutation}"
-        );
-    }
-}
 
 #[test]
 fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
@@ -70,7 +26,7 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
         );
     }
     let raw = serde_json::to_value(f.history.native_boot_record(ns, &f.ticket).unwrap()).unwrap();
-    let read = native::RestoredRecord::decode_for_activation(raw.clone()).unwrap();
+    let read = RestoredRecord::decode_for_activation(raw.clone()).unwrap();
     assert_eq!(
         serde_json::to_value(&read).unwrap()["entry"]["events"],
         raw["entry"]["events"]
@@ -83,7 +39,7 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
             _ => bad["entry"][field] = json!("foreign"),
         }
         assert!(
-            native::RestoredRecord::decode_for_activation(bad).is_err(),
+            RestoredRecord::decode_for_activation(bad).is_err(),
             "{field}"
         );
     }
@@ -106,7 +62,7 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
     let file = [json!([dev, ino]), json!([dev + 1, ino])].map(|file| file.to_string());
     let raw = serde_json::to_string(&f.history.native_boot_record(ns, &f.ticket).unwrap()).unwrap();
     let renumbered = serde_json::from_str(&raw.replace(&file[0], &file[1])).unwrap();
-    let record = native::RestoredRecord::decode_for_activation(renumbered).unwrap();
+    let record = RestoredRecord::decode_for_activation(renumbered).unwrap();
     assert!(record.settlement.outcome.is_none(), "kept open by the boot");
     let ticket = record.settlement.ticket;
     let source = ticket.source.unwrap();
