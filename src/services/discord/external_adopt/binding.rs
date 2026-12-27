@@ -80,10 +80,29 @@ pub(super) async fn bind(
             ),
         ));
     };
-    let place = place(health, &provider, ChannelId::new(parent), cwd).await?;
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        OwnerIdentity, custody, read_latest_owner_in_tx,
+    };
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    let id = OwnerIdentity::new(provider.as_str(), &parent.to_string());
+    custody::lock(&mut tx, &id).await.map_err(unavailable)?;
+    let home = crate::db::channel_home_preferences::read(&mut *tx, &id)
+        .await
+        .map_err(unavailable)?
+        .and_then(|home| home.home_instance_id)
+        .or_else(|| crate::config::session_hosts::core_endpoint(parent).map(|e| e.execution_node));
+    let latest = read_latest_owner_in_tx(&mut tx, &id)
+        .await
+        .map_err(unavailable)?;
+    if home.as_ref() != Some(&original.node)
+        || latest
+            .is_some_and(|row| row.status == "active" && row.owner_instance_id != original.node)
+    {
+        return Err(Refusal::new(409, "parent_not_served", parent));
+    }
+    let mut place = place(health, &provider, ChannelId::new(parent), cwd).await?;
     let thread = place.thread.id.get();
     let (key, owner) = destination(&place, &provider)?;
-    let mut tx = pool.begin().await.map_err(unavailable)?;
     let registered = external::register(
         &mut tx,
         &owner,
@@ -113,6 +132,9 @@ pub(super) async fn bind(
         return Err(Refusal::new(503, "commit_unknown", error));
     }
     thread_host::begin_switch(thread, host, moved.resume);
+    cutover::record_thread_child(&place.thread, false)
+        .then_some(())
+        .ok_or_else(|| unavailable("binding registered; parent relation unavailable"))?;
     let guild = place.parent.guild_id;
     Ok(
         json!({"notice":"원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행합니다. 원하지 않으면 닫기 전에 /unbind-agentdesk 를 입력하세요.",
