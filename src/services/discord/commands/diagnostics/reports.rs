@@ -52,21 +52,6 @@ fn channel_state(recovering: bool, active: Option<bool>) -> &'static str {
     }
 }
 
-async fn stored_session(
-    pool: &sqlx::PgPool,
-    token_hash: &str,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Result<Option<(String, Option<String>)>, String> {
-    let row = current_row(pool, token_hash, provider, channel_id.get()).await?;
-    let Some((_, key)) = row else {
-        return Ok(None);
-    };
-    let payload = load_session_event_payload_pg(pool, &key).await?;
-    let cwd = payload.and_then(|row| row["cwd"].as_str().map(str::to_owned));
-    Ok(Some((key, cwd)))
-}
-
 async fn diagnostic_keys(
     pool: Option<&sqlx::PgPool>,
     token_hash: &str,
@@ -74,19 +59,23 @@ async fn diagnostic_keys(
     channel_id: ChannelId,
     cached_name: Option<String>,
 ) -> (Option<String>, Option<String>, Option<String>) {
-    let stored = match pool {
-        Some(pool) => stored_session(pool, token_hash, provider, channel_id).await,
-        None => Ok(None),
-    };
-    let stored = stored.unwrap_or_else(|error| {
-        tracing::warn!(%channel_id, %error, "stored channel session unreadable");
-        None
+    let mut key = cached_name.map(|name| {
+        let name = provider.build_tmux_session_name(&name);
+        build_namespaced_session_key(token_hash, provider, &name)
     });
-    let (key, cwd) = stored.map_or((None, None), |(key, cwd)| (Some(key), cwd));
-    let key = key.or_else(|| {
-        let name = provider.build_tmux_session_name(&cached_name?);
-        Some(build_namespaced_session_key(token_hash, provider, &name))
-    });
+    let mut cwd = None;
+    if let Some(pool) = pool
+        && let Ok(Some((_, stored))) = current_row(pool, token_hash, provider, channel_id.get())
+            .await
+            .inspect_err(|error| tracing::warn!(%channel_id, %error, "stored session unreadable"))
+    {
+        let row = load_session_event_payload_pg(pool, &stored).await;
+        cwd = row
+            .ok()
+            .flatten()
+            .and_then(|row| Some(row["cwd"].as_str()?.to_owned()));
+        key = Some(stored);
+    }
     let terminal = key.as_deref().filter(|_| provider.supports_tui_hosting());
     (terminal.and_then(tmux_name_from_session_key), key, cwd)
 }
