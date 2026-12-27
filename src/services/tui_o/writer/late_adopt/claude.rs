@@ -49,11 +49,7 @@ pub mod thread {
         events: &[BindingEvent],
         parent: u64,
     ) -> Option<((SourceId, u64), Vec<InitSource>)> {
-        let (current, tmux) = adoption::current(events)?;
-        let latest = events
-            .iter()
-            .rev()
-            .find(|event| bound_source(event) == Some(&current))?;
+        let (current, latest) = adoption::current_binding(events)?;
         let resumes = claude_fold::read_thread_resumes(latest.channel_id).ok()?;
         let verified = claude_fold::verified_claude_sources(latest.channel_id).ok()?;
         let hops = historical_hops::fold(events, latest.seq);
@@ -137,13 +133,13 @@ pub mod thread {
         }
         if resumes.iter().any(|entry| {
             entry.parent == parent
-                && entry.tmux == tmux
+                && entry.tmux == latest.tmux_session
                 && !sources
                     .iter()
                     .any(|source| same_file(&source.source_id, &entry.source))
         }) || !sources
             .last()
-            .is_some_and(|source| same_file(&source.source_id, &current))
+            .is_some_and(|source| same_file(&source.source_id, current))
         {
             return None;
         }
@@ -153,7 +149,7 @@ pub mod thread {
                 hops.get(&source_key(&pair[0].source_id))
                     .is_some_and(|(_, hop)| same_file(&hop.source, &pair[1].source_id))
             })
-            .then_some(((current, latest.seq), sources))
+            .then(|| ((current.clone(), latest.seq), sources))
     }
 
     fn verified_binding(
@@ -182,9 +178,7 @@ pub mod thread {
                         source.session_id == *payload_session_id
                             && source.path == *payload_transcript_path
                     }
-                    BindingTarget::Source(bound) => {
-                        source.session_id == bound.session_id && same_file(source, bound)
-                    }
+                    BindingTarget::Source(bound) => same_file(source, bound),
                 }
         })
     }
