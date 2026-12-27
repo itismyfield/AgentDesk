@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { createRoutine, editRoutine, type RoutineDisplayFields, type RoutineDisplayRecord, type RoutineRecord } from "../../api/routines";
+import { createRoutine, editRoutine, type RoutineDisplayRecord, type RoutineEditFields, type RoutineRecord } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import type { TFunction } from "./model";
 import type { RoutineLanguage } from "./routineBoard";
-import { describeRoutineSchedule, storedRoutineName } from "./routineModel";
+import { describeRoutineSchedule, routineEditRefusal, storedRoutineName } from "./routineModel";
 
 interface Props {
   routine?: RoutineRecord;
@@ -24,6 +24,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     name: routine ? storedRoutineName(routine) : "",
     description: routine?.description ?? "",
     is_test: routine?.is_test ?? false,
+    execution_mode: routine ? routine.effective_execution_mode ?? "" : "script",
   }));
   const [schedule, setSchedule] = useState("");
   const [saving, setSaving] = useState(false);
@@ -33,7 +34,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     if (saving) return;
     const data = new FormData(event.currentTarget);
     const text = (key: string) => String(data.get(key) ?? "").trim();
-    const name = text("name"), description = text("description"), is_test = data.has("is_test");
+    const name = text("name"), description = text("description"), is_test = data.has("is_test"), execution_mode = text("execution_mode");
     if ((!routine || name !== initial.name) && !/[가-힣]/.test(name)) {
       setError(m("이름을 한국어로 입력해 주세요.", "Enter a Korean name."));
       return;
@@ -47,20 +48,21 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     setError("");
     try {
       if (routine) {
-        const changes: Partial<RoutineDisplayFields> = {};
+        const changes: Partial<RoutineEditFields> = {};
         if (name !== initial.name) changes.name = name;
         if (description !== initial.description) changes.description = description || null;
         if (is_test !== initial.is_test) changes.is_test = is_test;
+        if (execution_mode && execution_mode !== initial.execution_mode) changes.execution_mode = execution_mode;
         if (!Object.keys(changes).length) return onCancel();
         onSaved(await editRoutine(routine.id, changes));
       } else {
         onSaved(await createRoutine({
           name, description, is_test, script_ref: text("script_ref"), schedule: schedule.trim() || null,
-          execution_mode: text("execution_mode"), agent_id: text("agent_id") || null,
+          execution_mode, agent_id: text("agent_id") || null,
         }));
       }
-    } catch {
-      setError(m("저장하지 못했어요. 입력한 내용을 확인하고 다시 시도해 주세요.", "Could not save. Check the fields and try again."));
+    } catch (cause) {
+      setError(routineEditRefusal(cause, t) ?? m("저장하지 못했어요. 입력한 내용을 확인하고 다시 시도해 주세요.", "Could not save. Check the fields and try again."));
     } finally {
       setSaving(false);
     }
@@ -81,13 +83,17 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
             <input className={field} name="script_ref" placeholder="terms.js" required />
           </label>
           <p className="m-0 text-xs text-[var(--fg-muted)]">{m("내장 감시는 처음 등록한 이름을 지시문으로 사용해요.", "Built-in checks use the initial name as their instruction.")}</p>
-          <label>{m("실행 방식", "Run mode")}
-            <select className={field} name="execution_mode">
-              <option value="script">{m("스크립트만 실행", "Script only")}</option>
-              <option value="thread">{m("스레드에 보내기", "Thread")}</option>
-              <option value="channel">{m("채널에 보내기", "Channel")}</option>
-            </select>
-          </label>
+        </>}
+        <label>{m("실행 방식", "Run mode")}
+          <select className={field} name="execution_mode" defaultValue={initial.execution_mode}>
+            {!initial.execution_mode && <option value="">{m("지금 방식은 더 쓸 수 없어요. 새로 골라 주세요", "Retired mode. Choose a new one")}</option>}
+            <option value="script">{m("스크립트만 실행", "Script only")}</option>
+            <option value="thread">{m("스레드에 보내기", "Thread")}</option>
+            <option value="channel">{m("채널에 보내기", "Channel")}</option>
+          </select>
+          {routine && <span className="text-xs text-[var(--fg-muted)]">{m("바꾸면 다음 실행부터 적용돼요.", "Applies from the next run.")}</span>}
+        </label>
+        {!routine && <>
           <label>{m("담당", "Agent")}
             <select className={field} name="agent_id">
               <option value="">{m("지정하지 않음", "Unassigned")}</option>
