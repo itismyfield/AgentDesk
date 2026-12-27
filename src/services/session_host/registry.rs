@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};
-#[cfg(unix)]
-use super::hosted::transport::socket_witness;
 use super::herdr_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
+use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};
+#[cfg(unix)]
+use super::hosted::transport::socket_witness;
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
