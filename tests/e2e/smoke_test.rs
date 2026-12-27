@@ -1280,7 +1280,7 @@ mod fake_discord {
                 adk_test_support::test_support::wait::poll_within(
                     async || {
                         t.assert_handled();
-                        (t.count("이 입력은 전달되지 않은 것을 확인해") == 1)
+                        (t.count("이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다") == 1)
                             .then_some(())
                             .ok_or_else(|| "missing non-delivery notice".to_string())
                     },

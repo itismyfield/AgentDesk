@@ -104,7 +104,6 @@ pub struct World {
     pub on_key: Option<KeyProgram>,
     pub before_kill: Option<Box<dyn FnOnce() + Send>>,
     pub before_read: Option<Box<dyn FnOnce() + Send>>,
-    pub miss_one: bool,
 }
 
 impl CoreSession {
@@ -793,9 +792,6 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
             world = locked_for_request();
         }
         if method == "terminal.get" {
-            if std::mem::take(&mut world.miss_one) {
-                return None;
-            }
             let pause = world.before_read.take();
             drop(world);
             if let Some(pause) = pause {

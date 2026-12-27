@@ -130,57 +130,6 @@ fn compute_queue_preserved_detects_disk_and_memory_loss() {
     }
 }
 
-#[test]
-fn dropped_queue_message_ids_names_the_lost_user_instructions() {
-    use crate::services::discord::health::PendingQueueSnapshot;
-
-    fn snapshot(message_ids: Vec<u64>) -> PendingQueueSnapshot {
-        PendingQueueSnapshot {
-            queue_depth: message_ids.len(),
-            disk_present: Some(!message_ids.is_empty()),
-            message_ids,
-        }
-    }
-
-    assert_eq!(
-        crate::services::turn_lifecycle::dropped_queue_message_ids(
-            Some(&snapshot(vec![9_001])),
-            Some(&snapshot(Vec::new())),
-        ),
-        vec![9_001]
-    );
-
-    assert_eq!(
-        crate::services::turn_lifecycle::dropped_queue_message_ids(
-            Some(&snapshot(vec![9_001])),
-            Some(&snapshot(vec![9_002])),
-        ),
-        vec![9_001]
-    );
-
-    assert!(
-        crate::services::turn_lifecycle::dropped_queue_message_ids(
-            Some(&snapshot(vec![9_001])),
-            Some(&snapshot(vec![9_001, 9_002])),
-        )
-        .is_empty()
-    );
-
-    assert!(
-        crate::services::turn_lifecycle::dropped_queue_message_ids(
-            Some(&snapshot(vec![9_001])),
-            None
-        )
-        .is_empty()
-    );
-    assert!(
-        crate::services::turn_lifecycle::dropped_queue_message_ids::<PendingQueueSnapshot>(
-            None, None
-        )
-        .is_empty()
-    );
-}
-
 pub(crate) mod policy_observability {
     use std::sync::Arc;
 

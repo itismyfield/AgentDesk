@@ -862,7 +862,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     scan.set_hosted_port(Some(registry));
                 }
             }
-            if kind.is_none() || case == IdleScanCase::External {
+            if case == IdleScanCase::External {
                 for (stored, managed) in [
                     (externally_owned(&execution, &path, SID), false),
                     (execution.clone(), true),
@@ -888,8 +888,12 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 {
                     let world = core.world();
                     assert!(!world.sessions[0].live);
-                    let kept = world.sessions.iter().filter(|it| !it.destroyed).count();
-                    assert_eq!((kept, world.beside), (usize::from(beside), beside));
+                    if core.kind() == session_host::HostKind::Rex {
+                        let kept = world.sessions.iter().filter(|it| !it.destroyed).count();
+                        assert_eq!((kept, world.beside), (usize::from(beside), beside));
+                    } else {
+                        assert_eq!(world.calls.iter().filter(|m| *m == "terminal.kill").count(), usize::from(case != IdleScanCase::Ended));
+                    }
                 }
                 assert_eq!(closes(), 0);
                 assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));

@@ -344,7 +344,7 @@ def read_frame(raw):
         return bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
 
 def joined_input(turn):
-    ready("✻ Working… (esc to interrupt)", "working")
+    ready("✻ Working… (esc to interrupt)", status="working")
     prompt = read_frame(bytearray())
     received = stamp()
     codex = PROVIDER == "codex"
@@ -354,16 +354,18 @@ def joined_input(turn):
     hook("UserPromptSubmit", {"prompt": prompt, ("turn_id" if codex else "prompt_id"): prompt_id})
     record_input(prompt, at=received, turn=turn)
 
-def title(state=""):
-    if PROVIDER == "codex":
-        os.write(1, ("\x1b]0;" + state + (pathlib.Path.cwd().name or "/") + "\x07").encode())
-
 def report(status):
     if os.isatty(1):
         app = "claude-code" if PROVIDER == "claude" else PROVIDER
         os.write(1, f"\x1b]7501;state={status}:app={app}\x1b\\".encode())
 
-def ready(answer="", status="idle"):
+def title(state=""):
+    if state == ASKS:
+        report("blocked:kind=permission")
+    if PROVIDER == "codex":
+        os.write(1, ("\x1b]0;" + state + (pathlib.Path.cwd().name or "/") + "\x07").encode())
+
+def ready(answer="", *, status="idle"):
     title()
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
@@ -384,7 +386,7 @@ def background_turn(options):
             "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": body})
     message("user", options.get("prompt", "<task-notification>background complete</task-notification>"))
     message("assistant", "working9884")
-    ready("✻ Working… (esc to interrupt)", "working")
+    ready("✻ Working… (esc to interrupt)", status="working")
     atomic(CASE / "streaming.json", {"turn": turn})
     frame = bytearray()
     while not (CASE / "finish-background").exists():
@@ -524,7 +526,6 @@ def run(events):
             title(ASKS if modal else "")
             os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + DIALOG if modal else "")).encode())
             if modal:
-                report("blocked:kind=permission")
                 atomic(CASE / "blocked.json", {"turn": turn})
             atomic(CASE / "streaming.json", {"turn": turn})
         elif kind == "join":
@@ -535,7 +536,7 @@ def run(events):
             if event.get("modal") and turn:
                 report("working")
         elif kind == "interrupt":
-            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)", "working")
+            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)", status="working")
             atomic(CASE / "blocked.json", {"turn": turn})
             assert os.read(0, 1) == b"\x1b"
             report("idle")
@@ -562,7 +563,6 @@ def run(events):
         elif kind == "dialog":
             title(ASKS)
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
-            report("blocked:kind=permission")
             atomic(CASE / "blocked.json", {"turn": turn})
         elif kind == "mark":
             atomic(CASE / event["mark"], {"turn": turn, "at": stamp()})

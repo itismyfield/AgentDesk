@@ -120,11 +120,7 @@ mod tests {
             seed(&pool, &key(name), channel, raw).await;
         }
         let hosted = |pane: Option<&str>| HostWitness::Known {
-            kind: if pane.is_some() {
-                HostKind::HerdrCore
-            } else {
-                HostKind::Retired
-            },
+            kind: HostKind::HerdrCore,
             target: pane.map(str::to_string),
         };
         let cases = [

@@ -954,11 +954,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     assert_eq!(status, row != RowAtNotice::PaneClosed, "{}", exits[0]);
     if !row_ended_first {
         for field in [
-            if core.is_some() {
-                "herdr_event=\"session_ended\""
-            } else {
-                "herdr_event=\"pane_missing\""
-            },
+            "herdr_event=\"session_ended\"",
             "provider_pid=",
             "provider_start=",
         ] {

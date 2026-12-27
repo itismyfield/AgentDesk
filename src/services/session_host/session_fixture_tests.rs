@@ -5,7 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use std::path::{Path, PathBuf};
 pub const NODE: &str = "mac-mini";
 pub const KEY: &str = "core";
-pub const SESSION: &str = "agentdesk";
+pub const SESSION: &str = "adk-1";
 pub const PANE: &str = "t0";
 pub struct SessionFixture {
     pub core: FakeCore,

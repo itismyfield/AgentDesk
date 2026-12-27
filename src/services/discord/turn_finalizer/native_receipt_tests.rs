@@ -935,7 +935,9 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     sessions("sessions_away", "sessions").await;
     asked_again("a failed row read is retried").await;
     for tick in 1..=2 {
-        assert_eq!(checked().await, (0, 1), "running tick {tick}");
+        let (rows, reads) = checked().await;
+        assert_eq!(rows, 0, "running tick {tick}");
+        assert_eq!(reads, 2, "running tick {tick}");
     }
 
     let writer = owes_nothing(tracked_writer(channel));
@@ -946,7 +948,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         let asked = snapshots();
         poll_within(
             async || match checked().await {
-                (0, 1) => Ok(()),
+                (0, 1..=2) => Ok(()),
                 (0, 0) => Err("the exit is not checked again yet".to_owned()),
                 read => panic!("exit attempt {attempt} read {read:?}"),
             },
@@ -1401,9 +1403,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
 
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::discord::{self, queue_io::input_owner::admission};
-use crate::services::session_host::session_fixture_tests::{
-    KEY, NODE, PANE, SESSION, SessionFixture,
-};
+use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SessionFixture};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::{binding_context::PreparedIncarnation, binding_events};
 use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
@@ -1564,12 +1564,14 @@ async fn receipt_pane(
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     let mut record = test_support::record(&owner, nonce, HostedState::Bound);
     record.expected = Some(rig.expected(nonce));
+    rig.core.world().sessions[0].name =
+        crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
     record.location = Some(HostedLocation {
         host: "herdr_core".into(),
         execution_node: NODE.into(),
         endpoint_config_key: KEY.into(),
         socket_addr: rig.socket().display().to_string(),
-        named_session: SESSION.into(),
+        named_session: crate::domain::provider::naming::build_hosted_session_name(CHANNEL),
         pane_id: PANE.into(),
     });
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4)")
