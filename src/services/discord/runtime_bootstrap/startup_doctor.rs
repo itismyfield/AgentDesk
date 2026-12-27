@@ -19,129 +19,24 @@ pub(super) fn startup_doctor_barrier_arrive(
     }
 }
 
-pub(super) const STARTUP_DOCTOR_HTTP_BIND_TIMEOUT: Duration = Duration::from_secs(30);
-const STARTUP_DOCTOR_HTTP_BIND_POLL_INTERVAL: Duration = Duration::from_millis(200);
-const STARTUP_DOCTOR_HTTP_BIND_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-
-pub(super) async fn wait_for_local_http_bind(api_port: u16) {
-    let start = tokio::time::Instant::now();
-    let addr = format!("127.0.0.1:{api_port}");
-    loop {
-        if let Ok(Ok(_stream)) = tokio::time::timeout(
-            STARTUP_DOCTOR_HTTP_BIND_PROBE_TIMEOUT,
-            tokio::net::TcpStream::connect(&addr),
-        )
-        .await
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            let elapsed_ms = start.elapsed().as_millis();
-            tracing::info!("  [{ts}] ✓ startup_doctor http bind ready ({addr}, {elapsed_ms}ms)");
-            return;
-        }
-        if start.elapsed() >= STARTUP_DOCTOR_HTTP_BIND_TIMEOUT {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] ⚠ startup_doctor http bind not observed within {:?} ({addr}) — running anyway",
-                STARTUP_DOCTOR_HTTP_BIND_TIMEOUT
-            );
-            return;
-        }
-        tokio::time::sleep(STARTUP_DOCTOR_HTTP_BIND_POLL_INTERVAL).await;
-    }
-}
-
-struct ProcessStartupDoctorEffects {
-    api_port: u16,
-}
-
-#[async_trait::async_trait]
-impl StartupDoctorEffects for ProcessStartupDoctorEffects {
-    async fn record_skip(&self) {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        let startup_doctor = tokio::task::spawn_blocking(|| {
-            crate::cli::doctor::startup::record_startup_diagnostic_skipped(
-                crate::cli::doctor::startup::NO_PROVIDER_RUNTIMES_SKIP_REASON,
-            )
-        })
-        .await;
-        report_diagnostic(
-            startup_doctor,
-            &ts,
-            "⏭ startup_doctor skipped — no provider runtimes registered; wrote",
-            "⏭ startup_doctor skipped — no provider runtimes registered; already recorded for this boot",
-            "startup_doctor skipped but artifact write failed",
-            "startup_doctor skipped but artifact task failed",
-        );
-    }
-
-    async fn run_now(&self) {
-        wait_for_local_http_bind(self.api_port).await;
-
-        let startup_doctor =
-            tokio::task::spawn_blocking(crate::cli::doctor::startup::run_startup_diagnostic_once)
-                .await;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        report_diagnostic(
-            startup_doctor,
-            &ts,
-            "✓ startup_doctor wrote",
-            "✓ startup_doctor already recorded for this boot",
-            "startup_doctor_failed",
-            "startup_doctor_failed",
-        );
-    }
-
-    async fn upgrade_skip(&self) {
-        wait_for_local_http_bind(self.api_port).await;
-
-        let startup_doctor = tokio::task::spawn_blocking(
-            crate::cli::doctor::startup::rerun_startup_diagnostic_after_late_registration,
-        )
-        .await;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        report_diagnostic(
-            startup_doctor,
-            &ts,
-            "✓ startup_doctor replaced the no-provider skip with",
-            "✓ startup_doctor left this boot's artifact alone — it is no longer the no-provider skip",
-            "startup_doctor_failed",
-            "startup_doctor_failed",
-        );
-    }
-}
-
 impl ReconcileBarrier {
     pub(crate) fn new(
         count: usize,
         health_registry: Arc<health::HealthRegistry>,
         api_port: u16,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            remaining: std::sync::atomic::AtomicUsize::new(count),
-            started: std::sync::atomic::AtomicBool::new(false),
-            health_registry,
-            api_port,
-            effects: Arc::new(ProcessStartupDoctorEffects { api_port }),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_effects(
-        count: usize,
-        health_registry: Arc<health::HealthRegistry>,
         effects: Arc<dyn StartupDoctorEffects>,
     ) -> Arc<Self> {
         Arc::new(Self {
             remaining: std::sync::atomic::AtomicUsize::new(count),
             started: std::sync::atomic::AtomicBool::new(false),
             health_registry,
-            api_port: 0,
+            api_port,
             effects,
         })
     }
 
     pub(super) async fn arrive(&self, provider: Option<&ProviderKind>) {
-        let _rearm = arrive_with(self, provider, self.effects.clone()).await;
+        let _rearm = arrive_with(self, provider).await;
     }
 
     pub(super) async fn native_boot(
@@ -164,7 +59,6 @@ impl ReconcileBarrier {
 async fn arrive_with(
     barrier: &ReconcileBarrier,
     arriving_provider: Option<&ProviderKind>,
-    effects: Arc<dyn StartupDoctorEffects>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let health_registry = &barrier.health_registry;
     match startup_doctor_barrier_arrive(&barrier.remaining, &barrier.started) {
@@ -186,15 +80,15 @@ async fn arrive_with(
 
     if health_registry.registered_provider_count().await == 0 {
         health::note_startup_doctor_saw_empty_registry();
-        effects.record_skip().await;
+        barrier.effects.record_skip().await;
         return Some(spawn_startup_doctor_rearm(
             health_registry.clone(),
-            effects,
+            barrier.effects.clone(),
             baseline_generation,
         ));
     }
 
-    effects.run_now().await;
+    barrier.effects.run_now().await;
     None
 }
 
@@ -232,27 +126,32 @@ fn spawn_startup_doctor_rearm(
     })
 }
 
-fn report_diagnostic<E: std::fmt::Display>(
-    result: Result<Result<Option<std::path::PathBuf>, E>, tokio::task::JoinError>,
-    ts: &impl std::fmt::Display,
-    wrote: &str,
-    unchanged: &str,
-    write_failed: &str,
-    task_failed: &str,
-) {
-    match result {
-        Ok(Ok(Some(path))) => tracing::info!("  [{ts}] {wrote} {}", path.display()),
-        Ok(Ok(None)) => tracing::info!("  [{ts}] {unchanged}"),
-        Ok(Err(error)) => tracing::warn!("  [{ts}] ⚠ {write_failed}: {error}"),
-        Err(error) => tracing::warn!("  [{ts}] ⚠ {task_failed}: {error}"),
-    }
-}
-
 #[cfg(test)]
 mod startup_doctor_rearm_tests {
     use super::health;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct UnexpectedDoctor;
+
+    impl super::ReconcileBarrier {
+        pub(crate) fn inactive(registry: Arc<health::HealthRegistry>) -> Arc<Self> {
+            Self::new(0, registry, 0, Arc::new(UnexpectedDoctor))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::StartupDoctorEffects for UnexpectedDoctor {
+        async fn record_skip(&self) {
+            unreachable!()
+        }
+        async fn run_now(&self) {
+            unreachable!()
+        }
+        async fn upgrade_skip(&self) {
+            unreachable!()
+        }
+    }
 
     struct PausedSkipEffects {
         entered_skip: Arc<tokio::sync::Notify>,
@@ -285,15 +184,15 @@ mod startup_doctor_rearm_tests {
         let ran_now = Arc::new(AtomicUsize::new(0));
         let upgraded = Arc::new(AtomicUsize::new(0));
 
-        let state = super::ReconcileBarrier::new(1, registry.clone(), 0);
         let effects = Arc::new(PausedSkipEffects {
             entered_skip: entered_skip.clone(),
             release_skip: release_skip.clone(),
             ran_now: ran_now.clone(),
             upgraded: upgraded.clone(),
         });
+        let state = super::ReconcileBarrier::new(1, registry.clone(), 0, effects);
         let barrier = tokio::spawn(async move {
-            super::arrive_with(&state, Some(&super::ProviderKind::Claude), effects).await
+            super::arrive_with(&state, Some(&super::ProviderKind::Claude)).await
         });
 
         entered_skip.notified().await;
