@@ -435,7 +435,9 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
 
 pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     use super::origin::InputOrigin;
-    cfg!(unix) && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
+    let execution = execution(provider, channel);
+    (cfg!(unix) || execution == super::origin::Execution::Acp)
+        && execution.owner_takes(InputOrigin::HttpStart)
 }
 
 pub async fn adopt(
@@ -459,7 +461,7 @@ async fn adopt_on(
 ) -> Result<bool, String> {
     use super::origin::Execution::{Acp, LocalTui};
     let execution = execution(provider, channel.get());
-    if !matches!(execution, LocalTui | Acp) {
+    if !(execution == Acp || cfg!(unix) && execution == LocalTui) {
         return Ok(false);
     }
     let persistence = shared.queue_persistence_context(provider);
@@ -580,11 +582,9 @@ async fn admit_raw(
     {
         shared.note_live_history(channel);
     }
-    #[cfg(not(unix))]
-    let _ = mailbox;
-    #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
+        #[cfg(unix)]
         let (shown, next) = match arrival {
             Arrival::Live => (!restart_held(shared, channel), idle_head),
             Arrival::Recovered { restarting, .. } => {
@@ -596,6 +596,7 @@ async fn admit_raw(
             }
             Arrival::Queued => (false, false),
         };
+        #[cfg(unix)]
         if let Some(generation) = queued.filter(|_| shown && super::early_pending::eligible(raw)) {
             super::early_pending::note(shared, channel, raw.message_id, generation, next).await;
         }

@@ -32,14 +32,14 @@ pub mod surface_policy;
 pub mod terminal_choice;
 pub mod thread_host;
 pub mod thread_launch;
-#[cfg(unix)]
-pub use recover::{
-    HostRecovery, HostedEndpointId, HostedExecutionMatch, HostedExecutionReader, HostedMismatch,
-    HostedPaneEvidence, HostedPaneReading, HostedUnknown, NoHostedEndpoint, recover,
-};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use recover::{
     HostedCurrentExecution, HostedMarkerEvidence, compare_hosted_execution, recover_in_effect,
+};
+#[cfg(unix)]
+pub use recover::{
+    HostedEndpointId, HostedExecutionMatch, HostedExecutionReader, HostedPaneEvidence,
+    HostedPaneReading, NoHostedEndpoint, recover,
 };
 pub mod registry;
 mod resolve;
@@ -72,10 +72,11 @@ pub use hosted::provenance::StartIdentity;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
-    HostSessionRef, HostStatusObservation, HostedRuntimeLocator, InterruptOutcome, LiveSetting,
-    Osc7501Record, Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingError, SettingRequest,
-    SubmitAck, TerminateOutcome,
+    HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRecovery, HostRefusal,
+    HostResumeObservation, HostSessionRef, HostStatusObservation, HostedMismatch,
+    HostedRuntimeLocator, HostedUnknown, InterruptOutcome, LiveSetting, Osc7501Record,
+    Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingError, SettingRequest, SubmitAck,
+    TerminateOutcome,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
 pub use resolve::{HostWitness, SessionTargetEvidence};

@@ -95,7 +95,12 @@ fn publish_durable_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<Published, PrePublishError> {
-    write_and_rename(path, write)?;
+    write_and_rename(
+        path,
+        write,
+        |tmp| fs::File::create(tmp),
+        |tmp, path| fs::rename(tmp, path),
+    )?;
     Ok(Published {
         flush_status: flush_published(root, path),
     })
@@ -137,6 +142,8 @@ fn file_step<T>(
 fn write_and_rename(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    create: impl FnOnce(&Path) -> io::Result<fs::File>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), PrePublishError> {
     let failed = |stage, prefix| {
         move |error| PrePublishError {
@@ -150,7 +157,7 @@ fn write_and_rename(
     let unique = uuid::Uuid::new_v4().simple();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
-    let mut file = file_step(path, &tmp, Step::CreateTemp, || fs::File::create(&tmp))
+    let mut file = file_step(path, &tmp, Step::CreateTemp, || create(&tmp))
         .map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
     file_step(path, &tmp, Step::Write, || write(&mut file))
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
@@ -158,7 +165,8 @@ fn write_and_rename(
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::before(path, &tmp);
-    let renamed = fs::rename(&tmp, path);
+    drop(file);
+    let renamed = rename(&tmp, path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::after(path, &renamed);
     renamed.map_err(failed(PrePublishStage::Rename, "rename"))
@@ -292,6 +300,62 @@ pub fn critical_publish(
     context: AtomicWriteContext<'_>,
 ) -> Result<(), String> {
     critical_publish_status(path, data, context).map(|_| ())
+}
+
+#[cfg(windows)]
+fn queue_parent(path: &Path, create: bool) -> io::Result<()> {
+    use crate::services::platform::private_file::windows;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let root = super::discord_pending_queue_root().filter(|root| parent.starts_with(root));
+    let base = root.as_deref().and_then(Path::parent).unwrap_or(parent);
+    let mut chain = Vec::new();
+    for dir in parent.ancestors() {
+        chain.push(dir);
+        if dir == base {
+            break;
+        }
+    }
+    for current in chain.into_iter().rev() {
+        if create
+            && let Err(error) = windows::create_directory(current)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error);
+        }
+        if !windows::open_owned(current, false, false)?
+            .metadata()?
+            .is_dir()
+        {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+    }
+    Ok(())
+}
+
+pub fn read_queue(path: &Path) -> io::Result<String> {
+    #[cfg(unix)]
+    return fs::read_to_string(path);
+    #[cfg(windows)]
+    {
+        queue_parent(path, false)?;
+        let file =
+            crate::services::platform::private_file::windows::open_owned(path, false, false)?;
+        io::read_to_string(file)
+    }
+}
+
+#[cfg(windows)]
+pub fn publish_queue(path: &Path, data: &str) -> Result<FlushStatus, String> {
+    use crate::services::platform::private_file::windows;
+    queue_parent(path, true).map_err(|error| error.to_string())?;
+    write_and_rename(
+        path,
+        |file| file.write_all(data.as_bytes()),
+        |tmp| windows::create_private(tmp, false),
+        windows::rename_write_through,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(FlushStatus::UnflushedPlatform)
 }
 
 pub fn critical_publish_status(
