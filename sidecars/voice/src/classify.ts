@@ -1,5 +1,5 @@
 import type { VoiceTransport } from './model_config.ts'
-import type { VoiceBudget } from './budget.ts'
+import type { Settlement, VoiceBudget } from './budget.ts'
 
 export interface Utterance {
   generation: number
@@ -26,10 +26,9 @@ export class VoiceScope {
       && typeof u.text === 'string' && !!u.text.trim() && Buffer.byteLength(u.text) <= 8192
       && Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1
   }
-  begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], request: object, requestSignal?: AbortSignal) {
+  begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], requestSignal?: AbortSignal) {
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request not permitted')
-    const maxInput = Buffer.byteLength(JSON.stringify(request)) + 1024
-    const settle = this.budget.reserve(model, model === 'gemini-decision-2' ? maxInput * 2 : maxInput)
+    const settle = this.budget.reserve(model)
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request expired')
     return { settle, signal: AbortSignal.any([this.consent.signal, AbortSignal.timeout(this.budget.remaining()), ...(requestSignal ? [requestSignal] : [])]) }
   }
@@ -44,17 +43,20 @@ const options = [['status', '상태 질문'], ['research', '읽기·조사·초�
 
 export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport): Promise<Classified | undefined> {
   if (!scope.accepts(u)) return
+  let finish: Settlement | undefined
   try {
     const request = { format: 'choice', question: '발화의 의도 분류', options, state: u.text }
-    const { signal } = scope.begin(u, 'gemini-decision-2', request)
+    const { signal, settle } = scope.begin(u, 'gemini-decision-2')
+    finish = settle
     const response = await io.decision('/api/decision', request, signal)
+    settle(undefined, response.status === 429 ? 'rate-limit' : response.status === 200 ? 'unknown' : 'error')
     if (signal.aborted || !scope.accepts(u)) return
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
       || !Number.isFinite(value.confidence) || value.confidence! < 0.9 || value.confidence! > 1) return { ...approval }
     const intent = value.answer!
     return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
-  } catch { if (scope.accepts(u)) return { ...approval } }
+  } catch { if (scope.accepts(u)) return { ...approval } } finally { finish?.(undefined,'cancelled') }
 }
 
 export function turnRequest(scope: VoiceScope, u: Utterance, result: Classified) {

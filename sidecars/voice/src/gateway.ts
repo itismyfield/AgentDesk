@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
 import {
   joinVoiceChannel, NetworkingStatusCode, VoiceConnectionStatus as Status,
@@ -101,7 +101,7 @@ export function startVoice(
   const { DISCORD_BOT_TOKEN: token, VOICE_GUILD_ID: guildId, VOICE_CHANNEL_ID: channelId } = env
   const [major, minor] = process.versions.node.split('.').map(Number)
   const supported = major > 24 || (major === 24 && minor >= 17)
-  if (!supported || !token || !guildId || !channelId || !/^\d+$/.test(guildId) || !/^\d+$/.test(channelId)) {
+  if (!supported || env.VOICE_HOST !== hostname() || !token || !guildId || !channelId || !/^\d+$/.test(guildId) || !/^\d+$/.test(channelId)) {
     emit({ type: 'error', stage: 'negotiation', fatal: true, generation: 0 })
     return
   }

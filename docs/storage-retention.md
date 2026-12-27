@@ -64,6 +64,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `agent_quality_event`                  | 90 days                                     | `DELETE`, adding the deleted `turn_*` events to `turn_analytics_monthly_aggregate` in the same statement | observability retention sweep | Hourly   |
 | PG `observability_events`                 | 30 days by default (`ADK_OBSERVABILITY_EVENT_RETENTION_DAYS`, 0 disables) | `DELETE` on `created_at` in batches of 5,000, skipping locked rows and pausing between batches on pool pressure or after 30 seconds | observability retention sweep | Hourly |
 | PG `machine_resource_samples`             | 7 days by default (`ADK_MACHINE_RESOURCE_RETENTION_DAYS`, 1–3650 days) | `DELETE` on `observed_at_ms` in batches of 1,000 | Hub machine sample retention | On startup or promotion, then hourly |
+| Voice SQLite `voice_log` / `voice_requests` | 30 days from creation; expired text filtered on lookup | `DELETE`, `secure_delete=ON` | Voice sidecar; standalone purge while stopped | Startup and hourly |
 | PG `session_transcripts`                  | 90 days                                     | Copy to archive table, then `DELETE`                         | `storage.db_retention`            | Weekly   |
 | PG `session_transcripts_archive`          | 180 days in total after the original `created_at`; time kept after archiving depends on when the weekly job runs | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `slo_aggregates`                       | 90 days                                     | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
@@ -84,7 +85,9 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `kanban_cards`                         | **Forever**                                 | None — intentional permanent history                         | —                                 | —        |
 | `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
 
-Job implementations live under `src/services/maintenance/jobs/`; the production
+The independent voice SQLite policy applies only to voice-sidecar text and request records. Its non-content cost ledger remains available for monthly and cumulative experimental caps; raw PCM is not stored. Discord posts and ordinary session-transcript retention are unchanged. See [voice-sidecar instructions](../sidecars/voice/README.md).
+
+Server job implementations live under `src/services/maintenance/jobs/`; the production
 wrappers are registered by `src/server/maintenance`. `storage.target_sweep`,
 `storage.tmp_pipeline_sweep` and `storage.hang_dump_cleanup` run on every node and keep
 one run record per host; every other job runs on the leader. Prompt-manifest

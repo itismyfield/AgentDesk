@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempDisposableSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -64,7 +64,7 @@ function fixture(t: TestContext, allowSend = true) {
       }
     },
   }
-  const env = { DISCORD_BOT_TOKEN: 'fixture', VOICE_GUILD_ID: '1', VOICE_CHANNEL_ID: '2' }
+  const env = { VOICE_HOST: hostname(), DISCORD_BOT_TOKEN: 'fixture', VOICE_GUILD_ID: '1', VOICE_CHANNEL_ID: '2' }
   const enabled = { ...env, VOICE_ENABLED: '1' }
   const run = (on = true) => startVoice(on ? enabled : env, e => events.push(e), transport)
   function dispatch(type: string, data: object) {

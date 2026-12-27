@@ -1,12 +1,12 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { DatabaseSync } from 'node:sqlite'
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
-import { FileBudget, VoiceBudget } from '../src/budget.ts'
+import { VoiceBudget } from '../src/budget.ts'
+import { VoiceStore } from '../src/store.ts'
 import { connectVoice } from '../src/connect.ts'
 
 const snow = (n: number) => String((BigInt(Date.now() - 1420070400000 + 1000) << 22n) + BigInt(n))
@@ -17,7 +17,6 @@ const origin = (id: string) => `dlg:${turn(id)}#delivered`
 async function room(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
-  t.after(() => dir.remove())
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
@@ -25,7 +24,7 @@ async function room(t: TestContext) {
     decision: {} as Record<string, unknown>, failedSend: false, pending: false, approvals: 0,
     changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
-  let key = ''
+  let key = '', now = Date.UTC(2026,11,27), leaves = 0
   async function api(path: string, init: RequestInit) {
     const body = init.body && JSON.parse(String(init.body))
     const url = new URL(path, 'http://localhost')
@@ -70,14 +69,17 @@ async function room(t: TestContext) {
     }
     throw new Error('unexpected path')
   }
+  let currentStore: VoiceStore | undefined
+  t.after(() => { currentStore?.close(); dir.remove() })
   async function start() {
-    const db = new DatabaseSync(join(dir.path, 'voice.sqlite'))
-    t.after(() => db.close())
+    currentStore?.close()
+    const store = currentStore = new VoiceStore(dir.path,'fixture','fixture')
     const session = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
-      api, db, budget: new VoiceBudget(new FileBudget(dir.path), {}, () => Date.UTC(2026, 11, 27)), authorized: () => state.allowed,
+      api, store, budget: new VoiceBudget(store, {}, () => now), authorized: () => state.allowed,
       failed() { state.failures++ },
-      call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
+      farewellPcm16: Buffer.from('통화 한도에 도달했어요.', 'utf16le'),
+      call: { leave() { leaves++ }, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
       async *interaction(_path, body) {
         spoken.push(body.input)
         yield { type: 'audio', pcm16: Buffer.from(body.input, 'utf16le') }
@@ -91,7 +93,10 @@ async function room(t: TestContext) {
   }
   let session = await start()
   return {
-    state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
+    state, posts, cancels, closed, classified, spoken, played, leaves: () => leaves,
+    async expire() { now += 60*60_000; await session.poll(); t.mock.timers.tick(1000); await setImmediate() },
+    async ownerLeaves() { await session.receive({ type: 'participant', generation: 1, userId: owner, present: false }) },
+    commands: () => posts.filter(x => x.bot === 'command'),
     async say(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
@@ -281,4 +286,26 @@ test('voice_uncertain_send_never_replays', async t => {
   await f.poll()
   assert.equal(f.commands().length, 1)
   assert.ok(f.posts.some(p => p.bot === 'notify' && p.content.includes('보냈는지')))
+})
+
+
+test('voice_budget_end_no_paid_call', async t => {
+  const f = await room(t)
+  const paid = f.spoken.length, classified = f.classified.length, posts = f.posts.length
+  await f.expire()
+  assert.equal(f.leaves(),1)
+  assert.equal(f.played.at(-1),'통화 한도에 도달했어요.')
+  await f.say('말해줘')
+  await f.poll()
+  assert.equal(f.spoken.length,paid)
+  assert.equal(f.classified.length,classified)
+  assert.equal(f.posts.length,posts)
+})
+
+test('voice_owner_leaves_physical_call_once', async t => {
+  const f = await room(t)
+  await f.ownerLeaves()
+  await f.ownerLeaves()
+  assert.equal(f.leaves(),1)
+  assert.notEqual(f.played.at(-1),'통화 한도에 도달했어요.')
 })

@@ -9,7 +9,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test tests/*.test.ts",
-    "roundtrip": "node src/gateway.ts"
+    "roundtrip": "node src/gateway.ts",
+    "purge": "node src/main.ts purge"
   },
   "dependencies": {
     "@discordjs/voice": "1.0.0-dev.1798070534-0dd570ad2",

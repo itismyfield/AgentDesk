@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { VoiceStore } from './store.ts'
 import { answer } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
 import { classify, turnRequest, VoiceScope, type Classified } from './classify.ts'
@@ -14,9 +14,10 @@ interface Binding extends Target {
   callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
 }
 interface Ports {
-  db: DatabaseSync; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
+  store: VoiceStore; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
   authorized(binding: Readonly<Binding>): boolean
   failed(): void
+  farewellPcm16?: Buffer
   models?: Parameters<typeof listen>[2]
 }
 type Pending = { ref: string; content: string; id: string; announced: boolean }
@@ -35,7 +36,9 @@ const unknown = '음성 요청을 보냈는지 확인하지 못했어요. 글방
 export function connectVoice(input: Binding, ports: Ports) {
   const binding = Object.freeze({ ...input })
   const { ownerId, generation, channelId, parentId, agentId, guildId, callId } = binding
-  const { db, call, failed } = ports
+  const { store, call, failed } = ports
+  const db = store.db
+  if (ports.budget.store !== store || !store.available()) throw new Error('voice ledger mismatch')
   if (!callId || !agentId || ![ownerId, channelId, guildId, parentId ?? channelId].every(snowflake)) throw new Error('invalid voice binding')
   const scope = new VoiceScope(binding, ports.budget)
   const capability = randomBytes(32).toString('hex')
@@ -46,24 +49,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
   }
   const work = results(binding, read, say)
-  let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
+  let pending: Pending | undefined, timer: NodeJS.Timeout | undefined, ending: NodeJS.Timeout | undefined
   let joined = false, left = false, polling = false, clarifying = false
   let speech = Promise.resolve(), noticeAudio: Buffer | undefined
   let conversation: AbortController | undefined
-  db.exec(`CREATE TABLE IF NOT EXISTS voice_log(
-    ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (unixepoch()));
-    CREATE TABLE IF NOT EXISTS voice_requests(
-    ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
-    state TEXT, message TEXT, created INTEGER DEFAULT (unixepoch()))`)
-  function prune() {
-    db.exec(`DELETE FROM voice_requests WHERE created <= unixepoch() - 2592000;
-      DELETE FROM voice_log WHERE created <= unixepoch() - 2592000`)
-  }
-  prune()
-  const hourly = setInterval(() => {
-    try { prune() } catch { failed(); void leave() }
-  }, 3600000).unref()
-
   async function read<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
     if (!path.endsWith('/close') && !valid()) throw new Error('expired call')
     const headers = new Headers({ 'content-type': 'application/json' })
@@ -72,7 +61,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]) })
     if (!response.ok) {
       if (!body && response.status === 404) return null as T
-      throw new Error('voice API unavailable')
+      throw Object.assign(new Error('voice API unavailable'), { status: response.status })
     }
     return JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
@@ -81,7 +70,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     interaction: ports.interaction,
     async decision(path, body, signal) {
       signal.throwIfAborted()
-      return { status: 200, body: await read(path, body as object, signal) }
+      try { return { status: 200, body: await read(path, body as object, signal) } }
+      catch (error) { return { status: (error as { status?: number })?.status ?? 502, body: null } }
     },
   }
   function say(text: string) {
@@ -189,8 +179,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   const receiveAudio = listen<Instruction | 'clarify' | undefined>(ownerId, {
     playing: player.playing, speech() {}, failed,
     record(turn) {
-      db.prepare('INSERT INTO voice_log(ref,speaker,transcript,confidence) VALUES(?,?,?,?)')
-        .run(reference(turn), turn.userId, turn.text, turn.confidence)
+      if (!left && joined && ports.authorized(binding) === true) store.record(reference(turn),turn.userId,turn.text,turn.confidence)
     },
     async classify(_, turn) {
       if (!valid() || /^\s*(응|네|그래|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
@@ -210,24 +199,37 @@ export function connectVoice(input: Binding, ports: Ports) {
 
   async function poll() {
     if (polling || left || !joined) return
-    if (!valid()) return leave()
+    if (!valid()) return leave(!ports.budget.remaining() && ports.authorized(binding) === true)
     polling = true
     try { await Promise.all([work.poll(failed).catch(failed), pending && approval(pending).catch(failed)]) }
     finally { polling = false }
   }
-  async function leave() {
+  async function leave(budgetEnded = false) {
     if (left) return
     left = true
     clearInterval(timer)
-    clearInterval(hourly)
     scope.leave()
+    conversation?.abort()
     const event = { type: 'left', generation } as const
     player.observe(event)
+    call.stopPlayback()
+    const farewell = ports.farewellPcm16
+    let playing = false
+    try { playing = !!(budgetEnded && farewell?.length && farewell.length <= 160000 && farewell.length % 2 === 0
+      && call.play({ generation,userId:ownerId,pcm16:farewell })) } catch { failed() }
+    if (playing && farewell) ending = setTimeout(() => { ending = undefined; call.leave() },farewell.length / 32 + 120)
+    else call.leave()
     await receiveAudio(event)
     if (pending) await close(pending).catch(failed)
   }
   async function receive(event: VoiceEvent) {
-    if (event.generation !== generation || left || (!joined && event.type !== 'joined')) return
+    if (event.generation !== generation) return
+    if (left) {
+      if (ending && (event.type === 'left' || event.type === 'reconnecting' ||
+        (event.type === 'participant' && !event.present && event.userId === ownerId))) { clearTimeout(ending); ending = undefined; call.leave() }
+      return
+    }
+    if (!joined && event.type !== 'joined') return
     if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) return leave()
     if (event.type === 'joined' && !joined) {
       joined = true
@@ -238,7 +240,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       for (const { ref } of debts.all(ownerId, channelId))
         void send('notify', unknown).then(() => db.prepare("UPDATE voice_requests SET state='unknown' WHERE ref=?").run(ref)).catch(failed)
     }
-    if (!valid()) return leave()
+    if (!valid()) return leave(!ports.budget.remaining() && ports.authorized(binding) === true)
     if (event.type === 'participant') {
       if (!event.present && event.userId === ownerId) return leave()
       if (event.present && noticeAudio) player.say({ text: notice, pcm16: noticeAudio }, generation, ownerId)

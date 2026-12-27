@@ -1,4 +1,5 @@
 import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest, type ModelConfig, type Usage, type VoiceTransport } from './model_config.ts'
+import type { Settlement } from './budget.ts'
 import type { VoiceScope, Utterance } from './classify.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
@@ -18,7 +19,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
   const timing: { firstTextMs?: number; firstClipMs?: number } = {}
   let text = '', prefix = '', completed = false, usage: Usage | undefined
-  let first: Promise<Synthesis> | undefined
+  let first: Promise<Synthesis> | undefined, finish: Settlement | undefined
   async function speak(part: string): Promise<Synthesis> {
     const result = await synthesize(scope, u, config, part, io, cancellation)
     if ('clip' in result) {
@@ -34,9 +35,11 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
       generation_config: { thinking_level: config.effort, max_output_tokens: answerOutputLimit },
       response_format: { type: 'text' },
     }
-    const { signal, settle } = scope.begin(u, config.model, request, cancellation)
+    const { signal, settle } = scope.begin(u, config.model, cancellation)
+    finish = settle
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
-      if (signal.aborted || !scope.accepts(u) || evt.type === 'error') break
+      if (evt.type === 'error') { settle(undefined,evt.status === 429 ? 'rate-limit' : 'error'); break }
+      if (signal.aborted || !scope.accepts(u)) break
       if (evt.type === 'text') {
         if (evt.text) timing.firstTextMs ??= performance.now() - start
         text += evt.text
@@ -53,7 +56,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
         break
       }
     }
-  } catch {}
+  } catch {} finally { finish?.(undefined,'cancelled') }
   if (!completed) generation.abort()
   const previous = first && await first
   if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error }
