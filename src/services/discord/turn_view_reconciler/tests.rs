@@ -1678,7 +1678,6 @@ async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTar
 
 #[tokio::test]
 async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_330, 100_000_000_078_331);
     assert!(!super::super::turn_presence::supervisor::observes(
@@ -1704,7 +1703,6 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
 async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_340, 100_000_000_078_341);
     let http = Arc::new(serenity::http::Http::new("test-token"));
@@ -1766,7 +1764,6 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() {
-    let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
@@ -1897,7 +1894,6 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmation() {
-    let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![
@@ -1963,7 +1959,6 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
 
 #[tokio::test]
 async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
-    let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::FailedPermanent]);
@@ -1988,7 +1983,6 @@ async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
 
 #[tokio::test]
 async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_mailboxes() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (index, desired) in [TurnViewState::None, TurnViewState::Completed]
         .into_iter()
@@ -2019,7 +2013,6 @@ async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_
 
 #[tokio::test]
 async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for version in [1, 2, 3] {
         let target = target_with(
@@ -2064,7 +2057,6 @@ async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
 
 #[tokio::test]
 async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_370, 100_000_000_078_371);
     let http = Arc::new(serenity::http::Http::new("test-token"));
@@ -2114,7 +2106,6 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
     use axum::http::{Method, StatusCode};
     use tokio::sync::Notify;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
