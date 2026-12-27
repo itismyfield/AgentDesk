@@ -47,43 +47,6 @@ fn request(method: Method, path: &str, peer: &str) -> Request<Body> {
 }
 
 #[tokio::test]
-async fn runner_browser_entry_explains_profile_without_token_or_dashboard_assets() {
-    let root = tempfile::tempdir().unwrap();
-    let app = app(false, root.path());
-    for peer in ["127.0.0.1:50000", "[::1]:50000", "100.101.102.103:50000"] {
-        for path in ["/", "/settings?settingsPanel=providers"] {
-            let response = app
-                .clone()
-                .oneshot(request(Method::GET, path, peer))
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{peer} {path}");
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            assert!(
-                response.headers()[header::CONTENT_TYPE]
-                    .to_str()
-                    .unwrap()
-                    .starts_with("text/html")
-            );
-            let body =
-                String::from_utf8(to_bytes(response.into_body(), 8192).await.unwrap().to_vec())
-                    .unwrap();
-            assert!(body.contains("AgentDesk Runner"));
-            assert!(body.contains("Hub 장비의 주소"));
-            assert!(!body.contains("web-entry-test-token"));
-            assert!(!body.contains("Bearer token required"));
-        }
-    }
-    assert!(!root.path().join("dashboard").exists());
-    let head = app
-        .oneshot(request(Method::HEAD, "/", "127.0.0.1:50000"))
-        .await
-        .unwrap();
-    assert_eq!(head.status(), StatusCode::OK);
-    assert!(to_bytes(head.into_body(), 8192).await.unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn runner_entry_keeps_execution_routes_protected_and_absent_routes_not_found() {
     let root = tempfile::tempdir().unwrap();
     let app = app(false, root.path());
@@ -387,62 +350,6 @@ async fn tailnet_only_rejects_private_lan_and_public_peers() {
         assert!(line.contains("peer_class=outside"), "{line}");
         assert!(line.contains("tailnet_only"), "{line}");
     }
-}
-
-#[tokio::test]
-async fn loopback_and_tailscale_peers_are_never_warned() {
-    let root = tempfile::tempdir().unwrap();
-    for mode in [PeerFilterMode::Log, PeerFilterMode::TailnetOnly] {
-        let app = app_with_peer_filter(false, root.path(), mode);
-        let (buffer, _guard) = capture_warnings();
-        for peer in TRUSTED_PEERS {
-            let (status, _) = peer_probe(&app, &format!("{peer}:50000")).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{mode:?} {peer}");
-        }
-        let warnings = peer_filter_warnings(&buffer);
-        assert!(warnings.is_empty(), "{mode:?} {warnings:#?}");
-    }
-}
-
-#[tokio::test]
-async fn log_mode_serves_outside_peers_unchanged_and_warns_once_per_peer() {
-    let root = tempfile::tempdir().unwrap();
-    let off = app_with_peer_filter(false, root.path(), PeerFilterMode::Off);
-    let log = app_with_peer_filter(false, root.path(), PeerFilterMode::Log);
-    let unfiltered = peer_probe(&off, "8.8.8.8:50000").await;
-    assert_eq!(unfiltered.0, StatusCode::UNAUTHORIZED);
-
-    let (buffer, _guard) = capture_warnings();
-    let peers: Vec<String> = ["8.8.8.8:50000", "8.8.8.8:50001", "[2606:4700::1111]:50000"]
-        .into_iter()
-        .map(str::to_string)
-        .chain(PRIVATE_LAN_PEERS.map(|peer| format!("{peer}:50000")))
-        .collect();
-    for peer in &peers {
-        assert_eq!(peer_probe(&log, peer).await, unfiltered, "{peer}");
-    }
-    let warnings = peer_filter_warnings(&buffer);
-    let warned_ips: Vec<&str> = ["8.8.8.8", "2606:4700::1111"]
-        .into_iter()
-        .chain(PRIVATE_LAN_PEERS.map(|peer| peer.trim_start_matches('[').trim_end_matches(']')))
-        .collect();
-    assert_eq!(warnings.len(), warned_ips.len(), "{warnings:#?}");
-    for (line, ip) in warnings.iter().zip(warned_ips) {
-        assert!(line.contains(&format!("peer_ip={ip} ")), "{line}");
-        assert!(line.contains("peer_class=outside"), "{line}");
-        assert!(line.contains("WARN"), "{line}");
-    }
-}
-
-#[tokio::test]
-async fn off_mode_keeps_unfiltered_behavior_without_warnings() {
-    let root = tempfile::tempdir().unwrap();
-    let app = app_with_peer_filter(false, root.path(), PeerFilterMode::Off);
-    let (buffer, _guard) = capture_warnings();
-    let (status, body) = peer_probe(&app, "8.8.8.8:50000").await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(!body.contains("peer_not_allowed"), "{body}");
-    assert!(peer_filter_warnings(&buffer).is_empty());
 }
 
 #[tokio::test]

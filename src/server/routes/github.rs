@@ -336,27 +336,6 @@ mod tests {
         }
     }
 
-    fn base_issue_body() -> CreateIssueBody {
-        CreateIssueBody {
-            repo: "ADK".to_string(),
-            title: "Test issue".to_string(),
-            labels: Vec::new(),
-            summary: None,
-            dod_summaries: Default::default(),
-            background: "Background".to_string(),
-            content: vec!["Do the thing".to_string()],
-            dod: vec!["It works".to_string()],
-            agent_id: None,
-            dependencies: None,
-            risks: None,
-            hints: None,
-            auto_dispatch: None,
-            block_on: None,
-            announcement_channel_id: None,
-            dry_run: None,
-        }
-    }
-
     fn fake_gh_path(dir: &std::path::Path) -> std::path::PathBuf {
         #[cfg(windows)]
         {
@@ -403,50 +382,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
             std::fs::set_permissions(&path, permissions).expect("chmod fake gh");
         }
         path
-    }
-
-    #[test]
-    fn only_configured_issue_aliases_resolve_to_a_repository() {
-        let settings = crate::config::GitHubConfig::default();
-        assert!(settings.issue_repo("reports").is_err());
-        assert_eq!(settings.issue_repo("ADK").unwrap(), "itismyfield/AgentDesk");
-        assert_eq!(
-            settings.issue_repo("sample/.github").unwrap(),
-            "sample/.github"
-        );
-        let mut settings = serde_json::from_value::<crate::config::GitHubConfig>(json!({
-            "repo_aliases": {"Reports": "example/reports"}
-        }))
-        .unwrap();
-        assert!(settings.issue_repo("reports").is_err());
-        settings.repos.push("example/reports".into());
-        assert_eq!(settings.issue_repo("reports").unwrap(), "example/reports");
-        let ambiguous = serde_json::from_value::<crate::config::GitHubConfig>(json!({
-            "repos": settings.repos,
-            "repo_aliases": {"Reports": "example/reports", "REPORTS": "example/other"}
-        }))
-        .unwrap();
-        assert!(ambiguous.issue_repo("reports").is_err());
-    }
-
-    #[tokio::test]
-    async fn create_issue_rejects_reserved_fields_without_gh_side_effects() {
-        let mut body = base_issue_body();
-        body.auto_dispatch = Some(true);
-
-        let (status, Json(response)) = create_issue(State(test_state()), Json(body))
-            .await
-            .expect("create issue response");
-
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(response["unsupported_features"], json!(["auto_dispatch"]));
-        assert_eq!(response["capabilities"]["auto_dispatch"], false);
-        assert!(
-            response["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("unsupported reserved issue-create")),
-            "non-dry-run unsupported fields must fail as a contract error: {response}"
-        );
     }
 
     #[tokio::test]

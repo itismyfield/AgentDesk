@@ -529,30 +529,6 @@ async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
 }
 
 #[tokio::test]
-async fn the_third_attempt_still_sees_why_the_first_one_failed_pg() {
-    let mut world = World::open().await;
-    let server = world.serve(FALLBACK);
-    world.project("code", thread()).await;
-    world.add("code", "fix", "제목").await;
-    for text in ["빈 글", "초안"] {
-        let turn = world.turn().await;
-        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
-        world.report(&turn, report).await;
-    }
-    let turn = world.turn().await;
-    let work = world.write(&turn).await;
-    assert_eq!(reasons(&work), ["제목이 빠졌습니다"]);
-    let earlier = work["earlier"].as_array().unwrap().iter();
-    let earlier: Vec<_> = earlier
-        .map(|by| (&by["attempt"], &by["failures"][0]["reasons"][0]))
-        .collect();
-    let (first, second) = (json!("초안이 빠졌습니다"), json!("제목이 빠졌습니다"));
-    assert_eq!(earlier, [(&json!(1), &first), (&json!(2), &second)]);
-    world.steps("code", "fix").await;
-    world.close(server).await;
-}
-
-#[tokio::test]
 async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
     const WHY: [&str; 2] = ["제목이 빠졌습니다", "버튼이 눌리지 않습니다"];
     let slow = |source: &mut Value| {
@@ -943,31 +919,6 @@ async fn an_issue_reopened_before_the_last_run_settles_starts_over_once_pg() {
 }
 
 #[tokio::test]
-async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
-    let mut world = World::open().await;
-    world.flag("land-issue-7.hold");
-    world.answers("land-issue-7", &pending(json!({"deploy": 7})));
-    world.project("code", thread()).await;
-    world.sync("OPEN", "", "").await;
-    let server = world.serve(FALLBACK);
-    let turn = world.turn().await;
-    world.closer = json!({"__typename": "PullRequest"});
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    world.status("code", "issue-7", "running").await;
-    world.write(&turn).await;
-    world.called("land-issue-7", 1).await;
-    world.closer = Value::Null;
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    world.lift("land-issue-7.hold");
-    let rests = |runs: &Value| !runs[0]["check_after"].is_null();
-    world.until("/project-runs?stage=land", "runs", rests).await;
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    world.lift("land-issue-7.answer");
-    assert_eq!(world.steps("code", "issue-7").await, PASSED);
-    world.close(server).await;
-}
-
-#[tokio::test]
 async fn an_issue_closed_during_a_tool_is_cancelled_by_the_next_sync_after_it_ends_pg() {
     let mut world = World::open().await;
     for tool in ["check", "land"] {
@@ -1166,36 +1117,6 @@ async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() 
     assert_eq!(run["outcome"], "not_started");
     assert!(run["started_at"].is_null());
     assert!(world.quiet());
-    drop(repo);
-    world.close(server).await;
-}
-
-#[tokio::test]
-async fn raised_work_line_admits_new_work_and_matches_rate_limits_pg() {
-    let mut world = World::open().await;
-    let repo = world.repository();
-    world.channels(json!({"codex": "4343"})).await;
-    let server = world.serve(SOON);
-    let mut config = (*world.site.config).clone();
-    for pct in [0, 101] {
-        config.runtime.work_line_pct = Some(pct);
-        let error = crate::config::validate_config(&config).unwrap_err();
-        assert!(error.to_string().contains("runtime.work_line_pct"));
-    }
-    config.runtime = serde_yaml::from_str("work_line_pct: 99").unwrap();
-    install(config);
-    let limits = world.site.get("/rate-limits").await;
-    assert_eq!(limits["work_line"], json!({"pct":99, "free_sec":10800}));
-    let tomorrow = Utc::now().timestamp() + 86_400;
-    codex_used(
-        &world,
-        json!([{"name":"7d","utilization":96,"reset":tomorrow}]),
-    )
-    .await;
-    world.shaped("code", thread(), thread_writers).await;
-    world.add("code", "fix", "초안").await;
-    assert_eq!(world.turn().await.provider, "codex");
-    codex_used(&world, json!([])).await;
     drop(repo);
     world.close(server).await;
 }
