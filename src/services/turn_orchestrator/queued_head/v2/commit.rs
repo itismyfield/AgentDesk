@@ -21,7 +21,7 @@ impl Owner {
         self.pending.is_none()
             && super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)
                 .is_ok()
-            && read(&self.path).is_ok_and(|actual| actual == self.bytes)
+            && Self::read_bytes(&self.path).is_ok_and(|actual| actual == self.bytes)
     }
 
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
@@ -34,7 +34,7 @@ impl Owner {
         }
         let removed_receipts = next.cap_admission_receipts();
         let candidate = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
-        let actual = read(&self.path)?;
+        let actual = Self::read_bytes(&self.path)?;
         if self.last_success_sequence == 0 {
             self.observe_snapshot(actual.as_deref(), &candidate, false);
         }
@@ -62,13 +62,17 @@ impl Owner {
             }
             return self.recover();
         }
-        self.bytes = Some(candidate);
-        self.snapshot = next;
+        self.accept_published(candidate, next);
+        Ok(())
+    }
+
+    fn accept_published(&mut self, bytes: String, snapshot: SnapshotV2) {
+        self.bytes = Some(bytes);
+        self.snapshot = snapshot;
         #[cfg(unix)]
         self.drive_changes.send_replace(());
         self.last_success_sequence = self.last_success_sequence.saturating_add(1);
         self.warm |= std::mem::take(&mut self.warming);
-        Ok(())
     }
 
     fn publish(
@@ -117,7 +121,7 @@ impl Owner {
         if self.fault == Fault::Read {
             return Err("commit read unavailable".into());
         }
-        let actual = read(&self.path)?;
+        let actual = Self::read_bytes(&self.path)?;
         if actual.as_ref() == Some(candidate) {
             #[cfg(any(test, feature = "test-support"))]
             if self.fault == Fault::Sync {
@@ -140,12 +144,7 @@ impl Owner {
                 return Err("candidate directory sync unavailable".into());
             }
             let (bytes, snapshot) = self.pending.take().ok_or("candidate disappeared")?;
-            self.bytes = Some(bytes);
-            self.snapshot = snapshot;
-            #[cfg(unix)]
-            self.drive_changes.send_replace(());
-            self.last_success_sequence = self.last_success_sequence.saturating_add(1);
-            self.warm |= std::mem::take(&mut self.warming);
+            self.accept_published(bytes, snapshot);
             self.project_slots();
             Ok(())
         } else if actual == self.bytes {
@@ -283,10 +282,12 @@ fn fingerprint(bytes: Option<&[u8]>) -> String {
     )
 }
 
-fn read(path: &std::path::Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+impl Owner {
+    pub(in super::super) fn read_bytes(path: &std::path::Path) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
