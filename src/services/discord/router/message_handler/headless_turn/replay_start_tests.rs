@@ -459,3 +459,117 @@ async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks
     assert!(start(1074203).await.is_err());
     server.abort();
 }
+
+#[test]
+fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+        use crate::services::discord::{adk_session, internal_api, session_status_hook};
+        let channel = ChannelId::new(9_307_005);
+        let provider = ProviderKind::Claude;
+        let host = Host::with_provider(&[channel], provider.clone()).await;
+        let shared = &host.shared;
+        let hash = &shared.token_hash;
+        let name = Host::channel_name(&provider, channel);
+        let logical = provider.build_tmux_session_name(&name);
+        let old = format!("claude/{hash}/previous:{logical}");
+        let new = build_namespaced_session_key(hash, &provider, &logical);
+        let hook = |key: &str, status: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_key": key, "provider": "claude", "channel_id": channel.to_string(),
+                "identity_kind": "discord_channel", "discord_token_hash": hash,
+                "status": status, "claude_session_id": "saved-conversation"
+            }))
+            .unwrap()
+        };
+        internal_api::hook_session(hook(&old, "idle"))
+            .await
+            .unwrap();
+        adk_session::record_turn_start_origin(
+            shared,
+            Some(&old),
+            &provider,
+            channel,
+            Some("previous"),
+        )
+        .await;
+        internal_api::hook_session(hook(&old, "disconnected"))
+            .await
+            .unwrap();
+        let selector = async |key: &str| {
+            load_provider_session_ids_pg(&host.pool, key, Some("claude"))
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let before = selector(&old).await;
+        let http = shared.http.cached_serenity_ctx.get().unwrap().http.clone();
+        let session = Selection::settle(
+            (&http, shared, &provider),
+            (channel, None),
+            None,
+            (None, false, host._workspace.path().display().to_string()),
+            "restart",
+            None,
+        )
+        .await;
+        assert_eq!(session.key.as_deref(), Some(new.as_str()));
+        session_status_hook::post_channel_turn(
+            shared,
+            channel,
+            session.key.as_deref(),
+            Some(&name),
+            None,
+            &provider,
+            "resume",
+            &session.path,
+            "working",
+            None,
+            None,
+        )
+        .await;
+        adk_session::record_turn_start_origin(
+            shared,
+            session.key.as_deref(),
+            &provider,
+            channel,
+            Some("current"),
+        )
+        .await;
+        let resumed = selector(&new).await;
+        assert_eq!(resumed.id, before.id);
+        assert_eq!(
+            resumed.claude_session_id.as_deref(),
+            Some("saved-conversation")
+        );
+        assert!(
+            internal_api::hook_session_terminal(hook(&old, "idle"), "previous")
+                .await
+                .is_err()
+        );
+        let rows =
+            async || {
+                sqlx::query_as::<_, (String, String, String)>(
+            "SELECT session_key, status, active_turn_nonce FROM sessions WHERE channel_id = $1"
+        ).bind(channel.to_string()).fetch_all(&host.pool).await.unwrap()
+            };
+        assert_eq!(
+            rows().await,
+            [(new.clone(), "turn_active".into(), "current".into())]
+        );
+        internal_api::hook_session_terminal(hook(&new, "idle"), "current")
+            .await
+            .unwrap();
+        assert_eq!(
+            rows().await,
+            [(new.clone(), "idle".into(), "current".into())]
+        );
+        host.close().await;
+    });
+}
