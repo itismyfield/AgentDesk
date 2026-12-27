@@ -104,7 +104,7 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
         PolicyHost::Hosted { endpoint, .. } => {
             (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
         }
-        PolicyHost::Unconfigured if runs_directly(channel) => {
+        PolicyHost::Unconfigured if allows_direct(channel) => {
             let parent = match channel == logical {
                 true => policy_channel(channel),
                 false => logical,
@@ -121,7 +121,7 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
 pub(crate) static DIRECT_FOR_TEST: std::sync::Mutex<std::collections::BTreeSet<u64>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-fn runs_directly(_channel: u64) -> bool {
+pub(crate) fn allows_direct(_channel: u64) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if DIRECT_FOR_TEST.lock().unwrap().contains(&_channel) {
         return true;

@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use crate::db::postgres::shared_config::{delete_kv_meta, put_kv_meta};
 use crate::domain::host_observation::EffortResume;
 use crate::services::session_host::terminal_choice::{
-    Mode, Range, end_switch, install_ranges, switch_mode,
+    Mode, Range, Restored, changes, end_switch, install_ranges, switch_mode,
 };
 
 pub(super) async fn load(pool: &PgPool, key: &str) -> Result<Option<String>, String> {
@@ -116,10 +116,30 @@ pub async fn change_surface(
     Ok(())
 }
 
-pub async fn surfaces(pool: &PgPool) -> Result<HashMap<u64, Result<Surface, String>>, String> {
-    let saved = by_channel(pool, SURFACE).await?.into_iter();
-    let read = |(channel, value): (u64, String)| (channel, read_surface(&value));
-    Ok(saved.map(read).collect())
+pub async fn restore_direct_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
+    restore_surfaces(pool, async |_| Ok(())).await?;
+    crate::services::session_host::surface_policy::mode(channel).map(drop)
+}
+
+pub(crate) async fn restore_surfaces(
+    pool: &PgPool,
+    update: impl AsyncFn(&mut Restored) -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        let seen = changes();
+        let mut saved = Restored::default();
+        for (channel, value) in by_channel(pool, SURFACE).await? {
+            let mode = read_surface(&value).map(|surface| {
+                saved.ranges.insert(channel, surface.ranges);
+                surface.mode
+            });
+            saved.modes.insert(channel, mode);
+        }
+        update(&mut saved).await?;
+        if saved.install(seen) {
+            return Ok(());
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

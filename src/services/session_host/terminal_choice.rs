@@ -70,19 +70,17 @@ pub(super) struct Choices {
     changes: u64,
 }
 
-#[cfg(unix)]
 #[derive(Default)]
-pub(super) struct Restored {
-    pub(super) modes: HashMap<u64, SavedMode>,
-    pub(super) ranges: HashMap<u64, Vec<Range>>,
+pub(crate) struct Restored {
+    pub(crate) modes: HashMap<u64, SavedMode>,
+    pub(crate) ranges: HashMap<u64, Vec<Range>>,
     pub(super) moving: HashMap<u64, Moving>,
     pub(super) settled: Option<u64>,
     pub(super) resting: Option<u64>,
 }
 
-#[cfg(unix)]
 impl Restored {
-    pub(super) fn install(self, seen: u64) -> bool {
+    pub(crate) fn install(self, seen: u64) -> bool {
         let mut choices = choices();
         if choices.changes != seen {
             return false;
@@ -98,8 +96,7 @@ impl Restored {
     }
 }
 
-#[cfg(unix)]
-pub(super) fn changes() -> u64 {
+pub(crate) fn changes() -> u64 {
     choices().changes
 }
 

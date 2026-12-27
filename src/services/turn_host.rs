@@ -196,7 +196,7 @@ pub async fn for_key(
             provider: provider.as_str().into(),
         })
     };
-    if !cfg!(unix) && *provider == ProviderKind::Antigravity {
+    if thread_host::allows_direct(channel_id) && surface_policy::uses_relay(provider, channel_id) {
         return unsupported();
     }
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, mode, true).await;
