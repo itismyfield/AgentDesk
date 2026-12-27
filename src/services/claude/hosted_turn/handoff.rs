@@ -1175,7 +1175,6 @@ mod tests {
             current_session(log.channel, log.logical, Some(&argv),).unwrap(),
             Some(continued)
         );
-        drop(root_guard);
     }
     #[test]
     fn selecting_a_fresh_routine_does_not_adopt_the_canonical_dm_binding() {
