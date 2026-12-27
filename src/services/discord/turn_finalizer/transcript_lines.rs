@@ -13,7 +13,7 @@ mod native_codex;
 pub use native_codex::BackgroundCommandTail;
 use native_codex::process_native_codex_messages;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct WatcherToolState {
     pub any_tool_used: bool,
     pub has_post_tool_text: bool,
@@ -26,15 +26,7 @@ pub struct WatcherToolState {
 
 impl WatcherToolState {
     pub fn new() -> Self {
-        Self {
-            any_tool_used: false,
-            has_post_tool_text: false,
-            transcript_events: Vec::new(),
-            prose_diagnostics_recorded: [false; ProviderProseDiagnostic::COUNT],
-            codex_rollout: Default::default(),
-            native_codex_enabled: false,
-            native_run: None,
-        }
+        Self::default()
     }
 
     pub fn set_provider(&mut self, provider: &ProviderKind) {
@@ -102,40 +94,29 @@ pub fn process_watcher_lines(
                 "assistant" => {
                     if let Some(message) = val.get("message") {
                         state.observe_assistant_usage(&val);
-                        if let Some(content) = message.get("content") {
-                            if let Some(arr) = content.as_array() {
-                                for block in arr {
-                                    let block_type = block.get("type").and_then(|t| t.as_str());
-                                    if block_type == Some("text")
-                                        || (block_type == Some("thinking")
-                                            && crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block).is_some())
-                                    {
-                                        if let Some(text) =
-                                            crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
-                                        {
-                                            if !full_response.is_empty()
-                                                && crate::services::discord::semantic_boundaries::semantic_chunk_separator_needed(
-                                                    &full_response,
-                                                    text,
-                                                )
-                                            {
-                                                full_response.push_str("\n\n");
-                                            }
-                                            full_response.push_str(text);
-                                            tool_state.record_assistant_text(
-                                                text,
-                                                message["model"].as_str(),
-                                            );
-                                        }
-                                    } else if block_type == Some("tool_use") {
-                                        tool_state.record_tool_use(&val, block);
-                                    } else if block_type == Some("thinking") {
-                                        SessionTranscriptEvent::append(
-                                            &mut tool_state.transcript_events,
-                                            SessionTranscriptEvent::redacted_thinking(),
-                                        );
-                                    }
+                        for block in message["content"].as_array().into_iter().flatten() {
+                            if let Some(text) =
+                                crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
+                            {
+                                if !full_response.is_empty()
+                                    && crate::services::discord::semantic_boundaries::semantic_chunk_separator_needed(
+                                        &full_response,
+                                        text,
+                                    )
+                                {
+                                    full_response.push_str("\n\n");
                                 }
+                                full_response.push_str(text);
+                                tool_state.record_assistant_text(text, message["model"].as_str());
+                                continue;
+                            }
+                            match block["type"].as_str() {
+                                Some("tool_use") => tool_state.record_tool_use(&val, block),
+                                Some("thinking") => SessionTranscriptEvent::append(
+                                    &mut tool_state.transcript_events,
+                                    SessionTranscriptEvent::redacted_thinking(),
+                                ),
+                                _ => {}
                             }
                         }
                     }
