@@ -30,13 +30,7 @@ impl<B: BindingEvents> Sources<B> {
 
     fn drained_history(&self, cursor: &Cursor, reader: Option<&Reader>) -> bool {
         self.current.historical(&cursor.source)
-            && reader.is_none_or(|r| {
-                r.pending.is_none()
-                    && r.drain_to.is_none()
-                    && r.capture
-                        .as_ref()
-                        .is_none_or(|c| c.read_through() == c.captured_through())
-            })
+            && reader.is_none_or(Reader::quiescent)
             && self
                 .rotation
                 .successors

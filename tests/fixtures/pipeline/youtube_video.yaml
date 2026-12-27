@@ -122,6 +122,7 @@ stages:
     pass:
       - {measure: duration_error_s, op: "<=", value: 0.5}
       - {measure: height_px, op: ">=", value: 1080}
+      - {measure: aspect_error, op: "<=", value: 0.02}
       - {measure: black_ratio, op: "<=", value: 0.05}
     timeout_min: 10
   - id: clip_review
@@ -164,6 +165,7 @@ stages:
     judges: edit
     run: {tool: av_check}
     pass:
+      - {measure: missing_scenes, op: "==", value: 0}
       - {measure: av_offset_ms, op: "<=", value: 80}
     timeout_min: 10
   - id: edit_review

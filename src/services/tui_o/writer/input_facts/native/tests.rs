@@ -267,20 +267,14 @@ fn a_notification_turn_never_completes_an_unanswered_input() {
     drop(refused);
     let f = Fixture::new();
     unanswered_input_then_notification(&f);
+    let waiting = f.analysis();
+    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
     f.append(&[reply, close()]);
     f.analysis();
     let registrations = f.history.native_evidence_registrations().unwrap();
     let found = f.reopen().evidence(&registrations).unwrap();
     let kinds: Vec<_> = found.iter().map(|e| &e.disposition).collect();
     assert_eq!(kinds, [&Disposition::Cancelled]);
-}
-
-#[test]
-fn an_unanswered_notification_leaves_the_input_before_it_waiting() {
-    let f = Fixture::new();
-    unanswered_input_then_notification(&f);
-    let waiting = f.analysis();
-    assert!(waiting.evidence.is_empty() && waiting.barriers.is_empty());
 }
 
 #[test]
