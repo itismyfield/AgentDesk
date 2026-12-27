@@ -4,8 +4,8 @@
 # Use path::file::* or path::* for a file or folder's Rust module, path::test_* for a name prefix.
 # Only removed tests matching the prefix count, even when other tests remain.
 # Removed rows may prefix the reason with [platform=linux], [platform=macos] or [platform=windows].
-# Prefix and individual removal rows must not overlap for the same platform.
-# Scoped rows cover only that platform; after landing they require its absence and coverage elsewhere.
+# New rows must not overlap for the same platform. Unchanged * rows from main expire on landing.
+# Scoped rows cover only that platform. Only exact IDs can justify continuing exclusions.
 # Unscoped rows keep the existing whole-test rules; a loss with no matching reason fails.
 # Rows that match no loss or continuing platform exclusion warn on every platform.
 adk-discord services::discord::idle_queue_background_supersede_tests::queued_user_message_is_kickable_under_background_turn_and_cancels_token | removed | [platform=windows] #9307: TEST_WHY queued_user_message_is_kickable_under_background_turn_and_cancels_token keep: 배경 턴을 비켜 주고 기다리던 입력을 시작하는 주인 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
