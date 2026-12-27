@@ -15,7 +15,6 @@ export interface AppShellRoutesContext {
   isKo: boolean;
   isMobileViewport: boolean;
   navigateToRoute: (path: string, options?: { agentsTab?: AgentManagerTab }) => void;
-  notifications: Notification[];
   openDefaultAgentInfo: (agent: Agent) => void;
   pushNotification: (message: string, type?: Notification["type"]) => string;
   setAgentsPageTab: (tab: AgentManagerTab) => void;

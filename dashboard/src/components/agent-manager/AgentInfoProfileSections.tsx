@@ -16,21 +16,28 @@ import type { AttentionReason } from "./agentsAttention";
 import { describeDispatchedSession } from "./discord-routing";
 import type { Translator } from "./types";
 import { AgentDetailSection, DiscordDeepLinkChip, DiscordSummaryLabel, DETAIL_LIST_CLASS, DETAIL_ROW_CLASS, type DetailFold } from "./AgentInfoCardSections";
+import { isTurnSession } from "./AgentInfoCardModel";
 import { AgentStatusBadge } from "./AgentRow";
 
 const WARNING_TONE = { error: "err", warning: "warn", info: "info" } as const;
 
-function nowSessionStatusMeta(status: DispatchedSession["status"], tr: Translator): { label: string; tone: DotTone } {
-  if (status === "turn_active" || status === "working") return { label: tr("작업 중", "Working"), tone: "info" };
-  if (status === "awaiting_bg") return { label: tr("기다림", "Background wait"), tone: "warn" };
+function sessionStatus(session: DispatchedSession, tr: Translator, open: boolean): { label: string; tone?: DotTone } {
+  if (!open) {
+    if (session.status === "aborted") return { label: tr("중단됨", "Aborted") };
+    if (session.status === "disconnected") return { label: tr("연결 끊김", "Disconnected") };
+    return { label: tr("끝남", "Finished") };
+  }
+  if (isTurnSession(session)) return { label: tr("작업 중", "Working"), tone: "info" };
+  if (session.status === "awaiting_bg") return { label: tr("기다림", "Background wait"), tone: "warn" };
   return { label: tr("쉬는 중", "Idle"), tone: "neutral" };
 }
 
-export function SessionState({ provider, tone, label }: { provider: DispatchedSession["provider"]; tone?: DotTone; label: string }) {
+export function SessionState({ session, tr, open = true }: { session: DispatchedSession; tr: Translator; open?: boolean }) {
+  const { label, tone } = sessionStatus(session, tr, open);
   return (
     <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs leading-4 text-(--fg-dim)">
       <span className="flex items-center gap-1.5">{tone ? <StatusDot tone={tone} /> : null}{label}</span>
-      <span className="text-(--fg-muted)">{getProviderMeta(provider).label}</span>
+      <span className="text-(--fg-muted)">{getProviderMeta(session.provider).label}</span>
     </span>
   );
 }
@@ -113,7 +120,6 @@ export function AgentNowSection({
               );
               const isThread = isThreadSession(session);
               const infoLine = session.session_info?.split("\n")[0]?.trim() || null;
-              const statusMeta = nowSessionStatusMeta(session.status, tr);
               return (
                 <li
                   key={session.session_key || session.id}
@@ -132,7 +138,7 @@ export function AgentNowSection({
                       </div>
                     ) : null}
                   </div>
-                  <SessionState provider={session.provider} tone={statusMeta.tone} label={statusMeta.label} />
+                  <SessionState session={session} tr={tr} />
                 </li>
               );
             })}
@@ -171,7 +177,7 @@ export function AgentRunSettingsSection({
   selectedProvider, providerOptions, providerLabels, providerSelectDisabled, providerNotice, savingProvider, onSaveProvider,
   selectedAuthProfile, authProfileOptions, savingAuthProfile, onSaveAuthProfile, children,
 }: {
-  tr: Translator; locale?: string; fold: DetailFold; summary: string;
+  tr: Translator; fold: DetailFold; summary: string;
   selectedProvider: string; providerOptions: string[]; providerLabels?: Record<string, string>;
   providerSelectDisabled?: boolean; providerNotice?: string | null; savingProvider: boolean; onSaveProvider: (nextProvider: string) => void;
   selectedAuthProfile: string; authProfileOptions: string[]; savingAuthProfile: boolean; onSaveAuthProfile: (profileId: string) => void;

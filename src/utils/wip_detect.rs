@@ -17,19 +17,12 @@ pub fn check_wip_uncommitted_files(workspace: &Path) -> Option<WipWarning> {
         .run_output()
         .ok()?;
 
-    parse_porcelain_z(&output.stdout, workspace)
-}
-
-fn parse_porcelain_z(bytes: &[u8], workspace: &Path) -> Option<WipWarning> {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
     let mut untracked = Vec::new();
 
-    let mut iter = bytes.split(|b| *b == 0).peekable();
+    let mut iter = output.stdout.split(|b| *b == 0);
     while let Some(record) = iter.next() {
-        if record.is_empty() {
-            continue;
-        }
         if record.len() < 3 {
             continue;
         }
@@ -127,49 +120,6 @@ mod tests {
     }
 
     #[test]
-    fn staged_file_is_reported() {
-        let Some(temp) = init_git_repo() else {
-            return;
-        };
-        fs::write(temp.path().join("staged.txt"), "staged\n").expect("write staged file");
-        git(temp.path(), &["add", "staged.txt"]);
-
-        let warning = check_wip_uncommitted_files(temp.path()).expect("staged warning");
-
-        assert_eq!(warning.staged, vec!["staged.txt"]);
-        assert!(warning.unstaged.is_empty());
-        assert!(warning.untracked.is_empty());
-    }
-
-    #[test]
-    fn unstaged_file_is_reported() {
-        let Some(temp) = committed_repo() else {
-            return;
-        };
-        fs::write(temp.path().join("tracked.txt"), "modified\n").expect("modify tracked file");
-
-        let warning = check_wip_uncommitted_files(temp.path()).expect("unstaged warning");
-
-        assert!(warning.staged.is_empty());
-        assert_eq!(warning.unstaged, vec!["tracked.txt"]);
-        assert!(warning.untracked.is_empty());
-    }
-
-    #[test]
-    fn untracked_file_is_reported() {
-        let Some(temp) = init_git_repo() else {
-            return;
-        };
-        fs::write(temp.path().join("untracked.txt"), "untracked\n").expect("write untracked");
-
-        let warning = check_wip_uncommitted_files(temp.path()).expect("untracked warning");
-
-        assert!(warning.staged.is_empty());
-        assert!(warning.unstaged.is_empty());
-        assert_eq!(warning.untracked, vec!["untracked.txt"]);
-    }
-
-    #[test]
     fn non_git_directory_suppresses_warning() {
         let temp = tempfile::tempdir().expect("tempdir");
 
@@ -188,12 +138,8 @@ mod tests {
 
         let warning = check_wip_uncommitted_files(temp.path()).expect("combined warning");
 
-        assert_eq!(warning.staged.len(), 1);
-        assert_eq!(warning.unstaged.len(), 1);
-        assert_eq!(warning.untracked.len(), 1);
-        assert_eq!(
-            warning.staged.len() + warning.unstaged.len() + warning.untracked.len(),
-            3
-        );
+        assert_eq!(warning.staged, vec!["staged.txt"]);
+        assert_eq!(warning.unstaged, vec!["tracked.txt"]);
+        assert_eq!(warning.untracked, vec!["untracked.txt"]);
     }
 }
