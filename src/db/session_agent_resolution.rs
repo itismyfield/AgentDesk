@@ -39,6 +39,14 @@ fn numeric_channel_id(thread_channel_id: Option<&str>) -> Option<&str> {
     (trimmed.len() >= 15 && trimmed.bytes().all(|b| b.is_ascii_digit())).then_some(trimmed)
 }
 
+fn session_channels(name: Option<&str>) -> (Option<&str>, Option<&str>) {
+    let name = name.filter(|name| !name.is_empty());
+    match name.and_then(parse_thread_channel_name) {
+        Some((parent, thread)) => (Some(parent), Some(thread)),
+        None => (name, None),
+    }
+}
+
 fn channel_owner(
     agents: &BTreeMap<String, AgentChannelBindings>,
     name: &str,
@@ -151,30 +159,23 @@ pub async fn resolve_session_agent_pg(
     }
 
     let key_name = session_key.and_then(parse_channel_name_from_session_key);
-    let names = [session_name.map(str::trim), key_name.as_deref()]
-        .into_iter()
-        .flatten()
-        .filter(|name| !name.is_empty())
-        .map(|name| parse_thread_channel_name(name).map_or(name, |(parent, _)| parent));
-    let key_thread = key_name
-        .as_deref()
-        .and_then(parse_thread_channel_name)
-        .map(|(_, id)| id);
-    let ids = [
-        thread_channel_id,
+    let (key_channel, key_thread) = session_channels(key_name.as_deref());
+    let candidates = [
+        session_channels(session_name.map(str::trim)).0,
+        key_channel,
+        numeric_channel_id(thread_channel_id),
         key_thread,
-        stored_thread.as_deref(),
-        parent_channel_id,
-    ]
-    .into_iter()
-    .filter_map(numeric_channel_id);
-    let mut candidates = names.chain(ids).peekable();
-    candidates.peek()?;
+        numeric_channel_id(stored_thread.as_deref()),
+        numeric_channel_id(parent_channel_id),
+    ];
+    if candidates.iter().all(Option::is_none) {
+        return None;
+    }
     let agents = match agents {
         Some(agents) => agents,
         None => load_all_agent_channel_bindings_pg(pool).await.ok()?,
     };
-    for channel in candidates {
+    for channel in candidates.into_iter().flatten() {
         if let Some(owner) = channel_owner(&agents, channel).ok()? {
             return Some(owner);
         }
