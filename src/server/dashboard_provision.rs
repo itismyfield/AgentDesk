@@ -167,11 +167,7 @@ pub(super) async fn prepare_dashboard(enabled: bool) -> std::path::PathBuf {
     dashboard_dir
 }
 
-pub(super) fn serve_dashboard(app: Router, directory: &Path, enabled: bool) -> Router {
-    if !enabled {
-        return app;
-    }
-
+pub(super) fn serve_dashboard(app: Router, directory: &Path) -> Router {
     let index = any_service(ServeFile::new(directory.join("index.html"))).layer(
         middleware::map_response(|response| async { no_cache_index(response) }),
     );
