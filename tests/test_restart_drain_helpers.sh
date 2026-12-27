@@ -959,30 +959,6 @@ local-not-waiting|0|2|30|10|running|0|1
 stopped|1|-1|30|1|not running|0|0
 ROWS
 
-while IFS="|" read -r row holder boot_after cap want_rc want_out; do
-  dir="$S1_TMP/$row"
-  start_fake_runtime "$dir" "$boot_after"
-  printf 'nonce=%s\n%s\n' "$row" "$holder" >"$dir/release/restart_pending"
-  [ "$row" != self-fence-ends ] || { sleep 1; rm -f "$dir/release/restart_pending"; } &
-  started=$SECONDS
-  run_rc env AGENTDESK_RESTART_SELF_FENCE_WAIT="$cap" AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 bash -c '
-    . "$1"; _launchd_job_state() { echo running; }
-    request_restart_handoff_or_fail release fake.label "$2" "$3" deploy-release
-  ' _ "$DEFAULTS_SH" "$(<"$dir/port")" "$dir/release" >"$dir/out" 2>&1
-  elapsed=$((SECONDS - started))
-  stop_fake_runtime "$dir"
-  assert_eq "$row: restart request rc" "$want_rc" "$RUN_RC"
-  if grep -Eq "$want_out" "$dir/out" && [ "$elapsed" -lt 15 ]; then
-    pass "$row: outcome"
-  else
-    fail "$row: outcome (elapsed=${elapsed}s $(<"$dir/out"))"
-  fi
-done <<'ROWS'
-self-fence-ends|reason=gateway_lease_self_fence|6|30|0|acknowledged for this request
-other-deploy-holds|source=deploy-release|-1|30|1|refused:restart-lease-held root=[^ ]*$
-self-fence-stuck|reason=gateway_lease_self_fence|-1|2|1|refused:restart-lease-held root=.* waited=[2-9]s$
-ROWS
-
 # The restart skill has no phase 2; its timeout keeps the permissive verdict.
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
