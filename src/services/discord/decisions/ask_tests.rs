@@ -2,12 +2,8 @@ use super::*;
 use serde_json::json;
 
 fn rule(options: serde_json::Value) -> Result<usize, &'static str> {
-    rule_for(false, options)
-}
-
-fn rule_for(multiple: bool, options: serde_json::Value) -> Result<usize, &'static str> {
     let body = json!({"agent_id": "a", "target": {"channel_id": "7"}, "ref": "r", "title": "t",
-        "multiple": multiple, "options": options});
+        "multiple": false, "options": options});
     let ask: Ask = serde_json::from_value(body).unwrap();
     ask.stored_options().map(|options| options.len())
 }
@@ -45,46 +41,6 @@ fn decision_ask_options_are_distinct_words_with_a_whole_recommendation() {
     ];
     for (options, expected) in refused {
         assert_eq!(rule(options.clone()), Err(expected), "{options}");
-    }
-}
-
-#[test]
-fn decision_multi_pick_takes_twenty_five_options_and_no_percentages() {
-    let options = |count: usize| {
-        let labels = (1..=count).map(|n| json!({"label": format!("후보 {n}")}));
-        labels.collect::<serde_json::Value>()
-    };
-    let scored = json!([{"label": "a", "recommendation_percent": 70},
-        {"label": "b", "recommendation_percent": 30}]);
-    let few = Err("options_must_be_two_to_five");
-    let many = Err("options_must_be_one_to_twenty_five");
-    let whole = Err("recommendation_must_cover_every_option_and_sum_to_100");
-    for (multiple, asked, expected) in [
-        (false, options(1), few),
-        (false, options(5), Ok(5)),
-        (false, options(6), few),
-        (true, options(0), many),
-        (true, options(1), Ok(1)),
-        (true, options(25), Ok(25)),
-        (true, options(26), many),
-        (true, scored, whole),
-    ] {
-        assert_eq!(rule_for(multiple, asked.clone()), expected, "{asked}");
-    }
-}
-
-#[test]
-fn decision_recommendation_rounds_to_a_hundred_in_option_order() {
-    for (weights, expected) in [
-        ([0.335, 0.335, 0.33], [34, 33, 33]),
-        ([0.33, 0.33, 0.33], [34, 33, 33]),
-        ([0.0, 0.0, 1.0], [0, 0, 100]),
-    ] {
-        let weights = (1..)
-            .zip(weights)
-            .map(|(i, p)| (format!("o{i}"), p))
-            .collect();
-        assert_eq!(recommendation::percentages(&weights), expected);
     }
 }
 
@@ -227,7 +183,6 @@ mod forum {
             tokio::sync::oneshot::Sender<()>,
             tokio::sync::oneshot::Receiver<()>,
         )>,
-        name: Option<&'static str>,
         thread: Option<u64>,
         archived: bool,
         locked: bool,
@@ -246,7 +201,6 @@ mod forum {
         lose_post: bool,
         fail_post: bool,
         partial_archive: bool,
-        limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
         dms: Vec<Value>,
@@ -269,7 +223,7 @@ mod forum {
         let mut channel = serenity::GuildChannel::default();
         channel.id = serenity::ChannelId::new(id);
         channel.guild_id = serenity::GuildId::new(GUILD);
-        channel.name = forum.name.unwrap_or("decision").into();
+        channel.name = "decision".into();
         channel.kind = kind;
         channel.parent_id = Some(serenity::ChannelId::new(parent));
         channel.owner_id = Some(serenity::UserId::new(discord_mock::BOT_ID));
@@ -312,10 +266,6 @@ mod forum {
         let body: Value = serde_json::from_str(payload).unwrap();
         let mut forum = mock.lock().unwrap();
         forum.post_attempts.push(std::time::Instant::now());
-        if std::mem::take(&mut forum.limit_post) {
-            let limit = [("retry-after", "0.5"), ("x-ratelimit-global", "true")];
-            return (limit, refused(StatusCode::TOO_MANY_REQUESTS)).into_response();
-        }
         if std::mem::take(&mut forum.fail_post) {
             return refused(StatusCode::BAD_GATEWAY);
         }
@@ -952,70 +902,6 @@ mod forum {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_record_only_image_closes_with_gallery_and_releases_upload_pg() {
-        let rig = Rig::new().await;
-        let id = rig.ask_with(json!({"record_only":true, "images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
-            .await
-            .unwrap();
-        let open = rig.read(id).await;
-        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert_eq!(
-            discussion::select(&chosen, &rig.shared).await.unwrap(),
-            discussion::Selection::Recorded
-        );
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
-            .await
-            .unwrap();
-        let closed = rig.read(id).await;
-        assert_eq!(closed.lifecycle, Lifecycle::Closed);
-        assert!(closed.uploads.is_empty());
-        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
-        {
-            let forum = rig.mock.lock().unwrap();
-            let parts = &forum.starter["components"][0]["components"];
-            assert!(
-                parts[6]["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("선택: 2. 축소")
-            );
-            assert_eq!(
-                parts[7]["items"][0]["media"]["url"],
-                "attachment://decision-0.png"
-            );
-            assert_eq!(parts[4]["accessory"]["disabled"], true);
-            assert!(forum.archived && forum.locked);
-        }
-        rig.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_rate_limited_image_post_waits_out_the_limit_and_is_sent_once_pg() {
-        let rig = Rig::new().await;
-        let id = rig.ask_with(json!({"images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
-        rig.mock.lock().unwrap().limit_post = true;
-        rig.sweep().await;
-        rig.sweep().await;
-        {
-            let forum = rig.mock.lock().unwrap();
-            let [limited, sent] = forum.post_attempts[..] else {
-                panic!("{:?}", forum.post_attempts);
-            };
-            let waited = sent - limited;
-            assert!(
-                waited >= std::time::Duration::from_millis(500),
-                "{waited:?}"
-            );
-            assert_eq!(forum.posts, 1);
-        }
-        let shown = rig.read(id).await;
-        assert_eq!(shown.publication.publication, PublicationState::Disabled);
-        assert_eq!(shown.publication.forum_thread_id.as_deref(), Some("800"));
-        rig.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_post_refused_by_a_server_error_is_posted_again_once_pg() {
         let rig = Rig::new().await;
         let id = rig.ask().await;
@@ -1159,37 +1045,6 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_posts_to_registered_custom_forum_pg() {
-        use super::super::runtime::DecisionRuntime;
-
-        let rig = Rig::new().await;
-        let name = "게임-결정";
-        rig.mock.lock().unwrap().name = Some(name);
-        let http = rig.registry.command().await.unwrap();
-        discord::decision_forums::resolve_or_create(
-            &rig.pool,
-            &http,
-            &Default::default(),
-            serenity::GuildId::new(GUILD),
-            serenity::ChannelId::new(CATEGORY),
-            name,
-            None,
-        )
-        .await
-        .unwrap();
-
-        let id = rig.ask().await;
-        worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
-            .await
-            .unwrap();
-        let receipt = rig.read(id).await.publication;
-        assert_eq!(rig.mock.lock().unwrap().posts, 1);
-        assert_eq!(receipt.forum_id, Some(FORUM.to_string()));
-        assert_eq!(receipt.forum_thread_id.as_deref(), Some("800"));
-        rig.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_lost_post_is_adopted_and_one_owner_choice_closes_the_thread_pg() {
         let rig = Rig::new().await;
         rig.mock.lock().unwrap().lose_post = true;
@@ -1271,63 +1126,6 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(ended.moderated_at.is_some() && ended.moderation_error.is_none());
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
         rig.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_forum_starter_shows_pending_and_failed_selection_delivery_pg() {
-        let waiting = "세션 전달 대기 중";
-        let failed = "세션에 전달하지 못함";
-        for (settle_failure, expected, excluded) in
-            [(false, waiting, failed), (true, failed, waiting)]
-        {
-            let rig = Rig::new().await;
-            let id = rig.ask().await;
-            rig.sweep().await;
-            let open = rig.read(id).await;
-            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-            assert_eq!(
-                discussion::select(&chosen, &rig.shared).await.unwrap(),
-                discussion::Selection::Recorded
-            );
-            let selected_at = rig.read(id).await.selected_at.unwrap();
-            let pending = store::pending(&rig.pool, id).await.unwrap();
-            assert_eq!(pending.len(), 1);
-            assert!(pending[0].1.contains("선택: 축소"));
-
-            if settle_failure {
-                rig.settle_as(id, "selection", "failed").await;
-            }
-            rig.sweep().await;
-            rig.sweep().await;
-
-            let (text, disabled) = rig.starter();
-            let choice = format!(
-                "선택: 2. 축소 · <t:{}:f> · {expected}",
-                selected_at.timestamp()
-            );
-            assert!(text.contains(&choice), "{text}");
-            assert!(!text.contains(excluded), "{text}");
-            assert!(!text.contains("세션에 전달됨"), "{text}");
-            assert_eq!(disabled, [true, true]);
-            assert_eq!(rig.mock.lock().unwrap().last_edit_target, Some((800, 800)));
-
-            let events: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT event_id FROM decision_input_events
-                 WHERE request_id = $1 AND kind = 'selection'",
-            )
-            .bind(id)
-            .fetch_all(&rig.pool)
-            .await
-            .unwrap();
-            assert_eq!(events, [pending[0].0]);
-            let remaining = store::pending(&rig.pool, id).await.unwrap();
-            if !settle_failure {
-                assert_eq!(remaining, pending);
-            } else {
-                assert!(remaining.is_empty());
-            }
-            rig.close().await;
-        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1672,35 +1470,6 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert!(notice.starts_with("파일은 전달되지 않습니다"), "{notice}");
             assert_eq!(forum.references.last().unwrap().1, opinion.to_string());
         }
-        rig.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_number_only_reply_is_a_selection_that_archives_and_locks_the_thread_pg() {
-        let rig = Rig::new().await;
-        let id = rig.ask().await;
-        rig.sweep().await;
-        rig.says(OWNER, " 2 ");
-        rig.says(OWNER, "1번");
-        rig.sweep().await;
-        let pending = store::pending(&rig.pool, id).await.unwrap();
-        assert_eq!(pending.len(), 1, "{pending:?}");
-        assert_eq!(
-            pending[0].1,
-            "[사용자 결정 ref=r1 · user 100 (ID: 100)] 배포 → 선택: 축소 (추천 30%)"
-        );
-        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Selecting);
-
-        rig.settle_as(id, "selection", "delivered").await;
-        rig.sweep().await;
-        rig.sweep().await;
-        assert!(rig.starter().0.contains("선택: 2. 축소"));
-        {
-            let forum = rig.mock.lock().unwrap();
-            assert_eq!((forum.archived, forum.locked), (true, true));
-        }
-        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Closed);
-        assert!(rig.drain().await.is_empty());
         rig.close().await;
     }
 

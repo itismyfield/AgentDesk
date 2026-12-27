@@ -103,51 +103,6 @@ fn current_thread() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn actual_slash_clear_commits_hosted_resume_fence_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("slash-clear-node"),
-        &[(channel.get(), "slash-clear-node")],
-    );
-    current_thread().block_on(Box::pin(async {
-        let (db, pool) = postgres().await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let key = seed_legacy(&shared, &pool, channel).await;
-        assert!(
-            provider_resume_fence::load_by_resolved_key_pg(&pool, &key)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        slash_clear_for_test(shared.clone(), ProviderKind::Claude, channel).await;
-        assert!(
-            provider_resume_fence::load_by_resolved_key_pg(&pool, &key)
-                .await
-                .unwrap()
-                .is_some(),
-            "the actual slash action must commit the next-launch fence"
-        );
-        let selected: Option<String> =
-            sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            selected.as_deref(),
-            Some(OLD_SELECTOR),
-            "the configured Hosted legacy row keeps its existing selector policy; the fence hides it"
-        );
-        assert!(shared.core.lock().await.sessions[&channel].cleared);
-        drop(shared);
-        pool.close().await;
-        db.drop().await;
-    }));
-}
-
-#[test]
 fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
@@ -183,83 +138,6 @@ fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
                 .unwrap();
         assert_eq!(selected.as_deref(), Some(OLD_SELECTOR));
         assert!(!shared.core.lock().await.sessions[&channel].cleared);
-        drop(shared);
-        pool.close().await;
-        db.drop().await;
-    }));
-}
-
-#[test]
-fn actual_slash_resume_refuses_hosted_and_keeps_clear_fence_pg() {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind,
-    };
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("slash-clear-node"),
-        &[(channel.get(), "slash-clear-node")],
-    );
-    current_thread().block_on(Box::pin(async {
-        let (db, pool) = postgres().await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        shared.settings.write().await.owner_user_id = Some(TEST_OWNER);
-        let key = seed_legacy(&shared, &pool, channel).await;
-        let channel_key = channel.get().to_string();
-        let fence = provider_resume_fence::set_for_channel_pg(
-            &pool,
-            "claude",
-            CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &channel_key,
-            },
-            &key,
-        )
-        .await
-        .unwrap();
-        let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
-        let data = Data {
-            shared: shared.clone(),
-            token: "slash-resume-test-token".into(),
-            provider: ProviderKind::Claude,
-        };
-        assert!(
-            invoke_real_slash_action(
-                &transport.ctx,
-                &data,
-                channel,
-                UserId::new(TEST_OWNER),
-                super::super::session::cmd_resume(),
-                "resume",
-            )
-            .await
-        );
-        let replies = transport.followup_contents();
-        assert_eq!(replies.len(), 1);
-        assert!(
-            replies[0].contains("/resume 실패")
-                && replies[0].contains("not supported for this session host"),
-            "the actual resume dispatch must report HostUnsupported: {replies:?}"
-        );
-        assert_eq!(
-            provider_resume_fence::load_by_resolved_key_pg(&pool, &key)
-                .await
-                .unwrap(),
-            Some(fence),
-            "an unsupported resume cannot authorize a provider session or release the fence"
-        );
-        let selected: Option<String> =
-            sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(selected.as_deref(), Some(OLD_SELECTOR));
-        drop(data);
-        drop(transport);
         drop(shared);
         pool.close().await;
         db.drop().await;

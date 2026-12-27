@@ -1,0 +1,37 @@
+agentdesk services::discord::commands::cancel_backstop_tests::slash_clear::* | removed | #11789 슬래시 clear와 resume의 성공·거절은 clear_entry_tests의 두 입구 시험이 실제 PG로 본다. 권한 없는 clear 거절 시험은 남긴다.
+agentdesk services::discord::commands::cancel_backstop_tests::tool_call_tests::* | removed | #11789 도구 카드 설정의 응답 문구와 저장값 되읽기만 여러 값으로 반복한다. 권한 거절 시험은 남긴다.
+agentdesk services::discord::commands::config::allowall_tests::allowall_preserves_* | removed | #11789 설정 파일이 바이트까지 같은지만 본다. 공개 접근을 바꾸지 않는 상태 조회 시험은 남긴다.
+agentdesk services::discord::commands::config::effort_settings_tests::* | removed | #11789 같은 effort 저장·실행 경로를 다른 제공자와 값으로 반복한다. 저장·복원, 지원하지 않는 단계, 스레드 상속, 기본값 시험 5개는 남긴다.
+agentdesk services::discord::commands::config::provider_settings::revision_tests::* | removed | #11789 세션 없는 활성 노드의 거절은 다른 DB 소유자 거절과 같은 경로다. 꺼진 유휴 소유자 시험은 남긴다.
+agentdesk services::discord::commands::config::provider_settings::snapshot_tests::* | removed | #11789 설정 소유자 판정에 설치된 lease 시간이 전달되는지만 본다.
+agentdesk services::discord::commands::config::provider_settings::thread_owner_tests::* | removed | #11789 스레드 설정 소유자는 다른 DB 소유자 거절 시험과 같은 판정을 거친다.
+agentdesk services::discord::commands::config::session_override_cluster_characterization_tests::* | removed | #11789 다른 노드 설정 거절은 truthful_foreign_database_owner 시험이 실제 PG로 본다.
+agentdesk services::discord::commands::control::clear_end_tests::* | removed | #11789 clear의 실행 종료를 상태 값만 바꿔 반복한다. 세션 교체, 종료 미확인, 스레드의 저장된 실행, 다른 소유자, PG 장애 중 입력 보존 시험 6개는 남긴다.
+agentdesk services::discord::commands::control::clear_entry_tests::* | removed | #11789 감사 기록 장애와 PG 장애의 clear는 slash_clear_commits_and_warns_once_whatever_fails_pg가 함께 본다. 권한, 원래 행위자 복구, 원격 소유자, 대기열 시험은 남긴다.
+agentdesk services::discord::commands::control::clear_persist_failure_tests::* | removed | #11789 저장 실패 뒤 세션 초기화와 경계 기록은 남은 저장 실패 시험 2개가 본다. 옛 저장 자료 시험도 남긴다.
+agentdesk services::discord::commands::control::clear_report::clear_count_tests::* | removed | #11789 정산 상태기계의 내부 전이를 손으로 만든 값으로 반복한다. 대기 건수를 한 번 세는 시험과 보관 입력을 빼는 시험은 남긴다.
+agentdesk services::discord::commands::control::clear_report::hosted_report_tests::* | removed | #11789 clear 응답 문구만 상태별로 본다. 실패를 성공으로 말하지 않는 시험은 남긴다.
+agentdesk services::discord::commands::control::clear_report::read_only_tests::* | removed | #11789 읽기 전용 clear의 응답 문구만 본다.
+agentdesk services::discord::commands::control::clear_teardown::clear_end_record_tests::* | removed | #11789 읽기 핸들 수와 내부 기록 횟수를 센다. clear 뒤 종료 기록은 clear_end_tests가 본다.
+agentdesk services::discord::commands::control::clear_teardown::execution_cleanup::tests::owner_cleanup_missing_* | removed | #11789 실행 기록이 없을 때의 안내 상태만 본다. 실행 파일과 대화를 보존하는 정리 시험은 남긴다.
+agentdesk services::discord::commands::control::model_catalog_observation_tests::* | removed | #11789 관찰 파일의 빈 값, 깨진 값, 개수 한도를 반복한다. 실제 모델 선택 화면까지 가는 시험은 남긴다.
+agentdesk services::discord::commands::control::retired_clear::tests::* | removed | #11789 은퇴한 선택자 정리와 clear 겹침을 순서만 바꿔 반복한다. 선택자 삭제·저장 실패·보류, 옛 실행 차단, 복구 폐기 시험 6개는 남긴다.
+agentdesk services::discord::commands::control::soft_clear_notify_tests::* | removed | #11789 취소 번호 파서의 입력값만 나열한다.
+agentdesk services::discord::commands::diagnostics::recovery_command_tests::* | removed | #11789 상태 보고의 문구와 필드를 본다. 재시작 뒤 스레드의 저장된 세션을 보이는 시험은 남긴다.
+agentdesk services::discord::commands::diagnostics::reports::queue_report_tests::* | removed | #11789 대기열 보고의 번호 표기만 본다. 메모리와 디스크의 대기 입력을 보이는 시험은 남긴다.
+agentdesk services::discord::commands::diagnostics::status_all::tests::* | removed | #11789 전체 상태의 정렬과 빈 노드 표시만 본다. 권한, 다른 봇 채널, 원격 작업 시험 3개는 남긴다.
+agentdesk services::discord::commands::node::home_pg_tests::* | removed | #11789 노드 선택 저장의 롤백·충돌 문구·상속 표시와 같은 이동 경로의 다른 제공자를 반복한다. 저장 확인과 노드 이동 시험은 남긴다.
+agentdesk services::discord::commands::node::snapshot_tests::* | removed | #11789 노드 목록에 설치된 lease 시간이 전달되는지만 본다.
+agentdesk services::discord::commands::node::tests::node_choice_* | removed | #11789 노드 상태 값의 분기만 나열한다. 선호 게이트웨이의 home을 지키는 시험은 남긴다.
+agentdesk services::discord::commands::receipt::tests::* | removed | #11789 사용량 보고의 가격 없음 문구만 본다.
+agentdesk services::discord::commands::restart::host_hold_tests::* | removed | #11789 실행 호스트를 모를 때의 재시작 거절 문구만 본다.
+agentdesk services::discord::commands::restart::seed_tests::* | removed | #11789 재시작 seed 재시도 횟수와 상태별 문구를 가짜 결과로 나열한다. seed 후계자를 먼저 기록하는 시험은 남긴다.
+agentdesk services::discord::commands::session::resume_key_tests::* | removed | #11789 채널 이름이 없을 때의 resume 안내 문구만 본다.
+agentdesk services::discord::commands::skill::stop_response_tests::* | removed | #11789 중지 별칭의 응답 문구와 등록된 agy 스킬의 분기만 본다. 목록에 없는 스킬을 제공자에게 넘기는 시험은 남긴다.
+agentdesk services::discord::commands::system_prompt::tests::* | removed | #11789 시스템 프롬프트 출처별 표시를 반복한다. 저장된 최신 기록을 비밀값을 가려 보이는 시험은 남긴다.
+agentdesk services::discord::commands::text_commands::clear_refusal_reply_tests::* | removed | #11789 채널 설정별 같은 텍스트 clear와 API 문서 문구를 반복한다. 미확정 채널 clear와 HTTP clear 겹침 시험은 남긴다.
+agentdesk services::discord::commands::tui_passthrough::host_guard_tests::* | removed | #11789 보관된 실행의 compact 거절은 settings_reject_foreign_channel_cwd_or_agent_before_keys_pg와 같은 막음이다.
+agentdesk services::discord::commands::tui_passthrough::hosted_settings_tests::* | removed | #11789 명령 대기 시간의 범위와 같은 compact의 다른 제공자, 저장 실패 문구를 반복한다. 실제 pane의 effort·compact와 다른 대상 거절 시험 4개는 남긴다.
+agentdesk services::discord::commands::tui_passthrough::tests::* | removed | #11789 compact 안내 문구와 명령 목록을 열거한다. agy compact의 턴 예약 시험은 남긴다.
+agentdesk services::discord::decisions::ingress::tests::decision_forum_guard_takes_* | removed | #11789 새로 설정한 포럼의 막음은 설정된 포럼 막음 시험과 같은 조회다.
+agentdesk services::discord::decisions::tests::* | removed | #11789 선택지 개수와 반올림 값, 같은 게시·마감 경로의 이미지·속도 제한·새 포럼·표시·대시보드 복수 선택을 반복한다. 한 번 전달, 재시작, 권한, 잃은 게시 복구 시험은 남긴다.

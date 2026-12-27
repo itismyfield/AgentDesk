@@ -5,8 +5,6 @@ mod resume_key;
 pub(in crate::services::discord) use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
 use resume_key::resume_key;
-#[cfg(all(test, unix))]
-mod resume_key_tests;
 
 use super::super::formatting::send_long_message_ctx;
 use super::super::{Context, Error, check_auth};

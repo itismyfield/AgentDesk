@@ -1,26 +1,6 @@
 use super::*;
 use serde_json::json;
 
-#[test]
-fn status_all_keeps_waiting_first_in_one_discord_message() {
-    let ids: Vec<_> = (1..=150)
-        .map(|i| (1_500_000_000_000_000_000u64 + i).to_string())
-        .collect();
-    let mut local = json!({});
-    for id in &ids {
-        local[id.as_str()] = json!(["done", 1790000000]);
-    }
-    local[ids[149].as_str()] = json!(["blocked", 1790000000]);
-    let sessions = ids
-        .iter()
-        .map(|id| (id.as_str(), (None, None, "idle")))
-        .collect();
-    let text = render(sessions, &[], Some(&local));
-    assert!(text.starts_with(&format!("<#{}> 답 기다림", ids[149])));
-    assert!(text.encode_utf16().count() <= 2000);
-    assert!(text.contains(&format!("외 {}개", 150 - text.matches("<#").count())));
-}
-
 #[cfg(unix)]
 use crate::services::{
     cluster::node_registry::register_boot_for_tests,
@@ -190,27 +170,5 @@ async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
             )
         );
     }
-    db.drop().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn status_all_on_an_empty_node_lists_remote_parent_and_thread_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let thread = 10u64.pow(15).to_string();
-    let caller = node(&pool, "a", json!({}), []).await;
-    node(&pool, "b", json!({"20":["done",10], (thread.as_str()):["unknown",70]}), [
-        json!({"session_key":"waiting","channel_id":"10","provider":"codex","status":"awaiting_user"}),
-        json!({"session_key":"busy","channel_id":"10","thread_channel_id":thread,"provider":"codex","status":"working"}),
-        json!({"session_key":"done","channel_id":"20","provider":"antigravity","status":"idle"}),
-    ]).await;
-    let text = report_from(&pool, &caller, &thread).await;
-    assert_eq!(
-        text,
-        format!(
-            "<#10> 답 기다림\n<#{thread}> 작업 중\n<#20> 끝남 <t:10:R>\n쉬는 채널 0개, 확인 안 된 채널 0개"
-        )
-    );
     db.drop().await;
 }
