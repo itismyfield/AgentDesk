@@ -4387,7 +4387,10 @@ mod pending {
     use crate::services::discord::session_transition::{
         SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
     };
-    use crate::services::hosted_launch::{HostedLaunchEndpoint, unplaced::QUIET};
+    use crate::services::hosted_launch::{
+        HostedLaunchEndpoint,
+        unplaced::{QUIET, launch_in_flight},
+    };
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HostKind, registry::session_core_rig_tests::FakeCore,
@@ -4859,10 +4862,10 @@ IFS= read -r stop
             }));
             tokio::select! {
                 biased;
+                at = reached => at.unwrap(),
                 early = deliver(old.clone(), first, None, false, WAIT_CAP) => {
                     panic!("the launch outlived its server: {}", early.is_ok())
                 }
-                at = reached => at.unwrap(),
             }
             stopped.send(()).unwrap();
             let transition = Transition {
@@ -4870,9 +4873,10 @@ IFS= read -r stop
                 token: owner.discord_token_hash.clone(),
             };
             let recover = || recover_channel((root, pool, owner), &transition, &wire);
-            while !core.world().down {
+            while launch_in_flight(&old.plan().nonce()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            assert!(core.world().down);
             recover().await;
             assert_eq!(stored(pool, owner).await.state, HostedState::Pending);
             assert_eq!(unfinished(root, channel).unwrap().len(), 1);
