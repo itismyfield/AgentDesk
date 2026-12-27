@@ -41,8 +41,10 @@ are fixtures and do not establish native runtime execution.
 
 PRs that change the packaging scripts or the release workflow build macOS ARM64,
 Windows x64 and Linux x64 artifacts without publishing. A PR that changes only the
-packaging tests runs them in the PR script checks without the native builds. A matching `vVERSION` tag or explicit publish dispatch must
-identify the selected commit. Publication waits for every native build and the
+packaging tests runs them in the PR script checks without the native builds.
+
+A matching `vVERSION` tag or explicit publish dispatch must identify the selected
+commit. Publication waits for every native build and the
 complete artifact verification. Creating an existing release fails; existing
 assets are not overwritten. Local execution of these packaging tests does not
 replace the three native CI builds.
