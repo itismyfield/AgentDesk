@@ -78,32 +78,19 @@ pub(crate) fn looks_like_explicit_repo_path(raw: &str) -> bool {
         && (bytes[2] == b'/' || bytes[2] == b'\\')
 }
 
-fn load_repo_resolution_config() -> Option<(crate::config::Config, PathBuf)> {
-    let config = crate::config::runtime_config_optional()?;
-    let base_dir = config
-        .runtime_source
-        .as_ref()?
-        .path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    Some((config, base_dir))
+fn configured_repo_dir(repo_id: &str) -> Option<String> {
+    mapped_dir(&crate::config::runtime_config_optional()?, repo_id)
 }
 
-fn configured_repo_dir(repo_id: &str) -> Option<String> {
-    let (config, base_dir) = load_repo_resolution_config()?;
+fn mapped_dir(config: &crate::config::Config, repo_id: &str) -> Option<String> {
+    let base_dir = config.runtime_source.as_ref()?.path.parent()?;
     let raw = config.github.repo_dirs.get(repo_id)?.trim();
     if raw.is_empty() {
         return None;
     }
 
     let path = crate::utils::format::expand_tilde_path(raw);
-    let resolved = if path.is_relative() {
-        base_dir.join(path)
-    } else {
-        path
-    };
-
+    let resolved = base_dir.join(path);
     Some(safe_canonicalize(&resolved).to_string_lossy().into_owned())
 }
 
@@ -131,49 +118,48 @@ pub fn is_no_repo_mapping_error(error: &str) -> bool {
 }
 
 pub fn resolve_repo_dir_for_id(repo_id: Option<&str>) -> Result<Option<String>, String> {
-    resolve_repo_mapping(repo_id, false)
+    match repo_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => resolve_repo_mapping(id, false).map(Some),
+        None => Ok(resolve_repo_dir()),
+    }
 }
 
 pub(crate) fn verified_repo_dir(id: &str) -> bool {
-    !id.is_empty()
-        && id.trim() == id
-        && resolve_repo_mapping(Some(id), true).is_ok_and(|path| path.is_some())
+    !id.is_empty() && id.trim() == id && resolve_repo_mapping(id, true).is_ok()
 }
 
-pub(super) fn resolve_repo_mapping(
-    repo_id: Option<&str>,
-    require_origin: bool,
-) -> Result<Option<String>, String> {
-    let requested = repo_id.map(str::trim).filter(|value| !value.is_empty());
-    let Some(requested) = requested else {
-        return Ok(resolve_repo_dir());
-    };
-
-    if let Some(mapped_dir) = configured_repo_dir(requested) {
-        ensure_git_worktree(&mapped_dir)?;
-        if let Some(actual_repo_id) = repo_id_for_dir(&mapped_dir) {
-            if !actual_repo_id.eq_ignore_ascii_case(requested) {
-                return Err(format!(
-                    "Configured repo dir '{}' resolves to '{}' instead of requested '{}'",
-                    mapped_dir, actual_repo_id, requested
-                ));
-            }
-        } else if require_origin {
-            return Ok(None);
-        }
-        return Ok(Some(mapped_dir));
+pub(super) fn resolve_repo_mapping(id: &str, require_origin: bool) -> Result<String, String> {
+    if let Some(dir) = configured_repo_dir(id) {
+        return check_mapping(id, dir, require_origin);
     }
+    resolve_repo_dir()
+        .filter(|dir| repo_id_for_dir(dir).is_some_and(|actual| actual.eq_ignore_ascii_case(id)))
+        .ok_or_else(|| unmapped(id))
+}
 
-    if let Some(default_dir) = resolve_repo_dir() {
-        if repo_id_for_dir(&default_dir).is_some_and(|id| id.eq_ignore_ascii_case(requested)) {
-            return Ok(Some(default_dir));
-        }
+pub(super) fn unmapped(id: &str) -> String {
+    format!(
+        "{NO_REPO_MAPPING_ERROR_PREFIX} '{id}'; configure github.repo_dirs.{id} in agentdesk config"
+    )
+}
+
+fn check_mapping(id: &str, dir: String, require_origin: bool) -> Result<String, String> {
+    let key = format!("github.repo_dirs.{id}");
+    ensure_git_worktree(&dir).map_err(|why| format!("{key}: {why}"))?;
+    match repo_id_for_dir(&dir) {
+        Some(actual) if !actual.eq_ignore_ascii_case(id) => Err(format!(
+            "{key}: Configured repo dir '{dir}' resolves to '{actual}' instead of requested '{id}'"
+        )),
+        None if require_origin => Err(format!("{key}: '{dir}' has no GitHub origin")),
+        _ => Ok(dir),
     }
+}
 
-    Err(format!(
-        "{NO_REPO_MAPPING_ERROR_PREFIX} '{}'; configure github.repo_dirs.{} in agentdesk config",
-        requested, requested
-    ))
+pub fn repo_warnings(config: &crate::config::Config) -> impl Iterator<Item = String> + '_ {
+    config.github.repo_dirs.keys().filter_map(|id| {
+        let dir = mapped_dir(config, id).ok_or_else(|| unmapped(id));
+        dir.and_then(|dir| check_mapping(id, dir, true)).err()
+    })
 }
 
 pub fn resolve_repo_dir_for_target(target_repo: Option<&str>) -> Result<Option<String>, String> {
