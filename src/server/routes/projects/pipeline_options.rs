@@ -101,21 +101,23 @@ fn model(by: Value) -> (String, Value) {
     (value, option)
 }
 
-fn models(saved: &[Value], sized: bool) -> Vec<Value> {
-    let threads = saved.iter().filter(|by| by["lane"].is_null());
-    let mut offered: Vec<_> = threads.cloned().collect();
-    for by in saved.iter().filter(|by| sized && by["lane"].is_null()) {
+fn models(threads: &[Value], sized: bool) -> Vec<Value> {
+    let mut offered = Vec::new();
+    for by in threads {
         let (agent, provider) = (&by["agent"], by["provider"].as_str().unwrap_or_default());
         offered.push(json!({"agent": agent, "provider": provider}));
-        for known in known_models(&ProviderKind::from_str_or_unsupported(provider)) {
-            offered.push(json!({"agent": agent, "provider": provider, "model": known.value}));
+        if sized {
+            offered.push(by.clone());
+            for known in known_models(&ProviderKind::from_str_or_unsupported(provider)) {
+                offered.push(json!({"agent": agent, "provider": provider, "model": known.value}));
+            }
         }
     }
     let options: BTreeMap<_, _> = offered.into_iter().map(model).collect();
     options.into_values().collect()
 }
 
-pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, saved: &[Value]) -> Value {
+pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, threads: &[Value]) -> Value {
     let stages = source["stages"].as_array().map_or(&[][..], Vec::as_slice);
     let definition = Definition::parse(source).ok();
     let mut roles = Vec::new();
@@ -124,7 +126,7 @@ pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, saved: &[Valu
             let (label, description) = role(id);
             let mut item = choice(id, label, description);
             let sized = definition.as_ref().is_some_and(|by| by.takes_model(id));
-            item["models"] = json!(models(saved, sized));
+            item["models"] = json!(models(threads, sized));
             roles.push(item);
         }
     }
