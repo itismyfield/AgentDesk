@@ -320,7 +320,7 @@ async fn o_passes_a_pending_its_successor_overwrote_and_binds_the_resolved_one()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
+async fn a_hosted_resume_passes_the_unwritten_fork_and_posts_once() {
     for start in [Resume::Registration, Resume::Hook, Resume::AfterReboot] {
         resume_after_unwritten_fork(start).await;
     }
@@ -383,7 +383,7 @@ async fn resume_after_unwritten_fork(start: Resume) {
         nonce,
     )
     .unwrap();
-    dedupe::install_herdr_execution(pane.tmux, nonce);
+    dedupe::install_hosted_execution(pane.tmux, nonce);
     if !matches!(start, Resume::Registration) {
         let payload = serde_json::json!({
             "session_id": session, "transcript_path": path, "source": "resume"
@@ -403,7 +403,7 @@ async fn resume_after_unwritten_fork(start: Resume) {
     }
     let binding = dedupe::runtime_binding_for_tmux_session(pane.tmux).unwrap();
     dedupe::register_launched_tmux_runtime_binding(pane.tmux, binding);
-    dedupe::release_herdr_execution(pane.tmux, nonce);
+    dedupe::release_hosted_execution(pane.tmux, nonce);
     let (stop, task) = running.unwrap_or_else(spawn);
     append(&path, &row("m1", "after resume"));
     polls(6).await;

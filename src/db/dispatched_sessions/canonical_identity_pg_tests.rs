@@ -962,7 +962,7 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
     let names = [
         "absent",
         "tmux",
-        "herdr",
+        "herdr_core",
         "process",
         "zellij",
         "unreadable",
@@ -989,7 +989,7 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
                     .execute(&pool)
                     .await
                     .unwrap();
-                    std::fs::write(marker("alias-old"), "herdr").unwrap();
+                    std::fs::write(marker("alias-old"), "herdr_core").unwrap();
                 }
                 _ => std::fs::write(marker(name), name).unwrap(),
             }
@@ -1212,7 +1212,7 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     let key = |n: &str| format!("test-host:{}", name(n));
     insert_session(&pool, &key("traced"), "idle", None).await;
     let marker = session_host::session_temp_path(&name("traced"), "host_kind");
-    std::fs::write(marker, "herdr").unwrap();
+    std::fs::write(marker, "herdr_core").unwrap();
 
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
@@ -1296,7 +1296,7 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
         }
     }
     let marker = session_host::session_temp_path("AgentDesk-claude-gch-traced", "host_kind");
-    std::fs::write(marker, "herdr").unwrap();
+    std::fs::write(marker, "herdr_core").unwrap();
 
     let probed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probe_key| {
@@ -2061,7 +2061,7 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
     let pool = db.connect_and_migrate().await;
     for (site_index, site) in ["explicit", "gc"].into_iter().enumerate() {
         let mut keys = Vec::new();
-        for (index, marker) in ["herdr", "process", "unknown", "unreadable"]
+        for (index, marker) in ["herdr_core", "process", "unknown", "unreadable"]
             .into_iter()
             .enumerate()
         {

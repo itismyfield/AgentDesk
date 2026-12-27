@@ -163,31 +163,31 @@ class E4ProviderBodyWait(unittest.TestCase):
         clock = [0.0]
         with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(driver.time, "sleep", side_effect=lambda t: clock.__setitem__(0, clock[0] + t)), \
-             patch.object(driver.herdr, "observe", return_value={"herdr": {}}):
+             patch.object(driver, "assert_cell_idle", return_value={"status":"idle"}):
             result = driver.run_scenario(scenario, args=args, client=client, run_id="run")
         client.send.assert_called_once()
         return result
 
     def test_notice_quoting_the_expected_text_does_not_satisfy_the_body_wait(self):
-        for cell, notice_bot in (("claude-herdr", None), ("codex-herdr", None),
-                                 ("claude-herdr", assertions.provider_bot_id("claude"))):
+        for cell, notice_bot in (("claude-hc", None), ("codex-hc", None),
+                                 ("claude-hc", assertions.provider_bot_id("claude"))):
             with self.subTest(cell=cell, notice_bot=notice_bot):
                 if notice_bot:
                     self.NOTICE_BOT = notice_bot
                 result = self.run_e4(cell, [])
                 self.assertEqual(result["status"], "fail", result)
-                self.assertIn("Herdr Discord marker timeout: DIRECT_E4_OK", result["reason"])
+                self.assertIn("DIRECT_E4_OK", result["reason"])
 
     def test_response_bot_body_satisfies_the_wait_and_other_bots_do_not(self):
         claude, codex = (assertions.provider_bot_id(p) for p in ("claude", "codex"))
-        for cell, author, status in (("claude-herdr", claude, "pass"), ("codex-herdr", codex, "pass"),
-                                     ("codex-herdr", claude, "fail"), ("claude-herdr", "999", "fail")):
+        for cell, author, status in (("claude-hc", claude, "pass"), ("codex-hc", codex, "pass"),
+                                     ("codex-hc", claude, "fail"), ("claude-hc", "999", "fail")):
             with self.subTest(cell=cell, author=author):
                 self.assertEqual(self.run_e4(cell, [author])["status"], status)
 
     def test_final_assertion_needs_the_provider_body_after_post_idle_refetch(self):
         claude = assertions.provider_bot_id("claude")
-        result = self.run_e4("claude-herdr", [claude], delete_bodies_after_first_fetch=True)
+        result = self.run_e4("claude-hc", [claude], delete_bodies_after_first_fetch=True)
         self.assertEqual(result["status"], "fail", result)
         self.assertIn("provider bot", result["reason"])
         window = _window({"id": "12", "content": "-# ⌨️ DIRECT_E4_OK",
@@ -1141,7 +1141,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
         for raw in ("E-999", "E-1,E-999", "E-1-extra", " , ", "E-29", "E-1,E-29"):
             with self.subTest(raw=raw):
                 args = Namespace(
-                    base_url="http://agentdesk.test", cell="claude-herdr", channel_id="222",
+                    base_url="http://agentdesk.test", cell="claude-hc", channel_id="222",
                     thread_channel_id=None, scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"),
                     filter=raw, output="/unused/direct-filter-output", dry_run=False,
                     allow_destructive=False, reset_before_each=True,
@@ -1176,7 +1176,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
                     args = Namespace(
                         base_url="http://agentdesk.test", config="/unused/config.yaml",
                         scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                        cells="claude-herdr", filter=raw, output=str(Path(tmp) / "sentinel"),
+                        cells="claude-hc", filter=raw, output=str(Path(tmp) / "sentinel"),
                         twice=False, dry_run=True, allow_destructive=False,
                         reset_before_each=True, queue_runtime_root="/unused/runtime",
                         turn_start_timeout_s=1,
@@ -1186,7 +1186,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
                     stderr = io.StringIO()
                     with (
                         patch.object(matrix, "parse_args", return_value=args),
-                        patch.object(matrix, "load_channel_ids", return_value={"claude-herdr": "222"}) as config,
+                        patch.object(matrix, "load_channel_ids", return_value={"claude-hc": "222"}) as config,
                         patch.object(matrix, "load_cross_channel_scenarios", return_value=[]) as cross,
                         patch.object(matrix, "load_restart_guard_scenarios", return_value=[]) as restart,
                         patch("pathlib.Path.mkdir") as mkdir,
@@ -1215,19 +1215,19 @@ class ScenarioFilterFailClosed(unittest.TestCase):
             proc = subprocess.run(
                 ["env", "AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1", sys.executable, str(ROOT / "scripts/e2e/run_multi_provider_matrix.py"),
                  "--config", str(config), "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                 "--output", str(output), "--dry-run", "--allow-destructive", "--cells", "claude-herdr,codex-herdr",
+                 "--output", str(output), "--dry-run", "--allow-destructive", "--cells", "claude-hc,codex-hc",
                  "--filter", "E-999", "--filter", " E-17, E-17, "],
                 cwd=ROOT, check=False, capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             report = json.loads((output / "matrix.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["cells"], ["claude-herdr", "codex-herdr"])
+        self.assertEqual(report["cells"], ["claude-hc", "codex-hc"])
         self.assertEqual(report["cross_channel_scenarios"], [])
         self.assertEqual(report["restart_guard_scenarios"], ["E-17"])
         self.assertEqual(len(report["results"]), 3)
         cells = [row for row in report["results"] if row["kind"] == "cell"]
         self.assertEqual([(row["cell"], row["provider_identity"]["cell"]) for row in cells],
-                         [("claude-herdr", "claude-herdr"), ("codex-herdr", "codex-herdr")])
+                         [("claude-hc", "claude-hc"), ("codex-hc", "codex-hc")])
         for row in cells:
             self.assertFalse(row["ok"])
             self.assertTrue(row["execution_ok"])
@@ -1247,7 +1247,7 @@ class TargetHealthContract(unittest.TestCase):
         detail.update(counters or {"global_active": 1, "global_finalizing": 1})
         public = {"status": "healthy", "ok": True, "fully_recovered": True, **(health or {})}
         params = options or {}
-        binding = {"channel_id": "42", "cell": "codex-herdr", **target}
+        binding = {"channel_id": "42", "cell": "codex-hc", **target}
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, public)], "/api/health/detail": [(200, detail)],
         })):
@@ -1366,7 +1366,7 @@ class TargetHealthR2Contract(unittest.TestCase):
         client.fetch_messages.return_value = []
         scenario = {"id": "offline-health-r2", "agent_mode": "controlled", "coverage_class": "live",
                     "requires_thread_channel": True, "steps": [{"assert_health": options}], "assertions": []}
-        args = Namespace(cell="codex-herdr", channel_id="42", thread_channel_id="84", dry_run=False,
+        args = Namespace(cell="codex-hc", channel_id="42", thread_channel_id="84", dry_run=False,
                          reset_before_each=False, allow_destructive=False, queue_runtime_root="unused")
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, {"status": "healthy", "ok": True, "fully_recovered": True})],
@@ -1426,28 +1426,22 @@ class E35CurrentRunContract(unittest.TestCase):
                     for message in messages:
                         message["timestamp"] = (stamp + driver.dt.timedelta(seconds=int(message["id"]))).isoformat()
                     client.wait_for_message.return_value = (body, [body])
-                    client.fetch_messages.side_effect = [messages] if cell.endswith("-herdr") else [[], messages, messages]
+                    client.fetch_messages.side_effect = [[], messages, messages]
                     args = Namespace(base_url=client.base_url, cell=cell, channel_id="42", thread_channel_id=None,
                                      dry_run=False, reset_before_each=True,
                                      allow_destructive=False, queue_runtime_root="unused", final_refetches=1)
-                    with patch.object(driver.herdr, "observe", return_value={"herdr": {}}), \
-                         patch.object(driver, "durable_probe_safety_gate", return_value={"status": "idle"}) as safety, \
+                    with patch.object(driver, "durable_probe_safety_gate", return_value={"status": "idle"}) as safety, \
                          patch.object(driver.durable_delivery, "poll_records", return_value={"status": "evaluated"}) as receipt, \
                          patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
                          patch.object(driver, "reset_channel_state") as reset, patch.object(driver.time, "sleep"):
                         result = driver.run_scenario(scenario, args=args, run_id="current-run", client=client)
-                    expected_status = "not_applicable" if cell.endswith("-herdr") and expected == "pass" else expected
-                    self.assertEqual(result["status"], expected_status, result)
+                    self.assertEqual(result["status"], expected, result)
                     if expected == "fail":
                         self.assertIn(result["failure_attribution"]["source"], ("assertion", "assertions"))
                     client.send.assert_called_once_with("42", driver.wait_timeout.expand_markers(original["steps"][0]["send_discord_prompt"], "current-run"))
                     client.send_prompt.assert_not_called()
-                    if cell.endswith("-herdr"):
-                        receipt.assert_not_called()
-                        safety.assert_not_called()
-                    else:
-                        receipt.assert_called_once_with(Path("unused"), provider="claude", channel_id="42", message_id="3")
-                        self.assertEqual(safety.call_count, 2)
+                    receipt.assert_called_once_with(Path("unused"), provider=driver.cell_provider(cell), channel_id="42", message_id="3")
+                    self.assertEqual(safety.call_count, 2)
                     reset.assert_not_called()
         self.assertEqual(scenario, original)
 
@@ -1473,7 +1467,7 @@ class UnknownCellAdmission(unittest.TestCase):
             side_effect.assert_not_called()
 
     def test_matrix_cli_rejects_unknown_cell_before_side_effects(self):
-        for cells in ("obsolete-cell", "claude-herdr,obsolete-cell"):
+        for cells in ("obsolete-cell", "claude-hc,obsolete-cell"):
             with (
                 self.subTest(cells=cells),
                 patch.object(sys, "argv", ["matrix", "--cells", cells, "--scenarios",
@@ -1574,7 +1568,7 @@ class RequiredCompletionWait(unittest.TestCase):
             patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}),
         ):
             try:
-                record = driver.run_one_cell(scenario=scenario, cell="claude-herdr", channel_id="offline",
+                record = driver.run_one_cell(scenario=scenario, cell="claude-hc", channel_id="offline",
                     client=client, run_id=self.RUN, dry_run=False,
                     args=Namespace(base_url=client.base_url, queue_runtime_root="/offline-denied"))
             except driver.ScenarioStepAssertionError as error:
@@ -1761,88 +1755,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class HerdrHealthAssertions(unittest.TestCase):
-    def fixture(self):
-        return {'status': 'healthy', 'fully_recovered': True, 'degraded_reasons': [], 'herdr': {'admission': 'open', 'restart_required': False,
-                'configured_channels': ['41'], 'channel_endpoints': {'41': 'test'}, 'endpoints': {'test': {'local': True}},
-                'reconnect': {'channels': 1, 'published': 1,
-                'withheld': 0, 'unknown': 0, 'pending': 0}}}
-
-    def row(self):
-        return {'other_input_holds': [], 'executions': [{'channel': '41', 'provider': 'claude', 'state': 'bound',
-                 'pane': 'provider_running', 'launch_evidence': 'recorded', 'nonce': 'one', 'input_hold': None}]}
-
-    def test_ready_and_published(self):
-        from tui_relay import herdr
-        herdr.ready(self.fixture(), endpoint='test', channel='41')
-        self.assertEqual(herdr.current_row(self.row(), channel='41', provider='claude')['nonce'], 'one')
-
-    def test_preflight_fails_closed(self):
-        from tui_relay import herdr
-        for key, value in [('admission', 'stopped(env)'), ('configured_channels', ['42']),
-                           ('endpoints', {'other': {'local': True}}), ('endpoints', None),
-                           ('channel_endpoints', None), ('channel_endpoints', {}),
-                           ('channel_endpoints', {'41': []}), ('channel_endpoints', {'41': 'unknown'})]:
-            data = self.fixture()
-            data['herdr'][key] = value
-            with self.subTest(key=key, value=value), self.assertRaises(assertions.AssertionError):
-                herdr.ready(data, endpoint='test', channel='41')
-        with self.assertRaises(assertions.AssertionError):
-            herdr.ready({}, endpoint='test', channel='41')
-
-    def test_missing_cli_hold_is_not_proof_of_a_clean_target(self):
-        from tui_relay import herdr
-        status = self.row()
-        del status['executions'][0]['input_hold']
-        with self.assertRaisesRegex(assertions.AssertionError, 'incomplete'):
-            herdr.current_row(status, channel='41', provider='claude', cold=True)
-
-    def test_restart_counts_do_not_prove_target_row_alone(self):
-        from tui_relay import herdr
-        for status in ({}, {'executions': []}, {'executions': self.row()['executions'] * 2}):
-            with self.assertRaises(assertions.AssertionError):
-                herdr.current_row(status, channel='41', provider='claude')
-        for key, value in [('channel', '42'), ('provider', 'codex'), ('state', 'pending'),
-                           ('pane', 'root_replaced'), ('pane', 'unreadable'), ('launch_evidence', 'none'),
-                           ('input_hold', {}), ('nonce', '')]:
-            status = self.row()
-            status['executions'][0][key] = value
-            with self.subTest(key=key), self.assertRaises(assertions.AssertionError):
-                herdr.current_row(status, channel='41', provider='claude')
-
-    def test_mixed_endpoints_accept_only_the_channels_own_local_binding(self):
-        from tui_relay import herdr
-        book, mini = 'mac-book-user', 'mac-mini-user'
-        payload = self.fixture()
-        block = payload['herdr']
-        block.update(configured_channels=['41', '42', '43'], channel_endpoints={'41': book, '42': book, '43': mini},
-                     endpoints={mini: {'local': False}, book: {'local': True}, 'other-local': {'local': True}})
-        for channel in ('41', 42):
-            self.assertIs(herdr.ready(payload, endpoint=book, channel=channel), block)
-        for channel, selected in (('43', mini), ('43', book), ('41', 'other-local'), ('44', book), ('41', None)):
-            with self.subTest(channel=channel, selected=selected), self.assertRaises(assertions.AssertionError):
-                herdr.ready(payload, endpoint=selected, channel=channel)
-
-    def test_local_key_cannot_bless_mixed_remote_mapping(self):
-        from tui_relay import herdr
-        payload = self.fixture()
-        payload['herdr']['endpoints']['remote'] = {'local': False}
-        payload['herdr']['channel_endpoints']['41'] = 'remote'
-        with self.assertRaisesRegex(assertions.AssertionError, 'explicitly selected and local'):
-            herdr.ready(payload, endpoint='test', channel='41')
-
-    def test_observe_uses_only_health_and_readonly_status(self):
-        from tui_relay import herdr
-        args = Namespace(base_url='http://127.0.0.1:8797', channel_id='41', cell='claude-herdr',
-                         herdr_endpoint='test', herdr_status_bin='/test/agentdesk')
-        with patch.object(driver, '_read_api_json', return_value=(200, self.fixture())) as health, \
-             patch.object(herdr.subprocess, 'run', return_value=Namespace(stdout=json.dumps(self.row()))) as status:
-            result = herdr.observe(driver, args)
-        health.assert_called_once_with(args.base_url, '/api/health/detail', timeout=5)
-        status.assert_called_once_with(['/test/agentdesk', 'herdr', 'status'], capture_output=True, text=True, check=True, timeout=30)
-        self.assertEqual(result['row']['nonce'], 'one')
-
-
 class DeliverHarnessContract(unittest.TestCase):
     def test_deliver_http_route_body_and_response(self):
         from tui_relay import discord
@@ -1866,12 +1778,12 @@ class DeliverHarnessContract(unittest.TestCase):
         step = {'deliver_prompt': {'text': 'marker {run_id}'}}
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(assertions.AssertionError, 'AGENTDESK_E2E_DELIVER_AUTHOR_ID'):
-                driver.deliver_step(client, step, cell='claude-herdr', run_id='run', channel_id='41', record=record)
+                driver.deliver_step(client, step, cell='claude-hc', run_id='run', channel_id='41', record=record)
         client.deliver.assert_not_called()
         with patch.dict(os.environ, {'AGENTDESK_E2E_DELIVER_AUTHOR_ID': '123'}):
-            driver.deliver_step(client, step, cell='claude-herdr', run_id='run', channel_id='41', record=record)
+            driver.deliver_step(client, step, cell='claude-hc', run_id='run', channel_id='41', record=record)
             with self.assertRaisesRegex(assertions.AssertionError, 'unsupported deliver options'):
-                driver.deliver_step(client, {'deliver_prompt': {'text': 'hello', 'author': '999'}}, cell='claude-herdr', run_id='run', channel_id='41', record=record)
+                driver.deliver_step(client, {'deliver_prompt': {'text': 'hello', 'author': '999'}}, cell='claude-hc', run_id='run', channel_id='41', record=record)
         client.deliver.assert_called_once_with('adk-claude-tui-e2e', '[E2E:DELIVER:run-scenario-deliver-0]\nmarker run', '123', 'adk-claude-tui-e2e', 'run-scenario-deliver-0')
         self.assertEqual(record['deliver_results'][0]['delivery'], 'injected')
         driver.run_assertion({'deliver_result': {'delivery': ['injected'], 'inject_veto': [None]}}, window=assertions.Window('1'), record=record)
@@ -1906,7 +1818,7 @@ class DeliverHarnessContract(unittest.TestCase):
         no_placeholder.assert_called_once_with(window)
         completion.assert_called_once_with(window, exact=2, marker='run-body')
 
-    def test_deliver_dispatch_for_both_herdr_workers(self):
+    def test_deliver_dispatch_for_both_hc_workers(self):
         scenario = {'id': 'deliver-test', 'agent_mode': 'real_live', 'coverage_class': 'live',
                     'steps': [{'deliver_prompt': 'test {run_id}', 'post_send_sleep_s': 0.5}],
                     'assertions': [{'deliver_result': {'delivery': ['queued'], 'inject_veto': [None]}}]}
@@ -1920,7 +1832,7 @@ class DeliverHarnessContract(unittest.TestCase):
                              queue_runtime_root='unused', final_refetches=1, thread_channel_id=None)
             with patch.dict(os.environ, {'AGENTDESK_E2E_DELIVER_AUTHOR_ID': '123'}), \
                  patch.object(driver, 'assert_cell_idle', return_value={'status': 'idle'}), \
-                 patch.object(driver.herdr, 'observe', return_value={'herdr': {}}), patch.object(driver.time, 'sleep') as sleep:
+                 patch.object(driver.time, 'sleep') as sleep:
                 result = driver.run_scenario(scenario, args=args, client=client, run_id='run')
             self.assertEqual(result['status'], 'pass', result)
             self.assertEqual(result['deliver_results'][0]['reason'], 'turn_active')
@@ -1928,14 +1840,14 @@ class DeliverHarnessContract(unittest.TestCase):
             self.assertIn(((0.5,), {}), [(c.args, c.kwargs) for c in sleep.call_args_list])
 
 
-class HerdrReviewRepairs(unittest.TestCase):
+class hcReviewRepairs(unittest.TestCase):
     def load(self, **values):
         import yaml
-        scenario = {'id': 'repair', 'cells': ['claude-herdr'], 'agent_mode': 'real_live',
+        scenario = {'id': 'repair', 'cells': ['claude-hc'], 'agent_mode': 'real_live',
                     'coverage_class': 'live', 'steps': [], 'assertions': [], **values}
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'scenario.yaml').write_text(yaml.safe_dump(scenario))
-            return driver.load_scenarios(Path(tmp), cell='claude-herdr')
+            return driver.load_scenarios(Path(tmp), cell='claude-hc')
 
     def test_schema_rejects_scalar_typo_and_unsupported_options_before_send(self):
         cases = [dict(steps=['send_prompt']),
@@ -1972,19 +1884,19 @@ class HerdrReviewRepairs(unittest.TestCase):
         client = MagicMock()
         client.deliver.return_value = {'delivery': 'started', 'channel_id': '41'}
         with patch.dict(os.environ, {'AGENTDESK_E2E_DELIVER_AUTHOR_ID': '123'}):
-            for run in ('matrix-a-p1-claude-herdr', 'matrix-a-p2-claude-herdr', 'matrix-b-p1-claude-herdr'):
+            for run in ('matrix-a-p1-claude-hc', 'matrix-a-p2-claude-hc', 'matrix-b-p1-claude-hc'):
                 record = {'id': 'G1'}
-                driver.deliver_step(client, {'deliver_prompt': 'hello'}, cell='claude-herdr', run_id=run, channel_id='41', record=record)
+                driver.deliver_step(client, {'deliver_prompt': 'hello'}, cell='claude-hc', run_id=run, channel_id='41', record=record)
             calls = client.deliver.call_args_list
             self.assertEqual(len({c.args[1] for c in calls}), 3)
             self.assertEqual(len({c.args[4] for c in calls}), 3)
             self.assertTrue(all(c.args[0] == 'adk-claude-tui-e2e' for c in calls))
             with self.assertRaisesRegex(assertions.AssertionError, 'unsupported.*agent'):
-                driver.deliver_step(client, {'deliver_prompt': {'text': 'hello', 'agent': 'production-agent'}}, cell='claude-herdr', run_id='run', channel_id='41', record={})
+                driver.deliver_step(client, {'deliver_prompt': {'text': 'hello', 'agent': 'production-agent'}}, cell='claude-hc', run_id='run', channel_id='41', record={})
             self.assertEqual(client.deliver.call_count, 3)
             client.deliver.return_value['channel_id'] = '999'
             with self.assertRaisesRegex(assertions.AssertionError, 'channel'):
-                driver.deliver_step(client, {'deliver_prompt': 'hello'}, cell='claude-herdr', run_id='run', channel_id='41', record={})
+                driver.deliver_step(client, {'deliver_prompt': 'hello'}, cell='claude-hc', run_id='run', channel_id='41', record={})
 
     def test_matrix_partial_evidence_is_not_pass(self):
         for totals, expected in [({'pass': 1}, 'pass'), ({'not_applicable': 1}, 'partial'),
@@ -1993,27 +1905,18 @@ class HerdrReviewRepairs(unittest.TestCase):
             with self.subTest(totals=totals):
                 self.assertEqual(matrix.evidence_status(totals), expected)
 
-    def test_restart_target_mismatch_preflight_and_incarnation_carry(self):
-        from tui_relay import herdr
-        scenario = {'steps': [{'restart_dcserver': {}}]}
-        for url, target in [('http://127.0.0.1:8797', 'release'), ('http://127.0.0.1:8791', 'dev')]:
-            with self.assertRaisesRegex(ValueError, 'restart target'):
-                herdr.validate_restart_binding(scenario, Namespace(base_url=url, restart_target_override=target))
-        checks = {r['check'] for r in herdr.omissions(scenario)}
-        self.assertNotIn('server_incarnation_changed', checks)
-
     def test_matrix_rejects_cross_provider_actual_channel_alias(self):
         with self.assertRaisesRegex(ValueError, 'same actual channel'):
-            matrix.validate_channel_bindings({'claude-herdr': '41', 'codex-herdr': '41'})
-        matrix.validate_channel_bindings({'claude-herdr': '41', 'codex-herdr': '42'})
+            matrix.validate_channel_bindings({'claude-hc': '41', 'codex-hc': '41'})
+        matrix.validate_channel_bindings({'claude-hc': '41', 'codex-hc': '42'})
 
     def test_e22_excludes_codex_without_shell_capability(self):
-        scenarios = driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='codex-herdr')
+        scenarios = driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='codex-hc')
         self.assertNotIn('E-22', [s['id'] for s in scenarios])
-        self.assertIn('E-22', [s['id'] for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-herdr')])
+        self.assertIn('E-22', [s['id'] for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-hc')])
 
     def test_cli_run_id_is_explicit_and_default_is_unique(self):
-        with patch.object(sys, 'argv', ['driver', '--cell', 'claude-herdr', '--channel-id', '41', '--run-id', 'source-compare-run']):
+        with patch.object(sys, 'argv', ['driver', '--cell', 'claude-hc', '--channel-id', '41', '--run-id', 'source-compare-run']):
             self.assertEqual(driver.parse_args().run_id, 'source-compare-run')
-        with patch.object(sys, 'argv', ['driver', '--cell', 'claude-herdr', '--channel-id', '41']):
+        with patch.object(sys, 'argv', ['driver', '--cell', 'claude-hc', '--channel-id', '41']):
             self.assertNotEqual(driver.parse_args().run_id, driver.parse_args().run_id)

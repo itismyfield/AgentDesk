@@ -61,7 +61,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     let mut bound = record(&owner, "nonce-owner", HostedState::Bound);
     let at = bound.location.as_mut().unwrap();
     (at.execution_node, at.endpoint_config_key) = ("other".into(), "other-endpoint".into());
-    (at.socket_addr, at.named_session) = ("/adk/herdr/agentdesk.sock".into(), "agentdesk".into());
+    (at.socket_addr, at.named_session) = ("/adk/hosted/agentdesk.sock".into(), "agentdesk".into());
     seed(Some(serde_json::to_value(&bound).unwrap())).await;
     let unavailable = check().await.unwrap_err().to_string();
     assert!(

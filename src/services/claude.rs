@@ -12,10 +12,10 @@ use crate::services::provider::{CancelToken, ProviderKind};
 #[cfg(unix)]
 pub mod fresh_notice;
 #[cfg(unix)]
-pub mod herdr_stop_restored;
+pub mod hosted_stop_restored;
 #[cfg(unix)]
-pub mod herdr_turn;
-pub mod herdr_unanswered_stop;
+pub mod hosted_turn;
+pub mod hosted_unanswered_stop;
 #[cfg(unix)]
 pub mod session_handoff;
 

@@ -21,7 +21,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
         | M::CancelActiveTurn { .. }
-        | M::CancelActiveTurnIfCurrentUnlessHerdr { .. }
+        | M::CancelActiveTurnIfCurrentUnlessHosted { .. }
         | M::CancelActiveBackgroundTurnIfCurrent { .. }
         | M::TryStartTurn { .. }
         | M::RecoveryKickoff { .. }

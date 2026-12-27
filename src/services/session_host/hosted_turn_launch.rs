@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::thread_host::{end_switch, herdr_parent, switch_resume, switching};
+use super::thread_host::{end_switch, hosted_parent, switch_resume, switching};
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
@@ -16,18 +16,19 @@ use super::{
 };
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
+    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
     HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState, ProcessStamp,
-    record_launch_evidence_pg,
+    RETIRED_HOST, record_launch_evidence_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::claude::herdr_turn::first_input::{
-    Notice, Written, before_payload, ready_write, run_input, watch_retry,
+use crate::services::agy_acp::relay::launch::CreateView;
+use crate::services::claude::hosted_turn::first_input::{
+    Written, before_payload, ready_write, run_input, watch_retry,
 };
-use crate::services::claude::herdr_turn::{
-    Attached, HerdrTurn, HerdrTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
+use crate::services::claude::hosted_turn::{
+    Attached, HostedTurn, HostedTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
     not_held, prompt_recorded, retry_probe, start_logged,
 };
 use crate::services::claude_tui::composer_lock::with_composer_mutation_lock;
@@ -37,36 +38,35 @@ use crate::services::claude_tui::host_input::{
 };
 use crate::services::claude_tui::input::{EffectPhase, PreparationHold};
 use crate::services::claude_tui::owner_input::{Lineage, first_key_held};
-use crate::services::codex::herdr_turn::{
-    self as codex_turn, CodexHerdrPorts, CodexHerdrTurn, CodexSeat, hook_logged, prompt_logged,
+use crate::services::codex::hosted_turn::{
+    self as codex_turn, CodexHostedPorts, CodexHostedTurn, CodexSeat, hook_logged, prompt_logged,
     verified_start,
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
-use crate::services::herdr_launch::{
-    ChildLaunchPlan, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchError, HerdrLaunchOutcome,
-    Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope, retire_own_pending,
-    retire_unsent, unplaced::launch_in_flight,
+use crate::services::hosted_launch::RecordedRelay;
+use crate::services::hosted_launch::{
+    ChildLaunchPlan, HostedLaunchEndpoint, HostedLaunchError, HostedLaunchOutcome,
+    HostedLaunchRequest, Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope,
+    retire_own_pending, retire_unsent, unplaced::launch_in_flight,
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
+use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub fn claude(
-    turn: HerdrTurn<'_>,
+    turn: HostedTurn<'_>,
     kind: HostKind,
     child: Option<ChildLaunchPlan>,
-    ports: &dyn HerdrTurnPorts,
+    ports: &dyn HostedTurnPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    if kind == HostKind::Herdr {
-        return dispatch::execute_planned(turn, child, ports, sender);
-    }
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
-    let source = |turn: &HerdrTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
-        let launch = |turn: &HerdrTurn<'_>, child, lineage| {
+    let source = |turn: &HostedTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
+        let launch = |turn: &HostedTurn<'_>, child, lineage| {
             let (child, start) = (
                 turn.launch_child(child)?,
                 place.starter(turn.model, turn.effort)?,
@@ -80,7 +80,7 @@ pub fn claude(
         let after = |lineage| {
             let row = place.row(record)?;
             let child = turn.plan_child(Some(&row), row.session_key())?;
-            let turn = HerdrTurn {
+            let turn = HostedTurn {
                 row: Some(&row.record),
                 ..turn.clone()
             };
@@ -116,39 +116,37 @@ pub fn claude(
 }
 
 pub fn codex(
-    turn: CodexHerdrTurn<'_>,
+    turn: CodexHostedTurn<'_>,
     kind: HostKind,
     child: Option<ChildLaunchPlan>,
-    ports: &dyn CodexHerdrPorts,
+    ports: &dyn CodexHostedPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    if kind == HostKind::Herdr {
-        return codex_turn::execute_planned(turn, child, ports, sender);
-    }
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
     place.running(turn.row)?;
-    let pending = |turn: &CodexHerdrTurn<'_>, record: &HostedExecution, _: codex_turn::Kept<'_>| {
-        let Some(core) = place.earlier(record)? else {
-            return Ok(false);
-        };
-        let nonce = &record.execution_nonce;
-        if hook_logged(turn.channel_id, &owner.logical_key, nonce)? {
-            let (source, _) = verified_start(turn.channel_id, &owner.logical_key, nonce)?;
-            let bound = ports.attach(&owner, record, &source, &|| core.confirmed())?;
-            return Err(format!(
-                "codex execution {nonce} already took a prompt; bound now: {bound}"
-            ));
-        }
-        if matches!(core.host().observe_status(core.session()),
+    let pending =
+        |turn: &CodexHostedTurn<'_>, record: &HostedExecution, _: codex_turn::Kept<'_>| {
+            let Some(core) = place.earlier(record)? else {
+                return Ok(false);
+            };
+            let nonce = &record.execution_nonce;
+            if hook_logged(turn.channel_id, &owner.logical_key, nonce)? {
+                let (source, _) = verified_start(turn.channel_id, &owner.logical_key, nonce)?;
+                let bound = ports.attach(&owner, record, &source, &|| core.confirmed())?;
+                return Err(format!(
+                    "codex execution {nonce} already took a prompt; bound now: {bound}"
+                ));
+            }
+            if matches!(core.host().observe_status(core.session()),
             HostStatusObservation::Reported(now) if now.state == Osc7501State::Working)
-        {
-            return Err(format!("codex execution {nonce} works but sent no hook"));
-        }
-        core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
-        place.retire(record)?;
-        Ok(false)
-    };
+            {
+                return Err(format!("codex execution {nonce} works but sent no hook"));
+            }
+            core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
+            place.retire(record)?;
+            Ok(false)
+        };
     let launcher = || place.starter(None, None);
     let still = registry::input_waits_for_still_screen(kind);
     let ran = codex_turn::execute_on::<CoreExecution>(
@@ -159,12 +157,14 @@ pub fn codex(
 }
 
 #[derive(Clone)]
-struct Place<'a> {
+pub(crate) struct Place<'a> {
+    relay: RecordedRelay,
+    gateway: Option<(&'a OwnershipGate, u64)>,
     pool: &'a PgPool,
     channel: u64,
     owner: &'a HostedOwner,
     kind: HostKind,
-    endpoint: &'a HerdrLaunchEndpoint,
+    endpoint: &'a HostedLaunchEndpoint,
     runtime: Handle,
 }
 
@@ -178,9 +178,11 @@ impl<'a> Place<'a> {
     fn new(
         pool: &'a PgPool,
         (channel, owner): (u64, &'a HostedOwner),
-        (kind, endpoint): (HostKind, &'a HerdrLaunchEndpoint),
+        (kind, endpoint): (HostKind, &'a HostedLaunchEndpoint),
     ) -> Result<Self, String> {
         Ok(Self {
+            relay: None,
+            gateway: None,
             pool,
             channel,
             owner,
@@ -188,6 +190,28 @@ impl<'a> Place<'a> {
             endpoint,
             runtime: Handle::try_current().map_err(|error| error.to_string())?,
         })
+    }
+
+    pub(crate) fn recorded(
+        pool: &'a PgPool,
+        at: (u64, &'a HostedOwner),
+        endpoint: (HostKind, &'a HostedLaunchEndpoint),
+        relay: RecordedRelay,
+        gate: (&'a OwnershipGate, u64),
+    ) -> Result<Self, String> {
+        let mut place = Self::new(pool, at, endpoint)?;
+        place.relay = relay;
+        place.gateway = Some(gate);
+        Ok(place)
+    }
+
+    fn admitted<T>(&self, effect: impl FnOnce() -> T) -> Result<T, String> {
+        let Some((gate, epoch)) = self.gateway else {
+            return Ok(effect());
+        };
+        gate.admit(|now| (now == epoch).then(effect))
+            .flatten()
+            .ok_or_else(|| "agy gateway changed".into())
     }
 
     fn host(&self) -> Result<Box<dyn InteractiveSessionHost>, String> {
@@ -201,7 +225,7 @@ impl<'a> Place<'a> {
             execution_node: self.endpoint.execution_node.clone(),
             endpoint_config_key: self.endpoint.config_key.clone(),
             socket_addr: self.endpoint.socket_addr.clone(),
-            named_session: self.endpoint.herdr_session.clone(),
+            named_session: self.endpoint.session_name.clone(),
             pane_id: handle,
         }
     }
@@ -216,6 +240,11 @@ impl<'a> Place<'a> {
         if record.state == HostedState::Retired {
             return Ok(None);
         }
+        self.validate_target(record)?;
+        Ok(Some(record))
+    }
+
+    fn validate_target(&self, record: &HostedExecution) -> Result<(), String> {
         let here = |launch: &HostedLaunch| {
             launch.host == self.kind.as_str()
                 && launch.endpoint_config_key == self.endpoint.config_key
@@ -228,9 +257,9 @@ impl<'a> Place<'a> {
             )),
             (None, launch) if !launch.as_ref().is_some_and(here) => Err(format!(
                 "only {} can tell what the last launch left",
-                launch.as_ref().map_or(HERDR_HOST, |launch| &launch.host)
+                launch.as_ref().map_or(RETIRED_HOST, |launch| &launch.host)
             )),
-            _ => Ok(Some(record)),
+            _ => Ok(()),
         }
     }
 
@@ -239,7 +268,11 @@ impl<'a> Place<'a> {
         at.is_some_and(|at| *at == self.location(at.pane_id.clone()))
     }
 
-    fn starter(&self, model: Option<&str>, effort: Option<&str>) -> Result<Box<Start<'a>>, String> {
+    pub(crate) fn starter(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Box<Start<'a>>, String> {
         let (place, host) = (self.clone(), self.host()?);
         let core = HostedLaunch {
             host: self.kind.as_str().to_owned(),
@@ -255,7 +288,7 @@ impl<'a> Place<'a> {
 
     fn retired_for_settings(
         &self,
-        turn: &HerdrTurn<'_>,
+        turn: &HostedTurn<'_>,
         record: &HostedExecution,
     ) -> Result<bool, String> {
         let nonce = &record.execution_nonce;
@@ -288,12 +321,12 @@ impl<'a> Place<'a> {
     fn create(
         &self,
         (host, core): (&dyn InteractiveSessionHost, HostedLaunch),
-        launch: HerdrLaunch,
+        launch: HostedLaunchRequest,
         prepare: Prepare<'_>,
         resume: Option<ResumePreparation>,
-    ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+    ) -> Result<HostedLaunchOutcome, HostedLaunchError> {
         let parent =
-            herdr_parent(self.channel).map_err(|why| HerdrLaunchError::NotSent(why.into()))?;
+            hosted_parent(self.channel).map_err(|why| HostedLaunchError::NotSent(why.into()))?;
         let labels = [
             ("adk_provider", Some(self.owner.provider.clone())),
             ("adk_channel", Some(self.owner.channel_id.clone())),
@@ -303,7 +336,7 @@ impl<'a> Place<'a> {
         let labels: Vec<_> = (labels.into_iter())
             .filter_map(|(name, value)| Some((name, value?)))
             .collect();
-        let reserved = reserve_alone(self.pool, launch, prepare, resume, core);
+        let reserved = reserve_alone(self.pool, launch, prepare, resume, core, &self.relay);
         let reserved = self.runtime.block_on(reserved)?;
         let nonce = reserved.in_flight.nonce().to_owned();
         let program = format!("exec {}", reserved.command.command);
@@ -318,7 +351,7 @@ impl<'a> Place<'a> {
             labels: &labels,
         };
         let proceed = self.runtime.block_on(async {
-            use super::{herdr::external_probe::available, thread_host::registration};
+            use super::{hosted::external_probe::available, thread_host::registration};
             use crate::db::dispatched_sessions::hosted_execution::external::detached;
             !detached(self.pool, &self.owner.channel_id)
                 .await
@@ -326,13 +359,29 @@ impl<'a> Place<'a> {
                 && (registration(self.channel).is_none()
                     || available(self.channel, &self.owner.provider).await)
         });
+        let create = || {
+            if let Some(relay) = &self.relay {
+                let witness =
+                    super::hosted::transport::socket_witness(Path::new(&self.endpoint.socket_addr))
+                        .map_err(|e| format!("{e:?}"))?;
+                relay.admit(CreateView {
+                    endpoint: self.endpoint,
+                    label: &self.owner.logical_key,
+                    nonce: &nonce,
+                    cwd: spec.cwd,
+                    command: &reserved.command.command,
+                    witness: &witness,
+                })?;
+            }
+            self.admitted(|| make(host, &spec))
+        };
         let made = match reserved.checked.begin_effect() {
-            Ok(_permit) if proceed => make(host, &spec),
+            Ok(_permit) if proceed => create().unwrap_or_else(Made::Nothing),
             Ok(_) => Made::Nothing("the registered conversation is unavailable".into()),
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
-            Ok(HerdrLaunchOutcome::Indeterminate {
+            Ok(HostedLaunchOutcome::Indeterminate {
                 execution_nonce: nonce.clone(),
                 detail,
             })
@@ -341,12 +390,14 @@ impl<'a> Place<'a> {
             Made::Runs(handle, process) => (handle, process),
             Made::Nothing(why) => {
                 let owner = (self.owner, SessionIdentityKind::DiscordChannel);
-                let error = HerdrLaunchError::NotSent(why);
+                let error = HostedLaunchError::NotSent(why);
                 let retired = retire_unsent(self.pool, owner, &nonce, error);
                 return Err(self.runtime.block_on(retired));
             }
             Made::Unknown(why) => return unclear(why),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        crate::services::hosted_launch::clear_epoch::test_support::before_projection(self.owner);
         let HostedLookup::Found(row) = self.runtime.block_on(load(self.pool, self.owner)) else {
             return unclear(format!("session {handle}: its row is unreadable"));
         };
@@ -367,11 +418,20 @@ impl<'a> Place<'a> {
                 location.pane_id
             ));
         }
-        Ok(HerdrLaunchOutcome::Launched {
+        Ok(HostedLaunchOutcome::Launched {
             execution_nonce: nonce,
             location,
-            evidence: Ok(()),
         })
+    }
+
+    pub(crate) fn settle_pending(&self, record: &HostedExecution) -> Result<(), String> {
+        self.validate_target(record)?;
+        if !crate::services::hosted_launch::relay_inactive(record).map_err(|e| e.to_string())?
+            || self.earlier(record)?.is_some()
+        {
+            return Err("agy recorded execution still holds its channel".into());
+        }
+        Ok(())
     }
 
     fn earlier(&self, record: &HostedExecution) -> Result<Option<CoreExecution>, String> {
@@ -400,8 +460,10 @@ impl<'a> Place<'a> {
                 kind: self.kind,
                 name: &found.handle,
             };
-            end_session(&*host, session, nonce, false, &|| host.liveness(session))
-                .map_err(|why| format!("launch {nonce}: {why:?}"))?;
+            self.admitted(|| {
+                end_session(&*host, session, nonce, false, &|| host.liveness(session))
+            })?
+            .map_err(|why| format!("launch {nonce}: {why:?}"))?;
         }
         let retired = retire_own_pending(self.pool, self.owner, nonce, None);
         match self.runtime.block_on(retired)? {
@@ -522,7 +584,6 @@ impl Seat for CoreExecution {
         (attached, first): (Attached<Self>, bool),
         prompt: &str,
         sender: &Sender<StreamMessage>,
-        _: Option<&Notice>,
     ) -> Written<Self> {
         let lost = RefCell::new(None);
         let ran = run_input(
@@ -533,7 +594,7 @@ impl Seat for CoreExecution {
                 let core = &attached.target;
                 if !first {
                     let run = ready_write(logical, attached, cancel, || typed(core.submit(prompt)));
-                    let _ = crate::services::claude::herdr_turn::composer::take_touched();
+                    let _ = crate::services::claude::hosted_turn::composer::take_touched();
                     return run;
                 }
                 let recorded = || {

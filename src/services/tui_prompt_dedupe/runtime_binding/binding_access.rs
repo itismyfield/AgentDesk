@@ -71,7 +71,7 @@ fn observation_allowed(authority: &TmuxSourceAuthority<'_>, binding: &TuiRuntime
     }
     match context.source_policy.as_deref() {
         Some("shadow") => true,
-        _ => context.codex_herdr_source(),
+        _ => context.codex_hosted_source(),
     }
 }
 

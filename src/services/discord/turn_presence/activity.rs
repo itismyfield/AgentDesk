@@ -486,7 +486,7 @@ async fn read_now(
     #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
-            let run = quiet.admitted_herdr(shared, provider, channel, now).await;
+            let run = quiet.admitted_hosted(shared, provider, channel, now).await;
             if run.is_none() {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
             }
@@ -579,14 +579,14 @@ impl HostReading {
         let key = &stamp.key;
         reattach_route(key.channel).as_ref() == Some(&self.route)
             && !matches!(&stamp.notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
-            && crate::services::tui_prompt_dedupe::herdr_listing(&key.session)
+            && crate::services::tui_prompt_dedupe::hosted_listing(&key.session)
                 .is_some_and(|(nonce, admitted)| admitted && nonce == self.nonce)
             && !crate::services::session_host::execution_closing(&self.nonce)
     }
 
     fn observe(
         watch: &Mutex<Watch>,
-        run: Option<unbound::herdr_bound::Admitted>,
+        run: Option<unbound::hosted_bound::Admitted>,
         mut answer: Answer,
     ) -> Answer {
         let Some(run) = run else {
@@ -1186,7 +1186,7 @@ pub async fn admitted_session(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    unbound::herdr_bound::read_admitted(shared, provider, channel)
+    unbound::hosted_bound::read_admitted(shared, provider, channel)
         .await
         .map(|(run, _)| run.record.owner.logical_key)
 }
@@ -1206,5 +1206,5 @@ pub async fn admitted_sessions(
     provider: &ProviderKind,
     channels: &[ChannelId],
 ) -> HashMap<ChannelId, String> {
-    unbound::herdr_bound::read_admitted_names(shared, provider, channels).await
+    unbound::hosted_bound::read_admitted_names(shared, provider, channels).await
 }
