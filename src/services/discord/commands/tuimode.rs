@@ -26,7 +26,11 @@ pub(in crate::services::discord) async fn cmd_tuimode(
     let answered = {
         let id = ctx.id().to_string();
         let at = (ctx.serenity_context(), ctx.channel_id(), user);
-        native::answer(data, at, &id, mode, say).await
+        let wanted = mode.map(|mode| match mode {
+            TuiMode::On => native::Mode::Tui,
+            TuiMode::Off => native::Mode::Stream,
+        });
+        native::answer(data, at, &id, wanted, say).await
     };
     #[cfg(not(unix))]
     let answered = {
@@ -45,11 +49,11 @@ pub(in crate::services::discord) mod native {
     use super::super::super::{Data, Error, SharedData};
     use super::super::config::provider_settings::ProviderSettingsExt;
     use super::super::restart::{known_conversation, run_switch};
-    use super::TuiMode;
     use crate::domain::provider::ProviderKind;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, mode, relation};
-    use crate::services::session_host::terminal_choice::{Mode, saved_mode, switch_mode};
+    pub(super) use crate::services::session_host::terminal_choice::Mode;
+    use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
     use crate::services::tui_o::writer::agy_delivery::official_ready;
 
@@ -112,7 +116,7 @@ pub(in crate::services::discord) mod native {
         data: &Data,
         at: (&serenity::Context, serenity::ChannelId, &serenity::User),
         id: &str,
-        wanted: Option<TuiMode>,
+        wanted: Option<Mode>,
         say: Say,
     ) -> Result<(), Error>
     where
@@ -122,10 +126,8 @@ pub(in crate::services::discord) mod native {
         if data.provider == ProviderKind::Antigravity {
             return say(ALWAYS_OFFICIAL.into()).await;
         }
-        let wanted = match wanted {
-            None => return say(status(at.1.get())).await,
-            Some(TuiMode::On) => Mode::Tui,
-            Some(TuiMode::Off) => Mode::Stream,
+        let Some(wanted) = wanted else {
+            return say(status(at.1.get())).await;
         };
         let switch = match admit(data, at, wanted).await {
             Ok(switch) => switch,
