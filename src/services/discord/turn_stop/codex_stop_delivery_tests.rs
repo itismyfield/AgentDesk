@@ -185,7 +185,7 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
         ("foreign", false),
         ("foreign", true),
     ] {
-        with_cases(|case, _, runtime| {
+        with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
@@ -779,7 +779,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
 fn codex_stop_retains_modal_guard() {
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
     for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
-        with_cases(|case, _, runtime| {
+        with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
@@ -815,7 +815,7 @@ fn codex_stop_retains_modal_guard() {
 #[test]
 fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
     for status in [Some("idle"), None] {
-        with_cases(|case, _, runtime| {
+        with_cases(|case, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
@@ -835,7 +835,7 @@ fn waiting_behind_codex_paste_never_stops_the_next_turn() {
     use crate::services::codex_tui::input::try_with_composer_mutation_lock;
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
     use std::{sync::mpsc, time::Duration};
-    with_cases(|case, _, runtime| {
+    with_cases(|case, runtime| {
         if case.provider != ProviderKind::Codex {
             return;
         }
