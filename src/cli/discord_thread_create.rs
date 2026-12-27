@@ -422,19 +422,45 @@ mod tests {
 
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
-        for (expect_parent, kind, already_archived, confirmed, error, patch_count) in [
+        let foreign = Some("has parent 100, expected 101");
+        let not_thread = Some("not a Discord thread");
+        let unconfirmed = Some("did not confirm archival");
+        let retried = &["remove", "open", "remove", "close"][..];
+        for (expect_parent, kind, already_archived, confirmed, removal, error, expected) in [
+            ("101", 11, false, true, Some(204), foreign, &[][..]),
+            ("100", 11, false, true, None, None, &["close"][..]),
+            ("100", 12, true, true, None, None, &[][..]),
+            ("100", 0, false, true, None, not_thread, &[][..]),
+            ("100", 10, false, false, None, unconfirmed, &["close"][..]),
             (
-                "101",
+                "100",
                 11,
                 false,
                 true,
-                Some("has parent 100, expected 101"),
-                0,
+                Some(204),
+                None,
+                &["remove", "close"][..],
             ),
-            ("100", 11, false, true, None, 1),
-            ("100", 12, true, true, None, 0),
-            ("100", 0, false, true, Some("not a Discord thread"), 0),
-            ("100", 10, false, false, Some("did not confirm archival"), 1),
+            (
+                "100",
+                11,
+                false,
+                true,
+                Some(404),
+                None,
+                &["remove", "close"][..],
+            ),
+            (
+                "100",
+                11,
+                false,
+                true,
+                Some(403),
+                None,
+                &["remove", "close"][..],
+            ),
+            ("100", 12, true, true, Some(204), None, &["remove"][..]),
+            ("100", 12, true, true, Some(400), None, retried),
         ] {
             let mut channel = json!({ "id": "300", "parent_id": "100", "type": kind });
             if kind != 0 {
@@ -442,18 +468,45 @@ mod tests {
             }
             let mut updated = channel.clone();
             updated["thread_metadata"] = json!({ "archived": confirmed });
-            let patches = Arc::new(Mutex::new(Vec::new()));
-            let received = Arc::clone(&patches);
-            let app = Router::new().route(
-                "/api/v10/channels/300",
-                get(move || async move { Json(channel) }).patch(move |body: Bytes| async move {
-                    received
-                        .lock()
-                        .unwrap()
-                        .push(serde_json::from_slice::<Value>(&body).ok());
-                    Json(updated)
-                }),
-            );
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let patched = Arc::clone(&events);
+            let removed = Arc::clone(&events);
+            let remove = move || async move {
+                let mut events = removed.lock().unwrap();
+                let reopened = events.last() == Some(&"open");
+                events.push("remove");
+                let (status, code, message) = match removal {
+                    Some(404) => (StatusCode::NOT_FOUND, 10007, "Unknown Member"),
+                    Some(403) => (StatusCode::FORBIDDEN, 50013, "Missing Permissions"),
+                    Some(400) if !reopened => {
+                        (StatusCode::BAD_REQUEST, 50083, "Thread is archived")
+                    }
+                    _ => return StatusCode::NO_CONTENT.into_response(),
+                };
+                (status, Json(json!({ "code": code, "message": message }))).into_response()
+            };
+            let app = Router::new()
+                .route(
+                    "/api/v10/channels/300",
+                    get(move || async move { Json(channel) }).patch(
+                        move |body: Bytes| async move {
+                            let body = serde_json::from_slice::<Value>(&body).ok();
+                            let event = if body == Some(json!({ "archived": true })) {
+                                "close"
+                            } else if body == Some(json!({ "archived": false })) {
+                                "open"
+                            } else {
+                                "unexpected"
+                            };
+                            patched.lock().unwrap().push(event);
+                            Json(updated)
+                        },
+                    ),
+                )
+                .route(
+                    "/api/v10/channels/300/thread-members/42",
+                    axum::routing::delete(remove),
+                );
             let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
                 .await
                 .unwrap();
@@ -463,26 +516,29 @@ mod tests {
                 .build();
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let result = await_within(
-                super::super::discord_thread_archive::archive(&http, "300", expect_parent),
+                super::super::discord_thread_archive::archive(
+                    &http,
+                    "300",
+                    expect_parent,
+                    removal.map(|_| serenity::UserId::new(42)),
+                ),
                 WAIT_CAP,
             )
             .await;
             server.abort();
 
-            assert_eq!(
-                *patches.lock().unwrap(),
-                vec![Some(json!({ "archived": true })); patch_count]
-            );
+            assert_eq!(*events.lock().unwrap(), expected);
             if let Some(error) = error {
                 assert!(result.unwrap_err().contains(error));
             } else {
-                assert_eq!(
-                    result.unwrap(),
-                    json!({
-                        "id": "300", "parent_channel_id": "100",
-                        "archived": true, "already_archived": already_archived,
-                    })
-                );
+                let mut receipt = json!({
+                    "id": "300", "parent_channel_id": "100",
+                    "archived": true, "already_archived": already_archived,
+                });
+                if removal == Some(403) {
+                    receipt["owner_remove_error"] = json!("Missing Permissions");
+                }
+                assert_eq!(result.unwrap(), receipt);
             }
         }
     }

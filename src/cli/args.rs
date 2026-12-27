@@ -237,6 +237,8 @@ pub(crate) enum DiscordAction {
         /// Expected parent channel id
         #[arg(long)]
         expect_parent: String,
+        #[arg(long, help = "Remove the configured owner before archiving")]
+        remove_owner: bool,
     },
 }
 
