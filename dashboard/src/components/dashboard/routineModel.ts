@@ -1,4 +1,5 @@
 import type { RoutineRecord, RoutineRunRecord, RoutineStatus } from "../../api";
+import { ApiRequestError } from "../../api/httpClient";
 import type { TFunction } from "./model";
 
 export type RoutineFilter = "all" | RoutineStatus;
@@ -379,6 +380,30 @@ export function skipReason(run: Pick<RoutineRunRecord, "id" | "result_json">, ro
   const latest = routine?.last_run?.id === run.id && routine.last_run.status === "skipped";
   const reason = code || (latest ? routine.last_result?.trim() : "");
   return translate(reason ?? "") ?? (/[가-힣]/.test(code) ? code : t({ko:"기록된 사유를 확인할 수 없어요", en:"Reason unavailable", ja:"理由は不明です", zh:"原因不明"}));
+}
+
+export function routineEditRefusal(cause: unknown, t: TFunction): string | null {
+  if (!(cause instanceof ApiRequestError) || ![400, 409, 422].includes(cause.status)) return null;
+  const detail = isRecord(cause.body) && typeof cause.body.error === "string" ? cause.body.error : "";
+  if (detail.includes("cannot deliver a prompt")) {
+    const text = "This routine sends a prompt, so it cannot run as script only.";
+    return t({ ko: "담당에게 지시문을 보내는 루틴이라 '스크립트만 실행'으로 바꿀 수 없어요.", en: text, ja: text, zh: text });
+  }
+  if (detail.includes("routines_wake_lifecycle_check")) {
+    const text = "Watch and one-time routines must send to an agent. Choose thread or channel.";
+    return t({ ko: "조건을 지켜보거나 한 번만 실행하는 루틴은 담당에게 보내야 해요. 스레드나 채널을 골라 주세요.", en: text, ja: text, zh: text });
+  }
+  return detail ? t({ ko: `서버가 받지 않았어요. 이유: ${detail}`, en: `Refused: ${detail}`, ja: `Refused: ${detail}`, zh: `Refused: ${detail}` }) : null;
+}
+
+export function runFailureReason(error: string, t: TFunction): string {
+  const reasons: Record<string, [string, string]> = {
+    routine_tick_exception: ["스크립트를 실행하다 오류가 나서 멈췄어요.", "The script stopped with an error."],
+    agent_action_forbidden: ["'스크립트만 실행' 방식이라 담당에게 보낼 수 없어요.", "Script-only routines cannot send to an agent."],
+    "interrupted by expired routine lease": ["실행 중에 연결이 끊겨 끝내지 못했어요.", "The run was interrupted before it finished."],
+  };
+  const [ko, en] = reasons[error.trim()] ?? [error.trim(), error.trim()];
+  return t({ ko, en, ja: en, zh: en });
 }
 
 export function previewValue(value: unknown, fallback = "-"): string {

@@ -261,7 +261,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await click(label("시험용 루틴"));
     expect(container.querySelector("[data-timeline-row=sample]")).toBeTruthy();
     await click(container.querySelector<HTMLButtonElement>("[data-row=real]")!);
-    await click(label("이름과 설명 수정"));
+    await click(label("루틴 수정"));
     const field = () => document.querySelector<HTMLTextAreaElement>("textarea[name=description]")!;
     field().value = changed;
     await click(label("저장"));
@@ -274,6 +274,45 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(container.querySelector("[data-row=real]")?.textContent).toContain(changed);
     expect(container.querySelector("[data-row=sample]")).toBeTruthy();
     expect(api.pauseRoutine).not.toHaveBeenCalled();
+  });
+
+  it("saves a changed run mode and explains a mode the server refuses", async () => {
+    const row = { ...routine("wake", "enabled"), name: "소식 확인", effective_execution_mode: "thread" };
+    api.getRoutines.mockResolvedValue([row]);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: 'violates check constraint "routines_wake_lifecycle_check"' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ routine: { ...row, effective_execution_mode: "channel" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await mount();
+    const click = async (button: HTMLButtonElement) => { await act(async () => button.click()); await flush(); };
+    const label = (value: string) => Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes(value))!;
+    await click(container.querySelector<HTMLButtonElement>("[data-row=wake]")!);
+    await click(label("루틴 수정"));
+    const mode = document.querySelector<HTMLSelectElement>("select[name=execution_mode]")!;
+    expect(mode.value).toBe("thread");
+    mode.value = "script";
+    await click(label("저장"));
+    expect(document.querySelector("form [role=alert]")?.textContent).toContain("스레드나 채널을 골라 주세요");
+    mode.value = "channel";
+    await click(label("저장"));
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(init.body)])).toEqual([
+      ["/api/routines/wake", "PATCH", { execution_mode: "script" }], ["/api/routines/wake", "PATCH", { execution_mode: "channel" }],
+    ]);
+  });
+
+  it("explains a failed run and shows its output, diagnostics and duration", async () => {
+    const row = routine("broken", "enabled");
+    api.getRoutines.mockResolvedValue([row]);
+    api.getRoutineRuns.mockResolvedValue([{
+      id: "failed", routine_id: row.id, status: "failed", action: "agent", error: "routine_tick_exception",
+      started_at: "2026-12-27T00:00:00Z", finished_at: "2026-12-27T00:01:05Z", result_json: { script_ref: "broken.js" },
+      discord_log_sections: { outcome: "마무리 진단", started: "시작 진단" }, discord_log_error: null,
+    }]);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-row=broken]")!.click());
+    await flush();
+    const details = document.querySelector("[data-testid=routine-run-details]")!.textContent!;
+    for (const text of ["스크립트를 실행하다 오류가 나서 멈췄어요", "1분 5초", "broken.js", "시작 진단", "마무리 진단"]) expect(details).toContain(text);
   });
 
   it("shows the skip reason on hover, focus or tap without opening the routine", async () => {
@@ -327,7 +366,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await act(async () => row.click());
     const detail = document.querySelector("[data-testid=routine-detail]")!;
     expect(detail.textContent).toContain("화면 대기");
-    expect(detail.textContent).not.toContain("이름과 설명 수정");
+    expect(detail.textContent).not.toContain("루틴 수정");
   });
 
   it("pauses at once, locks only that switch, then reloads the list and the detail follows", async () => {
