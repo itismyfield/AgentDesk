@@ -53,7 +53,7 @@ fn launch_code_mode(
 
 #[cfg(unix)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn prepare_herdr_for_login_test(
+pub fn prepare_hosted_for_login_test(
     prepared: &PreparedIncarnation,
     working_dir_path: &std::path::Path,
     resolved_session_id: &str,
@@ -61,8 +61,8 @@ pub fn prepare_herdr_for_login_test(
     model_override: Option<&str>,
     hook_endpoint: String,
     auth_env_lines: &str,
-) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    prepare_claude_herdr_launch(
+) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
+    prepare_claude_hosted_launch(
         prepared,
         working_dir_path,
         (resolved_session_id, None),
@@ -75,7 +75,7 @@ pub fn prepare_herdr_for_login_test(
 
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn prepare_claude_herdr_launch(
+pub(crate) fn prepare_claude_hosted_launch(
     prepared: &PreparedIncarnation,
     working_dir_path: &std::path::Path,
     (resolved_session_id, transcript): (&str, Option<&crate::services::tui_o::shadow::SourceId>),
@@ -83,17 +83,17 @@ pub(crate) fn prepare_claude_herdr_launch(
     (model_override, effort, fast_mode): (Option<&str>, Option<&str>, Option<bool>),
     hook_endpoint: String,
     (auth_env_lines, claude_home): (&str, Option<&std::path::Path>),
-) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
+) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
     use crate::services::claude_tui::session::{
         self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
     };
-    use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
+    use crate::services::hosted_launch::HostedLaunchCommand;
     let context = &prepared.context;
     match context.launch_mode.as_str() {
         "fresh" => {}
         "resume" if context.expected_native_session_id.as_deref() == Some(resolved_session_id) => {}
-        "resume" => return Err("claude herdr launch: the resume names another session".into()),
-        mode => return Err(format!("claude herdr launch: unknown launch mode {mode}")),
+        "resume" => return Err("claude hosted launch: the resume names another session".into()),
+        mode => return Err(format!("claude hosted launch: unknown launch mode {mode}")),
     }
     let exe =
         std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;
@@ -138,7 +138,6 @@ pub(crate) fn prepare_claude_herdr_launch(
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
         .map_err(|error| format!("read Claude TUI launch script: {error}"))
-        .and_then(|script| unset_herdr_env_before_exec(&script))
         .and_then(|script| {
             let exports = format!("#!/bin/bash\n{}{auth_env_lines}", prepared.env_lines());
             std::fs::write(path, script.replacen("#!/bin/bash\n", &exports, 1))
@@ -148,7 +147,7 @@ pub(crate) fn prepare_claude_herdr_launch(
         files.cleanup_best_effort();
         return Err(error);
     }
-    Ok(HerdrLaunchCommand {
+    Ok(HostedLaunchCommand {
         cwd: working_dir_path.to_path_buf(),
         command: crate::services::claude_tui::session::launch_script_command(&path),
     }
@@ -157,7 +156,7 @@ pub(crate) fn prepare_claude_herdr_launch(
 
 #[cfg(all(test, unix))]
 mod tests {
-    fn herdr_prepare(session: Option<&str>, resume: bool, resolved: &str) -> Result<(), String> {
+    fn hosted_prepare(session: Option<&str>, resume: bool, resolved: &str) -> Result<(), String> {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         let prepared = super::PreparedIncarnation::prepare_at(
@@ -169,7 +168,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let result = super::prepare_claude_herdr_launch(
+        let result = super::prepare_claude_hosted_launch(
             &prepared,
             root.path(),
             (resolved, None),
@@ -182,29 +181,29 @@ mod tests {
     }
 
     #[test]
-    fn claude_herdr_prepare_resumes_only_the_session_its_context_names() {
+    fn claude_hosted_prepare_resumes_only_the_session_its_context_names() {
         let id = "11111111-1111-4111-8111-111111111111";
         let other = "22222222-2222-4222-8222-222222222222";
-        let mismatch = herdr_prepare(Some(id), true, other).unwrap_err();
+        let mismatch = hosted_prepare(Some(id), true, other).unwrap_err();
         assert!(
             mismatch.contains("resume names another session"),
             "{mismatch}"
         );
-        let unnamed = herdr_prepare(None, true, id).unwrap_err();
+        let unnamed = hosted_prepare(None, true, id).unwrap_err();
         assert!(
             unnamed.contains("resume names another session"),
             "{unnamed}"
         );
         for (session, resume) in [(Some(id), true), (Some(id), false)] {
-            if let Err(past_gate) = herdr_prepare(session, resume, id) {
-                assert!(!past_gate.contains("claude herdr launch"), "{past_gate}");
+            if let Err(past_gate) = hosted_prepare(session, resume, id) {
+                assert!(!past_gate.contains("claude hosted launch"), "{past_gate}");
             }
         }
     }
 }
 
 #[cfg(all(test, unix))]
-mod herdr_env_tests {
+mod hosted_env_tests {
     use std::collections::BTreeMap;
 
     fn child_env(root: &std::path::Path, tag: &str) -> (BTreeMap<String, String>, Vec<String>) {
@@ -218,12 +217,12 @@ mod herdr_env_tests {
     }
 
     #[test]
-    fn herdr_launch_child_keeps_pane_identity() {
+    fn hosted_launch_child_keeps_pane_identity() {
         crate::config::snapshot_reader_support::isolated(check_claude_launches);
     }
 
     fn check_claude_launches() {
-        use super::prepare_claude_herdr_launch;
+        use super::prepare_claude_hosted_launch;
         use crate::config::TestEnvVarGuard as Guard;
         use crate::services::platform::with_provider_execution_context;
         use crate::services::provider_cli::ProviderExecutionContext;
@@ -304,31 +303,14 @@ fi
             let settings = serde_json::json!({"env": {(CODE_MODE): mode}});
             std::fs::write(path, settings.to_string()).unwrap();
         };
-        let auth = format!(
-            "export CLAUDE_CONFIG_DIR={}\nexport HERDR_SOCKET_PATH=/overlay/herdr.sock\n",
-            home.display()
-        );
+        let auth = format!("export CLAUDE_CONFIG_DIR={}\n", home.display());
         let id = "11111111-1111-4111-8111-111111111111";
         let system_prompt = "keep this\nexec rm -rf /tmp/never";
-        const PANE_ID: &str = "w1:p1";
-        const PANE_ENV: [&str; 8] = [
-            "HERDR_ENV",
-            "HERDR_PANE_ID",
-            "HERDR_BIN_PATH",
-            "HERDR_SOCKET_PATH",
-            "HERDR_SESSION",
-            "HERDR_TAB_ID",
-            "HERDR_WORKSPACE_ID",
-            "HERDR_CONFIG_PATH",
-        ];
         let run = |tag: &str, command: &str, inherited_mode: bool| {
             let mut child = std::process::Command::new("bash");
             child
                 .args(["-c", command])
                 .current_dir(root.path())
-                .envs(PANE_ENV.map(|key| (key, format!("pane-{key}"))))
-                .env("HERDR_ENV", "1")
-                .env("HERDR_PANE_ID", PANE_ID)
                 .env("CHILD_TAG", tag);
             if inherited_mode {
                 child.env(CODE_MODE, "1");
@@ -340,13 +322,13 @@ fi
 
         let prepared = PreparedIncarnation::prepare(
             "claude",
-            "AgentDesk-claude-herdr-env",
+            "AgentDesk-claude-hosted-env",
             None,
             Some(id),
             false,
         )
         .unwrap();
-        let herdr = prepare_claude_herdr_launch(
+        let hosted = prepare_claude_hosted_launch(
             &prepared,
             root.path(),
             (id, None),
@@ -356,16 +338,10 @@ fi
             (&auth, None),
         )
         .unwrap();
-        assert_eq!(herdr.cwd, root.path());
-        let (status, (env, args)) = run("herdr", &herdr.command, false);
+        assert_eq!(hosted.cwd, root.path());
+        let (status, (env, args)) = run("herdr_core", &hosted.command, false);
         assert!(status.success(), "{status}");
         assert!(!env.contains_key(CODE_MODE));
-        let herdr_env: Vec<_> = env
-            .iter()
-            .filter(|(key, _)| key.starts_with("HERDR_"))
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect();
-        assert_eq!(herdr_env, [("HERDR_ENV", "1"), ("HERDR_PANE_ID", PANE_ID)]);
         let binding = prepared.path.display().to_string();
         assert_eq!(env.get("AGENTDESK_BINDING_CONTEXT"), Some(&binding));
         assert_eq!(
@@ -615,13 +591,13 @@ invalid
             with_provider_execution_context(context, || {
                 let prepared = PreparedIncarnation::prepare(
                     "claude",
-                    &format!("AgentDesk-claude-herdr-{case}"),
+                    &format!("AgentDesk-claude-hosted-{case}"),
                     channel,
                     Some(&id),
                     source.is_some(),
                 )
                 .unwrap();
-                let herdr = prepare_claude_herdr_launch(
+                let hosted = prepare_claude_hosted_launch(
                     &prepared,
                     root.path(),
                     (&id, source.as_ref()),
@@ -631,8 +607,8 @@ invalid
                     (&auth, None),
                 )
                 .unwrap();
-                let tag = format!("herdr-{case}");
-                let (status, (env, args)) = run(&tag, &herdr.command, inherited);
+                let tag = format!("hosted-{case}");
+                let (status, (env, args)) = run(&tag, &hosted.command, inherited);
                 let denied_resume = case == "resume-user-off";
                 assert_eq!(status.code(), Some(i32::from(denied_resume)), "{tag}");
                 assert_eq!(
@@ -788,7 +764,7 @@ invalid
                 let name = "AgentDesk-claude-trust";
                 let prepared =
                     PreparedIncarnation::prepare("claude", name, None, Some(ID), false).unwrap();
-                super::prepare_claude_herdr_launch(
+                super::prepare_claude_hosted_launch(
                     &prepared,
                     cwd,
                     (ID, None),

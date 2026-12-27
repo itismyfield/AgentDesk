@@ -90,11 +90,11 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
     };
     let plan = RecordedStdio {
         logical_channel: 1_479_671_299_260_000_006,
-        endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+        endpoint: crate::services::hosted_launch::HostedLaunchEndpoint {
             execution_node: "test-node".into(),
-            config_key: "herdr.default".into(),
-            socket_addr: "/adk/herdr.sock".into(),
-            herdr_session: "agentdesk".into(),
+            config_key: "hosted.default".into(),
+            socket_addr: "/adk/hosted.sock".into(),
+            session_name: "agentdesk".into(),
         },
         owner,
         identity:
@@ -143,12 +143,12 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
 
 #[cfg(unix)]
 #[test]
-fn recorded_relay_enters_from_test_instance_herdr_home() {
+fn recorded_relay_enters_from_test_instance_hosted_home() {
     use crate::config::test_instance::{self, test_support};
     use crate::services::agy_acp::{Launch, plan::RecordedStdio, relay::launch::RelayLaunch};
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::session_host::ServerWitness;
-    const TEST: &str = "krx_services_tests::recorded_relay_enters_from_test_instance_herdr_home";
+    const TEST: &str = "krx_services_tests::recorded_relay_enters_from_test_instance_hosted_home";
     const ROLE: &str = "ADK_RELAY_ENTRY_TEST";
     match std::env::var(ROLE).as_deref() {
         Ok("cli") => {
@@ -186,11 +186,11 @@ fn recorded_relay_enters_from_test_instance_herdr_home() {
     owner.runtime_root = root.display().to_string();
     let plan = RecordedStdio {
         logical_channel: 7,
-        endpoint: HerdrLaunchEndpoint {
+        endpoint: HostedLaunchEndpoint {
             execution_node: owner.owner_node.clone(),
             config_key: "test".into(),
             socket_addr: root.join("runtime/herdr/socket").display().to_string(),
-            herdr_session: "test".into(),
+            session_name: "test".into(),
         },
         owner,
         identity:

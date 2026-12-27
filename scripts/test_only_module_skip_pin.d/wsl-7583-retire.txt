@@ -1,0 +1,7 @@
+resolver | src/services/discord/commands/control/clear_teardown/execution_cleanup/tests/hosted_postlude.rs
+resolver | src/services/discord/dl_session_termination_test_host.rs
+resolver | src/services/discord/dl_session_termination_unix_test_host.rs
+resolver | src/services/discord/hosted_termination_rig_test_support.rs
+resolver | src/services/discord/session_termination/route_fixture_test_support.rs
+resolver | src/services/discord/session_termination/terminate_hook_test_support.rs
+resolver | src/services/hosted_launch/clear_epoch/test_support.rs

@@ -5,9 +5,11 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState
 use crate::services::claude_tui::host_input::busy::{self, BusyObservation, BusyState};
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::session_host::hosted_run::{self, HostedRun};
-use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+use crate::services::turn_host::{HostedTurnPlan, TurnHost};
 
-pub fn bound_pane(plan: &HerdrTurnPlan) -> Option<(Arc<dyn CodexPane>, String, serde_json::Value)> {
+pub fn bound_pane(
+    plan: &HostedTurnPlan,
+) -> Option<(Arc<dyn CodexPane>, String, serde_json::Value)> {
     let HostedRecord::Known(record) = &plan.row.as_ref()?.record else {
         return None;
     };
@@ -54,7 +56,7 @@ pub fn observe_busy(
     let Some((pane, writer, target)) = bound_pane(plan) else {
         return BusyObservation::only(BusyState::Held);
     };
-    busy::observe_herdr(
+    busy::observe_hosted(
         (channel, logical, &record.execution_nonce),
         (pane, writer, target),
         busy_output_ready,
