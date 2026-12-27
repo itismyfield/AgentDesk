@@ -1496,7 +1496,7 @@ pub mod test_turn {
 pub mod route_tests;
 
 #[cfg(test)]
-#[path = "session_termination_tests.rs"]
+#[path = "herdr_terminate_tests.rs"]
 mod tests;
 
 #[cfg(test)]

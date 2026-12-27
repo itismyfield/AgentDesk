@@ -146,7 +146,7 @@ mod resume;
 mod reclaim;
 
 #[cfg(test)]
-#[path = "hosted_resume_tests.rs"]
+#[path = "herdr_resume_tests.rs"]
 mod hosted_resume;
 
 #[cfg(unix)]
