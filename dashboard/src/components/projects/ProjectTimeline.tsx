@@ -9,7 +9,7 @@ import { Cap, StatusDot } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { timelineKey } from "./projectQueries";
 import { PROJECTS_PATH, projectPath, timelineSearch, type Tr } from "./projectView";
-import { duration, itemTimeline, periods, projectRows, workspaceRows, type Period } from "./timeline";
+import { duration, itemTimeline, periods, projectRows, projectSummary, stageMinutes, workspaceRows, type Period } from "./timeline";
 import "./timeline.css";
 
 export function TimelinePath({ project, tr }: { project: Project; tr: Tr }) {
@@ -65,6 +65,7 @@ export function ProjectTimeline(props: Props) {
   const detail = item && itemTimeline(item, window, tr);
   const rows = workspace ? workspaceRows(props.projects, items, window, tr) : focus ? detail?.stages ?? []
     : projectRows(items.flatMap((it) => itemTimeline(it, window, tr) ?? []));
+  const summary = !workspace && !focus && query.data ? projectSummary(items, window) : null;
   const inactive = (workspace ? props.projects.length : items.length) - rows.length;
   const padding = detail ? Math.max(60_000, detail.summary[0] * 0.02) : 0;
   const change = (key: string, value: string | null) => {
@@ -113,6 +114,27 @@ export function ProjectTimeline(props: Props) {
             { value: "3d", label: tr("3일", "3d") }, { value: "7d", label: tr("7일", "7d") }]} />
       </div>
       {query.isError && query.data && <SectionErrorRetry message={tr("최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh. Showing the last result.")} retryLabel={tr("다시 시도", "Retry")} onRetry={retry} />}
+      {summary && <details className="rounded-[var(--r-lg)] border border-[var(--line-soft)] text-[13px]">
+        <summary className="cursor-pointer px-3 py-3 font-semibold">
+          {tr(`기간 요약 · 완료한 일감 ${summary.completed}개`, `Period summary · Items completed: ${summary.completed}`)}
+        </summary>
+        <div className="grid gap-2 px-3 pb-3">
+          <p className="m-0 text-[12px] text-[var(--fg-muted)]">
+            {summary.stages.length
+              ? tr("같은 단계의 실행 시간이 겹치면 한 번만 셉니다.", "Overlapping runs within each stage count once.")
+              : tr("이 기간에 실행된 단계가 없어요.", "No stages ran in this period.")}
+          </p>
+          <ol className="m-0 grid list-none gap-2 p-0">
+            {summary.stages.map(({ name, ms }) => <li key={name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,24%)_1fr_5em]">
+              <span>{name}</span>
+              <span className="text-right font-semibold tabular-nums sm:col-start-3">{stageMinutes(ms, tr)}</span>
+              <div className="col-span-2 h-1 rounded-full bg-[var(--line-soft)] sm:col-span-1 sm:col-start-2 sm:row-start-1" aria-hidden>
+                <div className="h-full rounded-full bg-[var(--accent-fg)]" style={{ width: `${100 * ms / summary.stages[0].ms}%` }} />
+              </div>
+            </li>)}
+          </ol>
+        </div>
+      </details>}
       <WorkflowRunTimeline
         key={focus || (workspace ? props.ws : props.project.id)}
         className={`project-time ${workspace ? "workspace-time" : focus ? "stage-time" : "item-time"}`}
