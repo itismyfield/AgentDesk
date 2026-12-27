@@ -994,7 +994,7 @@ mod coldstop_input_tests {
             )
             .unwrap();
             assert_eq!(
-                state.submission.lock().unwrap().phase,
+                state.submission.lock().unwrap().phase(),
                 if untouched {
                     InputPhase::FinishedUntouched
                 } else {
