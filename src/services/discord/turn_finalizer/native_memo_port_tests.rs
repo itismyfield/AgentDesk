@@ -4,8 +4,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
     SharedData, shared_state::ChannelOwners,
-    turn_completion_events::subscribe_turn_completion_events,
-    turn_finalizer::native_effects::port_for_tests,
+    turn_completion_events::subscribe_turn_completion_events, turn_finalizer::active_supply::port,
 };
 use crate::services::tui_input::human_frame::history::v2::{Registry, Source};
 use crate::services::tui_o::{
@@ -73,10 +72,7 @@ impl Rig {
         )
         .await;
         let owners = shared.restart.native_channel_owners.get().unwrap();
-        owners
-            .bind_source_for_tests(channel, &id, source, 1)
-            .await
-            .unwrap();
+        owners.bind_source(channel, &id, source, 1).await.unwrap();
         let owner = owners.channel(channel).await.unwrap();
         let ticket = owner.lock().await.native_ticket(&id).unwrap();
         let fixture = Fixture {
@@ -87,7 +83,7 @@ impl Rig {
         supply_rows(&fixture, withdraw, true);
         b2b_active(&fixture, shared).await;
         let capture = SupplyCapture::new(&fixture, &root.join(format!("capture-{channel}")), true);
-        let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+        let port = port(channel, shared.clone(), capture.bindings.clone());
         Self {
             owner,
             fixture,
@@ -179,7 +175,7 @@ async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
     barrier.first_answered().await;
 
     let bindings = ChannelBindingLog::new(channel.get(), ShadowProvider::Claude);
-    let port = port_for_tests(channel.get(), shared, Arc::new(bindings));
+    let port = port(channel.get(), shared, Arc::new(bindings));
     for _ in 0..2 {
         await_within(port.inner.retry(), WAIT_CAP).await;
     }
@@ -301,7 +297,7 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
         kept as u64,
         prefix,
     );
-    let port = port_for_tests(channel, shared, reopened.bindings.clone());
+    let port = port(channel, shared, reopened.bindings.clone());
     poll(&mut reopened, &port).await;
     assert_eq!(rig.receipts().await, ["again"]);
     assert!(matches!(
@@ -1013,7 +1009,7 @@ mod ticketless_run {
             .native_channel_owners
             .get()
             .unwrap()
-            .bind_source_for_tests(channel, &id, source, 1)
+            .bind_source(channel, &id, source, 1)
             .await
             .unwrap();
         r3_keyed(shared, channel, &id, &key).await;

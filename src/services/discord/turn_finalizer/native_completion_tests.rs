@@ -64,7 +64,7 @@ mod work_dispatch {
 
     async fn refusal_case(fixture: &CompletionFixture, case: &str) {
         use super::super::{
-            native_redesign_red::r3_boot,
+            native_redesign_red::{r3_boot, stop_shared},
             terminal::{effect_fixture, exact_member},
         };
         use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -199,24 +199,21 @@ mod work_dispatch {
             )
             .unwrap();
         store.wait_commit().unwrap();
-        let capture = |range| {
+        let capture = || {
             capture_evidence(
                 store.settlement().attempt(&id).unwrap(),
                 &id,
                 &evidence,
-                range,
                 None,
                 true,
             )
         };
-        assert!(capture(Some([refusal_start + 1, end])).is_err());
         let mut failed = evidence.clone();
         failed.disposition = Disposition::Failed;
         let (_, failed) = capture_evidence(
             store.settlement().attempt(&id).unwrap(),
             &id,
             &failed,
-            Some([refusal_start, end]),
             None,
             true,
         )
@@ -229,7 +226,7 @@ mod work_dispatch {
             let path = f.ticket.source.as_ref().unwrap().transcript.clone();
             let _grown = after_next_read(move |_| append(&path, "later row"));
             assert!(matches!(
-                capture(None).unwrap().1.reason,
+                capture().unwrap().1.reason,
                 EffectReason::ClassifierRefused { .. }
             ));
         }
@@ -246,12 +243,12 @@ mod work_dispatch {
                 assert_ne!(foreign, exact);
                 assert_eq!(foreign.len(), exact.len());
                 std::fs::write(path, foreign).unwrap();
-                assert!(capture(Some([refusal_start, end])).is_err());
+                assert_eq!(capture().unwrap().1.reason, EffectReason::Outcome);
             }
             std::fs::write(path, exact).unwrap();
         }
-        let (command, mut capture) = capture(Some([refusal_start, end])).unwrap();
-        crate::services::discord::turn_finalizer::native_effects::pin_classifier_view_for_tests(
+        let (command, mut capture) = capture().unwrap();
+        crate::services::discord::turn_finalizer::native_effects::pin_classifier_view(
             &shared,
             &mut capture,
         )
@@ -268,18 +265,18 @@ mod work_dispatch {
                 .publish_effect(id.clone(), command, capture)
                 .await
                 .unwrap();
+            drop(store);
             assert!(
                 NativeEffectPorts::new(&shared)
-                    .dispatch(&mut store, &id)
+                    .drive(&owner, &id)
                     .await
                     .is_err()
             );
-            drop(store);
             drop(owner);
             let after = if case == "same-generation-successor" {
                 shared
             } else {
-                drop(shared);
+                stop_shared(shared).await;
                 r3_boot(&runtime, &fixture.singleton, &fixture.pool, generation + 1)
             };
             let reopened = after
@@ -304,17 +301,12 @@ mod work_dispatch {
                 );
             }
             let before = after.turn_view_reconciler.ops().len();
-            let mut store = reopened.lock().await;
-            assert_eq!(
+            assert!(
                 NativeEffectPorts::new(&after)
-                    .dispatch(&mut store, &id)
+                    .drive(&reopened, &id)
                     .await
-                    .unwrap(),
-                Some(owner::EffectStep::CloseRefusal)
+                    .unwrap()
             );
-            assert!(store.settlement().pending_effects().all(|(attempt, debt)| {
-                attempt != &id || debt.next() != Some(owner::EffectStep::CloseRefusal)
-            }));
             let ops = after.turn_view_reconciler.ops();
             let mut updates = ops.iter().skip(before).filter(|op| op.target == target);
             assert!(
@@ -326,22 +318,21 @@ mod work_dispatch {
                 case == "reboot",
                 "{case}: clear only the refused turn's hourglass"
             );
+            stop_shared(after).await;
             return;
         }
         let port = NativeEffectPorts::new(&shared);
-        for index in 0..2 {
+        for _ in 0..2 {
             store
                 .publish_effect(id.clone(), command.clone(), capture.clone())
                 .await
                 .unwrap();
-            if index == 0 {
-                assert_eq!(
-                    port.dispatch(&mut store, &id).await.unwrap(),
-                    Some(owner::EffectStep::CloseRefusal)
-                );
-            }
-            while port.dispatch(&mut store, &id).await.unwrap().is_some() {}
         }
+        drop(store);
+        for _ in 0..2 {
+            assert!(port.drive(&owner, &id).await.unwrap());
+        }
+        let store = owner.lock().await;
         use crate::services::discord::safety_refusal_card::refused;
         let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
         let next = if case == "original" {
@@ -385,6 +376,8 @@ mod work_dispatch {
             .await
             .unwrap();
         assert_eq!(posted, 0);
+        drop(store);
+        stop_shared(shared).await;
     }
 
     const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
@@ -546,7 +539,7 @@ mod work_dispatch {
                 .native_channel_owners
                 .get()
                 .unwrap()
-                .bind_source_for_tests(channel, &old, prior.clone(), 1)
+                .bind_source(channel, &old, prior.clone(), 1)
                 .await
                 .unwrap();
         }
@@ -579,14 +572,11 @@ mod work_dispatch {
                 Some(&Some(true))
             );
         };
-        use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
+        use crate::services::discord::turn_finalizer::active_supply::port;
         use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
         let retry = async |shared: &Arc<SharedData>| {
             let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
-            port_for_tests(channel, shared.clone(), bindings)
-                .inner
-                .retry()
-                .await;
+            port(channel, shared.clone(), bindings).inner.retry().await;
         };
         if committed {
             let owner = shared
@@ -609,7 +599,6 @@ mod work_dispatch {
                 state.settlement().attempt(&old).unwrap(),
                 &old,
                 &evidence,
-                None,
                 None,
                 false,
             )
@@ -722,7 +711,7 @@ mod work_dispatch {
         .await;
         let owners = shared.restart.native_channel_owners.get().unwrap();
         owners
-            .bind_source_for_tests(channel, &attempt, source, 1)
+            .bind_source(channel, &attempt, source, 1)
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
@@ -967,7 +956,6 @@ mod work_dispatch {
                 store.settlement().attempt(&attempt).unwrap(),
                 &attempt,
                 &proof,
-                None,
                 Some(version),
                 false,
             )
@@ -1244,7 +1232,7 @@ mod work_dispatch {
         .await;
         let owners = shared.restart.native_channel_owners.get().unwrap();
         owners
-            .bind_source_for_tests(channel, &attempt, source.clone(), 1)
+            .bind_source(channel, &attempt, source.clone(), 1)
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
@@ -1277,7 +1265,7 @@ mod work_dispatch {
             )
             .await;
             owners
-                .bind_source_for_tests(channel, &peer, joined_source, 1)
+                .bind_source(channel, &peer, joined_source, 1)
                 .await
                 .unwrap();
             r3_keyed(&shared, channel, &peer, &peer_key).await;
@@ -1393,7 +1381,6 @@ mod work_dispatch {
                 store.settlement().attempt(&attempt).unwrap(),
                 &attempt,
                 evidence,
-                None,
                 Some(version),
                 true,
             )
@@ -2442,7 +2429,6 @@ async fn check_native_claude_tool_offsets(
                 store.settlement().attempt(&id).unwrap(),
                 &id,
                 evidence,
-                None,
                 Some(revision),
                 true,
             )

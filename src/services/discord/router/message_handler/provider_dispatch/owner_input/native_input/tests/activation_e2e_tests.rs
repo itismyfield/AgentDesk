@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::turn_finalizer::active_supply::port;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
-use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
 use crate::services::tui_o::{
     shadow::{ShadowProvider, SourceId},
     store::{InitSource, Initialized, OStore, StoreConfig},
@@ -494,7 +494,7 @@ impl Writer {
             Alarms::default(),
         );
         let (stop, rx) = watch::channel(false);
-        let port = Some(port_for_tests(channel, shared.clone(), log.clone()));
+        let port = Some(port(channel, shared.clone(), log.clone()));
         let task = writer::actor::native_input::spawn_native(
             &writer::WriterConfig {
                 enabled: true,
