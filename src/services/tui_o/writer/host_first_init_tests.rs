@@ -125,7 +125,7 @@ async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
             if !fresh {
                 let candidate = cutover::boot_snapshot()
                     .unwrap()
-                    .output_candidate(channel)
+                    .output_candidate_for_test(channel)
                     .unwrap();
                 assert_eq!(candidate.late_adoption_reason(), Some("node override"));
                 assert!(gateway.alarms.halted().is_empty());
