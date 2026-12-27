@@ -313,7 +313,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         json!(body.0),
         json!({"required":["command_token","agents","selected_guild","channel_assignments"],"ok": true, "available": true, "draft": stored, "secret_policy": secret_policy})
     );
-    let (_, body) = draft_get(&state)
+    let (_, body) = draft_get(state.pg_pool_ref())
         .await
         .unwrap_or_else(|_| panic!("draft get"));
     assert_eq!(
