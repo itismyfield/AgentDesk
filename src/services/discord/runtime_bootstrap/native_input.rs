@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(unix)]
-use crate::services::discord::turn_finalizer::native_prepare as settlement_boot;
 
 #[cfg(unix)]
 const NATIVE_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -58,13 +56,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
             let provider = provider.clone();
             let activated = tokio::task::spawn_blocking(move || {
                 use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
-                let root = ActivationRoot::activate_with(&owned, &base, &namespace, |active| {
-                    if provider == ProviderKind::Claude {
-                        settlement_boot::adopt_legacy(active)
-                    } else {
-                        Ok(())
-                    }
-                })?;
+                let root = ActivationRoot::activate(&owned, &base, &namespace)?;
                 let active = ChannelOwners::new(root)?.with_clear_ports(clear_ports());
                 let custody = crate::services::tui_o::writer::agy_delivery::boot_recovery::scan_journal_custody(&provider);
                 Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((active, custody))

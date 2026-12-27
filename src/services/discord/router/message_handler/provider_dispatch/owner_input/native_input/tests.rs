@@ -21,7 +21,7 @@ fn activate_owned(
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     let namespace = format!("claude/{}", shared.token_hash);
-    let active = ActivationRoot::activate(singleton, root, &namespace, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(singleton, root, &namespace).unwrap();
     assert!(
         shared
             .restart

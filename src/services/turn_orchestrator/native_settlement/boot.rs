@@ -9,7 +9,6 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use super::{ChannelStore, StoreError, store};
 
 use store::BootStamp;
-pub use store::confirm_legacy_file;
 
 fn unconfirmed(error: std::io::Error) -> StoreError {
     StoreError::Unconfirmed(error.to_string())
@@ -104,21 +103,10 @@ pub struct ActivationRoot {
 }
 
 impl ActivationRoot {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn activate(
         root: &OwnedRuntimeRoot,
         runtime: &Path,
         namespace: &str,
-        first_check: impl FnOnce() -> Result<(), StoreError>,
-    ) -> Result<Self, StoreError> {
-        Self::activate_with(root, runtime, namespace, |_| first_check())
-    }
-
-    pub fn activate_with(
-        root: &OwnedRuntimeRoot,
-        runtime: &Path,
-        namespace: &str,
-        first_check: impl FnOnce(&Self) -> Result<(), StoreError>,
     ) -> Result<Self, StoreError> {
         if namespace.split_once('/').is_none() {
             return Err(StoreError::InvalidNamespace);
@@ -128,20 +116,25 @@ impl ActivationRoot {
         let slot = store::reserve_path(manifest.clone())?;
         let existing = store::read_owned(&manifest)?;
         let active = match &existing {
-            Some(raw) => Activation::decode(raw, namespace)?,
+            Some(raw) => {
+                let active = Activation::decode(raw, namespace)?;
+                reject_staged_handover(&runtime, &directory, &active)?;
+                active
+            }
             None => {
                 if !channel_files(&directory)?.is_empty() {
                     return Err(StoreError::Corrupt(
                         "native channel state has no activation".into(),
                     ));
                 }
+                reject_unmigrated(&runtime, namespace)?;
                 Activation {
                     namespace: namespace.into(),
                     lineage: uuid::Uuid::new_v4(),
                 }
             }
         };
-        let mut owner = Self {
+        let owner = Self {
             root: root.clone(),
             runtime,
             directory,
@@ -149,42 +142,8 @@ impl ActivationRoot {
             _slot: slot,
         };
         let encoded = encode_manifest(&owner.active)?;
-        if existing.is_some() {
-            store::confirmed(store::write(&owner.runtime, &manifest, &encoded))?;
-        } else {
-            let parent = owner.directory.parent().ok_or(StoreError::ForeignRoot)?;
-            std::fs::create_dir_all(parent).map_err(unconfirmed)?;
-            let stage = tempfile::tempdir_in(parent).map_err(unconfirmed)?;
-            let target = std::mem::replace(&mut owner.directory, stage.path().to_owned());
-            first_check(&owner)?;
-            store::confirmed(store::write(
-                &owner.runtime,
-                &owner.directory.join("activation"),
-                &encoded,
-            ))?;
-            if target.try_exists().map_err(unconfirmed)?
-                && std::fs::read_dir(&target)
-                    .map_err(unconfirmed)?
-                    .next()
-                    .is_some()
-            {
-                let previous = target.with_file_name(format!(".previous-{}", owner.active.lineage));
-                std::fs::rename(&target, previous).map_err(unconfirmed)?;
-            }
-            std::fs::rename(stage.path(), &target).map_err(unconfirmed)?;
-            let _ = stage.keep();
-            crate::domain::file_sync::fsync_parent_dir(&target).map_err(unconfirmed)?;
-            owner.directory = target;
-        }
-        owner.publish_legacy_files()?;
+        store::confirmed(store::write(&owner.runtime, &manifest, &encoded))?;
         Ok(owner)
-    }
-
-    pub fn legacy_root(&self) -> Result<&Path, StoreError> {
-        if !self.namespace().starts_with("claude/") {
-            return Err(StoreError::InvalidNamespace);
-        }
-        Ok(&self.runtime)
     }
 
     pub fn namespace(&self) -> &str {
@@ -442,95 +401,92 @@ fn channel_files(dir: &Path) -> Result<BTreeSet<u64>, StoreError> {
     Ok(channels)
 }
 
-impl ActivationRoot {
-    fn legacy_stage(&self) -> PathBuf {
-        self.directory.join(self.active.lineage.to_string())
-    }
-
-    fn legacy_queue_dir(&self) -> Result<PathBuf, StoreError> {
-        let runtime = self.legacy_root()?;
-        let dir = runtime
-            .join("runtime/discord_pending_queue")
-            .join(self.namespace());
-        store::check_directory(runtime, &dir)?;
-        Ok(dir)
-    }
-
-    fn publish_legacy_files(&self) -> Result<(), StoreError> {
-        let stage = self.legacy_stage();
-        store::check_directory(&self.runtime, &stage)?;
-        let files = match std::fs::read_dir(&stage) {
-            Ok(files) => files,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(unconfirmed(e)),
-        };
-        for file in files.collect::<Result<Vec<_>, _>>().map_err(unconfirmed)? {
-            let path = file.path();
-            let target = match path.extension().and_then(|ext| ext.to_str()) {
-                Some("queue") => self
-                    .legacy_queue_dir()?
-                    .join(format!("{}.json", channel_number(&path)?)),
-                _ => continue,
-            };
-            if !file.file_type().map_err(unconfirmed)?.is_file() {
-                return Err(StoreError::ForeignRoot);
-            }
-            std::fs::rename(&path, &target).map_err(unconfirmed)?;
-            confirm_legacy_file(&self.runtime, &target)?;
-            crate::domain::file_sync::fsync_parent_dir(&path).map_err(unconfirmed)?;
+fn reject_staged_handover(
+    runtime: &Path,
+    directory: &Path,
+    active: &Activation,
+) -> Result<(), StoreError> {
+    let stage = directory.join(active.lineage.to_string());
+    store::check_directory(runtime, &stage)?;
+    let entries = match std::fs::read_dir(stage) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unconfirmed(error)),
+    };
+    for entry in entries {
+        if entry
+            .map_err(unconfirmed)?
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "queue")
+        {
+            return Err(StoreError::Corrupt(
+                "native activation has an unfinished legacy handover".into(),
+            ));
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    pub fn adopt_legacy_queues(&self, writer_live: impl Fn(u64) -> bool) -> Result<(), StoreError> {
-        use crate::services::turn_orchestrator::queued_head::v2::{Owner, sources};
-        let runtime = self.legacy_root()?;
-        let namespace = self.namespace();
-        let dir = self.legacy_queue_dir()?;
-        let stage = self.legacy_stage();
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(unconfirmed(error)),
-        };
-        for entry in entries {
-            let path = entry.map_err(unconfirmed)?.path();
-            if path.extension().is_none_or(|extension| extension != "json") {
-                continue;
-            }
-            let channel = channel_number(&path)?;
-            if writer_live(channel) {
-                return Err(StoreError::Unconfirmed(format!(
-                    "native queue writer still holds channel {channel}"
-                )));
-            }
-            let raw = store::read_owned(&path)?
-                .ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
-            let queue = sources::restore(&raw, namespace).map_err(StoreError::Reservation)?;
-            if queue
-                .items
+fn reject_unmigrated(runtime: &Path, namespace: &str) -> Result<(), StoreError> {
+    use crate::services::turn_orchestrator::queued_head::v2::sources;
+    if !namespace.starts_with("claude/") {
+        return Ok(());
+    }
+    let custody = runtime.join("runtime/discord_custody");
+    store::check_directory(runtime, &custody)?;
+    if custody.try_exists().map_err(unconfirmed)? {
+        return Err(StoreError::Corrupt(
+            "native activation missing while legacy custody remains".into(),
+        ));
+    }
+    let dir = runtime
+        .join("runtime/discord_pending_queue")
+        .join(namespace);
+    store::check_directory(runtime, &dir)?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unconfirmed(error)),
+    };
+    for entry in entries {
+        let path = entry.map_err(unconfirmed)?.path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let channel = channel_number(&path)?;
+        let raw = store::read_owned(&path)?
+            .ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
+        let queue = sources::restore(&raw, namespace).map_err(StoreError::Reservation)?;
+        if queue
+            .items
+            .iter()
+            .chain(queue.head_injection.iter().flat_map(|head| head.members()))
+            .chain(
+                queue
+                    .retained_inputs
+                    .iter()
+                    .flat_map(|held| held.input.members()),
+            )
+            .any(|item| item.channel_id.is_some_and(|id| id != channel))
+        {
+            return Err(StoreError::Corrupt("legacy queue channel mismatch".into()));
+        }
+        if queue
+            .head_injection
+            .as_ref()
+            .is_some_and(|head| head.has_native_intent())
+            || !queue.source_bindings.is_empty()
+            || queue
+                .retained_inputs
                 .iter()
-                .chain(queue.head_injection.iter().flat_map(|head| head.members()))
-                .chain(
-                    queue
-                        .retained_inputs
-                        .iter()
-                        .flat_map(|held| held.input.members()),
-                )
-                .any(|item| item.channel_id.is_some_and(|id| id != channel))
-            {
-                return Err(StoreError::Corrupt("legacy queue channel mismatch".into()));
-            }
-            confirm_legacy_file(runtime, &path)?;
-            if queue.head_injection.is_none() && queue.source_bindings.is_empty() {
-                continue;
-            }
-            let staged = stage.join(format!("{channel}.queue"));
-            store::confirmed(store::write(runtime, &staged, &raw))?;
-            let mut owner =
-                Owner::restore(staged, namespace.into()).map_err(StoreError::Reservation)?;
-            owner.adopt_legacy().map_err(StoreError::Reservation)?;
+                .any(|input| input.native_held())
+        {
+            return Err(StoreError::Corrupt(
+                "native activation missing while an unresolved legacy input remains".into(),
+            ));
         }
-        Ok(())
+        store::confirm_legacy_file(runtime, &path)?;
     }
+    Ok(())
 }
