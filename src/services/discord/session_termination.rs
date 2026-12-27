@@ -655,7 +655,8 @@ async fn terminate_with_scope(
     };
     let retired = record.state == HostedState::Retired;
     #[cfg(unix)]
-    let native_provider = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    let native_provider =
+        crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_some();
     #[cfg(unix)]
     let clearing = native_provider
         && pending_native_clear(&shared, channel, &row, record, turn.as_ref()).await?;

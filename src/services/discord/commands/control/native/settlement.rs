@@ -45,9 +45,7 @@ pub(in super::super) async fn route_clear(
     audit: Option<&mut dyn Checkpoint>,
     apply_memory: ApplyMemory,
 ) -> Option<Result<ClearProgress, String>> {
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return None;
-    }
+    crate::services::agy_acp::dialect::Dialect::named(provider.as_str())?;
     let relayed = uses_relay(provider, channel.get());
     let hosted = !existing_only
         && !relayed

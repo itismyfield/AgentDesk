@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, policy_channel, relation};
+use super::surface_policy::{Relation, policy_channel, relation, relayed};
 use crate::config::session_hosts::boot::{
     ChannelEndpoint, assignment_held as held, core_endpoint, local_cores, local_node,
 };
@@ -155,6 +155,7 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
     let configured = match (&configured, selected) {
         (Some(base), Some(node)) => match base.on_node(&node) {
             Some(endpoint) => Some(endpoint),
+            None if relayed(channel) => return PolicyHost::Unconfigured,
             None => return PolicyHost::Unknown("selected node has no matching endpoint"),
         },
         _ => configured,
