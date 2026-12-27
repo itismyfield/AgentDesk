@@ -144,9 +144,8 @@ fn finish(dir: &Path) -> Result<(), StoreError> {
 }
 
 fn finish_refresh(dir: &Path, intent: Intent) -> Result<(), StoreError> {
-    let key = |key: &str| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if !key(&intent.old)
-        || !key(&intent.new)
+    if !super::is_hex(&intent.old, 32)
+        || !super::is_hex(&intent.new, 32)
         || intent.old == intent.new
         || !intent.segments.windows(2).all(|pair| pair[0] < pair[1])
     {
@@ -296,10 +295,7 @@ impl ChannelStore {
             {
                 return Err(damage("invalid source refresh"));
             }
-            let mut cursor = store
-                .cursor(old)
-                .ok_or_else(|| damage("refresh cursor missing"))?
-                .clone();
+            let mut cursor = spool.cursor.clone();
             if cursor.transition_cleanup.is_some() {
                 return Err(damage("cannot refresh a retired cursor"));
             }

@@ -1,5 +1,5 @@
 use crate::domain::provider::{SessionFile, provider_catalog};
-use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Row;
@@ -250,16 +250,6 @@ struct ModelAccum {
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
     cache_creation_1h_tokens: u64,
-    provider: String,
-}
-
-#[derive(Default)]
-struct DailyAccum {
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_creation_tokens: u64,
-    cost: f64,
 }
 
 #[derive(Default)]
@@ -289,15 +279,10 @@ struct CodexTokenUsage {
 
 #[derive(Deserialize)]
 struct ClaudeUsage {
-    #[serde(default)]
     input_tokens: Option<u64>,
-    #[serde(default)]
     output_tokens: Option<u64>,
-    #[serde(default)]
     cache_read_input_tokens: Option<u64>,
-    #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
-    #[serde(default)]
     cache_creation: Option<ClaudeCacheCreation>,
 }
 
@@ -313,51 +298,46 @@ impl ClaudeUsage {
 
 #[derive(Deserialize)]
 struct ClaudeCacheCreation {
-    #[serde(default)]
     ephemeral_1h_input_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct ClaudeMessage<'a> {
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     model: Option<Cow<'a, str>>,
-    #[serde(default)]
     usage: Option<ClaudeUsage>,
 }
 
 #[derive(Deserialize)]
 struct ClaudeUsageLine<'a> {
-    #[serde(rename = "type", default, borrow)]
+    #[serde(rename = "type", borrow)]
     record_type: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     timestamp: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     cwd: Option<Cow<'a, str>>,
-    #[serde(rename = "sessionId", default, borrow)]
+    #[serde(rename = "sessionId", borrow)]
     session_id: Option<Cow<'a, str>>,
-    #[serde(rename = "requestId", default, borrow)]
+    #[serde(rename = "requestId", borrow)]
     request_id: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     message: Option<ClaudeMessage<'a>>,
 }
 
 #[derive(Deserialize)]
 struct ClaudeMetaLine<'a> {
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     timestamp: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     cwd: Option<Cow<'a, str>>,
-    #[serde(rename = "sessionId", default, borrow)]
+    #[serde(rename = "sessionId", borrow)]
     session_id: Option<Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
 struct CodexTokenUsageRaw {
-    #[serde(default)]
     input_tokens: Option<u64>,
-    #[serde(default)]
     cached_input_tokens: Option<u64>,
-    #[serde(default)]
     output_tokens: Option<u64>,
 }
 
@@ -373,33 +353,31 @@ impl CodexTokenUsageRaw {
 
 #[derive(Deserialize)]
 struct CodexInfo {
-    #[serde(default)]
     total_token_usage: Option<CodexTokenUsageRaw>,
 }
 
 #[derive(Deserialize)]
 struct CodexPayload<'a> {
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     id: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     cwd: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     model: Option<Cow<'a, str>>,
-    #[serde(rename = "type", default, borrow)]
+    #[serde(rename = "type", borrow)]
     payload_type: Option<Cow<'a, str>>,
-    #[serde(default)]
     info: Option<CodexInfo>,
 }
 
 #[derive(Deserialize)]
 struct CodexLine<'a> {
-    #[serde(rename = "type", default, borrow)]
+    #[serde(rename = "type", borrow)]
     record_type: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     timestamp: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     id: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     payload: Option<CodexPayload<'a>>,
 }
 
@@ -407,7 +385,7 @@ struct CodexLine<'a> {
 struct AntigravityStep<'a> {
     #[serde(borrow)]
     created_at: Cow<'a, str>,
-    #[serde(default, borrow)]
+    #[serde(borrow)]
     model: Option<Cow<'a, str>>,
     input_tokens: u64,
     #[serde(default)]
@@ -524,7 +502,6 @@ fn record_costs(record: &UsageRecord) -> Option<(f64, f64)> {
         cache_read_tokens: record.cache_read_tokens,
         cache_creation_tokens: record.cache_creation_tokens,
         cache_creation_1h_tokens: record.cache_creation_1h_tokens,
-        provider: record.provider.clone(),
     };
     Some((actual_cost(&acc, &pricing), no_cache_cost(&acc, &pricing)))
 }
@@ -601,61 +578,39 @@ fn shorten_model(model: &str) -> String {
     }
 }
 
+fn workspace_name(path: &Path) -> Option<String> {
+    let mut parts = path.components();
+    parts.find(|part| part.as_os_str() == "workspaces")?;
+    Some(parts.next()?.as_os_str().to_string_lossy().into_owned())
+}
+
 fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
-    let adk = home.join(".adk");
-    let Ok(entries) = fs::read_dir(&adk) else {
+    let Ok(entries) = fs::read_dir(home.join(".adk")) else {
         return map;
     };
     for entry in entries.flatten() {
-        let env_dir = entry.path();
-
-        let ws_dir = env_dir.join("workspaces");
-        if ws_dir.is_dir() {
-            if let Ok(ws_entries) = fs::read_dir(&ws_dir) {
-                for ws in ws_entries.flatten() {
-                    let ws_path = ws.path();
-                    if ws_path.is_dir() {
-                        if let Some(name) = ws_path.file_name().and_then(|n| n.to_str()) {
-                            let name = name.to_string();
-                            let canonical =
-                                ws_path.canonicalize().unwrap_or_else(|_| ws_path.clone());
-                            map.insert(canonical, name.clone());
-                            map.insert(ws_path, name);
-                        }
-                    }
+        for folder in ["workspaces", "worktrees"] {
+            let Ok(dirs) = fs::read_dir(entry.path().join(folder)) else {
+                continue;
+            };
+            for dir in dirs.flatten() {
+                let path = dir.path();
+                if !path.is_dir() {
+                    continue;
                 }
-            }
-        }
-
-        let wt_dir = env_dir.join("worktrees");
-        if wt_dir.is_dir() {
-            if let Ok(wt_entries) = fs::read_dir(&wt_dir) {
-                for wt in wt_entries.flatten() {
-                    let wt_path = wt.path();
-                    if !wt_path.is_dir() {
-                        continue;
+                let agent = if folder == "workspaces" {
+                    path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                } else {
+                    fs::read_to_string(path.join(".git")).ok().and_then(|git| {
+                        workspace_name(Path::new(git.trim().strip_prefix("gitdir: ")?))
+                    })
+                };
+                if let Some(agent) = agent {
+                    if let Ok(canonical) = path.canonicalize() {
+                        map.insert(canonical, agent.clone());
                     }
-                    let git_file = wt_path.join(".git");
-                    if let Ok(content) = fs::read_to_string(&git_file) {
-                        if let Some(gitdir) = content.trim().strip_prefix("gitdir: ") {
-                            let gp = Path::new(gitdir);
-                            for (i, comp) in gp.components().enumerate() {
-                                let s = comp.as_os_str().to_string_lossy();
-                                if s == "workspaces" {
-                                    if let Some(next) = gp.components().nth(i + 1) {
-                                        let agent = next.as_os_str().to_string_lossy().to_string();
-                                        let canonical = wt_path
-                                            .canonicalize()
-                                            .unwrap_or_else(|_| wt_path.clone());
-                                        map.insert(canonical, agent.clone());
-                                        map.insert(wt_path.clone(), agent);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    map.insert(path, agent);
                 }
             }
         }
@@ -672,43 +627,16 @@ fn resolve_agent_from_cwd(cwd: &str, ws_map: &HashMap<PathBuf, String>) -> Optio
         }
     }
 
-    let mut found_marker = false;
-    for component in cwd_path.components() {
-        if found_marker {
-            let name = component.as_os_str().to_string_lossy();
-            if !name.is_empty() {
-                return Some(name.to_string());
-            }
-        }
-        let s = component.as_os_str().to_string_lossy();
-        if s == "workspaces" {
-            found_marker = true;
-        }
+    if let Some(name) = workspace_name(cwd_path) {
+        return Some(name);
     }
 
-    for ancestor in cwd_path.ancestors() {
-        if ancestor.join(".git").exists() {
-            if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
-                return Some(name.to_string());
-            }
-            break;
-        }
-    }
-
-    None
-}
-
-fn resolve_agent_from_cwd_cached(
-    cwd: &str,
-    ws_map: &HashMap<PathBuf, String>,
-    cwd_cache: &mut HashMap<String, Option<String>>,
-) -> Option<String> {
-    if let Some(cached) = cwd_cache.get(cwd) {
-        return cached.clone();
-    }
-    let resolved = resolve_agent_from_cwd(cwd, ws_map);
-    cwd_cache.insert(cwd.to_string(), resolved.clone());
-    resolved
+    cwd_path
+        .ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())?
+        .file_name()?
+        .to_str()
+        .map(str::to_owned)
 }
 
 fn resolve_agent(
@@ -719,27 +647,27 @@ fn resolve_agent(
     default: &str,
 ) -> String {
     for ancestor in file_path.ancestors() {
-        if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
-            if name.starts_with('-') && name.contains("workspaces-") {
-                if let Some(ws) = name.rsplit("workspaces-").next() {
-                    if !ws.is_empty() {
-                        return ws.to_string();
-                    }
-                }
-            }
+        if let Some(name) = ancestor.file_name().and_then(|n| n.to_str())
+            && name.starts_with('-')
+            && let Some((_, ws)) = name.rsplit_once("workspaces-")
+            && !ws.is_empty()
+        {
+            return ws.to_string();
         }
         if ancestor.ends_with("projects") || ancestor.ends_with("sessions") {
             break;
         }
     }
 
-    if let Some(cwd) = cwd
-        && let Some(agent) = resolve_agent_from_cwd_cached(cwd, ws_map, cwd_cache)
-    {
-        return agent;
+    let Some(cwd) = cwd else {
+        return default.into();
+    };
+    if let Some(cached) = cwd_cache.get(cwd) {
+        return cached.as_deref().unwrap_or(default).to_owned();
     }
-
-    default.into()
+    let agent = resolve_agent_from_cwd(cwd, ws_map);
+    cwd_cache.insert(cwd.to_owned(), agent.clone());
+    agent.unwrap_or_else(|| default.into())
 }
 
 fn find_jsonl(root: &Path) -> Vec<PathBuf> {
@@ -1081,27 +1009,25 @@ fn materialize_codex_records(
     let mut previous_total: Option<CodexTokenUsage> = None;
 
     for turn in &cached.turns {
-        let mut pending_total: Option<CodexTokenUsage> = None;
-        let mut pending_timestamp: Option<DateTime<Utc>> = None;
+        let mut pending = None;
         for &(ts, total_usage) in &turn.snapshots {
             if ts < start || ts > end {
-                if pending_total.is_none() {
+                if pending.is_none() {
                     previous_total = Some(total_usage);
                 }
                 continue;
             }
-            pending_total = Some(total_usage);
-            pending_timestamp = Some(ts);
+            pending = Some((ts, total_usage));
         }
-        if let Some(total) = pending_total {
+        if let Some((timestamp, total)) = pending {
             let delta = codex_usage_delta(total, previous_total);
             previous_total = Some(total);
-            if delta.input_tokens > 0 || delta.cached_input_tokens > 0 || delta.output_tokens > 0 {
+            if delta != CodexTokenUsage::default() {
                 out.push(codex_usage_record(
                     turn.model.to_string(),
                     agent.clone(),
                     cached.session_id.clone(),
-                    pending_timestamp.unwrap_or_else(Utc::now),
+                    timestamp,
                     delta,
                 ));
             }
@@ -1296,17 +1222,12 @@ fn build_receipt_data(
     end: DateTime<Utc>,
     period_label: &str,
 ) -> ReceiptData {
-    let mut total_msgs = 0u64;
     let mut sessions = HashSet::new();
-    for record in records {
-        total_msgs += 1;
-        if let Some(session_id) = record.session_id.as_ref().filter(|value| !value.is_empty()) {
-            sessions.insert(session_id.clone());
-        }
-    }
-
     let mut map: HashMap<(String, String), ModelAccum> = HashMap::new();
     for r in records {
+        if let Some(session_id) = r.session_id.as_ref().filter(|value| !value.is_empty()) {
+            sessions.insert(session_id);
+        }
         let acc = map
             .entry((r.provider.clone(), r.model.clone()))
             .or_default();
@@ -1315,9 +1236,6 @@ fn build_receipt_data(
         acc.cache_read_tokens += r.cache_read_tokens;
         acc.cache_creation_tokens += r.cache_creation_tokens;
         acc.cache_creation_1h_tokens += r.cache_creation_1h_tokens;
-        if acc.provider.is_empty() {
-            acc.provider.clone_from(&r.provider);
-        }
     }
 
     let mut entries: Vec<_> = map
@@ -1371,15 +1289,18 @@ fn build_receipt_data(
         stats.cache_read_tokens += r.cache_read_tokens;
         stats.cache_creation_tokens += r.cache_creation_tokens;
     }
-    let agent_total_tok: u64 = agent_stats.values().map(|stats| stats.tokens).sum();
+    let total_tokens: u64 = models.iter().map(|m| m.total_tokens).sum();
+    let percentage = |tokens: u64| {
+        if total_tokens == 0 {
+            0.0
+        } else {
+            tokens as f64 / total_tokens as f64 * 100.0
+        }
+    };
     let mut agents: Vec<AgentShare> = agent_stats
         .into_iter()
         .map(|(agent, stats)| AgentShare {
-            percentage: if agent_total_tok > 0 {
-                stats.tokens as f64 / agent_total_tok as f64 * 100.0
-            } else {
-                0.0
-            },
+            percentage: percentage(stats.tokens),
             agent,
             tokens: stats.tokens,
             cost: stats.cost,
@@ -1396,21 +1317,15 @@ fn build_receipt_data(
     });
 
     let mut prov_tokens: HashMap<String, u64> = HashMap::new();
-    let mut total_tok = 0u64;
     for m in &models {
         *prov_tokens.entry(m.provider.clone()).or_default() += m.total_tokens;
-        total_tok += m.total_tokens;
     }
     let mut providers: Vec<ProviderShare> = prov_tokens
         .into_iter()
         .map(|(prov, tok)| ProviderShare {
             provider: prov,
             tokens: tok,
-            percentage: if total_tok > 0 {
-                tok as f64 / total_tok as f64 * 100.0
-            } else {
-                0.0
-            },
+            percentage: percentage(tok),
         })
         .collect();
     providers.sort_by(|a, b| {
@@ -1433,7 +1348,7 @@ fn build_receipt_data(
         total: grand_total,
         agents,
         stats: ReceiptStats {
-            total_messages: total_msgs,
+            total_messages: records.len() as u64,
             total_sessions: sessions.len() as u64,
         },
         providers,
@@ -1442,43 +1357,34 @@ fn build_receipt_data(
 
 fn build_daily_usage(
     records: &[UsageRecord],
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
+    start: NaiveDate,
+    end: NaiveDate,
 ) -> Vec<DailyTokenUsage> {
-    let start_date = start.with_timezone(&Local).date_naive();
-    let end_date = end.with_timezone(&Local).date_naive();
-    let mut by_date: HashMap<chrono::NaiveDate, DailyAccum> = HashMap::new();
-
+    let mut daily: Vec<_> = (0..=(end - start).num_days())
+        .map(|offset| DailyTokenUsage {
+            date: (start + Duration::days(offset))
+                .format("%Y-%m-%d")
+                .to_string(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            total_tokens: 0,
+            cost: 0.0,
+        })
+        .collect();
     for record in records {
         let day = record.timestamp.with_timezone(&Local).date_naive();
-        if day < start_date || day > end_date {
+        if day < start || day > end {
             continue;
         }
-        let entry = by_date.entry(day).or_default();
+        let entry = &mut daily[(day - start).num_days() as usize];
         entry.input_tokens += record.input_tokens;
         entry.output_tokens += record.output_tokens;
         entry.cache_read_tokens += record.cache_read_tokens;
         entry.cache_creation_tokens += record.cache_creation_tokens;
+        entry.total_tokens += record_total_tokens(record);
         entry.cost += record_costs(record).map_or(0.0, |(cost, _)| cost);
-    }
-
-    let mut daily = Vec::new();
-    let days = (end_date - start_date).num_days();
-    for offset in 0..=days {
-        let day = start_date + Duration::days(offset);
-        let accum = by_date.remove(&day).unwrap_or_default();
-        daily.push(DailyTokenUsage {
-            date: day.format("%Y-%m-%d").to_string(),
-            input_tokens: accum.input_tokens,
-            output_tokens: accum.output_tokens,
-            cache_read_tokens: accum.cache_read_tokens,
-            cache_creation_tokens: accum.cache_creation_tokens,
-            total_tokens: accum.input_tokens
-                + accum.output_tokens
-                + accum.cache_read_tokens
-                + accum.cache_creation_tokens,
-            cost: accum.cost,
-        });
     }
     daily
 }
@@ -1497,32 +1403,27 @@ fn heatmap_level(value: u64, quantiles: &[u64; 3]) -> u8 {
     }
 }
 
+const HEATMAP_WEEKS: i64 = 13;
+
+fn heatmap_start(end: NaiveDate) -> NaiveDate {
+    let monday = end - Duration::days(i64::from(end.weekday().num_days_from_monday()));
+    monday - Duration::weeks(HEATMAP_WEEKS - 1)
+}
+
 fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatmapCell> {
-    let end_date = end.with_timezone(&Local).date_naive();
-    let week_start = end_date - Duration::days(end_date.weekday().num_days_from_monday() as i64);
-    let start_date = week_start - Duration::days(12 * 7);
-    let mut by_date: HashMap<chrono::NaiveDate, (u64, f64)> = HashMap::new();
-
-    for record in records {
-        let day = record.timestamp.with_timezone(&Local).date_naive();
-        if day < start_date || day > week_start + Duration::days(6) {
-            continue;
-        }
-        let entry = by_date.entry(day).or_insert((0, 0.0));
-        entry.0 += record_total_tokens(record);
-        entry.1 += record_costs(record).map_or(0.0, |(cost, _)| cost);
-    }
-
-    let mut positive = Vec::new();
-    for week in 0..13 {
-        for weekday in 0..7 {
-            let day = start_date + Duration::days((week * 7 + weekday) as i64);
-            if day <= end_date {
-                positive.push(by_date.get(&day).map(|value| value.0).unwrap_or(0));
-            }
-        }
-    }
-    positive.retain(|value| *value > 0);
+    let end = end.with_timezone(&Local).date_naive();
+    let start = heatmap_start(end);
+    let today = (end - start).num_days() as usize;
+    let daily = build_daily_usage(
+        records,
+        start,
+        start + Duration::days(HEATMAP_WEEKS * 7 - 1),
+    );
+    let mut positive: Vec<_> = daily[..=today]
+        .iter()
+        .map(|day| day.total_tokens)
+        .filter(|tokens| *tokens > 0)
+        .collect();
     positive.sort_unstable();
     let quantiles = if positive.is_empty() {
         [0, 0, 0]
@@ -1535,28 +1436,23 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
         ]
     };
 
-    let mut cells = Vec::with_capacity(91);
-    for week in 0..13 {
-        for weekday in 0..7 {
-            let day = start_date + Duration::days((week * 7 + weekday) as i64);
-            let future = day > end_date;
-            let (tokens, cost) = by_date.get(&day).copied().unwrap_or((0, 0.0));
-            cells.push(TokenHeatmapCell {
-                date: day.format("%Y-%m-%d").to_string(),
-                week_index: week,
-                weekday: weekday as u32,
-                total_tokens: if future { 0 } else { tokens },
-                cost: if future { 0.0 } else { cost },
-                level: if future {
-                    0
-                } else {
-                    heatmap_level(tokens, &quantiles)
-                },
+    daily
+        .into_iter()
+        .enumerate()
+        .map(|(index, day)| {
+            let future = index > today;
+            let total_tokens = if future { 0 } else { day.total_tokens };
+            TokenHeatmapCell {
+                date: day.date,
+                week_index: index / 7,
+                weekday: (index % 7) as u32,
+                total_tokens,
+                cost: if future { 0.0 } else { day.cost },
+                level: heatmap_level(total_tokens, &quantiles),
                 future,
-            });
-        }
-    }
-    cells
+            }
+        })
+        .collect()
 }
 
 pub fn collect(start: DateTime<Utc>, end: DateTime<Utc>, period_label: &str) -> ReceiptData {
@@ -1602,14 +1498,12 @@ pub fn collect_token_analytics_batch(
 
 fn heatmap_window_start(end: DateTime<Utc>, fallback_start: DateTime<Utc>) -> DateTime<Utc> {
     let end_date = end.with_timezone(&Local).date_naive();
-    let heatmap_week_start =
-        end_date - Duration::days(end_date.weekday().num_days_from_monday() as i64);
-    let heatmap_start_local = heatmap_week_start - Duration::days(12 * 7);
+    let heatmap_start_local = heatmap_start(end_date);
     Local
         .from_local_datetime(&heatmap_start_local.and_hms_opt(0, 0, 0).unwrap())
         .single()
         .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|| fallback_start - Duration::days(84))
+        .unwrap_or_else(|| fallback_start - Duration::weeks(HEATMAP_WEEKS - 1))
 }
 
 fn build_token_analytics_data(
@@ -1625,7 +1519,11 @@ fn build_token_analytics_data(
         .cloned()
         .collect();
     let receipt = build_receipt_data(&filtered, start, end, period_label);
-    let daily = build_daily_usage(&filtered, start, end);
+    let daily = build_daily_usage(
+        &filtered,
+        start.with_timezone(&Local).date_naive(),
+        end.with_timezone(&Local).date_naive(),
+    );
     let active_days = daily.iter().filter(|day| day.total_tokens > 0).count() as u32;
     let total_tokens: u64 = receipt.models.iter().map(|model| model.total_tokens).sum();
     let average_daily_tokens = if daily.is_empty() {
@@ -2058,7 +1956,11 @@ mod tests {
         let collect_usage = || {
             let records = scan_usage_records(home.path(), start, end);
             let receipt = build_receipt_data(&records, start, end, "October");
-            let daily = build_daily_usage(&records, start, end);
+            let daily = build_daily_usage(
+                &records,
+                start.with_timezone(&Local).date_naive(),
+                end.with_timezone(&Local).date_naive(),
+            );
             (
                 receipt,
                 daily.iter().map(|day| day.total_tokens).sum::<u64>(),

@@ -32,8 +32,7 @@ pub(super) async fn delegation_requester(
         return Ok(None);
     };
     if !delegates {
-        let refused = json!({"ok": false, "error": "delegation_required"});
-        return Err((StatusCode::BAD_REQUEST, Json(refused)));
+        return Err(target_error(StatusCode::BAD_REQUEST, "delegation_required"));
     }
     let agent = requester.trim();
     resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw))
@@ -279,22 +278,12 @@ pub(super) async fn resolve_agent_turn_target(
         return Err(target_error(StatusCode::NOT_FOUND, error));
     };
 
-    resolve_bound_target(registry, &bindings, id, provider_override, channel_override).await
-}
-
-async fn resolve_bound_target(
-    registry: Option<&HealthRegistry>,
-    bindings: &crate::db::agents::AgentChannelBindings,
-    id: &str,
-    provider_override: Option<&str>,
-    channel_override: Option<&str>,
-) -> Result<AgentTurnTarget, (StatusCode, Json<serde_json::Value>)> {
     if let Some(raw) = channel_override
-        && !super::agents::channel_override_is_allowed(raw, bindings)
+        && !super::agents::channel_override_is_allowed(raw, &bindings)
     {
-        return thread::resolve(registry, bindings, id, provider_override, raw).await;
+        return thread::resolve(registry, &bindings, id, provider_override, raw).await;
     }
-    resolve_direct_bound_target(bindings, id, provider_override, channel_override)
+    resolve_direct_bound_target(&bindings, id, provider_override, channel_override)
 }
 
 fn resolve_direct_bound_target(

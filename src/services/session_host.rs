@@ -70,7 +70,7 @@ pub use hosted::observe::RestoreUnverified;
 pub use hosted::pane_probe::START_SLACK;
 pub use hosted::policy;
 #[cfg(unix)]
-pub use hosted::provenance::{StartIdentity, boot_time};
+pub use hosted::provenance::StartIdentity;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,

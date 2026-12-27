@@ -21,9 +21,6 @@ pub trait ProcessOs: Send + Sync {
     fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified>;
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified>;
     fn exec_path(&self, pid: u32) -> Option<String>;
-    fn boot_time(&self) -> Option<StartIdentity> {
-        provenance::boot_time()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,20 +48,6 @@ pub(crate) fn process_ended(os: &dyn ProcessOs, stamp: &ProcessStamp) -> Result<
         RecordedProcess::ExactAlive => Ok(false),
         RecordedProcess::ProvenAbsent | RecordedProcess::Replaced => Ok(true),
         RecordedProcess::Unreadable => Err("provider unreadable".into()),
-    }
-}
-
-fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
-    let StartIdentity::Darwin { seconds, micros } = boot else {
-        return false;
-    };
-    let recorded = stamp
-        .start
-        .strip_prefix("darwin:")
-        .and_then(|t| t.split_once('.'));
-    match recorded.map(|(s, us)| (s.parse::<u64>(), us.parse::<u64>())) {
-        Some((Ok(s), Ok(us))) => (s, us) < (seconds, micros),
-        _ => false,
     }
 }
 

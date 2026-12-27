@@ -164,8 +164,6 @@ pub struct ProvenanceLog {
     path: PathBuf,
     state: Provenance,
     poisoned: bool,
-    #[cfg(any(test, feature = "test-support"))]
-    pub fail_after: Option<usize>,
 }
 
 impl ProvenanceLog {
@@ -182,8 +180,6 @@ impl ProvenanceLog {
             path: path.to_owned(),
             state,
             poisoned: false,
-            #[cfg(any(test, feature = "test-support"))]
-            fail_after: None,
         })
     }
 
@@ -211,11 +207,6 @@ impl ProvenanceLog {
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let mut file = OpenOptions::new().append(true).open(&self.path)?;
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(cut) = self.fail_after.take() {
-            file.write_all(&bytes[..cut.min(bytes.len())])?;
-            return Err(io::Error::other("injected write failure"));
-        }
         file.write_all(bytes)?;
         file.sync_data()
     }

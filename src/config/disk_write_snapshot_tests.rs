@@ -27,11 +27,13 @@ fn snapshot_source_normalization_rejects_changed_values_with_secrets_kept() {
         let fixture = Fixture::new();
         fixture.write("server: {port: 41, auth_token: synthetic-secret}");
         let expected = crate::config::load_from_path(&fixture.path).unwrap();
-        let rendered = serde_yaml::to_string(&disk_document(&expected).unwrap()).unwrap();
+        let rendered =
+            serde_yaml::to_string(&document_with_tokens(&expected, false).unwrap()).unwrap();
         check_reads_back(&expected, &rendered).unwrap();
         let mut changed = expected.clone();
         changed.server.port = 73;
-        let rendered = serde_yaml::to_string(&disk_document(&changed).unwrap()).unwrap();
+        let rendered =
+            serde_yaml::to_string(&document_with_tokens(&changed, false).unwrap()).unwrap();
         let actual: Config = serde_yaml::from_str(&rendered).unwrap();
         assert_eq!(actual.server.auth_token, expected.server.auth_token);
         let error = check_reads_back(&expected, &rendered)
@@ -48,11 +50,13 @@ fn snapshot_source_normalization_rejects_missing_secrets_with_values_unchanged()
         let fixture = Fixture::new();
         fixture.write("server: {port: 41, auth_token: synthetic-secret}");
         let expected = crate::config::load_from_path(&fixture.path).unwrap();
-        let rendered = serde_yaml::to_string(&disk_document(&expected).unwrap()).unwrap();
+        let rendered =
+            serde_yaml::to_string(&document_with_tokens(&expected, false).unwrap()).unwrap();
         check_reads_back(&expected, &rendered).unwrap();
         let mut stripped = expected.clone();
         stripped.server.auth_token = None;
-        let rendered = serde_yaml::to_string(&disk_document(&stripped).unwrap()).unwrap();
+        let rendered =
+            serde_yaml::to_string(&document_with_tokens(&stripped, false).unwrap()).unwrap();
         let actual: Config = serde_yaml::from_str(&rendered).unwrap();
         assert_eq!(actual.server.port, expected.server.port);
         let error = check_reads_back(&expected, &rendered)

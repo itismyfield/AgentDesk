@@ -813,6 +813,7 @@ mod work_dispatch {
             let failed = clear(ClearCommand::Slash).await;
             rig.core.reachable(true);
             assert!(!failed.confirmed());
+            retry(&shared).await;
             assert!(!rig.pane_gone());
             assert!(rig.writes().is_empty());
             assert!(
@@ -992,6 +993,8 @@ mod work_dispatch {
                         .await
                         .unwrap();
                 assert_eq!(outcome, "completed");
+                retry(&shared).await;
+                assert!(rig.pane_gone());
                 return;
             }
             drop(owner);
