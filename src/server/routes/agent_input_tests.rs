@@ -1906,8 +1906,8 @@ mod dashboard_response_types {
         bindings.response::<agents_crud::AgentDuplicateResponse>();
         bindings.response::<SessionListResponse>();
         bindings.response::<DispatchedSessionListResponse>();
-        bindings.response::<campaigns::CampaignListResponse>();
-        bindings.response::<campaigns::CampaignDetailResponse<'static>>();
+        bindings.response::<crate::db::campaigns::stale::CampaignListResponse>();
+        bindings.response::<crate::db::campaigns::stale::CampaignDetailResponse<'static>>();
         bindings.response::<health_api::dashboard_response::PublicHealthResponse>();
         bindings.response::<handlers::RoutineListResponse>();
         bindings.response::<handlers::RoutineMetricsResponse>();

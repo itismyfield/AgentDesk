@@ -5,20 +5,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json, value::RawValue};
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
 
 use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
-use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
-use crate::db::campaigns::stale::{judged_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
-use dashboard_response::{
-    CampaignDeleteResponse, CampaignDetailResponse, CampaignListResponse, CampaignLive,
-    CampaignStaleResponse, CampaignWriteResponse,
-};
+use dashboard_response::{CampaignDeleteResponse, CampaignWriteResponse};
 
 pub const LEDGER_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -54,9 +48,11 @@ fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error>
 impl ReadOnlyPriority {
     fn reject(&self) -> AppResult<()> {
         if self.launch_order || self.priority_stall {
-            return Err(error(CampaignError::Unprocessable(
-                "launch_order and priority_stall are read-only campaign fields".into(),
-            )));
+            return Err(AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Validation,
+                "launch_order and priority_stall are read-only campaign fields",
+            ));
         }
         Ok(())
     }
@@ -116,9 +112,12 @@ fn error(error: CampaignError) -> AppError {
             ErrorCode::Validation,
             message,
         ),
-        CampaignError::NotFound => AppError::not_found("campaign not found"),
-        CampaignError::Conflict => {
-            AppError::conflict("campaign revision conflict; reload before retrying")
+        error @ (CampaignError::NotFound | CampaignError::NodeNotFound) => {
+            AppError::not_found(error.to_string())
+        }
+        error @ CampaignError::InvalidStoredNode => AppError::internal(error.to_string()),
+        error @ (CampaignError::Conflict | CampaignError::DeleteConflict) => {
+            AppError::conflict(error.to_string())
         }
         CampaignError::Database(error) => {
             tracing::error!(%error, "campaign ledger database operation failed");
@@ -136,79 +135,20 @@ pub async fn list(
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
     let owner = state.config.discord.owner_id;
-    let (campaigns, documents) = match query.view {
-        ListView::Full => (
-            campaigns::list(pool, limit, offset).await.map_err(error)?,
-            None,
-        ),
-        ListView::Summary => {
-            let (campaigns, documents) =
-                campaigns::list_summary(pool, limit, offset, &SUMMARY_OMITTED_NODE_FIELDS)
-                    .await
-                    .map_err(error)?
-                    .into_iter()
-                    .unzip();
-            (campaigns, Some(documents))
-        }
-    };
-    let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
-    let documents = match documents {
-        Some(documents) => CampaignDocuments::Summary(documents),
-        None => CampaignDocuments::Full(&campaigns),
-    };
-    let body = serialized(&CampaignListResponse {
-        campaigns: documents,
-        live,
-        issue_drift,
-        stale,
+    let view = campaigns::stale::list_view(
+        pool,
+        owner,
         limit,
         offset,
-    })?;
-    Ok(super::etag::revalidated_serialized(&headers, body))
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum CampaignDocuments<'a> {
-    Full(&'a [campaigns::Campaign]),
-    Summary(Vec<Box<RawValue>>),
-}
-
-async fn list_annotations(
-    pool: &sqlx::PgPool,
-    owner: Option<u64>,
-    campaigns: &[campaigns::Campaign],
-) -> AppResult<(
-    CampaignLive,
-    BTreeMap<String, Vec<DriftEntry>>,
-    CampaignStaleResponse,
-)> {
-    let live = campaigns::live_status(pool, campaigns)
-        .await
-        .map_err(error)?;
-    let issue_drift = campaigns
-        .iter()
-        .filter_map(|campaign| {
-            let entries = drift_entries(campaign);
-            (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
-        })
-        .collect();
-    let now = chrono::Utc::now();
-    let judged = judged_waits(pool, campaigns, owner).await.map_err(error)?;
-    let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
-    let nodes = campaigns
-        .iter()
-        .filter_map(|campaign| {
-            let entries = stale_nodes(campaign, now, &judged);
-            (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
-        })
-        .collect();
-    let stale = CampaignStaleResponse {
-        nodes,
-        open_issues_without_node: without_node,
-        open_issues_refreshed_at: refreshed_at,
-    };
-    Ok((live, issue_drift, stale))
+        query.view == ListView::Summary,
+        &SUMMARY_OMITTED_NODE_FIELDS,
+    )
+    .await
+    .map_err(error)?;
+    Ok(super::etag::revalidated_serialized(
+        &headers,
+        serialized(&view)?,
+    ))
 }
 
 pub async fn get(
@@ -217,29 +157,13 @@ pub async fn get(
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::get(pool, &id).await.map_err(error)?;
-    let mut live = campaigns::live_status(pool, std::slice::from_ref(&campaign))
+    let view = campaigns::stale::detail_view(pool, &id, state.config.discord.owner_id)
         .await
         .map_err(error)?;
-    let live = live.remove(&campaign.id).unwrap_or_default();
-    let issue_drift = drift_entries(&campaign);
-    let owner = state.config.discord.owner_id;
-    let judged = judged_waits(pool, std::slice::from_ref(&campaign), owner)
-        .await
-        .map_err(error)?;
-    let stale = stale_nodes(&campaign, chrono::Utc::now(), &judged);
-    let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
-    let gates = campaigns::priority::gates(&campaign, &stale);
-    let body = serialized(&CampaignDetailResponse {
-        campaign: &campaign,
-        live,
-        issue_drift,
-        stale: &stale,
-        launch_order,
-        priority_stall,
-        gates,
-    })?;
-    Ok(super::etag::revalidated_serialized(&headers, body))
+    Ok(super::etag::revalidated_serialized(
+        &headers,
+        serialized(&view)?,
+    ))
 }
 
 fn serialized(body: &impl Serialize) -> AppResult<String> {
@@ -298,12 +222,7 @@ pub async fn delete(
 ) -> AppResult<Json<CampaignDeleteResponse>> {
     let deleted_revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
-        .map_err(|e| match e {
-            CampaignError::Conflict => AppError::conflict(
-                "active campaign or unresolved deploy verification cannot be deleted",
-            ),
-            other => error(other),
-        })?;
+        .map_err(error)?;
     Ok(Json(CampaignDeleteResponse {
         deleted: id,
         deleted_revisions,
@@ -316,50 +235,21 @@ pub async fn patch_node(
     Json(body): Json<PatchCampaignNode>,
 ) -> AppResult<Json<CampaignWriteResponse>> {
     let pool = state.require_pg_pool()?;
-    let mut campaign = campaigns::get(pool, &id).await.map_err(error)?;
-    if campaign.revision != body.expected_revision {
-        return Err(error(CampaignError::Conflict));
-    }
-    let node = campaign
-        .nodes
-        .iter_mut()
-        .find(|node| node.input.id == node_id)
-        .ok_or_else(|| AppError::not_found("campaign node not found"))?;
-    let Value::Object(mut merged) = json!(&node.input) else {
-        return Err(AppError::internal("invalid stored campaign node"));
-    };
-    for (field, value) in body.fields {
-        if matches!(
-            field.as_str(),
-            "deploy_verification" | "launch_order" | "priority_stall" | "phase_entered_at"
-        ) {
-            let message = format!("read-only node field: {field}");
-            return Err(error(CampaignError::Unprocessable(message)));
-        }
-        let priority_field = campaigns::priority::is_field(&field);
-        if field == "id"
-            || (!priority_field && field != "deploy_target" && !merged.contains_key(&field))
-        {
-            let message = format!("unknown or read-only node field: {field}");
-            return Err(AppError::bad_request(message));
-        }
-        if value.is_null() && !priority_field {
-            merged.remove(&field);
-        } else {
-            merged.insert(field, value);
-        }
-    }
-    node.input = serde_json::from_value(Value::Object(merged))
-        .map_err(|error| AppError::bad_request(format!("invalid node patch: {error}")))?;
-    let input = CampaignInput {
-        title: campaign.title,
-        description: campaign.description,
-        status: campaign.status,
-        round: campaign.round,
-        auto_queue: Some(campaign.auto_queue),
-        nodes: campaign.nodes.into_iter().map(|node| node.input).collect(),
-    };
-    write_campaign(&state, id, Some(body.expected_revision), input).await
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let write = campaigns::patch_node(
+        pool,
+        &id,
+        &node_id,
+        body.expected_revision,
+        body.fields,
+        &targets,
+    )
+    .await
+    .map_err(error)?;
+    Ok(campaign_write_response(write))
 }
 
 async fn write_campaign(
