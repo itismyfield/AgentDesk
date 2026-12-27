@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict'
+import { mkdtempDisposableSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { AudioPacket, AudioReceiveStream, EndBehaviorType, SpeakingMap, VoiceConnectionStatus } from '@discordjs/voice'
+import { Decoder, Encoder } from '@evan/opus'
+import type { GatewayReceivePayload } from 'discord-api-types/v10'
+import type { VoiceEvent } from '../src/events.ts'
+import { roundtrip, startVoice, type Transport } from '../src/gateway.ts'
+
+function fixture(t: TestContext, allowSend = true) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000 })
+  const state = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  t.after(() => state.remove())
+  const events: VoiceEvent[] = []
+  const sent: Buffer[] = []
+  const requests: (number | string | null)[] = []
+  let receive: (packet: GatewayReceivePayload) => void
+  let ready: () => void
+  let speaking: SpeakingMap
+  const streams = new Map<string, AudioReceiveStream>()
+  const transport: Transport = {
+    stateDir: state.path,
+    open(onPacket) {
+      receive = onPacket
+      return {
+        send(packet) {
+          if (packet.op !== 1) requests.push(packet.op === 4 ? packet.d.channel_id : packet.op)
+          return true
+        },
+        close() {},
+      }
+    },
+    join(options, status) {
+      const adapter = options.adapterCreator({
+        onVoiceStateUpdate() {},
+        onVoiceServerUpdate() {},
+        destroy() {},
+      })
+      const update = (channel_id: string | null) => adapter.sendPayload({
+        op: 4, d: { channel_id, guild_id: options.guildId, self_deaf: options.selfDeaf, self_mute: options.selfMute },
+      })
+      update(options.channelId)
+      ready = () => status(VoiceConnectionStatus.Ready)
+      speaking = new SpeakingMap()
+      streams.clear()
+      return {
+        receiver: {
+          speaking,
+          subscribe(id) {
+            const stream = new AudioReceiveStream({ end: { behavior: EndBehaviorType.Manual } })
+            streams.set(id, stream)
+            return stream
+          },
+        },
+        send(opus) {
+          if (allowSend) sent.push(opus)
+          return allowSend
+        },
+        stop() {},
+        destroy() { update(null); adapter.destroy() },
+      }
+    },
+  }
+  const env = { DISCORD_BOT_TOKEN: 'fixture', VOICE_GUILD_ID: '1', VOICE_CHANNEL_ID: '2' }
+  const enabled = { ...env, VOICE_ENABLED: '1' }
+  const run = (on = true) => startVoice(on ? enabled : env, e => events.push(e), transport)
+  function dispatch(type: string, data: object) {
+    receive({ op: 0, t: type, s: 1, d: data } as GatewayReceivePayload)
+  }
+  function hello() { receive({ op: 10, s: null, t: null, d: { heartbeat_interval: 60_000 } }) }
+  function joinRoom() {
+    hello()
+    dispatch('READY', { user: { id: 'bot' } })
+    ready()
+  }
+  return {
+    run, hello, events, requests, sent,
+    connect() {
+      const call = run()!
+      t.after(() => call.leave())
+      joinRoom()
+      return call
+    },
+    probe(collect: Parameters<typeof roundtrip>[1]) {
+      const finish = roundtrip(enabled, collect, transport)!
+      t.after(finish)
+      joinRoom()
+    },
+    quiet(id: string) { speaking.emit('end', id) },
+    rejoin() {
+      dispatch('VOICE_STATE_UPDATE', { guild_id: '1', user_id: 'bot', channel_id: null })
+      ready()
+    },
+    speak(id: string, opus?: Buffer) {
+      speaking.emit('start', id)
+      if (opus) streams.get(id)?.push(new AudioPacket(opus, 0, 0, 1))
+    },
+  }
+}
+
+function tone(sign = 1) {
+  const pcm = new Int16Array(960 * 2)
+  for (let i = 0; i < pcm.length; i++) pcm[i] = sign * 12000 * Math.sin(Math.floor(i / 2) / 10)
+  return Buffer.from(new Encoder().encode(Buffer.from(pcm.buffer)))
+}
+
+test('voice_gateway_roundtrip', async t => {
+  const f = fixture(t)
+  const call = f.connect()
+  const packet = tone()
+  f.speak('bot', packet)
+  f.speak('one', packet)
+  const other = tone(-1)
+  f.speak('two', other)
+  await setImmediate()
+  const frames = f.events.filter(e => e.type === 'frame')
+  assert.deepEqual(frames.map(e => e.userId), ['one', 'two'])
+  assert.equal(frames[0].pcm16.length, 640)
+  assert.ok(frames[0].pcm16.some(Boolean))
+  assert.deepEqual(frames[1].pcm16, Buffer.from(new Decoder({ channels: 1, sample_rate: 16000 }).decode(other)))
+  assert.notDeepEqual(frames[1].pcm16, frames[0].pcm16)
+  f.quiet('one')
+  f.quiet('two')
+  call.play(frames[0])
+  t.mock.timers.tick(160)
+  const output = new Decoder({ channels: 2, sample_rate: 48000 }).decode(f.sent[0])
+  assert.equal(output.byteLength, 3840)
+  assert.ok(output.some(Boolean))
+  assert.ok(f.events.some(e => e.type === 'playbackStopped' && e.userId === 'one' && e.reason === 'finished'))
+  call.play(frames[0])
+  call.stopPlayback()
+  const count = f.sent.length
+  t.mock.timers.tick(6000)
+  assert.equal(f.sent.length, count)
+  assert.ok(!f.events.some(e => e.type === 'reconnecting'))
+  assert.ok(f.events.some(e => e.type === 'playbackStopped' && e.reason === 'interrupted'))
+})
+
+test('voice_gateway_probe_reports_only_aggregate_send_failure', async t => {
+  const f = fixture(t, false)
+  const reports: unknown[] = []
+  f.probe(report => reports.push(report))
+  f.speak('one', tone())
+  await setImmediate()
+  f.quiet('one')
+  t.mock.timers.tick(20)
+  assert.deepEqual(reports, [{
+    sent: false, latencyMs: null, errors: { negotiation: 0, receive: 0, send: 1, reconnect: 0 },
+  }])
+  assert.equal(f.requests.at(-1), null)
+})
+
+test('voice_gateway_stalled_dave_rejoins_three_times_without_identifying_again', async t => {
+  const f = fixture(t)
+  const call = f.connect()
+  t.mock.timers.tick(6000)
+  assert.deepEqual(f.requests, [2, '2'])
+  for (let i = 0; i < 4; i++) {
+    f.speak('one', Buffer.from([0xf8, 0xff, 0xfe]))
+    await setImmediate()
+    if (i === 0) f.quiet('one')
+    t.mock.timers.tick(5999)
+    assert.equal(f.requests.at(-1), '2')
+    t.mock.timers.tick(1)
+    assert.equal(f.requests.at(-1), null)
+    if (i < 3) {
+      f.rejoin()
+      assert.equal(call.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(640) }), false)
+    }
+  }
+  assert.deepEqual(f.requests, [2, '2', null, '2', null, '2', null, '2', null])
+  assert.deepEqual(f.events.filter(e => e.type === 'joined').map(e => e.generation), [1, 2, 3, 4])
+  assert.ok(f.events.some(e => e.type === 'error' && e.stage === 'reconnect' && e.fatal))
+  assert.equal(call.play({ userId: 'one', generation: 1, pcm16: Buffer.alloc(640) }), false)
+})
+
+test('voice_gateway_opt_in_and_rolling_identify_limit', t => {
+  const f = fixture(t)
+  assert.equal(f.run(false), undefined)
+  for (let i = 0; i < 21; i++) {
+    const call = f.run()!
+    f.hello()
+    call.leave()
+  }
+  assert.equal(f.requests.length, 20)
+  assert.ok(f.events.some(e => e.type === 'error' && e.stage === 'negotiation' && e.fatal))
+  t.mock.timers.tick(86_400_000)
+  const next = f.run()!
+  f.hello()
+  assert.equal(f.requests.length, 21)
+  next.leave()
+})
