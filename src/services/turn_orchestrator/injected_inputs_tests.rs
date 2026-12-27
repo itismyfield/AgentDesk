@@ -13,7 +13,6 @@ fn context() -> QueuePersistenceContext {
 
 #[tokio::test]
 async fn an_injected_message_is_neither_enqueued_nor_started_again() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(6_845_201);
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let (delivered, observed) = (MessageId::new(6_845_202), InjectionOutcome::Observed);

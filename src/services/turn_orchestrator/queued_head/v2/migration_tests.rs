@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -17,7 +16,6 @@ fn seed(channel: u64, raw: &str) -> PathBuf {
 
 #[test]
 fn retired_legacy_shapes_are_refused_without_changing_original_bytes() {
-    let _root = TestRuntimeRootGuard::new();
     let item = json!({"author_id":7,"message_id":100,"channel_id":7272,
         "source_message_ids":[100],"queued_generation":5,"text":"legacy original"});
     let identity = json!({"primary":100,"queued_generation":5,
@@ -49,7 +47,6 @@ fn retired_legacy_shapes_are_refused_without_changing_original_bytes() {
 
 #[test]
 fn restored_v2_terminal_anchor_and_legacy_attempt_provenance_are_preserved() {
-    let _root = TestRuntimeRootGuard::new();
     let original = json!({"author_id":7,"message_id":100,"channel_id":7272,
         "source_message_ids":[100],"queued_generation":5,"text":"original"});
     let identity = |id: u64| {
