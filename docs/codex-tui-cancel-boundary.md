@@ -203,7 +203,7 @@ Regression tests for the surviving behavior:
 
 - `a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal` and
   `a_tail_without_its_stop_state_is_refused_before_reading`
-  (rollout_tail/parser/herdr_terminal_tests.rs, #9307) — the ends of a read and the
+  (rollout_tail/parser/hosted_terminal_tests.rs, #9307) — the ends of a read and the
   refusal of a turn without its stop state.
 
 Any change to the cancel boundary must update this ADR and the

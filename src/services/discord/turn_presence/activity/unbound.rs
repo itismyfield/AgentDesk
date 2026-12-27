@@ -158,7 +158,7 @@ fn registered_endpoint(
         PolicyHost::Hosted {
             via_parent: Some(parent),
             ..
-        } if *parent != registration => Err("herdr_owner_mismatch"),
+        } if *parent != registration => Err("hosted_owner_mismatch"),
         PolicyHost::Hosted { endpoint, .. } => Ok(Some(endpoint)),
         PolicyHost::Unknown(_) => Err("host_unresolved"),
         PolicyHost::Unconfigured => Ok(None),
@@ -244,7 +244,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             reads.name,
             node.as_deref(),
         ) {
-            return hold("herdr_owner_mismatch");
+            return hold("hosted_owner_mismatch");
         }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HostedFirstCreate,

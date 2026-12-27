@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::herdr_gate::{
+use super::host_action_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
 use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};

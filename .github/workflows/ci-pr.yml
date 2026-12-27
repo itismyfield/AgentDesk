@@ -467,7 +467,7 @@ jobs:
               - 'src/services/tui_o/writer/actor_tests.rs'
               - 'src/services/tui_o/writer/mod.rs'
               - 'src/services/discord/session_termination.rs'
-              - 'src/services/discord/herdr_terminate_tests.rs'
+              - 'src/services/discord/session_termination_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/episode.rs'
               - 'src/services/discord/turn_finalizer/finalize.rs'

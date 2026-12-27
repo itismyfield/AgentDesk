@@ -548,7 +548,7 @@ impl Snapshot {
             )
             .is_some()
         {
-            return Err("herdr_admitted");
+            return Err("hosted_admitted");
         }
         if crate::config::runtime_root() != self.runtime_root {
             return Err("runtime_root");

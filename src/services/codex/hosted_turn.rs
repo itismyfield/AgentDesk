@@ -849,7 +849,7 @@ fn write_guarded(
         warn_release(logical, release_hold(nonce));
     }
     if crate::services::claude_tui::owner_input::active() && run.composer_untouched() {
-        crate::services::claude_tui::owner_input::first_key_held("herdr_input_untouched");
+        crate::services::claude_tui::owner_input::first_key_held("hosted_input_untouched");
         return Err(owned_hold("gate_refused"));
     }
     LEGACY_INPUT.result(run.run)?;

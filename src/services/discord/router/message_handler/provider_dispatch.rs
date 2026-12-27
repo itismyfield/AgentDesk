@@ -160,7 +160,7 @@ fn execute_inner(
                 owner.front().clone(),
                 owner.claim().number(),
             );
-            return herdr::with_claimed_original(channel, claim, || {
+            return hosted::with_claimed_original(channel, claim, || {
                 owner_input::execute_owned(turn, sender, owner)
             });
         }
@@ -211,7 +211,7 @@ fn hosted_turn(
 ) -> Result<(), String> {
     #[cfg(unix)]
     if plan.switched_on(turn.provider) {
-        return herdr::execute(turn, plan, sender);
+        return hosted::execute(turn, plan, sender);
     }
     let refusal = HostedRefusal::ExecutorNotWired;
     tracing::warn!(endpoint = %plan.endpoint.config_key, bootstrap = plan.bootstrap, "{refusal}");
@@ -219,7 +219,7 @@ fn hosted_turn(
 }
 
 #[cfg(unix)]
-mod herdr {
+mod hosted {
     use std::sync::{Arc, mpsc::Sender};
 
     use sqlx::PgPool;
@@ -585,5 +585,5 @@ mod herdr {
 }
 
 #[cfg(all(test, unix))]
-#[path = "provider_dispatch_herdr_reconnect_tests.rs"]
+#[path = "provider_dispatch_hosted_reconnect_tests.rs"]
 mod reconnect_tests;

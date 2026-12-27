@@ -21,7 +21,7 @@ impl ChannelMailboxHandle {
 }
 
 #[cfg(unix)]
-pub use herdr::{CheckedPurge, ExpectedQueue};
+pub use hosted::{CheckedPurge, ExpectedQueue};
 
 #[cfg(unix)]
 pub(crate) enum V2PurgeStop {
@@ -30,10 +30,10 @@ pub(crate) enum V2PurgeStop {
     SaveUnknown(String),
 }
 #[cfg(unix)]
-pub(super) use herdr::CheckedPurgeRequest;
+pub(super) use hosted::CheckedPurgeRequest;
 
 #[cfg(unix)]
-mod herdr {
+mod hosted {
     use std::time::{Instant, SystemTime};
 
     use super::super::pending_queue_persistence::pending_queue_file_path;
