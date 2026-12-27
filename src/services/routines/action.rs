@@ -40,6 +40,7 @@ pub enum RoutineAction {
     },
     Agent {
         prompt: String,
+        detection: Option<String>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
         next_due_at: Option<DateTime<Utc>>,
@@ -49,6 +50,13 @@ pub enum RoutineAction {
 impl RoutineAction {
     pub fn validate(value: Value) -> Result<Self> {
         validate_routine_action(value)
+    }
+
+    pub(super) fn with_detection(mut self, output: &str) -> Self {
+        if let Self::Agent { detection, .. } = &mut self {
+            *detection = (!output.trim().is_empty()).then(|| output.to_owned());
+        }
+        self
     }
 
     pub fn action_name(&self) -> &'static str {
@@ -122,6 +130,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             }
             Ok(RoutineAction::Agent {
                 prompt,
+                detection: None,
                 checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
