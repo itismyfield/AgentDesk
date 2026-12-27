@@ -506,8 +506,16 @@ async fn read_now(
     #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
-            let run = quiet.admitted_hosted(shared, provider, channel, now).await;
-            if run.is_none() {
+            use crate::db::dispatched_sessions::hosted_execution::HostedState;
+            let mut run = quiet.hosted_view(shared, provider, channel, now).await;
+            if let Some(pending) = run.take_if(|run| run.record.state == HostedState::Pending) {
+                if let Ok(read) =
+                    tokio::task::spawn_blocking(move || HostReading::read(pending)).await
+                    && reattach_route(channel.get()).as_ref() == Some(&read.route)
+                {
+                    choice_window::note(channel.get(), &read);
+                }
+            } else if run.is_none() {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
             }
             (
@@ -604,16 +612,9 @@ impl HostReading {
             && !crate::services::session_host::execution_closing(&self.nonce)
     }
 
-    fn observe(
-        watch: &Mutex<Watch>,
-        run: Option<unbound::hosted_bound::Admitted>,
-        mut answer: Answer,
-    ) -> Answer {
-        let Some(run) = run else {
-            return answer;
-        };
+    fn read(unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View) -> Self {
         let mut unread = false;
-        let status = CoreExecution::of(&run.record).and_then(|core| {
+        let status = CoreExecution::of(&record).and_then(|core| {
             match core.host().observe_status(core.session()) {
                 HostStatusObservation::Reported(status) => {
                     let live = core.liveness();
@@ -626,24 +627,34 @@ impl HostReading {
                 }
             }
         });
-        let Some(stamp) = &mut answer.1 else {
+        Self {
+            nonce: record.execution_nonce,
+            route,
+            turn: status.as_ref().and_then(|r| r.turn),
+            owner: record.owner,
+            status,
+            unread,
+        }
+    }
+
+    fn observe(
+        watch: &Mutex<Watch>,
+        run: Option<unbound::hosted_bound::View>,
+        mut answer: Answer,
+    ) -> Answer {
+        let (Some(run), Some(stamp)) = (run, &mut answer.1) else {
             return answer;
         };
-        let nonce = run.record.execution_nonce;
+        let mut next = Self::read(run);
         let mut guard = lock(watch);
         let last = guard
             .osc
             .as_ref()
-            .filter(|last| last.nonce == nonce)
+            .filter(|last| last.nonce == next.nonce)
             .and_then(|last| last.turn);
-        let next = Arc::new(Self {
-            nonce,
-            route: run.route,
-            turn: status.and_then(|r| r.turn).or(last),
-            owner: run.record.owner,
-            status,
-            unread,
-        });
+        next.turn = next.turn.or(last);
+        let next = Arc::new(next);
+        let status = next.status.as_ref();
         stamp.osc = Some(next.clone());
         if guard.key.as_ref() != Some(&stamp.key)
             || (guard.generation, guard.revision) != (stamp.generation, stamp.revision)
@@ -652,7 +663,7 @@ impl HostReading {
             return answer;
         }
         if guard.osc != stamp.osc {
-            guard.osc = Some(next);
+            guard.osc = Some(next.clone());
             guard.revision += 1;
             stamp.revision = guard.revision;
         }
@@ -1196,9 +1207,9 @@ pub async fn admitted_session(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    unbound::hosted_bound::read_admitted(shared, provider, channel)
+    choice_window::admitted_execution(shared, provider, channel)
         .await
-        .map(|(run, _)| run.record.owner.logical_key)
+        .map(|run| run.owner.logical_key)
 }
 
 #[cfg(not(unix))]
