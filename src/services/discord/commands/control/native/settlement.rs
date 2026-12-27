@@ -488,7 +488,7 @@ pub(in super::super) async fn settle(
             receipt.await;
         }
         let protected = episode.as_ref().map(|ep| &ep.attempt);
-        if recover_ended(shared, channel, owner, Some((&lookup, protected)))
+        if recover_ended(shared, channel, owner, Some((&lookup, protected)), None)
             .await?
             .is_none()
         {

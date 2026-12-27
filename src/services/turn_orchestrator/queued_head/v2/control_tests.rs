@@ -192,7 +192,7 @@ fn idle_cleanup_excludes_only_the_terminating_native_group() {
                     },
                     head.members().map(sources::identity).collect::<Vec<_>>(),
                 );
-                owner.retain_native_custody(&group.0, &group.1)?;
+                owner.retain_native_custody(&group.0, &group.1, false)?;
                 assert!(owner.holds_only_native_group(&group));
                 assert!(owner.snapshot.holds_input());
                 let original = group.0.attempt.clone();
@@ -227,7 +227,7 @@ fn native_clear_removes_only_the_fenced_archived_cohort() {
                     },
                     head.members().map(sources::identity).collect::<Vec<_>>(),
                 );
-                owner.retain_native_custody(&archived.0, &archived.1)?;
+                owner.retain_native_custody(&archived.0, &archived.1, false)?;
                 let live = owner.reserve(
                     attempt(200),
                     PreparedPayload {
@@ -238,7 +238,7 @@ fn native_clear_removes_only_the_fenced_archived_cohort() {
                     },
                 )?;
                 drop(owner.arm(&live, 0)?);
-                owner.retain_native_custody(&live, std::slice::from_ref(&live.identity))?;
+                owner.retain_native_custody(&live, std::slice::from_ref(&live.identity), false)?;
                 let (fence, settled) =
                     owner
                         .capture_native_clear(&persistence, channel, |group| group == &archived)?;
