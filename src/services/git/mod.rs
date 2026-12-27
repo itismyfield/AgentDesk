@@ -30,11 +30,20 @@ fn git_stdout_trimmed(dir: impl AsRef<Path>, args: &[&str]) -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn project_repo(id: &str) -> Option<String> {
-    let dir = repo_resolver::resolve_repo_mapping(Some(id), true).ok()??;
-    let path = Path::new(&dir);
-    let trusted = !id.trim().is_empty() && path.canonicalize().ok()? == path;
-    trusted.then_some(dir)
+pub struct ProjectRepo(String);
+
+pub async fn project_repo(id: String) -> Result<ProjectRepo, String> {
+    tokio::task::spawn_blocking(move || {
+        let id = id.trim();
+        let dir = repo_resolver::resolve_repo_mapping(id, true)?;
+        let path = Path::new(&dir);
+        let trusted = !id.is_empty() && path.canonicalize().is_ok_and(|p| p == path);
+        trusted
+            .then_some(ProjectRepo(dir))
+            .ok_or_else(|| repo_resolver::unmapped(id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
