@@ -1,4 +1,5 @@
 use super::message_handler::{self, IntakeDeps, IntakeRequest};
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::cluster::intake_router_hook::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, ResolvedSessionOwner,

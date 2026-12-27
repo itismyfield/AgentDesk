@@ -17,11 +17,19 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
 ) -> Option<Result<(), Failure>> {
     let shared = shared?;
     let input = front.1.message_id;
-    if !crate::services::tui_input::input_key::is_discord_key(input) {
+    let released = match &shared.pg_pool {
+        Some(pool) => super::external::detached(pool, &channel.to_string()).await,
+        None => Ok(false),
+    };
+    let Ok(released) = released else {
+        return Some(Err(Failure::before_key("external_binding_unread")));
+    };
+    if !released && !crate::services::tui_input::input_key::is_discord_key(input) {
         return None;
     }
     let resend_requested = resend_requested(shared, provider, channel, input).await;
-    if !resend_requested && !super::intake_route::startup_failed(provider.as_str(), channel) {
+    let failed = released || super::intake_route::startup_failed(provider.as_str(), channel);
+    if !resend_requested && !failed {
         return None;
     }
     Some(
@@ -52,6 +60,7 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
                     provider.as_str(),
                     serenity::ChannelId::new(channel),
                     serenity::MessageId::new(input),
+                    released,
                 )
                 .await?;
             }

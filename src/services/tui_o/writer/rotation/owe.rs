@@ -775,6 +775,7 @@ impl<B: BindingEvents> Sources<B> {
                 continue;
             }
             let source = reader.source.clone();
+            let launched = reader.captured_any;
             let devices = self
                 .rotation
                 .devices
@@ -797,7 +798,12 @@ impl<B: BindingEvents> Sources<B> {
             let binding_tail = self.native_tail();
             let Ok(origin) = self
                 .native_origin(&mut log, &source, &record, Lookup::First)
-                .inspect_err(|e| held(channel, (None, 0), "origin", e))
+                .inspect_err(|e| {
+                    use crate::services::session_host::thread_host::registration;
+                    if launched || log.current().is_none() || registration(channel).is_none() {
+                        held(channel, (None, 0), "origin", e);
+                    }
+                })
             else {
                 if log.current().is_none() {
                     unsettled.insert(source);

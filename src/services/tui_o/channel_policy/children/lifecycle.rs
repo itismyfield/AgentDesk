@@ -102,6 +102,10 @@ impl BootChannels {
             .unwrap_or(false)
     }
 
+    pub fn retire_released(&self, channel: u64) {
+        self.with_life(channel, |life| life.phase = Phase::Retired);
+    }
+
     pub fn proactive_channels(&self) -> std::collections::BTreeSet<u64> {
         let mut channels = self.output_channels();
         channels.retain(|channel| !self.child_dormant(*channel));

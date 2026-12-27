@@ -263,5 +263,17 @@ async fn finish(
     }
     thread_host::end_switch(id, false);
     thread_host::note_live(id, None);
+    if let Some(boot) = cutover::boot_snapshot() {
+        boot.install_execution(id, None);
+    }
+    Ok(())
+}
+
+pub async fn retire_released(pool: &PgPool) -> sqlx::Result<()> {
+    let read = "SELECT thread_id FROM external_threads WHERE bind_state='released'";
+    let released: Vec<String> = sqlx::query_scalar(read).fetch_all(pool).await?;
+    let boot = cutover::boot_snapshot();
+    let threads = released.iter().filter_map(|id| id.parse().ok());
+    threads.for_each(|id| boot.iter().for_each(|boot| boot.retire_released(id)));
     Ok(())
 }
