@@ -157,14 +157,16 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let mut prompt = Prompt {
         title: format!("{provider} {kind}"),
         waiting: project.then(|| {
-            let msg = match (record.kind, record.message()) {
-                (Some(Permission), "trust this folder") => "이 폴더를 신뢰할지 확인해 주세요.",
-                (Some(Permission), s) if s.starts_with("approve ") => {
-                    "도구 사용을 허용할지 확인해 주세요."
+            let msg = whole(record.message()).0;
+            let trust = "이 폴더를 신뢰할지 확인해 주세요.";
+            let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
+            let msg = match (record.kind, msg.as_str(), tool) {
+                (Some(Permission), "trust this folder", _) => trust.into(),
+                (Some(Permission), _, Some((name, _))) => {
+                    format!("{name} 사용을 허용할지 확인해 주세요.")
                 }
-                (_, msg) => msg,
+                _ => msg,
             };
-            let msg = whole(msg).0;
             format!(
                 "{kind} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
             )
@@ -232,14 +234,12 @@ impl Card {
     fn body(&self) -> Result<Value, Error> {
         let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
         let mut children = vec![json!("text")];
-        let mut nodes = vec![text(
-            "text",
-            self.prompt.waiting.as_ref().unwrap_or(&self.prompt.text),
-        )];
-        if self.prompt.waiting.is_some() && self.prompt.request.is_some() {
-            children.push(json!("details"));
-            nodes.push(text("details", &self.prompt.text));
-        }
+        let body = match (&self.prompt.waiting, &self.prompt.request) {
+            (Some(why), Some(_)) => format!("{why}\n{}", self.prompt.text),
+            (Some(why), None) => why.clone(),
+            _ => self.prompt.text.clone(),
+        };
+        let mut nodes = vec![text("text", &body)];
         let line = if self.message == 0 && !self.prompt.choices.is_empty() {
             Some("카드를 저장하고 있어요. 버튼이 켜지지 않으면 터미널에서 답해 주세요.")
         } else {

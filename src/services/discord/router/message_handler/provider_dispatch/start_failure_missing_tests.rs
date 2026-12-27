@@ -279,8 +279,10 @@ async fn project_stage(pool: &sqlx::PgPool, channel: u64) -> uuid::Uuid {
     ))
     .unwrap();
     let ws = serde_json::from_value(source["workspaces"].clone()).unwrap();
-    let mut pipeline = source["pipelines"]["reviewed"].clone();
-    pipeline["stages"][0]["run"] = json!({"agent":"judge","brief":"만들기"});
+    let pipeline = json!({
+        "pipeline":"observe","roles":{"writer":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"observe","name":"확인","run":{"agent":"writer","brief":"확인한다"},"outputs":{"doc":"data"}}]
+    });
     let project = ProjectInput {
         id: "demo".into(),
         name: "demo".into(),
