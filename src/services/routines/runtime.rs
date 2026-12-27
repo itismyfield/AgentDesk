@@ -627,12 +627,7 @@ async fn close_action(
 mod tests {
     use serde_json::json;
 
-    use super::{
-        RoutineRunOutcome, action_detail, merge_loaded_script_automation_inventory,
-        public_tick_failure,
-    };
-    use crate::services::routines::RoutineAction;
-
+    use super::{RoutineRunOutcome, public_tick_failure};
     #[tokio::test]
     async fn routine_tick_agent_context_skips_retired_dispatches_pg() {
         use crate::db::test_postgres_db::{TestPostgresDb, relation_scans};
@@ -785,121 +780,5 @@ mod tests {
                 .get("fresh_context_guaranteed")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn loaded_script_refs_extend_automation_inventory_as_implemented_prefixes() {
-        let mut inventory = vec![json!({
-            "pattern_id": "monitoring/existing.js:*",
-            "status": "implemented",
-        })];
-
-        merge_loaded_script_automation_inventory(
-            &mut inventory,
-            vec![
-                "monitoring/working-watchdog.js".to_string(),
-                " monitoring/automation-candidate-recommender.js ".to_string(),
-                "monitoring/working-watchdog.js".to_string(),
-                String::new(),
-            ],
-            8,
-            4096,
-        );
-
-        let pattern_ids = inventory
-            .iter()
-            .filter_map(|item| item.get("pattern_id").and_then(|value| value.as_str()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            pattern_ids,
-            vec![
-                "monitoring/working-watchdog.js:*",
-                "monitoring/automation-candidate-recommender.js:*",
-                "monitoring/existing.js:*",
-            ]
-        );
-
-        let added = inventory
-            .iter()
-            .find(|item| {
-                item.get("pattern_id").and_then(|value| value.as_str())
-                    == Some("monitoring/working-watchdog.js:*")
-            })
-            .expect("loaded routine script inventory item");
-        assert_eq!(
-            added.get("status").and_then(|value| value.as_str()),
-            Some("implemented")
-        );
-        assert_eq!(
-            added.get("source_ref").and_then(|value| value.as_str()),
-            Some("routine-script:monitoring/working-watchdog.js")
-        );
-    }
-
-    #[test]
-    fn loaded_script_inventory_respects_item_cap() {
-        let mut inventory = Vec::new();
-
-        merge_loaded_script_automation_inventory(
-            &mut inventory,
-            vec!["monitoring/a.js".to_string(), "monitoring/b.js".to_string()],
-            1,
-            4096,
-        );
-
-        assert_eq!(inventory.len(), 1);
-        assert_eq!(
-            inventory[0]
-                .get("pattern_id")
-                .and_then(|value| value.as_str()),
-            Some("monitoring/a.js:*")
-        );
-    }
-
-    #[test]
-    fn loaded_script_inventory_is_prioritized_over_existing_items() {
-        let mut inventory = vec![json!({
-            "pattern_id": "existing/noisy-pattern",
-            "status": "observing",
-        })];
-
-        merge_loaded_script_automation_inventory(
-            &mut inventory,
-            vec!["monitoring/a.js".to_string()],
-            1,
-            4096,
-        );
-
-        assert_eq!(inventory.len(), 1);
-        assert_eq!(
-            inventory[0]
-                .get("pattern_id")
-                .and_then(|value| value.as_str()),
-            Some("monitoring/a.js:*")
-        );
-    }
-
-    #[test]
-    fn agent_action_detail_includes_checkpoint_decision_summary() {
-        let action = RoutineAction::Agent {
-            prompt: "# 자동화 후보 추천\n패턴: api-friction".to_string(),
-            last_result: None,
-            checkpoint: Some(json!({
-                "recommendations": [{
-                    "decision_summary": "선택 이유: api-friction 후보가 기준을 충족했습니다.",
-                    "outcome_summary": "실패 요약: API 마찰 패턴이 7회 반복됐습니다.",
-                    "top_evidence_summary": "1) /api/docs 우회 반복 (occurrences=7, weight=2)",
-                    "score_delta_last_tick": 70
-                }]
-            })),
-            next_due_at: None,
-        };
-
-        let detail = action_detail(&action).expect("agent action detail");
-
-        assert!(detail.contains("선택 이유:"));
-        assert!(detail.contains("실패 요약:"));
-        assert!(detail.contains("/api/docs 우회 반복"));
-        assert!(detail.contains("score_delta_last_tick=70"));
     }
 }

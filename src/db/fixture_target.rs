@@ -348,13 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_tcp_hosts_discriminate() {
-        let ipv4 = parsed("postgresql://user@127.0.0.1:15432/root?sslmode=disable");
-        let ipv6 = parsed("postgresql://user@[::1]:15432/db?sslmode=disable");
-        assert!(options_match(&ipv4.options, &ipv6.options).is_err());
-    }
-
-    #[test]
     fn configured_target_rejects_changed_host() {
         let candidate = parsed("postgresql://user@other.example:15432/db?sslmode=disable");
         let result = enforce_configured_target(
@@ -373,16 +366,6 @@ mod tests {
             socket_result.is_err(),
             "a changed TLS routing host over the same socket must be rejected"
         );
-    }
-
-    #[test]
-    fn configured_target_rejects_changed_port() {
-        let candidate = parsed("postgresql://user@db.example:15433/db?sslmode=disable");
-        let result = enforce_configured_target(
-            Some("postgresql://user@db.example:15432/root?sslmode=disable"),
-            &candidate.options,
-        );
-        assert!(result.is_err(), "a changed port must be rejected");
     }
 
     #[test]

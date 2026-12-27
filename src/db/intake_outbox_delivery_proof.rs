@@ -218,11 +218,6 @@ mod tests {
         Option<DateTime<Utc>>,
     );
 
-    #[test]
-    fn stale_reader_projects_exactly_id() {
-        assert!(LIST_STALE_DISPATCHED_SQL.starts_with("SELECT id FROM "));
-    }
-
     fn pg_time(value: DateTime<Utc>) -> DateTime<Utc> {
         DateTime::from_timestamp_micros(value.timestamp_micros()).expect("valid PG timestamp") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
     }

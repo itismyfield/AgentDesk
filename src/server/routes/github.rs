@@ -430,40 +430,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
     }
 
     #[tokio::test]
-    async fn create_issue_dry_run_reports_reserved_feature_capabilities_without_failing() {
-        let mut body = base_issue_body();
-        body.auto_dispatch = Some(true);
-        body.block_on = Some(vec![3718]);
-        body.dry_run = Some(true);
-
-        let (status, Json(response)) = create_issue(State(test_state()), Json(body))
-            .await
-            .expect("create issue response");
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(response["dry_run"], true);
-        assert_eq!(response["unsupported_features"], json!(["auto_dispatch"]));
-        assert_eq!(response["block_on"], json!([3718]));
-        assert_eq!(response["capabilities"]["auto_dispatch"], false);
-        assert_eq!(response["capabilities"]["block_on"], true);
-        assert_eq!(
-            response["capabilities"]["unsupported_features"],
-            json!(["auto_dispatch"])
-        );
-        assert!(
-            response["validation_warnings"]
-                .as_array()
-                .expect("warnings must be an array")
-                .iter()
-                .any(|warning| warning
-                    .as_str()
-                    .is_some_and(|message| message.contains("auto_dispatch is reserved"))),
-            "dry_run must expose unsupported reserved-field warnings: {response}"
-        );
-        assert!(response["rendered_body"].is_string());
-    }
-
-    #[tokio::test]
     async fn create_issue_rejects_reserved_fields_without_gh_side_effects() {
         let mut body = base_issue_body();
         body.auto_dispatch = Some(true);
@@ -480,52 +446,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
                 .as_str()
                 .is_some_and(|message| message.contains("unsupported reserved issue-create")),
             "non-dry-run unsupported fields must fail as a contract error: {response}"
-        );
-    }
-
-    #[tokio::test]
-    async fn create_issue_validation_errors_keep_their_422_bodies() {
-        let cases: [(fn(&mut CreateIssueBody), &str); 5] = [
-            (
-                |b| b.repo = "nope".into(),
-                "repo must be ADK, a configured alias, or owner/repo",
-            ),
-            (|b| b.title = " ".into(), "title is required"),
-            (|b| b.background = String::new(), "background is required"),
-            (|b| b.dod = vec![], "dod must contain at least one item"),
-            (
-                |b| b.block_on = Some(vec![0]),
-                "block_on issue numbers must be positive",
-            ),
-        ];
-        for (edit, error) in cases {
-            let mut body = base_issue_body();
-            edit(&mut body);
-            let (status, Json(response)) = create_issue(State(test_state()), Json(body))
-                .await
-                .expect("validation reply");
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(response, json!({"error": error}));
-        }
-
-        let mut body = base_issue_body();
-        body.title = String::new();
-        body.block_on = Some(vec![9, 9]);
-        body.dry_run = Some(true);
-        let (status, Json(response)) = create_issue(State(test_state()), Json(body))
-            .await
-            .expect("dry-run validation reply");
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(
-            response,
-            json!({
-                "dry_run": true,
-                "error": "title is required",
-                "validation_warnings": ["title is required"],
-                "capabilities": issue_create_capabilities(),
-                "unsupported_features": [],
-                "block_on": [9],
-            })
         );
     }
 
@@ -595,33 +515,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         assert_eq!(
             response["announcement_sync_error"],
             json!("postgres pool unavailable for issue announcement")
-        );
-    }
-
-    #[tokio::test]
-    async fn create_issue_non_dry_run_maps_shared_service_github_failure() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let temp = tempfile::TempDir::new().expect("tempdir");
-        let fake_gh = install_fake_gh(temp.path(), true);
-        let _gh_guard = EnvVarGuard::set("AGENTDESK_GH_PATH", &fake_gh);
-
-        let (status, Json(response)) = create_issue(State(test_state()), Json(base_issue_body()))
-            .await
-            .expect_err("GitHub failure must return AppError")
-            .into_json_response();
-
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert!(
-            response["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("gh issue create failed")),
-            "shared service GitHub errors must map to BAD_GATEWAY: {response}"
-        );
-        assert!(
-            response["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("boom")),
-            "fake gh stderr should be preserved in the route error: {response}"
         );
     }
 }

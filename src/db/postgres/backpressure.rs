@@ -34,19 +34,3 @@ pub fn pressure_snapshot(pool: &PgPool) -> PressureSnapshot {
         pool_max: pool.options().get_max_connections(),
     }
 }
-
-#[cfg(test)]
-pub(super) fn should_yield_for_counters(
-    reserve: u32,
-    size: u32,
-    num_idle: u32,
-    max_connections: u32,
-) -> bool {
-    PressureSnapshot {
-        effective_reserve: reserve,
-        pool_size: size,
-        pool_idle: num_idle,
-        pool_max: max_connections,
-    }
-    .should_yield()
-}

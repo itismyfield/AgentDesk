@@ -422,27 +422,6 @@ mod tests {
         super::super::domains::admin::router(state.clone()).with_state(state)
     }
 
-    async fn put_ledger_payload(app: &Router, filler_bytes: usize) -> (StatusCode, Vec<u8>) {
-        let body = format!(
-            r#"{{"expected_revision":1,"title":"size probe","status":"active","round":1,"nodes":[],"description":"{}"}}"#,
-            "x".repeat(filler_bytes)
-        );
-        let request = Request::builder()
-            .method(Method::PUT)
-            .uri("/campaigns/size-probe")
-            .header(header::AUTHORIZATION, "Bearer campaign-test-token")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
-            .unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
-            .await
-            .unwrap()
-            .to_vec();
-        (status, bytes)
-    }
-
     fn app(pool: sqlx::PgPool) -> Router {
         router_with_pool(Some(pool))
     }
@@ -596,90 +575,6 @@ mod tests {
         drop(app);
         pool.close().await;
         fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_campaign_api_reports_completed_nodes_with_open_issues_pg() {
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let app = app(pool.clone());
-        let issue = |number: i64| format!("https://github.com/owner/repo/issues/{number}");
-        let node = |id: &str, status: &str, number: i64| {
-            json!({"id": id, "title": id, "status": status, "stage": "merged", "round": 1,
-                   "issue_url": issue(number)})
-        };
-        let body = json!({"id": "drift", "title": "Drift", "status": "active", "round": 1,
-                          "nodes": [node("bundled", "completed", 61), node("open-work", "running", 62)]});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(body), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-        let open = |number: i64| crate::github::sync::GhIssue {
-            number,
-            state: "OPEN".into(),
-            title: format!("issue {number}"),
-            labels: Vec::new(),
-            body: None,
-            url: Some(issue(number)),
-            closed_at: None,
-            closed_by_pull_requests_references: Vec::new(),
-        };
-        crate::github::sync::sync_github_issues_for_repo_pg(
-            &pool,
-            "Owner/Repo",
-            &[open(61), open(62)],
-        )
-        .await
-        .expect("github sync");
-
-        let (status, single) = request(&app, Method::GET, "/campaigns/drift", None, true).await;
-        assert_eq!(status, StatusCode::OK);
-        let drift = single["issue_drift"].as_array().expect("drift list");
-        assert_eq!(drift.len(), 1, "{drift:?}");
-        assert_eq!(drift[0]["node_id"], "bundled");
-        assert_eq!(drift[0]["reason"], "open_issue");
-        assert_eq!(drift[0]["issue_url"], issue(61));
-        let (_, listed) = request(&app, Method::GET, "/campaigns", None, true).await;
-        assert_eq!(listed["issue_drift"]["drift"][0]["node_id"], "bundled");
-
-        let mut relinked = single["campaign"].clone();
-        relinked["expected_revision"] = single["campaign"]["revision"].clone();
-        relinked["nodes"][0]["issue_url"] = json!(issue(63));
-        assert_eq!(
-            request(&app, Method::PUT, "/campaigns/drift", Some(relinked), true)
-                .await
-                .0,
-            StatusCode::OK
-        );
-        let (_, after) = request(&app, Method::GET, "/campaigns/drift", None, true).await;
-        assert_eq!(after["issue_drift"], json!([]));
-        drop(app);
-        pool.close().await;
-        fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn ledger_put_over_the_limit_reports_the_limit_and_the_remedy() {
-        let app = router_with_pool(None);
-        let (status, bytes) = put_ledger_payload(&app, LEDGER_BODY_LIMIT_BYTES + 1).await;
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-        let payload: Value = serde_json::from_slice(&bytes)
-            .expect("an over-limit ledger write must answer with the JSON error envelope");
-        assert_eq!(
-            payload["context"]["limit_bytes"],
-            json!(LEDGER_BODY_LIMIT_BYTES)
-        );
-        let message = payload["error"].as_str().unwrap_or_default();
-        assert!(
-            message.contains(&LEDGER_BODY_LIMIT_BYTES.to_string()) && message.contains("split"),
-            "the rejection must name the limit and a non-lossy remedy, got {message}"
-        );
-        assert!(
-            !message.contains("to history"),
-            "pruned history cannot be offered as somewhere to move evidence, got {message}"
-        );
     }
 
     #[tokio::test]

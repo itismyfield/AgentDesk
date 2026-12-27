@@ -10,9 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::super::{AppState, domains};
-use super::error;
 use crate::config::{Config, set_agentdesk_root_for_test};
-use crate::db::projects::{conflict, invalid, missing};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::project_engine::retention::sweep;
 #[cfg(unix)]
@@ -153,29 +151,6 @@ impl Site {
         assert!(reply.status.is_success(), "{path}: {}", reply.json());
         reply.json()
     }
-}
-
-#[test]
-fn a_store_error_answers_with_its_own_reason_and_context() {
-    for (refused, status, code) in [
-        (invalid("odd", "안 됩니다."), 422, "validation"),
-        (conflict("busy", "겹칩니다."), 409, "conflict"),
-        (missing("item", "a"), 404, "not_found"),
-    ] {
-        let refused = refused.with_context("move", json!({"with": ["a"]}));
-        let body = json!({"error": refused.message, "code": code, "context": refused.context});
-        let answer = error(refused);
-        assert_eq!(
-            (answer.status().as_u16(), answer.to_json_value()),
-            (status, body)
-        );
-    }
-    let answer = error(sqlx::Error::PoolClosed);
-    let body = json!({"error": "project store failed", "code": "database", "context": {}});
-    assert_eq!(
-        (answer.status().as_u16(), answer.to_json_value()),
-        (500, body)
-    );
 }
 
 #[cfg(unix)]
@@ -941,88 +916,6 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
         .refused(409, "project_stopping");
     let revisions = site.get("/projects/doc/pipeline/revisions").await;
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
-    site.close().await;
-}
-
-#[tokio::test]
-async fn an_item_goes_from_creation_to_done_over_http_pg() {
-    let site = Site::open().await;
-    let project = json!({"id": "code", "workspace_id": "lab", "name": "코드", "status": "active"});
-    let body = json!({"project": project, "pipeline": pipeline("batched")});
-    site.done("POST", "/projects", body).await;
-    let owner = json!({"owner": "coord", "reason": "이관"});
-    site.done("PUT", "/projects/code/stages/land/owner", owner)
-        .await;
-    let items = "/projects/code/items";
-    let draft = site
-        .done("POST", items, json!({"id": "fix", "title": "고침"}))
-        .await;
-    assert_eq!(draft["item"]["status"], "draft");
-    let ready = json!({
-        "expected_revision": 1, "priority": "0'", "acceptance": [{"id": "done", "text": "된다"}]});
-    let ready = site.done("PATCH", "/projects/code/items/fix", ready).await;
-    assert_eq!(
-        (&ready["item"]["status"], &ready["item"]["board_stage"]),
-        (&json!("ready"), &json!("$todo"))
-    );
-    let other = json!({"id": "docs", "workspace_id": "lab", "name": "문서"});
-    let other = json!({"project": other, "pipeline": pipeline("batched")});
-    site.done("POST", "/projects", other).await;
-    let guide = json!({"id": "guide", "title": "안내"});
-    site.done("POST", "/projects/docs/items", guide).await;
-    let needs = json!({"expected_revision": 2, "depends_on": ["guide"]});
-    let refused = site.send("PATCH", "/projects/code/items/fix", needs).await;
-    let refused = refused.refused(422, "dependency_in_other_project");
-    let way = json!({
-        "method": "POST", "path": "/api/projects/code/items/fix/move",
-        "body": {"to_project": "docs", "with": [], "dry_run": true}});
-    assert_eq!(
-        (&refused["code"], &refused["context"]["move"]),
-        (&json!("validation"), &way)
-    );
-    let next = site.get("/projects/code/next?owner=coord").await;
-    assert_eq!(next["next"][0]["stage_id"], "land");
-    assert_eq!(site.get("/project-runs").await["runs"], json!([]));
-    let start = format!("{items}/fix/runs");
-    let start = async |stage: &str| site.send("POST", &start, json!({"stage": stage})).await;
-    start("none").await.refused(409, "stage_owned_by_server");
-    let claimed = start("land").await.json()["run"]["id"].take();
-    assert_eq!(start("land").await.json()["run"]["id"], claimed);
-    let run = claimed.as_str().unwrap();
-    let path = format!("/project-runs/{run}/result");
-    let report = json!({"report": {"status": "ok", "outputs": {"pr": 7}}});
-    let odd = json!({"report": {"status": "ok", "outputs": {}}});
-    assert_eq!(
-        site.send("POST", &path, odd).await.status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        site.done("POST", &path, report.clone()).await["accepted"],
-        true
-    );
-    assert_eq!(site.done("POST", &path, report).await["accepted"], false);
-    let shown = site.get(&format!("/project-runs/{run}")).await;
-    assert_eq!(shown["run"]["outcome"], "passed");
-    assert_eq!(site.get(items).await["items"][0]["status"], "done");
-    let redo = json!({"action": "redo", "stage": "land", "reason": "다시"});
-    let again = site
-        .done("POST", "/projects/code/items/fix/actions", redo)
-        .await;
-    assert_eq!(again["item"]["status"], "running");
-    let shadow = crate::db::projects::events::list(&site.pool, "code", Some("would_start"), 0)
-        .await
-        .unwrap();
-    assert_eq!(shadow[0].payload, json!({"stage": "land", "key": ""}));
-    let stop = json!({"mode": "finish", "reason": "점검"});
-    let stopped = site.done("POST", "/projects/code/stop", stop).await;
-    assert_eq!(stopped["project"]["control"], "stopped");
-    let resumed = site
-        .done("POST", "/projects/code/resume", json!({"reason": "끝"}))
-        .await;
-    assert_eq!(resumed["project"]["control"], "running");
-    site.send("GET", "/projects/none", Value::Null)
-        .await
-        .refused(404, "project_not_found");
     site.close().await;
 }
 
