@@ -333,9 +333,8 @@ fn codex_async_body(record: &Value, version: u32) -> Option<UnitContent> {
         }
         return Some(
             codex_question_text(item)
-                .and_then(|text| crate::domain::tool_summary::safe_section(&text))
                 .map(UnitContent::Payload)
-                .unwrap_or(UnitContent::Excluded("codex_async_question_unsafe")),
+                .unwrap_or(UnitContent::Excluded("empty_payload")),
         );
     }
     let text = codex_announced_body(record)?;
@@ -348,32 +347,32 @@ fn codex_async_body(record: &Value, version: u32) -> Option<UnitContent> {
 
 fn codex_question_text(item: &Value) -> Option<String> {
     let questions = item["questions"].as_array()?;
-    if questions.is_empty() || item.get("text").is_some() {
+    if questions.is_empty() || item.get("text").is_some_and(|text| !text.is_null()) {
         return None;
+    }
+    if item
+        .get("content")
+        .is_some_and(|content| !content.is_null())
+    {
+        let text = codex_text(item)?;
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
     }
     let mut rendered = Vec::new();
     for question in questions {
         let mut text = str_at(question, "title")
             .filter(|title| !title.trim().is_empty())?
             .to_owned();
-        for option in question.get("options").and_then(Value::as_array)? {
+        let options = match question.get("options") {
+            None | Some(Value::Null) => &[][..],
+            Some(options) => options.as_array()?,
+        };
+        for option in options {
             text.push_str("\n- ");
             text.push_str(option.as_str()?);
         }
         rendered.push(text);
-    }
-    if let Some(content) = item.get("content").filter(|content| !content.is_null()) {
-        if !content
-            .as_array()?
-            .iter()
-            .all(|part| part["type"] == "Text")
-        {
-            return None;
-        }
-        let text = codex_text(item)?;
-        if !text.trim().is_empty() {
-            return Some(text);
-        }
     }
     Some(rendered.join("\n\n"))
 }
