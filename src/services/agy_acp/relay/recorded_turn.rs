@@ -334,7 +334,10 @@ async fn drive(
 ) -> Result<(), PromptFailure> {
     let steering = observer.steering_enabled() && request.prompt != "/compact";
     let relay = (launch.dir(), launch.header(), request.key);
-    begin_display(relay, authority, true);
+    let opening = request.prompt.is_empty();
+    if !opening {
+        begin_display(relay, authority, true);
+    }
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), steering)
         .await
@@ -406,6 +409,9 @@ async fn drive(
                     }
                     Err(error) if protocol::resume_rejected(dialect, &error, selector) => {
                         observer.discard(selector).await?;
+                        if opening {
+                            return Ok(());
+                        }
                         fallback = request.cancel.and_then(|token| {
                             token.fallback_instructions_with_pairs(
                                 dialect.provider(),
@@ -481,6 +487,9 @@ async fn drive(
         }
         if cancel_requested(request.cancel) {
             return Err("agy prompt was cancelled before admission".into());
+        }
+        if opening {
+            return Ok(());
         }
 
         let recovery_pairs = context_lost.then(|| fallback.as_ref().map_or(0, |(_, pairs)| *pairs));

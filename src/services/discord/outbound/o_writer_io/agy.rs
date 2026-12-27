@@ -269,7 +269,11 @@ pub mod projection {
 
     use super::serenity::ChannelId;
     #[cfg(unix)]
+    use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+    #[cfg(unix)]
     use crate::services::agy_acp::{relay::output::RecordedPrompt, steering};
+    #[cfg(unix)]
+    use crate::services::discord::runtime_store::channel_prefs::settle_move;
     #[cfg(unix)]
     use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
     use crate::services::discord::{self, SharedData};
@@ -282,7 +286,7 @@ pub mod projection {
     };
     #[cfg(unix)]
     use crate::services::tui_o::writer::agy_delivery::{
-        SteeredInputs, TranscriptMetadata, TranscriptSource,
+        Entry, EntryPlace, SteeredInputs, TranscriptMetadata, TranscriptSource,
     };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
@@ -392,6 +396,39 @@ pub mod projection {
     impl Projection for AgyProjection {
         fn usage_pool(&self) -> Option<&sqlx::PgPool> {
             self.0.pg_pool.as_ref()
+        }
+
+        #[cfg(unix)]
+        async fn enter_conversation(
+            &self,
+            record: &HostedExecution,
+            conversation: &str,
+            place: EntryPlace<'_>,
+            entry: Entry,
+        ) -> Result<(), String> {
+            use crate::services::session_host::terminal_choice::{Mode, switch_mode};
+            use crate::services::session_host::thread_host::switching;
+            let provider = &self.0.provider;
+            if *provider == ProviderKind::Antigravity {
+                return Ok(());
+            }
+            let pool = self
+                .0
+                .pg_pool
+                .as_ref()
+                .ok_or("channel mode pool is missing")?;
+            let channel = record.owner.channel_id.parse::<u64>();
+            let channel = channel.map_err(|error| error.to_string())?;
+            let at = (provider, channel);
+            discord::official_range::enter(pool, at, conversation, place, entry).await?;
+            if entry == Entry::Resuming || switch_mode(channel) == Some(Mode::Tui) {
+                return Ok(());
+            }
+            let here = record.location.as_ref().map(|at| at.host.as_str());
+            match switching(channel).filter(|host| here == Some(host.as_str())) {
+                Some(host) => settle_move(pool, channel, Some(host.as_str())).await,
+                None => Ok(()),
+            }
         }
 
         fn recorded_prompt_ended(&self, lease: TurnLease) {

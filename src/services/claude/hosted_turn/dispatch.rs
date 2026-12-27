@@ -64,6 +64,9 @@ pub(crate) fn execute_on<T: Seat>(
                 session_id: attached.session_id.clone(),
             });
         }
+        if turn.prompt.is_empty() {
+            return Ok(());
+        }
         prompt_and_read(&turn, &runtime, attached, lineage, sender, ports)
     })
 }

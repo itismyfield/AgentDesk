@@ -1,6 +1,7 @@
 use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::ProviderKind;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -12,6 +13,13 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tui => "화면 모드",
+            Self::Stream => "공식 통신 방식",
+        }
+    }
+
     pub(super) fn running(provider: &str, recorded: bool) -> Self {
         match recorded && provider != ProviderKind::Antigravity.as_str() {
             true => Self::Stream,
@@ -22,15 +30,42 @@ impl Mode {
 
 pub type SavedMode = Result<Option<Mode>, String>;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Range {
+    pub conversation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    pub from: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<u64>,
+}
+
+impl Range {
+    fn covers(&self, conversation: &str, path: &Path) -> bool {
+        self.conversation == conversation
+            && self.file.as_ref().is_none_or(|file| {
+                file == path || path.canonicalize().is_ok_and(|path| *file == path)
+            })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Moving {
+    pub(super) host: HostKind,
+    pub(super) resume: Option<EffortResume>,
+    pub(super) mode: Option<Mode>,
+}
+
 #[derive(Default)]
 pub(super) struct Choices {
     #[cfg(unix)]
     pub(super) orders: HashMap<u64, std::sync::Weak<tokio::sync::Mutex<()>>>,
     pub(super) homes: HashMap<u64, (i64, Option<String>)>,
     pub(super) saved: HashMap<u64, HostKind>,
-    pub(super) switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
+    pub(super) switching: HashMap<u64, Moving>,
     pub(super) live: HashMap<u64, (HostKind, Mode)>,
     pub(super) modes: HashMap<u64, SavedMode>,
+    ranges: HashMap<u64, Vec<Range>>,
     pub(super) unread: Option<String>,
 }
 
@@ -41,7 +76,62 @@ pub(super) fn choices() -> std::sync::MutexGuard<'static, Choices> {
 }
 
 pub fn switch_resume(channel: u64) -> Option<EffortResume> {
-    choices().switching.get(&channel)?.1.clone()
+    choices().switching.get(&channel)?.resume.clone()
+}
+
+pub fn switch_mode(channel: u64) -> Option<Mode> {
+    choices().switching.get(&channel)?.mode
+}
+
+pub fn saved_mode(channel: u64) -> Option<Mode> {
+    choices().modes.get(&channel)?.clone().ok()?
+}
+
+pub fn end_switch(channel: u64, committed: bool) {
+    let mut choices = choices();
+    let Some(moved) = choices.switching.remove(&channel).filter(|_| committed) else {
+        return;
+    };
+    match moved.mode {
+        Some(mode) => drop(choices.modes.insert(channel, Ok(Some(mode)))),
+        None => drop(choices.saved.insert(channel, moved.host)),
+    }
+}
+
+pub fn install_ranges(channel: u64, ranges: Vec<Range>) {
+    choices().ranges.insert(channel, ranges);
+}
+
+pub(super) fn restore_ranges(channel: u64, ranges: Vec<Range>) {
+    choices().ranges.entry(channel).or_insert(ranges);
+}
+
+pub fn open_ranges(channel: u64) -> Vec<Range> {
+    let choices = choices();
+    let ranges = choices.ranges.get(&channel).into_iter().flatten();
+    ranges.filter(|range| range.to.is_none()).cloned().collect()
+}
+
+pub fn streamed(channel: u64, conversation: &str, path: &Path, at: u64) -> bool {
+    let choices = choices();
+    let mut ranges = choices.ranges.get(&channel).into_iter().flatten();
+    ranges.any(|range| {
+        range.from <= at && range.to.is_none_or(|to| at < to) && range.covers(conversation, path)
+    })
+}
+
+pub fn streamed_until(channel: u64, conversation: &str, path: &Path) -> Option<u64> {
+    let choices = choices();
+    let last = choices.ranges.get(&channel)?.iter().rev();
+    last.into_iter()
+        .find(|range| range.covers(conversation, path))?
+        .to
+}
+
+pub fn started_streaming(conversation: &str, path: &Path) -> bool {
+    let choices = choices();
+    let mut ranges = choices.ranges.values().flatten();
+    ranges.any(|range| range.from == 0 && range.file.is_some() && range.covers(conversation, path))
 }
 
 pub fn registration(channel: u64) -> Option<EffortResume> {

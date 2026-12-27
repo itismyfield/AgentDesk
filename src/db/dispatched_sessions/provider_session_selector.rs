@@ -180,7 +180,7 @@ impl HostedExecution {
         &self,
         pool: &PgPool,
         selector: &str,
-        turn_nonce: &str,
+        turn_nonce: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
         let owner = &self.owner;
         sqlx::query(
@@ -208,11 +208,12 @@ impl HostedExecution {
         pool: &PgPool,
         selector: &str,
         previous: Option<&str>,
-        turn_nonce: &str,
+        turn_nonce: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
         let owner = &self.owner;
         sqlx::query(
-            "UPDATE sessions SET raw_provider_session_id=$1, status='turn_active',
+            "UPDATE sessions SET raw_provider_session_id=$1,
+                    status=CASE WHEN $7::text IS NULL THEN 'idle' ELSE 'turn_active' END,
                     active_turn_nonce=$7, last_heartbeat=NOW(), provider_resume_fence=NULL,
                     claude_session_id=CASE WHEN provider='antigravity' THEN claude_session_id ELSE $1 END,
                     claude_session_id_recorded_at=CASE WHEN provider='antigravity' OR claude_session_id=$1

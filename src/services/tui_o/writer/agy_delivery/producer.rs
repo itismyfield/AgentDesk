@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    Journal, LiveReplay, LiveTransport, Plan, Projection, TurnLease, translate::Translations,
+    Entry, Journal, LiveReplay, LiveTransport, Plan, Projection, TurnLease, translate::Translations,
 };
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
@@ -38,8 +38,13 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{
-    HostLiveness, hosted_turn_launch::Place, registry, thread_host::recorded_channel_endpoint,
+    HostLiveness,
+    hosted_turn_launch::Place,
+    registry,
+    terminal_choice::{Mode, switch_mode, switch_resume},
+    thread_host::recorded_channel_endpoint,
 };
+use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
 
 use crate::services::turn_host::{self, TurnHost};
@@ -293,6 +298,11 @@ pub(super) async fn inspect_bound(
     }
 }
 
+fn moved_selector(channel: u64) -> Option<String> {
+    let moved = switch_resume(channel).filter(|_| switch_mode(channel) == Some(Mode::Stream));
+    moved.map(|moved| moved.native_session)
+}
+
 pub async fn recorded_resume_selector(
     pool: &PgPool,
     provider: &ProviderKind,
@@ -313,15 +323,13 @@ pub async fn recorded_resume_selector(
     {
         return None;
     }
-    current
-        .provider_session_ids(pool)
-        .await
-        .ok()??
-        .raw_provider_session_id
+    let saved = current.provider_session_ids(pool).await.ok()??;
+    moved_selector(channel)
+        .or(saved.raw_provider_session_id)
         .filter(|id| dialect.is_session_id(id))
 }
 
-async fn replace_quiet(
+pub async fn replace_quiet(
     pool: &PgPool,
     current: &HostedObservation,
 ) -> Result<HostedObservation, ProduceFailure> {
@@ -365,6 +373,7 @@ pub async fn prepare_recorded(
                 .provider_session_ids(pool)
                 .await?
                 .and_then(|row| row.raw_provider_session_id);
+            selector = moved_selector(channel).or(selector);
         }
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
@@ -508,6 +517,20 @@ pub async fn prepare_recorded(
         },
         approved,
     ))
+}
+
+pub fn official_ready(provider: &ProviderKind, channel: u64) -> Result<(), String> {
+    let request = ProviderTurnRequest::for_discord_turn(
+        (provider.clone(), Some(channel)),
+        String::new(),
+        None,
+        agy_acp::ToolPolicy::ProviderDefault,
+        (None, None, None, None),
+        std::env::temp_dir(),
+        std::time::Duration::ZERO,
+    )?;
+    let dialect = Dialect::named(provider.as_str()).ok_or("no official protocol")?;
+    agy_acp::installed(&request, channel)?.supported(dialect)
 }
 
 pub type PromptHandedOff<'a> = Box<dyn FnOnce() + Send + Sync + 'a>;
@@ -696,41 +719,29 @@ pub(super) async fn launch_bound(
         .map_err(problem)?
 }
 
-async fn launch_and_prompt(
-    turn: ApprovedTurn<'_>,
-    (port, delivery, projection): (
-        &impl LiveTransport,
-        &impl DeliveryLease,
-        &(impl Projection + Sync),
-    ),
-    live: &mut LiveReplay<'_>,
-) -> Result<Plan, ProduceFailure> {
-    if crate::services::provider::cancel_requested(turn.cancel.as_deref()) {
-        return Err("agy recorded turn cancelled before launch".into());
-    }
-    let plan = turn.placement.launch.plan();
+async fn bound_execution(
+    pool: &PgPool,
+    channel: u64,
+    placement: &Placement,
+    (gate, epoch): (&Arc<OwnershipGate>, NonZeroU64),
+) -> Result<(HostedExecution, Option<String>), ProduceFailure> {
+    let plan = placement.launch.plan();
     let owner = &plan.owner;
-    if !turn.placement.reattach {
-        launch_bound(
-            turn.pool,
-            turn.lease.key.destination.get(),
-            &turn.placement.launch,
-            turn.gate,
-            turn.epoch.get(),
-        )
-        .await
-        .map_err(|error| {
-            tracing::warn!(channel = turn.lease.key.destination.get(), %error, "agy binding failed");
-            "setup_incomplete"
-        })?;
+    if !placement.reattach {
+        launch_bound(pool, channel, &placement.launch, gate, epoch.get())
+            .await
+            .map_err(|error| {
+                tracing::warn!(channel, %error, "agy binding failed");
+                "setup_incomplete"
+            })?;
     }
     let HostedLookup::Found(row) =
-        load_hosted_execution_pg(turn.pool, lookup(owner, plan.identity)).await
+        load_hosted_execution_pg(pool, lookup(owner, plan.identity)).await
     else {
         return Err("agy recorded execution binding disappeared".into());
     };
     let raw = row
-        .provider_session_ids(turn.pool)
+        .provider_session_ids(pool)
         .await?
         .ok_or("agy selector row changed")?
         .raw_provider_session_id;
@@ -743,6 +754,85 @@ async fn launch_and_prompt(
     {
         return Err("agy recorded execution binding changed".into());
     }
+    Ok((*record, raw))
+}
+
+pub async fn open_recorded(
+    placement: &Placement,
+    request: &ProviderTurnRequest,
+    (pool, gate, epoch): (&PgPool, &Arc<OwnershipGate>, NonZeroU64),
+    (key, cancel): (TurnKey, &crate::services::provider::CancelToken),
+    projection: &(impl Projection + Sync),
+) -> Result<(), ProduceFailure> {
+    let channel = key.destination.get();
+    let (record, raw) = bound_execution(pool, channel, placement, (gate, epoch)).await?;
+    let mut selected = Selected {
+        projection,
+        pool,
+        request,
+        record,
+        raw,
+        turn_nonce: None,
+    };
+    selected.resuming(placement.selector.as_deref()).await?;
+    let recorded = RecordedRequest {
+        prompt: "",
+        cancel: Some(cancel),
+        ..recorded_request(key, request, placement)
+    };
+    prompt_recorded(
+        &placement.launch,
+        recorded,
+        (gate, epoch.get()),
+        &mut selected,
+    )
+    .await
+}
+
+fn recorded_request<'a>(
+    key: TurnKey,
+    request: &'a ProviderTurnRequest,
+    placement: &'a Placement,
+) -> RecordedRequest<'a> {
+    RecordedRequest {
+        key,
+        prompt: &request.prompt,
+        system: request.system_prompt.as_deref(),
+        model: request.model.as_deref(),
+        effort: request.effort.as_deref(),
+        fast: request.fast,
+        resume: placement.selector.as_deref(),
+        cancel: None,
+        budget: request.timeout,
+    }
+}
+
+async fn launch_and_prompt(
+    turn: ApprovedTurn<'_>,
+    (port, delivery, projection): (
+        &impl LiveTransport,
+        &impl DeliveryLease,
+        &(impl Projection + Sync),
+    ),
+    live: &mut LiveReplay<'_>,
+) -> Result<Plan, ProduceFailure> {
+    if crate::services::provider::cancel_requested(turn.cancel.as_deref()) {
+        return Err("agy recorded turn cancelled before launch".into());
+    }
+    let channel = turn.lease.key.destination.get();
+    let authority = (turn.gate, turn.epoch);
+    let (record, raw) = bound_execution(turn.pool, channel, &turn.placement, authority).await?;
+    let selected = Selected {
+        projection,
+        pool: turn.pool,
+        request: turn.request,
+        record,
+        raw,
+        turn_nonce: Some(turn.lease.key.nonce.to_string()),
+    };
+    selected
+        .resuming(turn.placement.selector.as_deref())
+        .await?;
     let mut observer = Writer {
         translations: Translations::default(),
         heartbeat_interval: turn.heartbeat_interval,
@@ -751,28 +841,15 @@ async fn launch_and_prompt(
         live,
         port,
         delivery,
-        projection,
-        pool: turn.pool,
-        record: *record,
-        raw,
-        turn_nonce: turn.lease.key.nonce,
+        selected,
         cancel: turn.cancel.clone(),
         started: Utc::now(),
         plan: None,
-        channel: turn.lease.key.destination.get(),
-        overlay: &turn.request.auth_overlay,
+        channel,
     };
-    let request = turn.request;
     let recorded = RecordedRequest {
-        key: turn.lease.key,
-        prompt: &request.prompt,
-        system: request.system_prompt.as_deref(),
-        model: request.model.as_deref(),
-        effort: request.effort.as_deref(),
-        fast: request.fast,
-        resume: turn.placement.selector.as_deref(),
         cancel: turn.cancel.as_deref(),
-        budget: request.timeout,
+        ..recorded_request(turn.lease.key, turn.request, &turn.placement)
     };
     prompt_recorded(
         &turn.placement.launch,
@@ -790,6 +867,64 @@ fn problem(error: impl std::fmt::Debug) -> String {
     format!("agy recorded custody held: {error:?}")
 }
 
+struct Selected<'a, J> {
+    projection: &'a J,
+    pool: &'a PgPool,
+    request: &'a ProviderTurnRequest,
+    record: HostedExecution,
+    raw: Option<String>,
+    turn_nonce: Option<String>,
+}
+
+impl<J: Projection + Sync> Selected<'_, J> {
+    async fn enter(&self, conversation: &str, entry: Entry) -> Result<(), String> {
+        let home = self.request.auth_overlay.home.as_deref();
+        let place = (self.request.working_directory.as_path(), home);
+        let enter = self
+            .projection
+            .enter_conversation(&self.record, conversation, place, entry);
+        enter.await
+    }
+
+    async fn resuming(&self, selector: Option<&str>) -> Result<(), String> {
+        match selector {
+            Some(selector) => self.enter(selector, Entry::Resuming).await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl<J: Projection + Sync> RecordedObserver for Selected<'_, J> {
+    async fn discard(&mut self, selector: &str) -> Result<(), String> {
+        let nonce = self.turn_nonce.as_deref();
+        let discard = self.record.discard_selector_pg(self.pool, selector, nonce);
+        if !discard.await.map_err(problem)? {
+            return Err("agy rejected selector no longer belongs to the launch".into());
+        }
+        self.raw = None;
+        Ok(())
+    }
+
+    async fn bind(&mut self, session: &str) -> Result<(), String> {
+        let (nonce, raw) = (self.turn_nonce.as_deref(), self.raw.as_deref());
+        let bind = self.record.bind_selector_pg(self.pool, session, raw, nonce);
+        if !bind.await.map_err(problem)? {
+            return Err("agy recorded selector no longer belongs to the launch".into());
+        }
+        let entry = match raw == Some(session) {
+            true => Entry::Resumed,
+            false => Entry::Fresh,
+        };
+        self.enter(session, entry).await?;
+        self.raw = Some(session.to_owned());
+        Ok(())
+    }
+
+    async fn observed(&mut self, _: &RecordedPrompt) -> Result<(), String> {
+        Err("agy opening sent no prompt".into())
+    }
+}
+
 struct Writer<'a, 'b, P, L, J> {
     translations: Translations,
     heartbeat_interval: std::time::Duration,
@@ -798,16 +933,11 @@ struct Writer<'a, 'b, P, L, J> {
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
-    projection: &'a J,
-    pool: &'a PgPool,
-    record: HostedExecution,
-    raw: Option<String>,
-    turn_nonce: Uuid,
+    selected: Selected<'a, J>,
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
     started: DateTime<Utc>,
     plan: Option<Plan>,
     channel: u64,
-    overlay: &'a ProviderAuthOverlay,
 }
 
 pub async fn footer_quota(
@@ -851,25 +981,11 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     }
 
     async fn discard(&mut self, selector: &str) -> Result<(), String> {
-        let nonce = self.turn_nonce.to_string();
-        let discard = self.record.discard_selector_pg(self.pool, selector, &nonce);
-        if !discard.await.map_err(problem)? {
-            return Err("agy rejected selector no longer belongs to the launch".into());
-        }
-        self.raw = None;
-        Ok(())
+        self.selected.discard(selector).await
     }
 
     async fn bind(&mut self, session: &str) -> Result<(), String> {
-        let nonce = self.turn_nonce.to_string();
-        let bind = self
-            .record
-            .bind_selector_pg(self.pool, session, self.raw.as_deref(), &nonce);
-        if !bind.await.map_err(problem)? {
-            return Err("agy recorded selector no longer belongs to the launch".into());
-        }
-        self.raw = Some(session.to_owned());
-        Ok(())
+        self.selected.bind(session).await
     }
 
     fn heartbeat_interval(&self) -> std::time::Duration {
@@ -877,10 +993,15 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     }
 
     async fn heartbeat(&mut self) -> Result<(), String> {
-        let nonce = self.turn_nonce.to_string();
-        let beat = self
-            .record
-            .heartbeat_turn_pg(self.pool, self.raw.as_deref(), &nonce);
+        let Selected {
+            pool,
+            record,
+            raw,
+            turn_nonce,
+            ..
+        } = &self.selected;
+        let nonce = turn_nonce.as_deref().unwrap_or_default();
+        let beat = record.heartbeat_turn_pg(pool, raw.as_deref(), nonce);
         match beat.await {
             Ok(false) => Err("agy recorded heartbeat ownership changed".into()),
             Err(error) => {
@@ -930,12 +1051,12 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             tracing::warn!(?error, "agy activity remains in custody");
         }
         if prompt.terminal.is_some() {
-            let steering = self.projection.steering(prompt).await?;
+            let steering = self.selected.projection.steering(prompt).await?;
             let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
             let quota = footer_quota(
-                self.pool,
+                self.selected.pool,
                 self.channel,
-                self.overlay,
+                &self.selected.request.auth_overlay,
                 prompt.output.model.as_ref().map(|model| model.id.as_str()),
                 Utc::now(),
             )

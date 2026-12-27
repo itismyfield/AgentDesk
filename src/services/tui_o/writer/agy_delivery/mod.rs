@@ -16,7 +16,8 @@ mod producer;
 #[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
-    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
+    official_ready, open_recorded, prepare_recorded, produce_recorded, recorded_conversation,
+    recorded_resume_selector, replace_quiet,
 };
 
 #[cfg(unix)]
@@ -240,7 +241,28 @@ pub struct SteeredInputs {
     pub unread: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Resuming,
+    Resumed,
+    Fresh,
+}
+
+#[cfg(unix)]
+pub type EntryPlace<'a> = (&'a std::path::Path, Option<&'a std::path::Path>);
+
 pub trait Projection {
+    #[cfg(unix)]
+    fn enter_conversation(
+        &self,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        _: &str,
+        _: EntryPlace<'_>,
+        _: Entry,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }

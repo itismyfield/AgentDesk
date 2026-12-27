@@ -3,7 +3,8 @@ use crate::domain::host_observation::EffortResume;
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
     clear_channel_session_state, probe_restart_seed_admitted_for_tests,
-    probe_restart_seed_for_tests, restart_channel_for_tests, switch_terminal_for_tests,
+    probe_restart_seed_for_tests, restart_channel_for_tests, switch_mode_for_tests,
+    switch_terminal_for_tests,
 };
 use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
@@ -330,6 +331,7 @@ async fn clear_drops_the_moved_conversation(node: &Node) {
             retired_nonce: hosted::EXECUTION.into(),
             required: true,
         }),
+        mode: None,
     };
     begin_terminal_move(&node.pool, CHANNEL, &moved)
         .await
@@ -339,7 +341,7 @@ async fn clear_drops_the_moved_conversation(node: &Node) {
     let kept = (switching(CHANNEL), switch_resume(CHANNEL));
     assert_eq!(kept, (Some(HostKind::Rex), None), "{replies:?}");
     let stored = terminal_moves(&node.pool).await.unwrap();
-    assert_eq!(stored, [(CHANNEL, moved)]);
+    assert_eq!(stored, [(CHANNEL, Ok(moved))]);
     assert!(
         matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.")),
         "{replies:?}"
@@ -529,6 +531,66 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
 
         clear_drops_the_moved_conversation(&node).await;
+        node.finish().await;
+    });
+}
+
+async fn waiting_ids(node: &Node) -> Vec<u64> {
+    let mailbox = node.shared.mailbox(channel());
+    let owner = mailbox.v2_request(|slot| slot.as_ref().ok_or("owner missing")?.json());
+    let snapshot = owner.await.unwrap();
+    (snapshot["items"].as_array().unwrap().iter())
+        .map(|item| item["message_id"].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
+    use crate::services::session_host::terminal_choice::{Mode, switch_mode};
+    let Some((rig, cores, runtime, _root)) = terminal_child(
+        "restart_channel_tests::switch_interrupts_answer_and_keeps_two_waiting_inputs",
+        None,
+    ) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let inputs = [CHANNEL + 70, CHANNEL + 71];
+        for id in inputs {
+            waiting_id(&node, id).await;
+        }
+        assert_eq!(waiting_ids(&node).await, inputs);
+        let (handed, previous) = hand_waiting_inputs(&node);
+        let (opening, opened) = tokio::sync::oneshot::channel();
+        let early = handed.clone();
+        let open = Box::new(move || {
+            let handed = early.lock().unwrap().len();
+            let _ = opening.send((switch_mode(CHANNEL), switch_resume(CHANNEL), handed));
+            Box::pin(async { Err("this fixture opens no session".into()) }) as _
+        });
+        let data = data(&node);
+        let switched = switch_mode_for_tests(&data, channel(), "900812851", open);
+        let told = tokio::time::timeout(WAIT, switched).await.unwrap().unwrap();
+        assert_eq!(
+            told[0],
+            "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."
+        );
+        let (mode, resume, early) = opened.await.unwrap();
+        assert_eq!((mode, early), (Some(Mode::Stream), 0), "{told:?}");
+        assert_eq!(resume.unwrap().native_session, SELECTOR);
+        assert!(!cores[0].world().sessions[0].live);
+        assert!(test_turn::active(&node.shared, channel()).await.is_none());
+        assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
+        until("the first waiting input goes on", async || {
+            !handed.lock().unwrap().is_empty()
+        })
+        .await;
+        let first = (WAITING.to_owned(), Some(HostKind::HerdrCore));
+        assert_eq!(*handed.lock().unwrap(), [first]);
+        assert_eq!(waiting_ids(&node).await, inputs);
+        assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
+        end_switch(CHANNEL, false);
         node.finish().await;
     });
 }

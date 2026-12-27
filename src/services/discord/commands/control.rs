@@ -274,6 +274,12 @@ async fn clear_channel_session_state_with_audit(
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(unix)]
+    if crate::services::session_host::terminal_choice::switch_mode(channel_id.get()).is_some()
+        && super::super::queue_io::input_owner::restart_gate::held(shared, channel_id).is_some()
+    {
+        anyhow::bail!("전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.");
+    }
+    #[cfg(unix)]
     let _order = crate::services::session_host::thread_host::order(channel_id.get()).await;
     #[cfg(unix)]
     if let Some(refusal) = super::super::external_adopt::external_refusal(shared, channel_id).await

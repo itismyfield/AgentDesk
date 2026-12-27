@@ -56,6 +56,8 @@ pub struct RouterPorts {
     #[cfg(unix)]
     pub agy_compact: AgyCompact,
     #[cfg(unix)]
+    pub open_conversation: AgyCompact,
+    #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,

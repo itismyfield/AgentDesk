@@ -774,6 +774,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                         retired_nonce: "expired".into(),
                         required: true,
                     }),
+                    mode: None,
                 };
                 begin_terminal_move(&pool, number, &note).await.unwrap();
                 thread_host::begin_switch(number, HostKind::Rex, note.resume);
@@ -802,6 +803,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                         .await
                         .unwrap();
                 let (_, note) = notes.into_iter().find(|(at, _)| *at == number).unwrap();
+                let note = note.unwrap();
                 assert_eq!(note.host, "rex");
                 assert!(note.resume.is_none());
                 thread_host::end_switch(number, false);

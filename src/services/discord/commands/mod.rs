@@ -45,6 +45,7 @@ mod system_prompt;
 mod text_commands;
 mod tool_call;
 mod tui_passthrough;
+mod tuimode;
 mod usage_footer;
 
 pub(crate) mod channel_settings {
@@ -127,6 +128,7 @@ pub(super) use system_prompt::cmd_system_prompt;
 pub(in crate::services::discord) use text_commands::{clear_from_component, handle_text_command};
 pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
+pub(super) use tuimode::cmd_tuimode;
 pub(super) use usage_footer::cmd_usage_footer;
 
 pub(super) mod effort_capability;
@@ -145,5 +147,5 @@ pub(in crate::services::discord) use restart::{
 };
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
-    restart_channel_for_tests, switch_terminal_for_tests,
+    restart_channel_for_tests, switch_mode_for_tests, switch_terminal_for_tests,
 };

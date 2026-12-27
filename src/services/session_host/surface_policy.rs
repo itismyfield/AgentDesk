@@ -11,12 +11,16 @@ pub fn mode(channel: u64) -> Result<Mode, String> {
         return Err(error.clone());
     }
     let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
+    let moving = |channel| choices.switching.get(&channel)?.mode;
     let own = saved(channel)?;
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
-    match (live.or(own), relation) {
+    match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
         (None, Relation::NotChild) => Ok(Mode::default()),
-        (None, Relation::Child { parent }) => Ok(saved(parent)?.unwrap_or_default()),
+        (None, Relation::Child { parent }) => match (moving(parent), saved(parent)?) {
+            (Some(mode), _) | (None, Some(mode)) => Ok(mode),
+            (None, None) => Ok(Mode::default()),
+        },
         (None, Relation::Unresolved) => Err("thread parent unresolved".into()),
     }
 }

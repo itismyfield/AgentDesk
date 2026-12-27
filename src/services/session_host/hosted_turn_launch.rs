@@ -9,8 +9,8 @@ use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted::transport::socket_witness;
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::terminal_choice::{Mode, note_live};
-use super::thread_host::{end_switch, hosted_parent, switch_resume, switching};
+use super::terminal_choice::{Mode, note_live, switch_mode};
+use super::thread_host::{hosted_parent, switch_resume, switching};
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
@@ -46,7 +46,7 @@ use crate::services::codex::hosted_turn::{
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
+use crate::services::discord::runtime_store::channel_prefs::settle_move;
 use crate::services::hosted_launch::RecordedRelay;
 use crate::services::hosted_launch::{
     ChildLaunchPlan, HostedLaunchEndpoint, HostedLaunchError, HostedLaunchOutcome,
@@ -113,7 +113,7 @@ pub fn claude(
         Ok((attached, Lineage::PendingAttached { nonce }))
     };
     let ran = dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, source);
-    place.settle();
+    place.settle(false);
     ran
 }
 
@@ -151,10 +151,11 @@ pub fn codex(
         };
     let launcher = || place.starter(None, None);
     let still = registry::input_waits_for_still_screen(kind);
+    let opening = turn.prompt.is_empty();
     let ran = codex_turn::execute_on::<CoreExecution>(
         turn, child, ports, sender, &launcher, &pending, still,
     );
-    place.settle();
+    place.settle(opening && ran.is_ok());
     ran
 }
 
@@ -551,7 +552,7 @@ impl<'a> Place<'a> {
             .map_err(|why| format!("{} not retired: {why:?}", record.execution_nonce))
     }
 
-    fn settle(&self) {
+    fn settle(&self, opened: bool) {
         let read = self.runtime.block_on(load(self.pool, self.owner));
         let HostedLookup::Found(row) = read else {
             return;
@@ -559,6 +560,17 @@ impl<'a> Place<'a> {
         let HostedRecord::Known(record) = &row.record else {
             return;
         };
+        if opened && let Some(core) = CoreExecution::of(record) {
+            let first = FirstInput {
+                host: core.host(),
+                session: core.session(),
+                cancelled: &|| false,
+                recorded: &|| Ok(false),
+            };
+            if !first.opened() {
+                tracing::warn!(channel = self.channel, "the opened session ended");
+            }
+        }
         let mut state = record.state;
         if state != HostedState::Retired
             && CoreExecution::of(record).is_some_and(|core| core.gone())
@@ -577,20 +589,21 @@ impl<'a> Place<'a> {
                 return;
             }
             HostedState::Retired => false,
-            HostedState::Bound if self.holds(record) && self.carried(record) => true,
+            HostedState::Bound if self.holds(record) && self.arrived(record) => true,
+            HostedState::Pending if opened && self.holds(record) && self.arrived(record) => true,
             HostedState::Bound | HostedState::Pending => return,
         };
-        let saved = committed.then_some(self.kind.as_str());
-        let ended = end_terminal_move(self.pool, self.channel, saved);
-        match self.runtime.block_on(ended) {
-            Ok(()) => end_switch(self.channel, committed),
-            Err(error) => {
-                tracing::warn!(channel = self.channel, error, "terminal choice not saved");
-            }
+        let arrived = committed.then_some(self.kind.as_str());
+        let settled = settle_move(self.pool, self.channel, arrived);
+        if let Err(error) = self.runtime.block_on(settled) {
+            tracing::warn!(channel = self.channel, error, "terminal choice not saved");
         }
     }
 
-    fn carried(&self, record: &HostedExecution) -> bool {
+    fn arrived(&self, record: &HostedExecution) -> bool {
+        if let Some(mode) = switch_mode(self.channel) {
+            return mode == Mode::running(&self.owner.provider, record.is_recorded());
+        }
         switch_resume(self.channel).is_none_or(|moved| {
             execution_context(&self.owner.provider, &record.execution_nonce)
                 .is_ok_and(|now| now.expected_native_session_id == Some(moved.native_session))

@@ -18,21 +18,22 @@ use super::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
+use crate::services::discord::official_range;
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort,
     agy::{AgyProjection, execution_of},
 };
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::surface_policy::uses_relay;
+use crate::services::session_host::{surface_policy::uses_relay, terminal_choice::switch_resume};
 use crate::services::tui_o::{
     cutover::{self, intake_route::relay_gate},
     ownership::{GatewayOwnership, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
-        TranscriptSource, TurnLease, finish_live_recorded, idle_scan_complete, prepare_recorded,
-        produce_recorded, settled_input, unfinished,
+        TranscriptSource, TurnLease, finish_live_recorded, idle_scan_complete, open_recorded,
+        prepare_recorded, produce_recorded, settled_input, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -247,7 +248,8 @@ impl Candidate {
             (&self.channel.root, &shared.token_hash),
             (self.destination.get(), session_key),
         );
-        let id = match known || shared.provider == ProviderKind::Antigravity {
+        let moved = switch_resume(self.destination.get()).is_some();
+        let id = match known || moved || shared.provider == ProviderKind::Antigravity {
             true => selector.await,
             false => None,
         };
@@ -535,6 +537,24 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl Handoff {
+    pub(super) async fn open(self, shared: &Arc<SharedData>) -> Result<(), SetupError> {
+        let ready = &self.candidate.channel;
+        let pool = shared.pg_pool.as_ref();
+        let projection = AgyProjection(shared.clone());
+        let opened = open_recorded(
+            &self.placement,
+            &self.request,
+            (
+                pool.ok_or("agy recorded pool missing")?,
+                &ready.gate,
+                ready.epoch,
+            ),
+            (self.lease.key, self.cancel.as_ref()),
+            &projection,
+        );
+        opened.await.map_err(recorded_failure)
+    }
+
     pub(super) async fn run<O: OwnedInput>(
         self,
         shared: Arc<SharedData>,
@@ -579,6 +599,9 @@ impl Handoff {
                     .await
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
+            }
+            if !matches!(error, SetupError::PreviousTurnOpen | SetupError::TimerWoken) {
+                official_range::abandon(&shared, self.candidate.destination).await;
             }
             let (http, state, cancel) = (&self.http, &self.state, &self.cancel);
             let outcome = match owned() {
@@ -2361,7 +2384,10 @@ mod tests {
     }
 
     fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) {
-        use crate::services::session_host::terminal_switch::restore_choices;
+        use crate::services::discord::runtime_store::channel_prefs::change_surface;
+        use crate::services::session_host::{
+            terminal_choice::Mode, terminal_switch::restore_choices,
+        };
         use crate::services::tui_o::{
             channel_policy::BootChannels, writer::agy_delivery::record_custody_scan,
         };
@@ -2389,12 +2415,8 @@ mod tests {
             runtime.block_on(async {
                 let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate().await;
-                sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
-                    .bind(format!("channel_pref:tuimode:{id}"))
-                    .bind(r#"{"mode":"stream","applied":"stream"}"#)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
+                let chosen = change_surface(&pool, id, |saved| saved.mode = Some(Mode::Stream));
+                chosen.await.unwrap();
                 restore_choices(&pool).await.unwrap();
                 record_custody_scan(host.root.path(), [id]);
                 let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
