@@ -16,7 +16,7 @@ use std::time::Duration;
 
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
-#[path = "session_reader_missing_tests.rs"]
+#[path = "herdr_reader_missing_tests.rs"]
 mod missing;
 
 fn record(rig: &SessionFixture) -> HostedExecution {

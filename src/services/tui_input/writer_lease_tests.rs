@@ -71,7 +71,7 @@ fn hosted_owner_writes_only_its_bound_physical_pane() {
         },
     );
     assert_eq!(sent.load(Ordering::SeqCst), 2);
-    assert_eq!(*pins.lock().unwrap(), ["hosted:/sock/only#w1-1"]);
+    assert_eq!(*pins.lock().unwrap(), ["herdr_core:/sock/only#w1-1"]);
 }
 
 #[test]

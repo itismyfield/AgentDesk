@@ -193,7 +193,7 @@ pub mod services {
         pub mod host_teardown_gate;
         #[cfg(unix)]
         #[cfg(test)]
-        #[path = "execution_identity/hosted_observation_tests.rs"]
+        #[path = "execution_identity/herdr_observation_tests.rs"]
         mod hosted_observation_tests;
         pub mod http;
         pub mod id_bridge;

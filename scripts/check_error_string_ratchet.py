@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from generate_inventory_docs import (
     _MOD_DECL_RE, _WORKSPACE_LIB_ROOT_RE, _module_file_declarations, is_test_file, scan_balanced,
 )
+from ci.clippy_diff import renamed_counts
 from ci.rust_include_reads import read_blobs
 from rust_cfg import demote_uncomposed_feature_mounts
 from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, cfg_item_end, match_lines
@@ -438,7 +439,7 @@ def main():
             elif len(lines) < baseline[key]:
                 print(f"NOTE: {path} {kind} stale baseline {baseline[key]}, measured {len(lines)}")
         if args.base_ref is not None:
-            previous = admitted(ROOT, args.base_ref, baseline)
+            previous = renamed_counts(ROOT, args.base_ref, admitted(ROOT, args.base_ref, baseline))
             for key in sorted(baseline - previous):
                 failures.append(f"{key[0]} {key[1]} baseline increase over {args.base_ref}: {previous[key]} -> {baseline[key]}")
         if args.prune and baseline - counts:

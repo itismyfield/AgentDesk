@@ -186,7 +186,7 @@ needs_live: `true`
 needs_live: `true`
 
 - 기존 시험 정의: `src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg`
-- 기존 시험 정의: `src/services/discord/commands/control/retired_clear_tests.rs::live_clear_forgets_the_retired_selector_pg`
+- 기존 시험 정의: `src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg`
 - 부분 시나리오 `E-50` (needs_live): Claude hc 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
 - 부분 시나리오 `E-51` (needs_live): Codex hc 칸은 새 native 세션의 첫 프롬프트에서 직전 대화 복원과 이전 세션 ID·파일 경로를 확인한다.
 
@@ -229,3 +229,5 @@ needs_live: `true`
 - `output_binding_observed` (#8115 / #8118 / #8120; human): fresh node/session·실제 endpoint/pane·출력 binding witness가 미구현이다. E-14의 기존 thread 재부착은 대체 불가.
 - `state_busy_observed` (#8115 / #8118 / #8120; human): fresh node/session·실제 endpoint/pane·출력 binding witness가 미구현이다. E-14의 기존 thread 재부착은 대체 불가.
 - `surface_thread_observed` (#8115 / #8118 / #8120; human): fresh node/session·실제 endpoint/pane·출력 binding witness가 미구현이다. E-14의 기존 thread 재부착은 대체 불가.
+
+<!-- doc-path-refs: removed src/services/discord/commands/restart/herdr.rs src/services/discord/commands/tui_passthrough/herdr_settings.rs src/services/discord/herdr_terminate.rs src/services/discord/herdr_terminate/root_replaced.rs src/services/discord/turn_presence/activity/unbound/herdr_bound.rs src/services/dispatched_sessions/herdr_kill.rs src/services/herdr_launch.rs src/services/herdr_launch/prepared.rs src/services/session_host/herdr/pane_probe.rs -->

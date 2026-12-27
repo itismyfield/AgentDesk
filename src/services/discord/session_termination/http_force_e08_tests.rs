@@ -235,17 +235,9 @@ fn e08_force_kill_failure_matrix_pg() {
 
 
 
-        let flag = ran();
-        let probe_flag = flag.clone();
-        probe_after_close(Box::new(move || {
-            Box::pin(async move {
-                hosted::clear_endpoints_here();
-                probe_flag.store(true, Ordering::SeqCst);
-            })
-        }));
-        refused_case(&node, failed("no local endpoint after the close"), 1).await;
-        assert!(flag.load(Ordering::SeqCst));
-        rig.thread_installer()();
+        rig.disconnect_after_close();
+        refused_case(&node, failed("session host did not answer"), 1).await;
+        rig.core.world().down = false;
 
         let closed = node.killed(&rig).await.closes();
         let node = Node::again_e08(node, &rig).await;
