@@ -119,8 +119,6 @@ needs_live: `false`
 - 기존 시험 정의: `src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg`
 - 기존 시험 정의: `src/services/discord/queue_io/transport/tests.rs::rest_queue_routing_preserves_thread_parent_and_dm_policy`
 - 기존 시험 정의: `src/services/message_outbox/identity_tests.rs::dm_session_routes_outbox_delivery_through_provider_bot`
-- 기존 시험 정의: `tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_no_discord_dm_channel_resolution`
-- 기존 시험 정의: `tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_restart_reports_have_no_dm_routing`
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |

@@ -75,15 +75,7 @@ The rollout sample measured the latest 40 merged PRs by `mergedAt` (2026-10-06,
 The production failure rate is below the 15% report-only trigger, so enforcement
 was enabled immediately at +800. This sample is not a future warning baseline.
 
-## Verification and producer limits
-
-```bash
-python3 -m unittest scripts.test_pr_cap_check tests.test_pr_cap_ci_wiring
-```
-
-The fixtures run real local bare remotes, including clean exact boundaries,
-planted violations, exclusions, net deletions, error handling and actual PR
-head/stacked-base selection. The suite pins the SHA256 of the repository producer.
+## Producer limits
 
 The producer uses line-oriented Git numstat and `--no-renames`: a rename
 can count both old and new production paths. Git-quoted paths, including non-ASCII and

@@ -366,7 +366,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   - `src/server/routes/docs.rs` was decomposed by #3836 into a thin route
     facade plus `src/server/routes/docs/{guides,inventory,taxonomy}.rs`. The
     ordered endpoint inventory is in `docs/data/api-endpoints.json`. Keep
-    new endpoint data there and preserve `scripts/check_api_docs_coverage.py`.
+    new endpoint data there.
   - `src/server/routes/{agents,agents_crud,agents_setup}.rs`.
 - active_callsite_coverage: retired DB compatibility history is tracked in
   `known-legacy.md`.

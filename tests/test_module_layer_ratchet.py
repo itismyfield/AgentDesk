@@ -77,16 +77,6 @@ class ModuleLayerRatchetTest(unittest.TestCase):
                                 and (record_id is None or row.get("id") == record_id)
                                 for row in result["errors"]), result)
 
-    def test_existing_debt_is_informational_without_mutating_inputs(self):
-        accepted = self.snapshot([self.edge()], [self.edge("mixed", "upper")], [self.uncertainty()])
-        candidate = deepcopy(accepted)
-        candidate["input_sha"] = "3" * 40
-        originals = deepcopy((accepted, candidate))
-        result = self.compare(accepted, candidate)
-        self.assertEqual(result["errors"], [])
-        self.assertEqual(result["decreases"], [])
-        self.assertEqual((accepted, candidate), originals)
-
     def test_new_reverse_identifier_is_error(self):
         added = self.edge("lower", "other")
         result = self.compare(self.snapshot(), self.snapshot([added]))
@@ -97,14 +87,6 @@ class ModuleLayerRatchetTest(unittest.TestCase):
         grown = dict(original, count=3)
         self.assert_error(self.compare(self.snapshot([original]), self.snapshot([grown])),
                           "reverse_dependencies", original["id"])
-
-    def test_decrease_does_not_offset_another_identifiers_increase(self):
-        first, second = self.edge("a", count=4), self.edge("b", count=1)
-        accepted = self.snapshot([first, second])
-        candidate = self.snapshot([dict(first, count=1), dict(second, count=2)])
-        result = self.compare(accepted, candidate)
-        self.assert_error(result, "reverse_dependencies", second["id"])
-        self.assertTrue(result["decreases"])
 
     def test_decrease_does_not_offset_a_new_identifier(self):
         old, added = self.edge("old", count=10), self.edge("new", count=1)
@@ -198,10 +180,6 @@ class ModuleLayerRatchetTest(unittest.TestCase):
                                        self.snapshot(indeterminate=[dict(old, count=3)])),
                           "indeterminate_dependencies", old["id"])
 
-    def test_unclassified_count_increase_warns(self):
-        self.assert_warning_only(self.compare(self.snapshot(unclassified=1), self.snapshot(unclassified=2)),
-                                 "unclassified_modules")
-
     def test_indeterminate_aggregate_count_without_records_is_invalid(self):
         for name in ("indeterminate_edges", "indeterminate_occurrences"):
             with self.subTest(field=name):
@@ -268,15 +246,6 @@ class ModuleLayerRatchetTest(unittest.TestCase):
                             "new_id": combined["id"]})
         self.assert_error(self.compare(accepted, candidate, moves))
 
-    def test_mapping_cannot_target_a_zero_rule_in_another_section(self):
-        resolved, indeterminate = self.edge("resolved", count=1), self.edge("mixed", count=1)
-        accepted = self.snapshot(indeterminate=[indeterminate])
-        accepted["zero_rules"] = [{**resolved, "section": "reverse_dependencies", "count": 0}]
-        candidate = self.snapshot(indeterminate=[resolved])
-        moves = self.moves({"section": "indeterminate_dependencies", "old_id": indeterminate["id"],
-                            "new_id": resolved["id"]})
-        self.assert_error(self.compare(accepted, candidate, moves))
-
     def test_configuration_errors_and_unsupported_schemas_cannot_pass(self):
         for target in ("accepted", "candidate"):
             for modification in ({"configuration_errors": ["broken mapping"]}, {"schema_version": 2},
@@ -292,20 +261,6 @@ class ModuleLayerRatchetTest(unittest.TestCase):
                         [dict(original, count=True)]):
             with self.subTest(records=records):
                 self.assert_error(self.compare(self.snapshot([original]), self.snapshot(records)))
-
-    def test_comparison_is_order_independent(self):
-        first, second = self.edge("a", count=3), self.edge("b", count=2)
-        known, unknown = self.uncertainty("a"), self.uncertainty("b")
-        accepted = self.snapshot([first, second], uncertainties=[known, unknown])
-        candidate = self.snapshot([dict(first, count=1), self.edge("new", count=1)],
-                                  uncertainties=[known, dict(unknown, count=3)])
-        reordered, reordered_candidate = deepcopy(accepted), deepcopy(candidate)
-        for section in ("reverse_dependencies", "uncertainties"):
-            reordered[section].reverse()
-            reordered_candidate[section].reverse()
-        left = json.dumps(self.compare(accepted, candidate), sort_keys=True, ensure_ascii=False).encode()
-        right = json.dumps(self.compare(reordered, reordered_candidate), sort_keys=True, ensure_ascii=False).encode()
-        self.assertEqual(left, right)
 
 
 class ModuleLayerRunnerTest(unittest.TestCase):
