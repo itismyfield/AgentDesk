@@ -316,7 +316,7 @@ async fn only_committed_changes_of_one_node_reach_the_other_nodes_events_pg() {
 
 #[tokio::test]
 async fn own_writes_are_read_back_before_any_notice_arrives_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -328,7 +328,7 @@ async fn own_writes_are_read_back_before_any_notice_arrives_pg() {
     .unwrap();
     let mut config = crate::config::Config::default();
     config.discord.owner_id = Some(42);
-    config.data.dir = root.path().join("data");
+    config.data.dir = root.join("data");
     let host = format!("127.0.0.1:{}", config.server.port);
     let (bus, kept) = (new_broadcast(), Some(pool.clone()));
     let app =

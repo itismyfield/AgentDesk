@@ -306,10 +306,10 @@ fn ingest_state(root: &std::path::Path, pool: &sqlx::PgPool) -> AppState {
 
 #[tokio::test]
 async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let state = ingest_state(root.path(), &pool);
+    let state = ingest_state(&root, &pool);
     let app = compose_api_router(state.clone()).with_state(state.clone());
     let now = chrono::Utc::now().timestamp_millis() - 2000;
     let post = |body| ingest_request(&body, true);
@@ -560,11 +560,11 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
 async fn tracker_adapter_moves_default_to_an_earlier_sampled_account_pg() {
     use std::os::unix::fs::PermissionsExt;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let mut config = crate::config::Config::default();
-    config.data.dir = root.path().join("data");
+    config.data.dir = root.join("data");
     config.server.auth_token = Some("profile-test-token".into());
     let state = AppState {
         config: Arc::new(config),

@@ -201,7 +201,6 @@ pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origi
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_records_alone_answer_for_every_bound_channel_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (primary, counterpart) = (7_340_101_u64, 7_340_102_u64);
@@ -347,7 +346,6 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
 async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     use poise::serenity_prelude::ChannelId;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_601_u64;
@@ -559,7 +557,6 @@ async fn commit_receipt(
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     use crate::db::turns::TerminalOutcome::{Cancelled, Completed, Empty, Failed};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_811_u64;
@@ -798,7 +795,6 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
@@ -966,7 +962,6 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
@@ -1018,7 +1013,6 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
 
 #[tokio::test(flavor = "current_thread")]
 async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
@@ -1537,7 +1531,6 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         DelegationTerms, handoff_origin, record_target, require_superseded_stopped,
     };
     use crate::services::provider::ProviderKind::{Claude, Codex};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);

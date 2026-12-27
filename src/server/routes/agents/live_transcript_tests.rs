@@ -27,7 +27,6 @@ async fn call(app: &Router, uri: &str) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn live_transcripts_reach_the_session_node_and_report_when_it_is_gone_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO agents (id, name) VALUES ($1, 'Live agent')")
@@ -143,7 +142,6 @@ impl LiveTurns for SharedChannel {
 
 #[tokio::test]
 async fn a_shared_channel_shows_only_turns_recorded_for_the_agent_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO agents (id, name) VALUES ($1, 'Live agent')")

@@ -84,10 +84,10 @@ async fn runtime_config_patch_merges_and_clears_overrides_without_leaking_pg() {
             .map(|value| serde_json::from_str(&value).unwrap())
     }
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let app = app(root.path(), pool.clone(), None, "127.0.0.1");
+    let app = app(&root, pool.clone(), None, "127.0.0.1");
     assert!(stored_blob(&pool).await.is_none());
 
     let (warning, gate) = tokio::join!(
@@ -306,7 +306,7 @@ fn claude_accounts_public_response_omits_raw_identity() {
 
 #[tokio::test]
 async fn session_audit_logs_filters_and_counts_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     sqlx::raw_sql(
@@ -329,7 +329,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .await
     .unwrap();
 
-    let app = app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
+    let app = app(&root, pool.clone(), Some("fixture-token"), "0.0.0.0");
     let get = async |path: &str, authenticated: bool| {
         let mut req = request("GET", path, "192.168.1.7:1", "");
         if authenticated {
@@ -385,7 +385,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
 
 #[tokio::test]
 async fn tailnet_read_and_control_route_matrix_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let reads = ["/api/health/detail", "/api/doctor/startup/latest"];
@@ -404,7 +404,7 @@ async fn tailnet_read_and_control_route_matrix_pg() {
     ];
     let mut failures = Vec::new();
     for token in [None, Some(""), Some("fixture-token")] {
-        let app = app(root.path(), pool.clone(), token, "0.0.0.0");
+        let app = app(&root, pool.clone(), token, "0.0.0.0");
         for (peer, read_allowed, local) in [
             ("100.64.0.0:1", true, false),
             ("100.127.255.255:1", true, false),
@@ -456,7 +456,7 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             }
         }
     }
-    let app = app(root.path(), pool.clone(), None, "127.0.0.1");
+    let app = app(&root, pool.clone(), None, "127.0.0.1");
     for path in reads {
         let response = app
             .clone()
@@ -585,10 +585,10 @@ fn varies_encoding(headers: &HeaderMap) -> bool {
 
 #[tokio::test]
 async fn api_gzip_sse_and_conditional_response_matrix_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let app = app(root.path(), pool.clone(), None, "0.0.0.0");
+    let app = app(&root, pool.clone(), None, "0.0.0.0");
     let mut create = request(
         "POST",
         "/api/campaigns",
@@ -702,12 +702,12 @@ mod telemetry_latency_range {
 
         await_within(
             async {
-                let root = crate::config::TestRuntimeRootGuard::new();
+                let root = crate::config::runtime_root().unwrap();
                 let db =
                     DispatchPostgresTestDb::create("agentdesk_turn_latency", "turn latency range")
                         .await;
                 let pool = db.connect_and_migrate().await;
-                let app = super::app(root.path(), pool.clone(), None, "0.0.0.0");
+                let app = super::app(&root, pool.clone(), None, "0.0.0.0");
                 let hour = Duration::hours(1);
                 let tick = Duration::microseconds(1);
                 let anchor = Utc::now().duration_trunc(hour).unwrap();
@@ -785,8 +785,7 @@ mod telemetry_latency_range {
                     }
                 }
 
-                let protected =
-                    super::app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
+                let protected = super::app(&root, pool.clone(), Some("fixture-token"), "0.0.0.0");
                 for (router, scope, expected) in [
                     (&app, "unsupported", super::StatusCode::BAD_REQUEST),
                     (&app, "discord_relay", super::StatusCode::BAD_REQUEST),
@@ -821,11 +820,11 @@ mod agent_telemetry {
 
     #[tokio::test]
     async fn agent_time_split_and_tool_activity_contract_pg() {
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
         let db =
             DispatchPostgresTestDb::create("agentdesk_agent_telemetry", "agent telemetry").await;
         let pool = db.connect_and_migrate().await;
-        let app = super::app(root.path(), pool.clone(), None, "0.0.0.0");
+        let app = super::app(&root, pool.clone(), None, "0.0.0.0");
         let anchor = Utc::now().duration_trunc(Duration::minutes(1)).unwrap();
         let at = |minutes: i64| anchor - Duration::hours(24) + Duration::minutes(minutes);
         let today = anchor.with_timezone(&Seoul).date_naive();

@@ -82,7 +82,6 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
 async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     use crate::services::discord::host_teardown_fixture_test_host::runtime;
     use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let (shared, registry) = runtime(&pool).await;
     let mut state = pg_route_state(pool.clone(), None);
@@ -127,7 +126,6 @@ const THREAD_ID: &str = "1489000000000000001";
 
 #[tokio::test(flavor = "current_thread")]
 async fn thread_session_hook_lists_under_parent_session_agent_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     let agent = "thread-parent-agent";
     let (long_parent, korean_parent) = ("1489000000000000002", "1489000000000000003");
@@ -223,7 +221,6 @@ async fn seed_session(
 }
 
 async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Value {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     crate::db::agents::insert_agent_channels_for_tests(&pool, "turn-agent", Some("7884891"), None)
         .await;
@@ -246,7 +243,6 @@ const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001"
 async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     let agent = "turn-agent";
     let channel: u64 = 1_479_671_303_006_000_000;

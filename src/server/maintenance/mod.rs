@@ -575,7 +575,6 @@ mod registry_membership_tests {
         use crate::services::discord::runtime_store::runtime_root;
         use crate::services::imsg_reply::audit_receipts::record_originless;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::raw_sql(

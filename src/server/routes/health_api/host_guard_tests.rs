@@ -48,7 +48,6 @@ async fn session_status(pool: &sqlx::PgPool, key: &str) -> Option<String> {
 
 #[tokio::test]
 async fn stale_mailbox_repair_refuses_live_actor_without_execution_end_proof_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
@@ -84,7 +83,6 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::PendingQueueItem;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
