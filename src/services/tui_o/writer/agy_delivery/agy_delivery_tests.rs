@@ -667,7 +667,7 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     let posted = contents(&wire);
     assert_eq!(posted.len(), 2);
     assert!(posted[0].contains("Read ×2") && posted[0].contains('✓'));
-    assert!(posted[1].contains(".png"));
+    assert!(posted[1].starts_with("-# 🖼️ ") && posted[1].ends_with("/read.png"));
     assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
 }
 
@@ -4988,6 +4988,21 @@ IFS= read -r stop
         core
     }
 
+    #[test]
+    fn acknowledged_pending_close_waits_for_shell_absence_pg() {
+        pending_recovery_case(4);
+    }
+
+    #[test]
+    fn recorded_unbound_launch_requires_proven_end_pg() {
+        pending_recovery_case(3);
+    }
+
+    #[test]
+    fn a_relay_plan_never_probes_another_executions_pending_pane_pg() {
+        pending_recovery_case(12);
+    }
+
     fn pending_recovery_case(index: u64) {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = runtime_root.path().to_owned();
@@ -5031,7 +5046,7 @@ IFS= read -r stop
             .execute(&pool)
             .await
             .unwrap();
-            if index != 0 {
+            if !matches!(index, 0 | 3 | 4 | 12) {
                 Box::pin(successor_input(
                     &pool, &root, &owner, &endpoint, &core, index,
                 ))
@@ -5075,6 +5090,21 @@ IFS= read -r stop
                 let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
                 available(&pool, &owner, &target, (&transition, (&gate, epoch)), None).await
             };
+            if index == 12 {
+                let first = Uuid::new_v4();
+                core.world().crash = true;
+                assert!(launch(first, epoch).await.is_err());
+                core.world().down = false;
+                let previous = stored(&pool, &owner).await;
+                assert_eq!(previous.state, HostedState::Pending);
+                assert_eq!(previous.execution_nonce, first.simple().to_string());
+                let calls = core.world().calls.clone();
+                let refused = launch(Uuid::new_v4(), epoch).await.unwrap_err();
+                assert!(refused.contains("Occupied"), "{refused}");
+                assert_eq!(stored(&pool, &owner).await, previous);
+                assert_eq!(core.world().calls, calls);
+                return;
+            }
             core.world().crash = true;
             assert!(launch(Uuid::new_v4(), epoch).await.is_err());
             let prior = QUIET.replace(Some(Duration::ZERO));
@@ -5084,8 +5114,48 @@ IFS= read -r stop
             let next_epoch = gate.acquired();
             assert!(prepare(epoch).await.is_err());
             assert!(core.world().sessions[0].live);
+            let pending = stored(&pool, &owner).await;
+            assert_eq!(pending.state, HostedState::Pending);
+            assert!(pending.location.is_none());
+            if index == 3 {
+                core.world().refuse_destroy = true;
+                assert!(prepare(next_epoch).await.is_err());
+                assert_eq!(stored(&pool, &owner).await, pending);
+                assert!(core.world().sessions[0].live);
+                assert!(
+                    launch(Uuid::new_v4(), next_epoch)
+                        .await
+                        .unwrap_err()
+                        .contains("Occupied")
+                );
+                core.world().refuse_destroy = false;
+                core.world().sessions[0].end(Some(0));
+            }
+            if index == 4 {
+                let world = core.shared_world();
+                core.world().before_kill = Some(Box::new(move || {
+                    let after = world.clone();
+                    world.lock().unwrap().before_read =
+                        Some(Box::new(move || after.lock().unwrap().down = true));
+                }));
+                assert!(prepare(next_epoch).await.is_err());
+                assert_eq!(stored(&pool, &owner).await, pending);
+                assert!(!core.world().sessions[0].live);
+                core.world().down = false;
+            }
             prepare(next_epoch).await.unwrap();
             QUIET.set(prior);
+            let retired = stored(&pool, &owner).await;
+            assert_eq!(retired.state, HostedState::Retired);
+            assert_eq!(retired.execution_nonce, pending.execution_nonce);
+            assert_eq!(
+                core.world()
+                    .calls
+                    .iter()
+                    .filter(|m| *m == "terminal.kill")
+                    .count(),
+                1
+            );
             assert!(!core.world().sessions[0].live);
             let next = Uuid::new_v4();
             launch(next, next_epoch).await.unwrap();

@@ -226,5 +226,5 @@ async fn discard_waiting(
 }
 
 #[cfg(all(test, unix))]
-#[path = "retired_clear_tests.rs"]
+#[path = "herdr_recovery_tests.rs"]
 mod tests;

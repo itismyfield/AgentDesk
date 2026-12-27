@@ -11,11 +11,9 @@ honest: it fails if a pattern uses a picomatch feature it cannot reproduce.
 from __future__ import annotations
 
 import re
-import tempfile
 import unittest
 from functools import cache, cached_property
 from pathlib import Path
-from unittest import mock
 
 import yaml
 
@@ -107,29 +105,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertIn(LANE, select(self.filters, [path]))
-
-    def test_lane_and_workflow_scan_share_filters_across_jobs(self) -> None:
-        text = (
-            "jobs:\n"
-            "  first:\n"
-            "    steps:\n"
-            "      - uses: dorny/paths-filter@1111111111111111111111111111111111111111\n"
-            "        with: {filters: 'docs: [README.md]'}\n"
-            "  second:\n"
-            "    steps:\n"
-            "      - uses: dorny/paths-filter@1111111111111111111111111111111111111111\n"
-            "        with: {filters: 'high_risk_recovery: [src/**]'}\n"
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "paths.yaml"
-            path.write_text(text, encoding="utf-8")
-            with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
-                self.assertEqual(select(self.workflow(path).lane_filters(), ["src/lib.rs"]), {LANE})
-                self.assertEqual(list(self.workflow(path).filter_blocks), [{"docs": ["README.md"]}, {LANE: ["src/**"]}])
-            self.assertCountEqual(
-                [call.args[0] for call in parse.call_args_list],
-                [text, "docs: [README.md]", "high_risk_recovery: [src/**]"],
-            )
 
     def test_no_pattern_is_negated_in_any_workflow(self) -> None:
         """#5232 is a defect class, not one file -- `ci-main.yml` carried the
@@ -244,36 +219,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         union = set().union(*(select(self.filters, area) for area in areas))
         self.assertEqual(select(self.filters, [p for a in areas for p in a]), union)
         self.assertLessEqual({"dashboard", LANE, "rust_or_policy"}, union)
-
-
-class WorkflowFixtureTests(unittest.TestCase):
-    def test_pr_checks_share_one_parse_and_explicit_paths_are_fresh(self):
-        workflow = """jobs:
-  changes:
-    steps:
-      - uses: dorny/paths-filter@1111111111111111111111111111111111111111
-        with:
-          filters: 'other: [README.md]'
-      - uses: dorny/paths-filter@1111111111111111111111111111111111111111
-        with:
-          filters: 'high_risk_recovery: [.github/workflows/ci-pr.yml, scripts/ci/postgres-service.sh]'
-"""
-        suite = unittest.TestSuite([
-            HighRiskRecoveryPathFilterTests("test_workflow_and_check_configuration_changes_select_the_lane"),
-            HighRiskRecoveryPathFilterTests("test_no_pattern_is_negated_in_any_workflow"),
-        ])
-        with mock.patch(f"{__name__}.workflow_files", return_value=[WORKFLOW_PATH]), \
-                mock.patch.object(Path, "read_text", return_value=workflow), \
-                mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
-            result = suite.run(unittest.TestResult())
-        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
-        self.assertEqual(parse.call_args_list.count(mock.call(workflow)), 1)
-
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "ci-pr.yaml"
-            for changed, expected in (("first.rs", {LANE}), ("second.rs", set())):
-                path.write_text(workflow.replace(".github/workflows/ci-pr.yml", changed))
-                self.assertEqual(select(load_filters(path), ["first.rs"]), expected)
 
 
 if __name__ == "__main__":

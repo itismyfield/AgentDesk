@@ -1,3 +1,0 @@
-{"accessor": "herdr_endpoint", "owned_paths": ["src/config/session_hosts.rs", "src/config/session_hosts/", "src/services/session_host/herdr_registry.rs", "src/services/session_host/herdr/managed_config/maintenance.rs", "src/services/session_host/herdr/policy/diagnostics.rs"], "rule": "herdr_endpoint", "schema_version": 1, "sites": [
-
-]}

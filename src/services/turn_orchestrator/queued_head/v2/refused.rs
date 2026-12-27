@@ -92,7 +92,7 @@ impl SnapshotV2 {
 pub(super) fn refused_member(item: &PendingQueueItem) -> RefusedMember {
     RefusedMember {
         identity: sources::identity(item),
-        fingerprint: source_admission::digest(&source_admission::canonical(item)),
+        fingerprint: source_admission::original_digest(item),
     }
 }
 

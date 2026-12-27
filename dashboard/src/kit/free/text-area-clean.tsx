@@ -1,42 +1,21 @@
 "use client";
 // Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
-// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 
-/*
- * Text Area – a single self-contained file, clean style.
- * The multi-line twin of the Text Field: a label, a hint the error takes the place of, a character count, a box that
- * grows with the text between minRows and maxRows (then scrolls), an optional button that gives it more room and
- * ⌘/Ctrl+Enter to send. White with a hairline shadow; focus only firms up the edge – no ring.
- * The styles are injected below, so no extra files are needed.
- */
-
 export type TextAreaProps = Omit<ComponentPropsWithRef<"textarea">, "rows"> & {
-  /** Shown above the field and tied to it */
   label?: ReactNode;
-  /** A quiet line under the field – the error takes its place while there is one */
   hint?: ReactNode;
-  /** Marks the field invalid and shows this under it, in place of the hint */
   error?: ReactNode;
-  /** "Optional" next to the label */
   optional?: boolean;
-  /** Shows "120/2000" under the field; needs maxLength */
   counter?: boolean;
-  /** Height when empty, in lines */
   minRows?: number;
-  /** It grows with the text up to this many lines, then scrolls */
   maxRows?: number;
-  /** A small button in the corner that gives the field more room (expandedRows) and back */
   expandable?: boolean;
-  /** Lines while expanded */
   expandedRows?: number;
-  /** Controls the expanded state from outside */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
-  /** ⌘/Ctrl+Enter – e.g. save or send without leaving the keyboard */
   onSubmitShortcut?: (value: string) => void;
-  /** Extra class on the textarea itself; className goes on the wrapper */
   inputClassName?: string;
 };
 
@@ -73,13 +52,11 @@ export function TextArea({
   const counterId = `${autoId}-count`;
   const area = useRef<HTMLTextAreaElement | null>(null);
 
-  // The current text, for the count and the height – follows value when controlled, the field itself otherwise
   const [own, setOwn] = useState(String(defaultValue ?? ""));
   const text = value !== undefined && value !== null ? String(value) : own;
 
   const [ownExpanded, setOwnExpanded] = useState(false);
   const expanded = expandable && (expandedProp ?? ownExpanded);
-  // The height glides only when the room changes on purpose – never while typing
   const [gliding, setGliding] = useState(false);
   const glideTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(glideTimer.current), []);
@@ -90,7 +67,6 @@ export function TextArea({
   const fallbackName =
     label == null && !rest["aria-label"] && !rest["aria-labelledby"] && typeof rest.placeholder === "string" ? rest.placeholder : undefined;
 
-  // Fits the height to the text: at least minRows (expandedRows while expanded), at most maxRows, then it scrolls
   const fit = () => {
     const el = area.current;
     if (!el) return;
@@ -103,7 +79,6 @@ export function TextArea({
     el.style.height = "auto";
     const needed = el.scrollHeight;
     const next = Math.min(Math.max(needed, min), max);
-    // Back to the old height and a read, so a glide starts from there and not from "auto"
     el.style.height = before;
     void el.offsetHeight;
     el.style.height = `${next}px`;
@@ -112,7 +87,6 @@ export function TextArea({
 
   useLayoutEffect(fit, [text, expanded, minRows, maxRows, expandedRows]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A narrower or wider field wraps differently – measure again
   useEffect(() => {
     const el = area.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -122,7 +96,6 @@ export function TextArea({
       width = el.clientWidth;
       fit();
     });
-    // A new text size (a touch screen, a zoom) changes the line height too
     const mq = window.matchMedia("(pointer: coarse)");
     mq.addEventListener("change", fit);
     ro.observe(el);
@@ -132,7 +105,6 @@ export function TextArea({
     };
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // An uncontrolled field follows form.reset(), so the count and the height don't keep the old text
   useEffect(() => {
     const form = area.current?.form;
     if (!form || value !== undefined) return;
@@ -158,7 +130,6 @@ export function TextArea({
       data-readonly={readOnly || undefined}
       data-expandable={expandable || undefined}
     >
-      {/* React 19 hoists this into <head> once, no matter how many fields render */}
       <style href="ui-text-area-clean" precedence="default">
         {css}
       </style>
@@ -221,7 +192,6 @@ export function TextArea({
       </div>
       {(message || showCount) && (
         <div className="aui-text-area-clean__foot">
-          {/* The error swaps in where the hint was, so the form below doesn't move */}
           <p className="aui-text-area-clean__message" id={messageId} key={shows(error) ? "error" : "hint"} dir="auto" aria-live={shows(error) ? "polite" : undefined}>
             {message}
           </p>
@@ -241,7 +211,6 @@ export function TextArea({
   );
 }
 
-/** Text or an element – not true, false, null or an empty string */
 const shows = (v: ReactNode) => v != null && typeof v !== "boolean" && v !== "";
 
 /* Icons: Hugeicons Free (MIT), drawn at 16px */
@@ -261,7 +230,6 @@ function CollapseIcon() {
 }
 
 const css = /* css */ `
-/* Colors and motion as variables – override them on .aui-text-area-clean (see Theming in the docs) */
 .aui-text-area-clean {
   --ui-tac-title: var(--aui-ink, rgba(0, 0, 0, 0.88));
   --ui-tac-ink: var(--aui-ink, rgba(0, 0, 0, 0.88));
@@ -294,7 +262,6 @@ const css = /* css */ `
   color: var(--ui-tac-ink);
   -webkit-font-smoothing: antialiased;
 }
-/* Touch screens: 16px text, so iOS doesn't zoom in on focus */
 @media (pointer: coarse), (max-width: 899px) {
   .aui-text-area-clean { --fs: 16px; --lh: 24px; }
 }
@@ -303,7 +270,6 @@ const css = /* css */ `
 .aui-text-area-clean__label { min-width: 0; font-weight: 500; color: var(--ui-tac-title); overflow-wrap: anywhere; cursor: default; }
 .aui-text-area-clean__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-tac-subtle); }
 
-/* The box: white, a hairline shadow as its edge; hover and focus only make that edge firmer */
 .aui-text-area-clean__box {
   position: relative;
   display: flex;
@@ -345,13 +311,11 @@ const css = /* css */ `
   -webkit-appearance: none;
   appearance: none;
 }
-/* The corner button keeps clear of the text */
 .aui-text-area-clean[data-expandable] .aui-text-area-clean__input { padding-inline-end: 36px; }
 .aui-text-area-clean__input::placeholder { color: var(--ui-tac-faint); opacity: 1; }
 .aui-text-area-clean__input:disabled { cursor: not-allowed; }
 .aui-text-area-clean__input[data-gliding] { transition: height 300ms var(--ui-tac-ease); }
 
-/* More room: a small ghost button in the top corner */
 .aui-text-area-clean__expand {
   position: absolute;
   top: 4px;
@@ -380,7 +344,6 @@ const css = /* css */ `
   .aui-text-area-clean[data-expandable] .aui-text-area-clean__input { padding-inline-end: 42px; }
 }
 
-/* Under the field: the hint, or the error in its place, and the count */
 .aui-text-area-clean__foot { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .aui-text-area-clean__message {
   flex: 1;
@@ -413,7 +376,6 @@ const css = /* css */ `
   .aui-text-area-clean__box, .aui-text-area-clean__input[data-gliding] { transition-duration: 1ms; }
 }
 
-/* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .aui-text-area-clean {
   --ui-tac-title: var(--aui-ink, rgba(255, 255, 255, 0.92));
   --ui-tac-ink: var(--aui-ink, rgba(255, 255, 255, 0.9));
@@ -435,7 +397,6 @@ const css = /* css */ `
 :where(.dark, [data-theme="dark"]) .aui-text-area-clean[data-readonly] .aui-text-area-clean__box,
 :where(.dark, [data-theme="dark"]) .aui-text-area-clean[data-disabled] .aui-text-area-clean__box { box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12); }
 
-/* Kit: keep the component inside its slot and grow touch targets. */
 .aui-text-area-clean { max-width: 100%; min-width: 0; }
 @media (pointer: coarse), (max-width: 899px) {
   .aui-text-area-clean:where(button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="link"], [role="treeitem"]),

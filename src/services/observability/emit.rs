@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use serde_json::{Map, Value, json};
 
 use super::events;
@@ -8,7 +6,7 @@ use super::metrics;
 use super::turn_lifecycle;
 use super::worker::store_turn_completion;
 use super::{
-    AgentQualityEvent, CounterBucket, CounterDelta, CounterKey, InvariantViolation, QueuedEvent,
+    AgentQualityEvent, CounterDelta, CounterKey, InvariantViolation, QueuedEvent,
     QueuedQualityEvent, WorkerMessage, runtime,
 };
 
@@ -21,7 +19,7 @@ pub fn emit_turn_finished(
     duration_ms: Option<i64>,
     tmux_handoff: bool,
 ) {
-    let draft = turn_finished(
+    if let Some(draft) = turn_finished(
         provider,
         channel_id,
         session_key,
@@ -29,8 +27,7 @@ pub fn emit_turn_finished(
         outcome,
         duration_ms,
         tmux_handoff,
-    );
-    if let Some(draft) = draft {
+    ) {
         draft.emit();
     }
 }
@@ -44,24 +41,20 @@ fn turn_finished(
     duration_ms: Option<i64>,
     tmux_handoff: bool,
 ) -> Option<EventDraft> {
-    let normalized_outcome = normalize_string(outcome);
-    let is_success = matches!(
-        normalized_outcome.as_deref(),
-        Some("completed") | Some("tmux_handoff")
-    );
+    let is_success = matches!(outcome.trim(), "completed" | "tmux_handoff");
     draft_event(
         "turn_finished",
         Some(provider),
         Some(channel_id),
         session_key,
         turn_id,
-        normalized_outcome.as_deref(),
+        Some(outcome),
         (
-            CounterDelta {
-                turn_successes: u64::from(is_success),
-                turn_failures: u64::from(!is_success),
-                ..CounterDelta::default()
-            },
+            Some(if is_success {
+                CounterDelta::TurnSuccess
+            } else {
+                CounterDelta::TurnFailure
+            }),
             json!({
                 "duration_ms": duration_ms.map(|ms| ms.max(0)),
                 "tmux_handoff": tmux_handoff,
@@ -121,16 +114,7 @@ pub fn record_cluster_event(
         fields.insert("component".into(), json!(component));
         fields.insert("reason".into(), json!(reason));
     }
-    emit_event(
-        event_type,
-        None,
-        None,
-        None,
-        None,
-        reason,
-        CounterDelta::default(),
-        payload,
-    );
+    emit_event(event_type, None, None, None, None, reason, None, payload);
 }
 
 pub fn emit_turn_cancelled(
@@ -152,7 +136,7 @@ pub fn emit_turn_cancelled(
         session_key,
         turn_id,
         Some("cancelled"),
-        CounterDelta::default(),
+        None,
         payload,
     );
 }
@@ -171,10 +155,14 @@ enum_labels!(
     pub fn as_str(self) -> &'static str
 );
 
-const INVARIANT_WARN_DOWNGRADE_SUFFIX: &str = "(downgraded to WARN)";
-
 macro_rules! emit_invariant_log {
     ($level:ident, $severity:ident, $invariant:expr, $violation:expr $(, $path:expr)?) => {{
+        let severity = InvariantSeverity::$severity;
+        let suffix = if severity == InvariantSeverity::Warn {
+            " (downgraded to WARN)"
+        } else {
+            ""
+        };
         tracing::$level!(
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
@@ -184,37 +172,14 @@ macro_rules! emit_invariant_log {
             code_location = $violation.code_location,
             $(path = $path,)?
             response_offset = $violation.details.get("response_offset").map(tracing::field::display),
-            "[invariant] {}",
-            $violation.message
+            "[invariant] {}{}",
+            $violation.message, suffix
         );
         #[cfg(any(test, feature = "test-support"))]
         invariant_log_test_capture::record(
-            InvariantSeverity::$severity,
+            severity,
             &$invariant,
-            format!("[invariant] {}", $violation.message),
-        );
-    }};
-    (warn, $invariant:expr, $violation:expr) => {{
-        tracing::warn!(
-            invariant = %$invariant,
-            provider = $violation.provider.unwrap_or_default(),
-            channel_id = $violation.channel_id.unwrap_or_default(),
-            session_key = $violation.session_key.unwrap_or_default(),
-            turn_id = $violation.turn_id.unwrap_or_default(),
-            code_location = $violation.code_location,
-            response_offset = $violation.details.get("response_offset").map(tracing::field::display),
-            "[invariant] {} {}",
-            $violation.message,
-            INVARIANT_WARN_DOWNGRADE_SUFFIX
-        );
-        #[cfg(any(test, feature = "test-support"))]
-        invariant_log_test_capture::record(
-            InvariantSeverity::Warn,
-            &$invariant,
-            format!(
-                "[invariant] {} {}",
-                $violation.message, INVARIANT_WARN_DOWNGRADE_SUFFIX
-            ),
+            format!("[invariant] {}{}", $violation.message, suffix),
         );
     }};
 }
@@ -296,7 +261,7 @@ pub fn record_invariant_check_with_severity(
     let invariant = normalize_string(violation.invariant).unwrap_or_else(|| "unknown".to_string());
     match severity {
         InvariantSeverity::Error => emit_invariant_log!(error, Error, invariant, violation),
-        InvariantSeverity::Warn => emit_invariant_log!(warn, invariant, violation),
+        InvariantSeverity::Warn => emit_invariant_log!(warn, Warn, invariant, violation),
         InvariantSeverity::Debug => emit_invariant_log!(
             debug,
             Debug,
@@ -316,10 +281,7 @@ pub fn record_invariant_check_with_severity(
         violation.session_key,
         violation.turn_id,
         Some(invariant.as_str()),
-        CounterDelta {
-            guard_fires: 1,
-            ..CounterDelta::default()
-        },
+        Some(CounterDelta::GuardFire),
         json!({
             "invariant": invariant,
             "code_location": violation.code_location,
@@ -344,8 +306,8 @@ pub fn emit_intake_latency_spans(
         Some(channel_id),
         None,
         None,
-        normalize_string(outcome).as_deref(),
-        CounterDelta::default(),
+        Some(outcome),
+        None,
         json!({
             "outcome": normalize_string(outcome),
             "prep_to_input_ms": prep_to_input_ms,
@@ -372,8 +334,8 @@ pub fn emit_relay_delete(
         Some(channel_id),
         session_key,
         turn_id,
-        normalize_string(outcome).as_deref(),
-        CounterDelta::default(),
+        Some(outcome),
+        None,
         json!({
             "message_id": message_id,
             "source": normalize_string(source),
@@ -425,7 +387,7 @@ fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {
         .channel_id
         .as_deref()
         .and_then(|value| value.parse::<u64>().ok());
-    events::record_emitted(
+    events::record_simple(
         "agent_quality_event",
         channel_id,
         queued.provider.as_deref(),
@@ -450,36 +412,33 @@ fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {
 struct EventDraft {
     queued: QueuedEvent,
     channel_id: Option<u64>,
-    counter_delta: CounterDelta,
+    counter_delta: Option<CounterDelta>,
     payload: Value,
 }
 
 impl EventDraft {
     fn show(&self) {
         let queued = &self.queued;
-        if !self.counter_delta.is_zero()
-            && let (Some(provider), Some(channel_id)) = (&queued.provider, &queued.channel_id)
+        if let (Some(delta), Some(provider), Some(channel_id)) =
+            (self.counter_delta, &queued.provider, self.channel_id)
         {
             let bucket = runtime()
                 .counters
                 .entry(CounterKey {
                     provider: provider.clone(),
-                    channel_id: channel_id.clone(),
+                    channel_id: channel_id.to_string(),
                 })
-                .or_insert_with(|| Arc::new(CounterBucket::default()))
+                .or_default()
                 .clone();
-            bucket.apply(self.counter_delta);
-        }
-        if let (Some(provider), Some(channel_id)) = (queued.provider.as_deref(), self.channel_id) {
-            if self.counter_delta.turn_successes > 0 {
-                metrics::record_success(channel_id, provider);
-            }
-            if self.counter_delta.turn_failures > 0 {
-                metrics::record_fail(channel_id, provider);
+            bucket.apply(delta);
+            match delta {
+                CounterDelta::TurnSuccess => metrics::record_success(channel_id, provider),
+                CounterDelta::TurnFailure => metrics::record_fail(channel_id, provider),
+                CounterDelta::GuardFire => {}
             }
         }
 
-        events::record_emitted(
+        events::record_simple(
             queued.event_type.as_str(),
             self.channel_id,
             queued.provider.as_deref(),
@@ -508,10 +467,10 @@ pub(super) fn emit_event(
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
-    counter_delta: CounterDelta,
+    counter_delta: Option<CounterDelta>,
     payload: Value,
 ) {
-    let draft = draft_event(
+    if let Some(draft) = draft_event(
         event_type,
         provider,
         channel_id,
@@ -519,8 +478,7 @@ pub(super) fn emit_event(
         turn_id,
         status,
         (counter_delta, payload),
-    );
-    if let Some(draft) = draft {
+    ) {
         draft.emit();
     }
 }
@@ -532,7 +490,7 @@ fn draft_event(
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
-    (counter_delta, payload): (CounterDelta, Value),
+    (counter_delta, payload): (Option<CounterDelta>, Value),
 ) -> Option<EventDraft> {
     let queued = QueuedEvent {
         event_type: normalize_string(event_type)?,
@@ -566,20 +524,16 @@ fn enrich_payload_with_correlation(
         }
     };
 
-    insert_if_absent(&mut fields, "session_key", session_key);
-    insert_if_absent(&mut fields, "turn_id", turn_id);
-    insert_if_absent(&mut fields, "status", status);
-
+    for (key, value) in [
+        ("session_key", session_key),
+        ("turn_id", turn_id),
+        ("status", status),
+    ] {
+        if let Some(value) = value {
+            fields.entry(key).or_insert_with(|| json!(value));
+        }
+    }
     Value::Object(fields)
-}
-
-fn insert_if_absent(fields: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    if fields.contains_key(key) {
-        return;
-    }
-    if let Some(value) = value {
-        fields.insert(key.to_string(), json!(value));
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

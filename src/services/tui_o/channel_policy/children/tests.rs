@@ -152,7 +152,7 @@ fn check_fresh_child_permit() {
     let relation = force_relation_for_test(48, Relation::Child { parent: 42 });
     let writer = force_writer_accepts(Some(true));
     let endpoint = crate::services::turn_host::launch_endpoint(
-        crate::services::session_host::thread_host::reattach_route(42)
+        crate::services::session_host::thread_host::reattach_route(48)
             .unwrap()
             .endpoint,
     );

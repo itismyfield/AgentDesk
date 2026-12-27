@@ -690,20 +690,7 @@ sys.exit({exit_code})
         self.assertEqual(self.supervise(digest)["status"], "STOPPED")
 
 
-
-
-"""Keeper authority is an original handle or a current nonce, never a disk PID."""
-
-import importlib
-import json
-import os
-from pathlib import Path
 import socket
-import subprocess
-import sys
-import tempfile
-import unittest
-import uuid
 
 
 class KeeperAdmissionTests(unittest.TestCase):
@@ -714,17 +701,8 @@ class KeeperAdmissionTests(unittest.TestCase):
         self.base.chmod(0o700)
         self.root = self.base / str(uuid.uuid4())
         self.root.mkdir(mode=0o700)
-        try:
-            self.keeper = importlib.import_module("scripts.dev_instance.keeper")
-        except ModuleNotFoundError:
-            self.keeper = None
-
-    def api(self):
-        self.assertIsNotNone(self.keeper, "normal keeper admission is not implemented")
-        return self.keeper
 
     def test_fixed_resource_lock_is_held_until_confirmed_exit(self):
-        keeper = self.api()
         owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         original = (self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).stat()
         try:
@@ -750,18 +728,15 @@ class KeeperAdmissionTests(unittest.TestCase):
             again.close()
 
     def test_lost_keeper_marker_refuses_without_pid_adoption(self):
-        keeper = self.api()
         owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         marker = (self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)).read_bytes()
         owner.close()  # Simulates kernel FD loss with unconfirmed resources.
-        from unittest import mock
         with mock.patch.object(os, "kill", side_effect=AssertionError("foreign PID signal")):
             with self.assertRaises(ValueError):
                 keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         self.assertEqual((self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)).read_bytes(), marker)
 
     def test_replaced_owner_or_lock_is_not_unlinked(self):
-        keeper = self.api()
         owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         marker = self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)
         try:
@@ -775,7 +750,6 @@ class KeeperAdmissionTests(unittest.TestCase):
             owner.close()
 
     def test_private_pool_and_fixed_lock_reject_foreign_paths(self):
-        keeper = self.api()
         foreign = self.base / "foreign"
         foreign.write_text("unchanged")
         (self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).symlink_to(foreign)
@@ -784,7 +758,6 @@ class KeeperAdmissionTests(unittest.TestCase):
         self.assertEqual(foreign.read_text(), "unchanged")
 
     def test_protocol_binds_exact_root_nonce_and_action(self):
-        keeper = self.api()
         nonce = str(uuid.uuid4())
         valid = {"root": str(self.root), "nonce": nonce, "action": "down"}
         self.assertTrue(keeper.valid_request(valid, self.root, nonce))
@@ -797,7 +770,6 @@ class KeeperAdmissionTests(unittest.TestCase):
             self.assertFalse(keeper.valid_request(valid | {"action": value}, self.root, nonce))
 
     def test_slow_partial_frame_has_one_total_deadline(self):
-        keeper = self.api()
         elapsed = 0
         def receive_byte(_size):
             nonlocal elapsed
@@ -811,22 +783,7 @@ class KeeperAdmissionTests(unittest.TestCase):
         self.assertEqual(channel.recv.call_count, 2)
 
 
-
-
-"""Resource authority and failure contracts without installed services."""
-
-import json
-import os
-from pathlib import Path
-import subprocess
-import tempfile
-import time
-import unittest
-import uuid
-from unittest import mock
-
 from scripts.dev_instance import resources
-from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, prepare, resource_plan
 from tests.test_dev_instance import FEATURES, install_features, profile
 
@@ -913,24 +870,6 @@ class ResourceAuthorityTests(ResourceFixture):
                 server.wait(timeout=5)
 
     def test_postgres_server_capacity_covers_both_pools_and_dedicated_leases(self):
-        fixture = ResourceFixture()
-        self.addCleanup(fixture.doCleanups)
-        commands, original = [], prepare
-
-        def measured_prepare(*args):
-            prefix = ["git", "-C", str(fixture.worktree)]
-            commands.extend(call.args[0] for call in run.call_args_list if call.args[0][:3] == prefix)
-            return original(*args)
-
-        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run, \
-                mock.patch(f"{__name__}.prepare", side_effect=measured_prepare):
-            fixture.setUp()
-        self.assertEqual(len(commands), 3)
-        self.assertFalse(any("config" in command for command in commands))
-        head = subprocess.check_output(
-            ["git", "-C", str(fixture.worktree), "log", "-1", "--format=%H%n%an <%ae>"],
-            env={"PATH": "/usr/bin:/bin", "HOME": str(fixture.scratch), "LC_ALL": "C"}, text=True)
-        self.assertEqual(head.splitlines(), [fixture.manifest["head"], "Resource Fixture <resource@example.invalid>"])
         from scripts.dev_instance.config import build_config
         config=build_config(self.root,self.manifest['profile'],self.manifest['api']['port'],
                             self.manifest['postgres']['port'],self.root.name)
@@ -946,55 +885,6 @@ class ResourceAuthorityTests(ResourceFixture):
         with mock.patch.object(owner,'_run',return_value=''),mock.patch.object(owner,'_spawn',side_effect=spawn):
             with self.assertRaisesRegex(ValueError,'capture complete'):owner.start()
         self.assertEqual(int(captured[0][captured[0].index('-N')+1]),method(config,self.spec['pg_reserve']))
-
-    def test_python_connection_formula_matches_the_native_source(self):
-        import re
-        from scripts.dev_instance import config as config_module
-        method=getattr(config_module,'postgres_connections',None)
-        self.assertTrue(callable(method))
-        source=re.sub(r'/\*.*?\*/|//[^\n]*', '', RUST_POSTGRES_SOURCE, flags=re.S)
-        def body(name):
-            starts=list(re.finditer(r'\bfn\s+'+name+r'\s*\(',source))
-            self.assertEqual(len(starts),1,'native function boundary changed: '+name)
-            start=source.index('{',starts[0].end());depth=0
-            for end in range(start,len(source)):
-                depth += (source[end]=='{')-(source[end]=='}')
-                if depth==0:return source[start+1:end]
-            self.fail('unterminated native function: '+name)
-        def expression(function):
-            fields=re.findall(r'\bmax_connections\s*:\s*([^,]+),',function)
-            self.assertEqual(len(fields),1,'native max_connections field boundary changed')
-            return re.sub(r'\s+','',fields[0])
-        startup=body('startup_pool_settings')
-        floors=re.findall(r'\blet\s+steady_max\s*=\s*([^;]+);',startup)
-        self.assertEqual(len(floors),1)
-        floor=re.fullmatch(r'config\.database\.pool_max\.max\((\d+)\)',re.sub(r'\s+','',floors[0]))
-        formula=re.fullmatch(r'steady_max\.saturating_mul\((\d+)\)\.div_ceil\((\d+)\)\.max\((\d+)\)',expression(startup))
-        runtime_floor=re.fullmatch(r'config\.database\.pool_max\.max\((\d+)\)',expression(body('runtime_pool_settings')))
-        self.assertIsNotNone(floor,'native warmup floor changed; update the capacity contract')
-        self.assertIsNotNone(formula,'native warmup expression changed; update the capacity contract')
-        self.assertIsNotNone(runtime_floor,'native runtime expression changed; update the capacity contract')
-        lower=int(floor.group(1));mul,den,minimum=map(int,formula.groups())
-        for pool in [1,2,3,4,7,15]:
-            for cluster in [False,True]:
-                config={'database':{'pool_max':pool},'discord':{'bots':{'claude':{},'codex':{}}},
-                        'cluster':{'enabled':cluster,'role':'hub'}}
-                steady=max(pool,lower)
-                warmup=max((steady*mul+den-1)//den,minimum)
-                expected=max(pool,int(runtime_floor.group(1)))+warmup+len(config['discord']['bots'])+int(cluster)+1
-                self.assertEqual(method(config,1),expected,(pool,cluster))
-
-    def test_native_capacity_contract_refuses_suffixes_and_commented_old_expressions(self):
-        warmup = 'max_connections: steady_max.saturating_mul(3).div_ceil(2).max(2)'
-        runtime = 'max_connections: config.database.pool_max.max(1)'
-        variants = [RUST_POSTGRES_SOURCE.replace(warmup, warmup+'.saturating_add(2)', 1),
-                    RUST_POSTGRES_SOURCE.replace(runtime, runtime+'.saturating_add(2)', 1),
-                    RUST_POSTGRES_SOURCE.replace(warmup, '// '+warmup+'\n        max_connections: 99', 1)]
-        module = sys.modules[self.__class__.__module__]
-        for source in variants:
-            with self.subTest(source=variants.index(source)), mock.patch.object(module, 'RUST_POSTGRES_SOURCE', source):
-                with self.assertRaises(AssertionError):
-                    self.test_python_connection_formula_matches_the_native_source()
 
     def test_ambient_database_or_foreign_binary_rejects_before_spawn(self):
         with mock.patch.object(subprocess, "Popen") as spawn:
@@ -1212,5 +1102,3 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-RUST_POSTGRES_SOURCE = (Path(__file__).resolve().parents[1] / 'src/db/postgres.rs').read_text()

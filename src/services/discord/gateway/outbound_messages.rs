@@ -88,10 +88,6 @@ mod placeholder_tests {
     }
 }
 
-#[cfg(test)]
-#[path = "intake_placeholder_retirement_tests.rs"]
-mod intake_placeholder_retirement_tests;
-
 pub async fn edit_intake_placeholder(
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,

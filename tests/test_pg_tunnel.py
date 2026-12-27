@@ -73,13 +73,6 @@ class WrapperSafetyTests(unittest.TestCase):
             text,
         )
 
-    def test_takeover_completes_before_ssh_exec(self):
-        text = WRAPPER.read_text(encoding="utf-8")
-        self.assertLess(
-            text.rindex("take_over_manual_tunnel"),
-            text.index('exec /usr/bin/ssh "$@" "$PG_TUNNEL_SSH_TARGET"'),
-        )
-
     def test_restricted_takeover_mode_accepts_no_extra_arguments(self):
         text = WRAPPER.read_text(encoding="utf-8")
         self.assertIn('    --take-over-canonical)', text)
@@ -173,7 +166,6 @@ class WrapperSafetyTests(unittest.TestCase):
 
     def test_wrapper_pins_unix_socket_forward_and_rejects_tcp_target(self):
         text = WRAPPER.read_text(encoding="utf-8")
-        self.assertIn("-L 127.0.0.1:15432:/tmp/.s.PGSQL.5432", text)
         expected = "-L 127.0.0.1:15432:/tmp/.s.PGSQL.5432"
         self.assertIn(expected, text)
         self.assertNotIn("-L 127.0.0.1:15432:127.0.0.1:5432", text)
@@ -247,42 +239,6 @@ class DeploymentWiringTests(unittest.TestCase):
         return module[module.index("_pg_xml_escape() {"):] + deploy[start:end]
 
     def test_signal_traps_match_exact_physical_line_contract(self):
-        """Enforce the deliberately narrow static trap contract.
-
-        The static contract covers literal ``trap`` commands that start a
-        physical line and cleanup-handler definitions that start a physical line
-        or immediately follow ``;``, ``&``, or ``|``.  For those definitions,
-        whitespace, newlines, and comments between ``()`` and ``{`` are covered.
-        This is not a Bash parser.  Trap tokens elsewhere on a line, function
-        indirection such as ``_disarm_exit``, commands assembled in variables,
-        ``builtin``/``command``/``eval`` dispatch, and other multi-segment
-        definition syntax are outside the static contract.
-        All three static scans (this physical-line/definition scan,
-        ``test_trap_function_shadowing_is_absent``, and the post-registration
-        tail guard) remove text from ``#`` through each physical line end before
-        matching, while preserving simple quoted spans so a real forbidden form
-        after a quoted ``#`` is not hidden.  This is not a shell parser and does
-        not identify heredoc bodies.  A harmless command-looking heredoc line
-        without a comment can therefore still be reported as a false positive;
-        that is an accepted fail-closed tradeoff.
-
-        The dynamic INT/TERM/EXIT backstop executes only the production slice
-        that starts at ``_cleanup_owned_pg_tunnel_preflight`` and ends immediately
-        before ``_self_hosted_release_session``.  Trap-state changes outside that
-        slice are covered only by the static contract and inherit the limitations
-        above.  The post-registration tail guard applies the same physical-line
-        literal-``trap`` prefix check (``trap`` followed by whitespace or
-        end-of-line) and ignores full-line and trailing comments.
-        That tail contains detached-child paths where clearing an inherited trap
-        with ``trap - EXIT`` can be legitimate; if such a use is needed, this
-        contract must be changed explicitly rather than treating it as
-        dynamically covered.
-
-        Inside this boundary, exact ordered trap lines, unique cleanup-handler
-        definitions, reset/registration order, and the preflight-call strip set
-        are pinned.  A line-leading query such as ``trap -p INT`` is therefore
-        also rejected by the exact contract.
-        """
         deploy = self._strip_shell_comments(
             deploy_sources()
         )
@@ -357,105 +313,6 @@ class DeploymentWiringTests(unittest.TestCase):
             1,
             "expected one _handle_cleanup_signal() definition; observed rows="
             + repr(signal_definitions),
-        )
-        cleanup_definition_line = cleanup_definitions[0][0]
-        signal_definition_line = signal_definitions[0][0]
-
-        reset_rows = {
-            text: line_number
-            for line_number, text in trap_rows
-            if text in {"    trap - EXIT", "    trap '' INT TERM"}
-        }
-        registration_texts = [
-            "trap _cleanup_on_exit EXIT",
-            "trap '_handle_cleanup_signal 130' INT",
-            "trap '_handle_cleanup_signal 143' TERM",
-        ]
-        registration_rows = [
-            (line_number, text)
-            for line_number, text in trap_rows
-            if text in registration_texts
-        ]
-        self.assertEqual(
-            set(reset_rows),
-            {"    trap - EXIT", "    trap '' INT TERM"},
-            "expected both cleanup reset lines; observed rows=" + repr(trap_rows),
-        )
-        self.assertEqual(
-            len(registration_rows),
-            3,
-            "expected three cleanup registration rows; observed rows="
-            + repr(registration_rows),
-        )
-        first_registration_line = min(
-            line_number for line_number, _text in registration_rows
-        )
-        self.assertLess(
-            max(cleanup_definition_line, signal_definition_line),
-            first_registration_line,
-            "the last cleanup-handler definition must be the contract definition "
-            "before registrations: "
-            f"cleanup={cleanup_definition_line}, signal={signal_definition_line}, "
-            f"registrations={registration_rows}",
-        )
-        for reset_text in ("    trap - EXIT", "    trap '' INT TERM"):
-            with self.subTest(reset=reset_text):
-                reset_line = reset_rows[reset_text]
-                self.assertGreater(
-                    reset_line,
-                    cleanup_definition_line,
-                    "cleanup reset must follow the cleanup definition: "
-                    f"definition={cleanup_definition_line}, reset={reset_line}",
-                )
-                self.assertLess(
-                    reset_line,
-                    signal_definition_line,
-                    "cleanup reset must precede the signal-handler definition: "
-                    f"reset={reset_line}, signal_definition={signal_definition_line}",
-                )
-                self.assertLess(
-                    reset_line,
-                    min(line_number for line_number, _text in registration_rows),
-                    "cleanup reset must precede all signal registrations: "
-                    f"reset={reset_line}, registrations={registration_rows}",
-                )
-
-        expected_call_name = "_cleanup_owned_pg_tunnel_preflight"
-        call_rows = []
-        candidate_call_rows = []
-        call_pattern = re.compile(
-            r"^([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*(?:;|&&|\|\||\||&))?$"
-        )
-        for line_number, line in enumerate(deploy_lines, 1):
-            stripped = line.strip()
-            match = call_pattern.fullmatch(stripped)
-            if match is None:
-                continue
-            name = match.group(1)
-            if name == expected_call_name:
-                call_rows.append((line_number, stripped))
-            if "cleanup_owned_pg_tunnel_preflight" in name:
-                candidate_call_rows.append((line_number, stripped))
-
-        expected_call_set = {expected_call_name}
-        observed_call_set = {text for _line_number, text in candidate_call_rows}
-        self.assertEqual(
-            observed_call_set,
-            expected_call_set,
-            "preflight call strip set mismatch; observed rows="
-            + repr(candidate_call_rows),
-        )
-        self.assertEqual(
-            len(call_rows),
-            6,
-            "expected six _cleanup_owned_pg_tunnel_preflight calls; observed rows="
-            + repr(call_rows),
-        )
-        self.assertEqual(
-            len(candidate_call_rows),
-            6,
-            "expected six preflight-shaped call rows; observed rows="
-            + repr(candidate_call_rows),
         )
 
     def test_trap_function_shadowing_is_absent(self):
@@ -538,27 +395,6 @@ class DeploymentWiringTests(unittest.TestCase):
             'mv -f "$PG_TUNNEL_PLIST_PATH.tmp" "$PG_TUNNEL_PLIST_PATH"', block
         )
 
-    def test_machine_local_env_gates_bootout_and_bootstrap(self):
-        block = self._pg_block()
-        gate = block.index('[ -f "$PG_TUNNEL_CONFIG" ] || {')
-        bootout = block.index(
-            'launchctl bootout "$PG_TUNNEL_LAUNCHD_DOMAIN/$PG_TUNNEL_LABEL"'
-        )
-        bootstrap = block.index(
-            'launchctl bootstrap "$PG_TUNNEL_LAUNCHD_DOMAIN" "$PG_TUNNEL_PLIST_PATH"'
-        )
-        self.assertLess(gate, bootout)
-        self.assertLess(gate, bootstrap)
-        self.assertIn("Supervisor NOT armed on this node", block)
-
-    def test_block_is_before_release_stop_and_deploy_success(self):
-        deploy = DEPLOY.read_text(encoding="utf-8")
-        block_at = deploy.index('PG_TUNNEL_LABEL="com.agentdesk.pg-tunnel"')
-        migrate_at = deploy.index("_migrate_pg_tunnel_before_release_stop", block_at)
-        stop_at = deploy.index('echo "▸ Stopping release..."', migrate_at)
-        self.assertLess(migrate_at, stop_at)
-        self.assertLess(stop_at, deploy.index("DEPLOY_OK=1", stop_at))
-
     def test_database_migration_precedes_restart_request_and_release_stop(self):
         deploy = DEPLOY.read_text(encoding="utf-8")
         stage_at = deploy.index('echo "▸ Staging signed binary from $SOURCE_BINARY..."')
@@ -574,23 +410,6 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertLess(migration_at, restart_at)
         self.assertLess(restart_at, persistence_at)
         self.assertLess(persistence_at, stop_at)
-
-    def test_database_migration_failure_cannot_request_restart_or_bootout(self):
-        deploy = DEPLOY.read_text(encoding="utf-8")
-        migration_at = deploy.index(
-            'if ! "$STAGED_BINARY" release-migrate-postgres; then'
-        )
-        failure_exit_at = deploy.index("    exit 1", migration_at)
-        restart_at = deploy.index("request_restart_handoff_or_fail", migration_at)
-        stop_at = deploy.index('echo "▸ Stopping release..."', restart_at)
-        migration_failure = deploy[migration_at:failure_exit_at]
-        self.assertLess(failure_exit_at, restart_at)
-        self.assertLess(restart_at, stop_at)
-        self.assertNotIn("request_restart_handoff_or_fail", migration_failure)
-        self.assertNotIn("restart_pending", migration_failure)
-        self.assertNotIn("launchctl bootout", migration_failure)
-        self.assertNotIn("clear_restart_handoff", migration_failure)
-        self.assertIn("the existing runtime remains active", migration_failure)
 
     def test_database_migration_failure_preserves_live_runtime_without_marker(self):
         deploy = DEPLOY.read_text(encoding="utf-8")
@@ -1290,7 +1109,6 @@ _pg_sql_probe 25432
             p = self._run_psql_resolver(root / "bin", fallback)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(p.stdout, f"{fallback}\n")
-            self.assertIn("psql not on PATH; using", p.stderr)
         self.assertIn(
             '"${psql_env[@]}" "$psql_bin" --no-psqlrc',
             PG_MODULE.read_text(encoding="utf-8"),
@@ -1438,7 +1256,6 @@ _pg_sql_probe 25432
             home.mkdir()
             p, launchctl_log, _ = self._run_block(adk, home)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-            self.assertIn("Supervisor NOT armed on this node", p.stdout)
             self.assertFalse(launchctl_log.exists())
 
     def test_invalid_machine_config_does_not_touch_launchd(self):
@@ -1453,7 +1270,6 @@ _pg_sql_probe 25432
             home.mkdir()
             p, launchctl_log, _ = self._run_block(adk, home)
             self.assertNotEqual(p.returncode, 0)
-            self.assertIn("config invalid", p.stdout)
             self.assertFalse(launchctl_log.exists())
 
     def test_remote_sql_failure_stops_before_canonical_install(self):

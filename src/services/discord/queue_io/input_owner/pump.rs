@@ -12,23 +12,6 @@ use crate::services::turn_orchestrator::queued_head::v2_types::{
     self, AttemptIdentity, AttemptRef,
 };
 
-type Lane = tokio::sync::Mutex<()>;
-
-fn lane(key: TargetKey) -> Arc<Lane> {
-    static LANES: OnceLock<Mutex<HashMap<TargetKey, Weak<Lane>>>> = OnceLock::new();
-    let mut lanes = LANES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    lanes.retain(|_, lane| lane.strong_count() > 0);
-    if let Some(lane) = lanes.get(&key).and_then(Weak::upgrade) {
-        return lane;
-    }
-    let lane = Arc::new(Lane::default());
-    lanes.insert(key, Arc::downgrade(&lane));
-    lane
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub async fn submit(
     mailbox: &ChannelMailboxHandle,
@@ -61,7 +44,10 @@ async fn submit_with_attribution(
     leaf: Leaf,
     settler: Settler,
 ) -> Result<Completion, Failure> {
-    let lane = lane(TargetKey::of(&prepared.attempt)?);
+    type Lane = tokio::sync::Mutex<()>;
+    static LANES: OnceLock<Mutex<HashMap<TargetKey, Weak<Lane>>>> = OnceLock::new();
+    let target = TargetKey::of(&prepared.attempt)?;
+    let lane = super::drive::lane_for(LANES.get_or_init(Default::default), target);
     let _writer = lane.lock().await;
     let key = reserve(mailbox, claim, prepared, attribution).await?;
     effect::run_with_owner(mailbox, clock, leaf, settler, Some(key)).await
