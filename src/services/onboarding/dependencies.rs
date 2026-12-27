@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::domain::host_observation::hosted_kinds;
 use crate::services::platform::binary_resolver::{
     self as binaries, resolve_binary_with_login_shell, runtime_command,
 };
@@ -33,7 +34,7 @@ pub struct OnboardingProgram {
 #[derive(Clone, Copy)]
 pub(super) enum CatalogRow {
     Program(OnboardingProgram),
-    Engines(&'static str),
+    Engines,
     Other(&'static str),
 }
 use CatalogRow::{Engines, Other, Program};
@@ -130,7 +131,7 @@ const PROGRAMS: &[CatalogRow] = &[
         "설치 후 직접 로그인하고 운영체제의 네트워크 권한을 확인하세요.",
         false,
     ),
-    Engines("hc rex"),
+    Engines,
     Other(
         "agentdesk agent-op hosted tmux cswap SidecarLauncher git sh bash curl npm brew pwsh powershell.exe cmd.exe ssh ssh.exe cp cat ps python3 security PlistBuddy lsof where.exe cargo hostname id kill launchctl open rundll32 xdg-open mkfifo nssm pgrep procdump sc systemctl taskkill tasklist networksetup sample gcore plutil osascript sleep pg_config",
     ),
@@ -140,7 +141,8 @@ pub(super) fn catalog_entry(id: &str) -> Option<&'static CatalogRow> {
     let id = if id == "antigravity" { "agy" } else { id };
     PROGRAMS.iter().find(|row| match row {
         Program(row) => row.id == id,
-        Engines(names) | Other(names) => names.split_ascii_whitespace().any(|name| name == id),
+        Engines => hosted_kinds().any(|host| host.label() == id),
+        Other(names) => names.split_ascii_whitespace().any(|name| name == id),
     })
 }
 

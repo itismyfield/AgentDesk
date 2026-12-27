@@ -216,22 +216,17 @@ fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
 fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
     use std::os::unix::fs::PermissionsExt;
 
-    let directory = tempfile::tempdir().unwrap();
-    let script = directory.path().join("engine-probe");
+    let directory = crate::config::TestRuntimeRootGuard::new();
+    let script = directory.path().join("hc");
+    let host = ServerProbe(HostKind::HerdrCore, None);
+    let wait = Duration::from_secs(2);
+    assert_eq!(host.list_response(wait), CoreEngineUsability::Absent);
+    use_core_binary_for_test(script.clone(), script.clone());
     let probe = |body: &str, timeout| {
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        probe_engine(
-            Some(script.clone()),
-            |command| list_hc(command, None),
-            timeout,
-        )
+        host.list_response(timeout)
     };
-    let wait = Duration::from_secs(2);
-    assert_eq!(
-        probe_engine(None, |command| list_hc(command, None), wait),
-        CoreEngineUsability::Absent
-    );
     assert_eq!(probe("test \"$*\" = ls", wait), CoreEngineUsability::Usable);
     assert_eq!(
         probe(
