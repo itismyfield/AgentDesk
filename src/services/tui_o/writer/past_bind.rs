@@ -27,15 +27,13 @@ pub(super) fn first_boundary(
     unread: bool,
     handed_over: Option<u64>,
 ) -> Boundary {
-    if let Some(from) = handed_over {
-        return Boundary::Owed { from };
-    }
-    match (cause, parented) {
+    match (handed_over, cause, parented) {
         _ if unread => Boundary::Pending {
             candidates: vec![0],
         },
-        (BindingCause::Startup | BindingCause::Clear, _) => Boundary::Owed { from: 0 },
-        (BindingCause::Unknown | BindingCause::SameSessionVerified, _) | (_, false) => {
+        (Some(from), ..) => Boundary::Owed { from },
+        (_, BindingCause::Startup | BindingCause::Clear, _) => Boundary::Owed { from: 0 },
+        (_, BindingCause::Unknown | BindingCause::SameSessionVerified, _) | (_, _, false) => {
             Boundary::Pending {
                 candidates: vec![0],
             }

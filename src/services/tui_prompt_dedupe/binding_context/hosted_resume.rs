@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -87,25 +87,27 @@ impl ResumeStart {
                 return Err("codex hosted resume: incomplete transcript at EOF".into());
             }
         }
-        use crate::services::session_host::terminal_choice::handed_over_at;
+        use crate::services::session_host::terminal_choice::{handed_over_at, streamed};
         let cursors = store.peek_cursors(channel).map_err(|e| format!("{e:?}"))?;
         let mut same = cursors.iter().filter(|cursor| cursor.source == *source);
         let cursor = same.next();
-        let read = cursor.map_or(0, |cursor| cursor.captured_through);
-        if handed_over_at(channel, &source.session_id, &source.path, read).is_some() {
-            start.validate(source)?;
-            return Ok(start);
+        let captured = cursor.map_or(0, |cursor| cursor.captured_through);
+        let (id, path) = (&source.session_id, &source.path);
+        let handed = handed_over_at(channel, id, path, captured);
+        if cursor.is_none() && handed.is_none() {
+            return Err("codex hosted resume: no matching O cursor".into());
         }
-        let cursor = cursor.ok_or("codex hosted resume: no matching O cursor")?;
+        let mut at = handed.unwrap_or(captured);
         if same.next().is_some()
-            || cursor.captured_through != start.offset
-            || (cursor.retired && !allow_retired)
+            || at > start.offset
+            || (handed.is_none() && at != start.offset)
+            || cursor.is_some_and(|cursor| cursor.retired && !allow_retired)
         {
             return Err("codex hosted resume: O cursor must equal the ended source EOF".into());
         }
         file.rewind().map_err(|e| e.to_string())?;
         let mut hash = Sha256::new();
-        let mut prefix = file.take(start.offset);
+        let mut prefix = (&file).take(captured);
         let mut buffer = [0; 64 * 1024];
         let mut read = 0;
         loop {
@@ -116,8 +118,20 @@ impl ResumeStart {
             hash.update(&buffer[..n]);
             read += n as u64;
         }
-        if read != start.offset || format!("{:x}", hash.finalize()) != cursor.prefix_hash {
+        let hash = format!("{:x}", hash.finalize());
+        if read != captured || cursor.is_some_and(|cursor| cursor.prefix_hash != hash) {
             return Err("codex hosted resume: O cursor prefix differs".into());
+        }
+        file.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+        for line in BufReader::new(file.take(start.offset - at)).split(b'\n') {
+            let line = line.map_err(|e| e.to_string())?;
+            let settings = serde_json::from_slice(&line).is_ok_and(|row: serde_json::Value| {
+                row["type"] == "event_msg" && row["payload"]["type"] == "thread_settings_applied"
+            });
+            if !settings && !streamed(channel, id, path, at) {
+                return Err("codex hosted resume: a turn follows the official range".into());
+            }
+            at += line.len() as u64 + 1;
         }
         start.validate(source)?;
         Ok(start)

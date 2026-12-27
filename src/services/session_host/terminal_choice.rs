@@ -156,18 +156,20 @@ pub fn streamed(channel: u64, conversation: &str, path: &Path, at: u64) -> bool 
     })
 }
 
-pub fn streamed_until(channel: u64, conversation: &str, path: &Path) -> Option<u64> {
-    let choices = choices();
-    let last = choices.ranges.get(&channel)?.iter().rev();
-    last.into_iter()
-        .find(|range| range.covers(conversation, path))?
-        .to
-}
-
 pub fn handed_over_at(channel: u64, conversation: &str, path: &Path, read: u64) -> Option<u64> {
-    let ended = streamed_until(channel, conversation, path)?;
     let length = path.metadata().ok()?.len();
-    (read <= ended && ended <= length).then_some(ended)
+    let choices = choices();
+    let ranges = choices.ranges.get(&channel)?.iter();
+    let mut handed = None;
+    for range in ranges.filter(|range| range.covers(conversation, path)) {
+        let at = handed.unwrap_or(read);
+        match range.to {
+            Some(to) if to < at => {}
+            Some(to) if range.from <= at => handed = Some(to),
+            _ => break,
+        }
+    }
+    handed.filter(|at| *at <= length)
 }
 
 pub fn started_streaming(conversation: &str, path: &Path) -> bool {
