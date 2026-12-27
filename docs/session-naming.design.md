@@ -226,8 +226,8 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 |---|---|---|---|---|
 | 실행 이름, 새로 만든 세션 | 설정의 Herdr 세션 이름 | `adk-<채널 번호>` `src/services/session_host/thread_host.rs:139` | hc와 같다 | `hosted_execution.location.named_session` |
 | 실행 이름, 밖에서 띄워 묶은 세션 | 설정의 Herdr 세션 이름 | hc가 붙인 터미널 주소. `t`로 시작한다 `src/services/session_host/herdr/external_probe.rs` | rex의 `세션 ID\|블록 ID` | 같은 칸. `location.pane_id`에도 같은 주소가 적힌다 |
-| 화면에 보이는 이름 | 작업공간·탭 `<논리 이름>#<실행 표식>` `src/services/herdr_launch.rs:337` | 터미널 이름은 채널(스레드) 이름. hc가 받지 않는 글자이거나 이미 쓰는 이름이면 비워 두어 hc가 주소를 붙이고, 원래 이름은 라벨 `adk_name`에 남긴다 `src/services/session_host/herdr_core/host.rs:86` | 세션 이름은 채널(스레드) 이름, 창 이름은 공급자 이름(`Claude`, `Codex`) `src/services/session_host/rex/host.rs:82` | 호스트 |
-| 시작 응답을 잃었을 때 찾는 열쇠 | 실행 표식 | 라벨 `adk_op`의 실행 표식. 이름은 보지 않는다 `src/services/session_host/herdr_core/host.rs:97` | 블록 라벨의 실행 표식. 이름은 보지 않고, 둘 이상 맞으면 오류로 끝낸다 `src/services/session_host/rex/host.rs:146` | 호스트 |
+| 화면에 보이는 이름 | 작업공간·탭 `<논리 이름>#<실행 표식>` `src/services/herdr_launch.rs:337` | 터미널 이름은 채널(스레드) 이름. hc가 받지 않는 글자이거나 이미 쓰는 이름이면 비워 두어 hc가 주소를 붙이고, 원래 이름은 라벨 `adk_name`에 남긴다 `src/services/session_host/hc/host.rs:86` | 세션 이름은 채널(스레드) 이름, 창 이름은 공급자 이름(`Claude`, `Codex`) `src/services/session_host/rex/host.rs:82` | 호스트 |
+| 시작 응답을 잃었을 때 찾는 열쇠 | 실행 표식 | 라벨 `adk_op`의 실행 표식. 이름은 보지 않는다 `src/services/session_host/hc/host.rs:97` | 블록 라벨의 실행 표식. 이름은 보지 않고, 둘 이상 맞으면 오류로 끝낸다 `src/services/session_host/rex/host.rs:146` | 호스트 |
 | 논리 이름과 논리 키 | `AgentDesk-<공급자>-<채널 이름>` | 같다 | 같다 | `sessions.session_key`, `owner.logical_key`, 표식 파일 이름 |
 | 저장된 공급자와 채널 번호 | `claude`, `codex` 등과 채널 번호 | 같다 | 같다 | `sessions.provider`, `sessions.channel_id`, `owner` |
 

@@ -350,10 +350,10 @@ features:
       실제 routine/run/host/output 관측은 pending이다.
     input_sources:
     - human
-- feature_id: herdr-handoff
+- feature_id: hc-handoff
   title: hc 넘김
   visible_contract: 넘긴 세션의 실제 host가 hc이며 후속 응답과 취소가 같은 세션으로 이어진다.
-  verification: '독립 instance receipt 지정 E2E: herdr-handoff; 선언 검사: python3 scripts/generate_user_feature_map.py
+  verification: '독립 instance receipt 지정 E2E: hc-handoff; 선언 검사: python3 scripts/generate_user_feature_map.py
     --validate --base-ref origin/main'
   owner: src/services/hosted_launch.rs
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
@@ -641,6 +641,12 @@ removal_reasons:
   reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
 - key: 'required:threads:{"host":"tmux","provider":"claude","qualifiers":{"execution_node":"preferred","input_source":"human","output_path":"tui_o","ownership":"unowned","turn_origin":"managed"},"state":"idle","surface":"thread"}:surface_thread_observed'
   reason: 'tmux 호스트 은퇴(#7651 T3). 같은 계약은 Herdr 조합이 받는다.'
+- key: 'applicable:herdr-handoff:{"host":"hc","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}'
+  reason: '기능 ID를 hc-handoff로 바꾸고 같은 조건을 이어서 검증한다 (#7583).'
+- key: 'feature:herdr-handoff'
+  reason: '기능 ID를 hc-handoff로 바꾸고 같은 조건을 이어서 검증한다 (#7583).'
+- key: 'required:herdr-handoff:{"host":"hc","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"channel"}:host_handoff_observed'
+  reason: '기능 ID를 hc-handoff로 바꾸고 같은 조건을 이어서 검증한다 (#7583).'
 
 # 호스트 비교는 기존 명세 적용 조합과 별도로 관리한다.
 host_parity:
@@ -978,7 +984,7 @@ host_parity:
     verdict: 다름
     owner: '#8595 #8372 #9469: 정리 뒤 정상 입력으로 cold resume 및 맥락 유지를 실기 확인한다.'
     evidence: '`src/db/dispatched_sessions/hosted_execution.rs` (idle_cleanup_minutes_sql), `src/server/routes/dispatched_sessions_tests.rs` (Herdr 유휴 정리)'
-  - feature_id: herdr-handoff
+  - feature_id: hc-handoff
     scope: tmux→Herdr 넘김
     tmux: 기존 승인·resume 근거에 따라 목적 Herdr로 넘김
     herdr: 정확한 Herdr 재입력·취소 및 실행 grant 검증
@@ -986,7 +992,7 @@ host_parity:
     owner: '검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120'
     evidence: '`src/services/hosted_launch.rs`, `src/services/discord/commands/stop.rs:98`.
       E-19는 같은 Herdr pane·nonce 재연결만 관측; E-30은 퇴역했고 호스트 간 인계·취소 근거가 아님'
-  - feature_id: herdr-handoff
+  - feature_id: hc-handoff
     scope: 터미널 UI 배치
     tmux: tmux 세션·pane 노출
     herdr: logical child별 Herdr workspace·tab·pane 노출

@@ -184,7 +184,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
         arbitrary.unlink()
         document = self.root / "manifest.json"
         changed = json.loads(document.read_text())
-        changed["hosts"]["herdr"]["socket"] = str(self.root / "runtime/other.sock")
+        changed["hosts"]["hc"]["socket"] = str(self.root / "runtime/other.sock")
         document.write_text(json.dumps(changed))
         with self.assertRaises(files.InstanceError):
             files.validate_tree(self.root, live_sockets=witnesses)
