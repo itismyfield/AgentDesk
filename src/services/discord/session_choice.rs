@@ -580,7 +580,7 @@ impl Worker {
         restore_choice_request(&window.nonce, kept);
         let mut prompt = describe(window);
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
-        if prompt == card.prompt {
+        if card.state == State::Open && prompt == card.prompt {
             row.change(&self.pool, |card| {
                 (card.boot, card.opened) = (self.boot, window.opened);
                 card.prompt.request = request;

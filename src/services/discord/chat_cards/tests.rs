@@ -1,6 +1,8 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::DiscordBotSettings;
+#[cfg(unix)]
+use crate::services::session_host::registry::session_core_rig_tests::CoreSession;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use adk_discord::services::discord::a2ui::OPENUI;
 
@@ -1246,12 +1248,7 @@ impl Desk<'_> {
         self.shown(id).await
     }
 
-    async fn restart(
-        &mut self,
-        meanwhile: impl FnOnce(
-            &mut crate::services::session_host::registry::session_core_rig_tests::CoreSession,
-        ),
-    ) {
+    async fn restart(&mut self, meanwhile: impl FnOnce(&mut CoreSession)) {
         use super::super::turn_presence::activity::choice_window::CHOICE_WINDOWS;
         self.stop().await;
         self.hook("Stop", "", None, json!({})).await;
@@ -1484,7 +1481,7 @@ fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
 
 #[cfg(unix)]
 #[test]
-fn a_click_left_by_an_earlier_server_is_sent_once_for_the_same_question_pg() {
+fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_006, None), async |desk| {
         desk.bash("t1", "make").await;
@@ -1492,11 +1489,18 @@ fn a_click_left_by_an_earlier_server_is_sent_once_for_the_same_question_pg() {
         let old = desk.shown(1).await;
         desk.stop().await;
         assert!(desk.press(1, &old, 0).await);
-        desk.restart(|_| {}).await;
-        desk.used_bash("t1", "make").await;
-        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+        desk.serving = tokio::spawn(super::super::session_choice::follow(
+            Arc::downgrade(&desk.rig.shared),
+            ProviderKind::Claude,
+        ));
+        let new = desk.shown(2).await;
+        assert!(desk.order(1, "서버가 다시 시작돼", 2));
+        assert!(desk.keys().is_empty());
         assert!(!desk.press(1, &old, 0).await);
-        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 1));
+        assert!(desk.press(2, &new, 0).await);
+        desk.used_bash("t1", "make").await;
+        desk.closed_with(2, "<@77>: 이번 한 번 허용했어요").await;
+        assert_eq!(desk.keys(), ["1"]);
     });
 }
 
