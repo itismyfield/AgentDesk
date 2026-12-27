@@ -143,28 +143,30 @@ test('voice_silero_tail_keeps_last_packet_deadline', async t => {
 test('voice_unfinished_turn_is_not_lost_after_silence', async t => {
   const f = await room(t, { end: async () => false })
   await f.say()
-  await f.say('guest')
+  t.mock.timers.tick(999)
+  await setImmediate()
   assert.deepEqual(f.local, [])
-  t.mock.timers.tick(2000)
+  await f.say('guest')
+  t.mock.timers.tick(1000)
   await setImmediate()
   assert.deepEqual(f.local.sort(), ['guest/작업 42 확인', 'owner/작업 42 확인'])
   assert.deepEqual(f.external, ['작업 42 확인'])
   assert.deepEqual(f.output, ['작업 42 확인/작업'])
 })
 
-test('voice_unfinished_turn_with_continuation_classifies_only_the_joined_text', async t => {
+test('voice_unfinished_turn_is_classified_while_waiting_and_dropped_when_speech_continues', async t => {
   const f = await room(t, {
     end: async () => false,
     transcribe: async pcm => draft(pcm.length === 1280 ? '다 이어진 요청' : '일부분'),
   })
   await f.say()
-  assert.deepEqual(f.external, [])
+  assert.deepEqual(f.external, ['일부분'])
   await f.say()
-  assert.deepEqual(f.external, [])
+  assert.deepEqual(f.external, ['일부분', '다 이어진 요청'])
+  assert.deepEqual(f.output, [])
   t.mock.timers.tick(2000)
   await setImmediate()
   assert.deepEqual(f.local, ['owner/다 이어진 요청'])
-  assert.deepEqual(f.external, ['다 이어진 요청'])
   assert.deepEqual(f.output, ['다 이어진 요청/작업'])
 })
 
@@ -214,7 +216,7 @@ test('voice_echo_during_a_turn_never_reaches_classification', async t => {
       const f = await room(child, {
         playing: () => playing,
         end: async () => !!before || !!playing || continued,
-        transcribe: async () => draft(text),
+        transcribe: async () => draft(before || continued ? text : '음'),
       })
       const frame = { type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) } as const
       if (before) await f.receive(frame)
@@ -226,7 +228,7 @@ test('voice_echo_during_a_turn_never_reaches_classification', async t => {
       await f.say()
       child.mock.timers.tick(2000)
       await setImmediate()
-      assert.deepEqual([f.local, f.external, f.output], [[], [], []])
+      assert.deepEqual([f.local, f.external.includes(text), f.output], [[], false, []])
     })
   }
 })

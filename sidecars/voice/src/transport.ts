@@ -17,7 +17,15 @@ async function* chunks(response: Response, limit: number) {
 }
 
 async function* events(response: Response): AsyncGenerator<InteractionEvent> {
-  if (!response.ok) { await response.body?.cancel(); yield { type: 'error', status: response.status, rejected: response.status === 429 }; return }
+  if (!response.ok) {
+    const rejected = response.status === 429
+    let body = ''
+    if (rejected) try { for await (const chunk of chunks(response, 65_536)) body += chunk } catch {}
+    else await response.body?.cancel()
+    const seconds = Number(response.headers.get('retry-after'))
+    yield { type: 'error', status: response.status, rejected, dailyMs: /per ?day/i.test(body) ? (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 3600) * 1000 : undefined }
+    return
+  }
   if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('invalid voice stream')
   let pending = ''
   const steps = new Map<number, string>()
