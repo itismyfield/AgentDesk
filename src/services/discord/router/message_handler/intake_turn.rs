@@ -757,21 +757,6 @@ impl Selection {
         selection.channel_name = session_channel_name(shared, channel)
             .await
             .or_else(|| adk_session::registered_channel_fallback_name(channel, provider));
-        if provider.supports_tui_hosting()
-            && let Some(name) = selection.channel_name.as_deref()
-        {
-            let preferred = adk_session::build_namespaced_session_key(
-                &shared.token_hash,
-                provider,
-                &provider.build_tmux_session_name(name),
-            );
-            selection.tmux =
-                session_locator::channel_key(shared, provider, channel.get(), preferred)
-                    .await
-                    .as_deref()
-                    .and_then(session_identity::tmux_name_from_session_key);
-        }
-        selection.key = adk_session::turn_session_key(shared, channel, provider).await;
         selection
     }
 
@@ -811,6 +796,25 @@ impl Selection {
         transition: &tokio::sync::OwnedMutexGuard<()>,
         claimed: Option<&Arc<CancelToken>>,
     ) -> Result<(), &'static str> {
+        if let Some(name) = self.channel_name.as_deref() {
+            let preferred = adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                provider,
+                &provider.build_tmux_session_name(name),
+            );
+            let key = session_locator::register_channel_key(
+                shared.pg_pool.as_ref(),
+                &shared.token_hash,
+                provider,
+                channel.get(),
+                preferred,
+            )
+            .await?;
+            if provider.supports_tui_hosting() {
+                self.tmux = session_identity::tmux_name_from_session_key(&key);
+            }
+            self.key = Some(key);
+        }
         let mut restore = super::input_payload::SessionRestore {
             selector_generation: self.generation,
             session_id: &mut self.session_id,
@@ -1139,28 +1143,36 @@ impl TurnStart<'_> {
         let recorded = self.recorded.is_some();
         #[cfg(not(unix))]
         let recorded = false;
-        post_adk_session_status_for_channel(
-            shared,
-            channel,
-            session.key.as_deref(),
+        adk_session::TurnStatus {
+            token_hash: &shared.token_hash,
+            channel_id: channel,
+            session_key: session.key.as_deref(),
             name,
-            model.as_deref(),
+            model: model.as_deref(),
             provider,
-            &derive_adk_session_info(Some(self.text), name, Some(&session.path)),
-            &session.path,
-            if recorded || self.opening {
+            session_info: Some(&derive_adk_session_info(
+                Some(self.text),
+                name,
+                Some(&session.path),
+            )),
+            tokens: None,
+            cwd: Some(&session.path),
+            status: if recorded || self.opening {
                 "idle"
             } else {
                 "working"
             },
-            name.and_then(adk_session::parse_thread_channel_id_from_name)
+            thread_channel_id: name
+                .and_then(adk_session::parse_thread_channel_id_from_name)
                 .or_else(|| {
                     self.parent
                         .filter(|_| !self.headless)
                         .map(|_| channel.get())
                 }),
-            role,
-        )
+            agent_id: role.map(|binding| binding.role_id.as_str()),
+            marker: adk_session::TurnMarker::Status,
+        }
+        .post()
         .await;
         turn.turn_nonce = self.cancel.turn_nonce().map(str::to_owned);
         #[cfg(unix)]

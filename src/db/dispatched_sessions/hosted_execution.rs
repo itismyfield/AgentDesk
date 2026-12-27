@@ -8,8 +8,8 @@ use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind, moved_terminal,
-    open_operational_row, ordinary_legacy_row, resolve_session_row_pg,
+    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
+    resolve_session_row_pg,
 };
 
 #[path = "hosted_execution/derive.rs"]
@@ -221,21 +221,13 @@ pub async fn load_channel_hosted_executions_pg(
         return all_unknown("incomplete hosted execution lookup key".to_string());
     }
     let keys: Vec<String> = channels.iter().map(u64::to_string).collect();
-    let rows = sqlx::query(concat!(
+    let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                hosted_execution, status, FALSE AS legacy
+                hosted_execution, status
          FROM sessions
          WHERE identity_kind = 'discord_channel' AND provider = $1
-           AND discord_token_hash = $3 AND channel_id = ANY($2)
-         UNION ALL
-         SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                hosted_execution, status, TRUE AS legacy
-         FROM sessions
-         WHERE channel_id = ANY($2) AND ",
-        ordinary_legacy_row!(),
-        " AND ",
-        open_operational_row!(),
-    ))
+           AND discord_token_hash = $3 AND channel_id = ANY($2)",
+    )
     .bind(provider)
     .bind(&keys)
     .bind(token_hash)
@@ -245,21 +237,20 @@ pub async fn load_channel_hosted_executions_pg(
         Ok(rows) => rows,
         Err(error) => return all_unknown(format!("load channel hosted executions: {error}")),
     };
-    let mut claims: HashMap<String, Vec<PgRow>> = HashMap::new();
+    let mut result: HashMap<_, _> = channels
+        .iter()
+        .map(|id| (*id, HostedLookup::Missing))
+        .collect();
     for row in rows {
-        match row.try_get("channel_id") {
-            Ok(key) => claims.entry(key).or_default().push(row),
+        let channel: String = match row.try_get("channel_id") {
+            Ok(channel) => channel,
             Err(error) => return all_unknown(format!("decode hosted execution: {error}")),
+        };
+        if let Ok(id) = channel.parse::<u64>() {
+            result.insert(id, HostedLookup::from_session_row(&row));
         }
     }
-    let verdict = |(channel, key): (&u64, &String)| {
-        let rows = claims.get(key).map(Vec::as_slice).unwrap_or_default();
-        let lookup = HostedLookup::from_channel_rows(rows).unwrap_or_else(|error| {
-            HostedLookup::Unknown(format!("decode hosted execution: {error}"))
-        });
-        (*channel, lookup)
-    };
-    channels.iter().zip(&keys).map(verdict).collect()
+    result
 }
 
 async fn load_hosted_row_pg(
@@ -290,43 +281,6 @@ impl HostedLookup {
     pub fn from_session_row(row: &PgRow) -> Self {
         Self::decode_session_row(row)
             .unwrap_or_else(|error| Self::Unknown(format!("decode hosted execution: {error}")))
-    }
-
-    fn from_channel_rows(rows: &[PgRow]) -> Result<Self, sqlx::Error> {
-        const DIVERGENT: HostedLookup =
-            HostedLookup::Conflict(SessionIdentityConflictKind::EvidenceDivergence);
-        let (mut owner, mut legacy) = (None, None);
-        for row in rows {
-            let claim = if row.try_get("legacy")? {
-                &mut legacy
-            } else {
-                &mut owner
-            };
-            if claim.replace(row).is_some() {
-                return Ok(DIVERGENT);
-            }
-        }
-        let Some(live) = legacy else {
-            return owner.map_or(Ok(Self::Missing), Self::decode_session_row);
-        };
-        for row in rows {
-            if row
-                .try_get::<Option<Value>, _>("hosted_execution")?
-                .is_some()
-            {
-                return Ok(DIVERGENT);
-            }
-        }
-        if let Some(owner) = owner {
-            let status: Option<String> = owner.try_get("status")?;
-            let disconnected = status.is_some_and(|s| s.eq_ignore_ascii_case("disconnected"));
-            if !disconnected
-                || !moved_terminal(owner.try_get("session_key")?, live.try_get("session_key")?)
-            {
-                return Ok(DIVERGENT);
-            }
-        }
-        Self::decode_session_row(live)
     }
 
     fn decode_session_row(row: &PgRow) -> Result<Self, sqlx::Error> {

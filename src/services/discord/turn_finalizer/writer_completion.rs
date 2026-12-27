@@ -61,7 +61,8 @@ pub async fn post_terminal_idle(
     let channel = ChannelId::new(turn.channel_id);
     let name = turn.channel_name.as_deref();
     let binding = settings::resolve_role_binding(&SettingsChannel::of(channel, name));
-    adk_session::post_adk_turn_terminal_status(adk_session::TurnTerminalStatus {
+    adk_session::TurnStatus {
+        token_hash: &shared.token_hash,
         session_key: turn.session_key.as_deref(),
         name,
         model: None,
@@ -73,13 +74,14 @@ pub async fn post_terminal_idle(
         thread_channel_id: turn
             .thread_id
             .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
-        channel_id: Some(channel),
+        channel_id: channel,
         agent_id: turn
             .agent_id
             .as_deref()
             .or_else(|| binding.as_ref().map(|role| role.role_id.as_str())),
-        turn_nonce: Some(nonce),
-    })
+        marker: adk_session::TurnMarker::Terminal(nonce),
+    }
+    .post()
     .await;
 }
 

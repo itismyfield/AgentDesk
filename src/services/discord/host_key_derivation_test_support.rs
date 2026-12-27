@@ -15,6 +15,12 @@ pub async fn seed_row(
     raw: Option<Value>,
 ) {
     let channel = channel_id.to_string();
+    let Some(hash) = hash else {
+        sqlx::query("INSERT INTO sessions (session_key, provider, instance_id, channel_id, status, hosted_execution)
+                     VALUES ($1, $2, 'test-node', $3, 'idle', $4)")
+            .bind(key).bind(provider).bind(channel).bind(raw).execute(pool).await.unwrap();
+        return;
+    };
     let params = HookSessionUpsert {
         session_key: key,
         instance_id: Some("test-node"),
@@ -32,7 +38,7 @@ pub async fn seed_row(
         turn_start_nonce: None,
         dispatched_origin: false,
     };
-    let identity = hash.map(|hash| CanonicalSessionIdentity {
+    let identity = Some(CanonicalSessionIdentity {
         kind: SessionIdentityKind::DiscordChannel,
         discord_token_hash: hash,
         channel_id: &channel,

@@ -141,36 +141,26 @@ pub async fn record_turn_start_origin(
     {
         return;
     }
-    let body = crate::services::dispatched_sessions::HookSessionBody {
-        session_key: session_key.to_string(),
-        instance_id: None,
-        agent_id: None,
-        status: Some(crate::db::session_status::TURN_ACTIVE.to_string()),
-        provider: Some(provider.as_str().to_string()),
-        session_info: None,
+    TurnStatus {
+        token_hash: &shared.token_hash,
+        session_key: Some(session_key),
         name: None,
         model: None,
+        status: crate::db::session_status::TURN_ACTIVE,
+        provider,
+        session_info: None,
         tokens: None,
         cwd: None,
         thread_channel_id: None,
-        claude_session_id: None,
-        session_id: None,
-        channel_id: Some(channel_id.get().to_string()),
-        identity_kind: None,
-        parent_channel_id: super::session_runtime::known_thread_parent(channel_id)
-            .map(|id| id.to_string()),
-        discord_token_hash: None,
-        turn_start_nonce: Some(turn_nonce.to_string()),
-        dispatched_origin: Some(false),
-    };
-    if let Err(err) = super::internal_api::hook_session(body).await {
-        tracing::warn!(channel_id = channel_id.get(), error = %err, "failed to persist turn-start origin marker");
+        channel_id,
+        agent_id: None,
+        marker: TurnMarker::Start(turn_nonce),
     }
+    .post()
+    .await;
 }
 
-pub use super::session_status_hook::{
-    TurnTerminalStatus, post_turn_terminal as post_adk_turn_terminal_status,
-};
+pub use super::session_status_hook::{TurnMarker, TurnStatus};
 
 #[path = "adk_session_selector.rs"]
 mod selector;
