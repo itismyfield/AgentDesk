@@ -237,13 +237,7 @@ fn build_node_picker_components(
 /// /node — Pick the cluster node that should run this channel's session
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/node");
+    authorize_command!(ctx, "/node");
     if ctx.data().provider == ProviderKind::Antigravity {
         text_reply::say(ctx, "agy 채널은 현재 실행 노드를 바꿀 수 없습니다.").await?;
         return Ok(());
@@ -310,7 +304,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     NODE_PICKER_PENDING.insert(
         posted,
         NodePickerPending {
-            owner: user_id,
+            owner: ctx.author().id,
             target_channel_id: channel_id,
             updated_at: Instant::now(),
             revision,
