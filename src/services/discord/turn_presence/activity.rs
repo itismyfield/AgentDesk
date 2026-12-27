@@ -177,20 +177,6 @@ pub async fn activity_now(
     reading_now(shared, provider, channel).await.observed
 }
 
-#[cfg(unix)]
-pub async fn turn_ended_now(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> bool {
-    let _effect = effect_reads::begin(channel.get());
-    let quiet = unbound::live::Quiet::new(None);
-    let tick = Some((&quiet, tokio::time::Instant::now()));
-    let reading = reading_now_supervised(shared, provider, channel, tick).await;
-    let ended = || reading.observed.activity == Activity::Idle && reading.closed_boundary().is_ok();
-    reading.publish_if_current(ended).await == Some(true)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub key: Key,
@@ -252,6 +238,12 @@ impl Reading {
             .as_ref()
             .ok_or(NoBoundary::because("unstamped"))?;
         stamp.closed.as_ref().map_err(|no| *no)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn turn_ended(&self) -> bool {
+        let ended = || self.observed.activity == Activity::Idle && self.closed_boundary().is_ok();
+        self.publish_if_current(ended).await == Some(true)
     }
 
     pub fn source(&self) -> Option<&str> {
@@ -475,7 +467,7 @@ pub async fn reading_now(
 pub type Supervised<'a> = Option<(&'a unbound::live::Quiet, tokio::time::Instant)>;
 #[cfg(not(unix))]
 pub type Supervised<'a> = Option<&'a ()>;
-pub(super) async fn reading_now_supervised(
+pub(in crate::services::discord) async fn reading_now_supervised(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

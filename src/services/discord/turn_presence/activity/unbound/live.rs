@@ -712,7 +712,7 @@ impl Quiet {
         Some(view)
     }
 
-    pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
+    pub(in crate::services::discord) fn new(pool: Option<&sqlx::PgPool>) -> Self {
         Self {
             wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
             hosted: Mutex::default(),
