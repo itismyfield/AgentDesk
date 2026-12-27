@@ -205,7 +205,7 @@ fn feedback(data: &Data, id: u64) {
 }
 #[test]
 fn cancel_queued_t1_registration() {
-    let commands = run_bot_build_slash_commands();
+    let commands = commands::registration::slash_commands();
     let c = commands.iter().find(|c| c.name == "cancel-queued").unwrap();
     let v = serde_json::to_value(c.create_as_slash_command().unwrap()).unwrap();
     assert_eq!(v["options"][0]["required"], false);
