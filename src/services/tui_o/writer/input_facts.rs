@@ -7,9 +7,7 @@ use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
 };
-use crate::services::tui_o::shadow::identity::{
-    self, RecordFact, classify, codex_async_question, row_key,
-};
+use crate::services::tui_o::shadow::identity::{self, RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
@@ -663,10 +661,15 @@ impl InputFacts {
                 let session = &self.binding.source.session_id;
                 self.failure = (ClaudeRecord::new(&value).failed_reply(session)).then_some(range);
             }
-            self.question_pending |=
-                self.binding.provider == ShadowProvider::Codex && codex_async_question(&value);
+            let asks = value.pointer("/payload/item/questions").is_some();
             for fact in facts {
-                self.question_pending &= !matches!(fact, RecordFact::Prompt(..));
+                match fact {
+                    RecordFact::Prompt(..) => self.question_pending = false,
+                    RecordFact::Unit(_, _, UnitContent::Payload(_)) if asks => {
+                        self.question_pending = true;
+                    }
+                    _ => {}
+                }
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
