@@ -117,8 +117,7 @@ fn a_placement_releases_a_pending_adoption_and_keeps_a_deferred_one() {
     use crate::services::tui_o::cutover::test_override;
     use RuntimeHandoffKind::ClaudeTui;
     let _candidates = test_override::force_candidates(&[(41, ClaudeTui), (42, ClaudeTui)]);
-    let candidate =
-        |channel| with_boot_channels(|boot| boot?.candidate(channel).cloned()).unwrap();
+    let candidate = |channel| with_boot_channels(|boot| boot?.candidate(channel).cloned()).unwrap();
     let (pending, deferred) = (candidate(41), candidate(42));
     assert!(deferred.defer(42));
     for _ in 0..3 {

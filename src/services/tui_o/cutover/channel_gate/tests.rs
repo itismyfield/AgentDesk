@@ -1,5 +1,8 @@
 use super::*;
-use crate::services::tui_o::{channel_policy, cutover::{test_override, with_boot_channels}};
+use crate::services::tui_o::{
+    channel_policy,
+    cutover::{test_override, with_boot_channels},
+};
 
 #[test]
 fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {

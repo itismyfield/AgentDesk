@@ -8,7 +8,9 @@ use super::*;
 use crate::config::Config;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::cutover::{peek_o_owns_tui_output_for_channel, test_override, with_boot_channels};
+use crate::services::tui_o::cutover::{
+    peek_o_owns_tui_output_for_channel, test_override, with_boot_channels,
+};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
