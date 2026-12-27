@@ -88,7 +88,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
 
 Voice cleanup runs independently on the configured voice host. During downtime,
-run `node src/main.ts prune` from `sidecars/voice` with the same OS account.
+run `npm start -- prune` from `sidecars/voice` with the same OS account.
 The sidecar keeps no source audio files. Posted requests follow the Discord
 channel policy and the weekly session retention rules above.
 
