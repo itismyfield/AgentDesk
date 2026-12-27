@@ -528,78 +528,16 @@ impl<'a> Replay<'a> {
         let Some(_held) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
-        let held = |ambiguous, reason| {
-            let incident = UnconfirmedPost {
-                serial,
-                is_card: false,
-                ambiguous,
-                reason,
+        let Some(attempt) = self.journal.state().attempt else {
+            return self.commit(|state| state.attempt = Some(Attempt::Prepared));
+        };
+        let authority = (self.gate, self.epoch);
+        let slot = (None, serial, attempt);
+        let message =
+            match post_recorded(authority, &mut self.journal, port, piece, bot, slot).await? {
+                Ok(message) => message,
+                Err(progress) => return Ok(progress),
             };
-            post_held(port, self.gate, self.epoch, self.lease.key, incident)
-        };
-        let message = match self.journal.state().attempt {
-            None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
-            Some(Attempt::Prepared) => {
-                let floor = if self.journal.state().receipts.is_empty() {
-                    match history_floor(port, channel).await {
-                        Ok(floor) => Some(floor),
-                        Err(reason) => return Ok(Progress::Held(reason)),
-                    }
-                } else {
-                    None
-                };
-                let post = guarded(self.gate, self.epoch, port.post(channel, piece), || {
-                    Ok(self.journal.commit(|state| state.hand_off(floor, bot))?)
-                });
-                let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
-                    .await
-                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
-                match outcome {
-                    Post::Created(id) => id,
-                    Post::NotSent(reason) => {
-                        self.commit(|state| state.attempt = Some(Attempt::Prepared))?;
-                        return Ok(Progress::Held(reason));
-                    }
-                    Post::Unknown(_) => return held(false, "post_acknowledgment_missing"),
-                }
-            }
-            Some(attempt) => {
-                let state = self.journal.state();
-                let floor = match attempt {
-                    Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
-                        (floor, true, serial)
-                    }
-                    Attempt::HandedOffWithHistory { .. } => {
-                        return held(false, "attempt_bot_changed");
-                    }
-                    _ => {
-                        let prior = state
-                            .receipts
-                            .last()
-                            .map_or(self.plan.key.id, |r| r.message);
-                        (HistoryFloor::After(prior), false, serial)
-                    }
-                };
-                let confirmed =
-                    confirm_piece((self.gate, self.epoch), port, piece, bot, floor, state);
-                match confirmed.await {
-                    Ok(Some(id)) => id,
-                    Ok(None) => {
-                        return self.commit(|state| {
-                            state.attempt = Some(Attempt::Prepared);
-                            state.reposted.push(serial);
-                        });
-                    }
-                    Err(Error::PostEvidence { ambiguous, reason }) => {
-                        return held(ambiguous, reason);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        };
-        if self.journal.state().has_receipt(message) {
-            return held(true, "receipt_already_used");
-        }
         let result = self.commit(|state| {
             let receipt = Receipt { message, bot };
             state.attempt = None;
@@ -628,11 +566,114 @@ impl<'a> Replay<'a> {
     }
 
     fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
-        self.gate
-            .admit(|current| (current == self.epoch).then(|| self.journal.commit(update)))
-            .flatten()
-            .ok_or(Error::Authority)??;
-        Ok(Progress::More)
+        commit((self.gate, self.epoch), &mut self.journal, update)
+    }
+}
+
+fn commit(
+    (gate, epoch): (&OwnershipGate, u64),
+    journal: &mut Journal<'_>,
+    update: impl FnOnce(&mut State),
+) -> Result<Progress, Error> {
+    gate.admit(|current| (current == epoch).then(|| journal.commit(update)))
+        .flatten()
+        .ok_or(Error::Authority)??;
+    Ok(Progress::More)
+}
+
+fn abandon_image(
+    authority: (&OwnershipGate, u64),
+    journal: &mut Journal<'_>,
+    index: usize,
+    reason: &str,
+) -> Result<Progress, Error> {
+    let channel = journal.lease().key.destination.get();
+    tracing::warn!(channel, index, %reason, "agy tool image left unconfirmed");
+    commit(authority, journal, |state| {
+        let card = state.card_mut(index);
+        card.pending = None;
+        if let Some(image) = &mut card.image {
+            image.data.clear();
+        }
+    })
+}
+
+async fn post_recorded(
+    (gate, epoch): (&OwnershipGate, u64),
+    journal: &mut Journal<'_>,
+    port: &(impl Transport + Sync),
+    piece: &Piece,
+    bot: NonZeroU64,
+    (card, serial, attempt): (Option<usize>, u64, Attempt),
+) -> Result<Result<NonZeroU64, Progress>, Error> {
+    let key = journal.lease().key;
+    let channel = key.destination.get();
+    let held = |ambiguous, reason| {
+        let incident = UnconfirmedPost {
+            serial,
+            is_card: card.is_some(),
+            ambiguous,
+            reason,
+        };
+        post_held(port, gate, epoch, key, incident).map(Err)
+    };
+    if attempt == Attempt::Prepared {
+        let floor = if card.is_some() || journal.state().receipts.is_empty() {
+            match guarded(gate, epoch, history_floor(port, channel), || Ok(())).await? {
+                Ok(floor) => Some(floor),
+                Err(reason) if card.is_some() => return Err(Error::Unconfirmed(reason)),
+                Err(reason) => return Ok(Err(Progress::Held(reason))),
+            }
+        } else {
+            None
+        };
+        let post = guarded(gate, epoch, port.post(channel, piece), || {
+            Ok(journal.commit(|state| state.hand_off(card, floor, bot))?)
+        });
+        let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
+            .await
+            .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
+        return match (card, outcome) {
+            (_, Post::Created(id)) if !journal.state().has_receipt(id) => Ok(Ok(id)),
+            (Some(index), outcome) if piece.attachment.is_some() => {
+                let reason: &str = match &outcome {
+                    Post::Created(_) => "receipt already used",
+                    Post::NotSent(reason) | Post::Unknown(reason) => reason,
+                };
+                abandon_image((gate, epoch), journal, index, reason).map(Err)
+            }
+            (_, Post::Created(_)) => held(true, "receipt_already_used"),
+            (_, Post::NotSent(reason)) => {
+                commit((gate, epoch), journal, |state| {
+                    state.set_attempt(card, Attempt::Prepared)
+                })?;
+                Ok(Err(Progress::Held(reason)))
+            }
+            (_, Post::Unknown(_)) => held(false, "post_acknowledgment_missing"),
+        };
+    }
+    let state = journal.state();
+    let floor = match attempt {
+        Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
+            (floor, true, serial)
+        }
+        _ if card.is_some() => return held(false, "attempt_witness_changed"),
+        Attempt::HandedOffWithHistory { .. } => return held(false, "attempt_bot_changed"),
+        _ => {
+            let prior = state.receipts.last().map_or(key.id, |r| r.message);
+            (HistoryFloor::After(prior), false, serial)
+        }
+    };
+    match confirm_piece((gate, epoch), port, piece, bot, floor, state).await {
+        Ok(Some(id)) if !state.has_receipt(id) => Ok(Ok(id)),
+        Ok(Some(_)) => held(true, "receipt_already_used"),
+        Ok(None) => commit((gate, epoch), journal, |state| {
+            state.set_attempt(card, Attempt::Prepared);
+            state.reposted.push(serial);
+        })
+        .map(Err),
+        Err(Error::PostEvidence { ambiguous, reason }) => held(ambiguous, reason),
+        Err(error) => Err(error),
     }
 }
 
