@@ -1668,6 +1668,7 @@ adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the
 adk-runtime services::agy_acp::plan::tests::channel_input_uses_acp_regardless_of_author_but_dispatch_does_not | removed | #7651: agy_channel_input_uses_acp_only_while_it_is_enabled(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime services::agy_acp::protocol::tests::agy_native_command_terminal_output | removed | #8339: The direct stream-event adapter is gone; the recorded card decoder owns native command updates.
 adk-runtime services::agy_acp::protocol::tests::native_questions_read_their_choices_and_answer_with_an_option_id | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
+adk-runtime services::agy_acp::relay::launch::recorded_turn::tests::refused_b_does_not_replace_a_successful_terminal_or_become_successful_membership | removed | i10907-cleared-answer-mark (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::test_instance_recorded_acp_spawn_uses_declared_tmpdir | removed | #8120: 시험 서버의 agy 선언을 삭제했다. 자식 환경 차단은 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
 adk-runtime services::agy_acp::retention::retention_tests::pins_verified_unsettled_discord_and_imessage_conversation_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::agy_acp::session_files::tests::a_meta_sidecar_decides_ownership_by_its_exact_cwd | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
