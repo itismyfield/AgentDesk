@@ -47,18 +47,6 @@ fn json_count(value: &Value) -> u64 {
         .clamp(1, 50)
 }
 
-fn insert_bounded_json_string(target: &mut Map<String, Value>, payload: &Value, key: &str) {
-    if let Some(value) = json_str(payload, key) {
-        target.insert(key.to_owned(), Value::String(truncate_chars(value, 512)));
-    }
-}
-
-fn insert_json_number(target: &mut Map<String, Value>, payload: &Value, key: &str) {
-    if let Some(value) = payload.get(key).filter(|value| value.is_number()) {
-        target.insert(key.to_owned(), value.clone());
-    }
-}
-
 fn insert_bounded_string_array(target: &mut Map<String, Value>, payload: &Value, key: &str) {
     let Some(items) = payload.get(key).and_then(Value::as_array) else {
         return;
@@ -90,7 +78,9 @@ fn bounded_observation_value(payload: &Value) -> Value {
         "suggested_automation",
         "outcome_summary",
     ] {
-        insert_bounded_json_string(&mut value, payload, key);
+        if let Some(text) = json_str(payload, key) {
+            value.insert(key.to_owned(), Value::String(truncate_chars(text, 512)));
+        }
     }
     for key in [
         "count",
@@ -100,27 +90,13 @@ fn bounded_observation_value(payload: &Value) -> Value {
         "evidence_count",
         "evidence_age_ms",
     ] {
-        insert_json_number(&mut value, payload, key);
+        if let Some(number) = payload.get(key).filter(|v| v.is_number()) {
+            value.insert(key.to_owned(), number.clone());
+        }
     }
     insert_bounded_string_array(&mut value, payload, "latest_examples");
     insert_bounded_string_array(&mut value, payload, "examples");
     Value::Object(value)
-}
-
-fn default_observation_category(source_kind: &str) -> &'static str {
-    match source_kind {
-        "memento_digest" => "memento-hygiene",
-        "release_freshness" => "release-freshness",
-        _ => "routine-candidate",
-    }
-}
-
-fn default_observation_source(source_kind: &str) -> &'static str {
-    match source_kind {
-        "memento_digest" => "memento_digest",
-        "release_freshness" => "precomputed_digest",
-        _ => "precomputed_digest",
-    }
 }
 
 pub(super) fn precomputed_observation_from_kv(
@@ -130,16 +106,16 @@ pub(super) fn precomputed_observation_from_kv(
 ) -> Option<Value> {
     let payload: Value = serde_json::from_str(raw_value?.trim()).ok()?;
     let suffix = key.strip_prefix("routine_observation:").unwrap_or(key);
-    let (source_kind, key_topic) = suffix
-        .split_once(':')
-        .map(|(kind, topic)| (kind, topic))
-        .unwrap_or((suffix, suffix));
+    let (source_kind, key_topic) = suffix.split_once(':').unwrap_or((suffix, suffix));
     let topic = json_str(&payload, "topic").unwrap_or(key_topic);
     let count = json_count(&payload);
-    let category =
-        json_str(&payload, "category").unwrap_or_else(|| default_observation_category(source_kind));
-    let source =
-        json_str(&payload, "source").unwrap_or_else(|| default_observation_source(source_kind));
+    let (category, source) = match source_kind {
+        "memento_digest" => ("memento-hygiene", "memento_digest"),
+        "release_freshness" => ("release-freshness", "precomputed_digest"),
+        _ => ("routine-candidate", "precomputed_digest"),
+    };
+    let category = json_str(&payload, "category").unwrap_or(category);
+    let source = json_str(&payload, "source").unwrap_or(source);
     let signature = json_str(&payload, "signature")
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("{category}:{topic}"));
@@ -151,31 +127,18 @@ pub(super) fn precomputed_observation_from_kv(
         .and_then(Value::as_u64)
         .unwrap_or_else(|| if count >= 5 { 2 } else { 1 })
         .clamp(1, 2);
-    let latest_examples = payload
-        .get("latest_examples")
-        .or_else(|| payload.get("examples"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|example| truncate_chars(example.trim(), 80))
-                .filter(|example| !example.is_empty())
-                .take(3)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let example_suffix = if latest_examples.is_empty() {
-        String::new()
-    } else {
-        format!("; latest examples: {}", latest_examples.join(" | "))
-    };
-    let summary = truncate_chars(
-        &format!("{topic}: {count} digest signal(s){example_suffix}"),
-        240,
-    );
     let value = bounded_observation_value(&payload);
-
+    let example_key = if payload.get("latest_examples").is_some() {
+        "latest_examples"
+    } else {
+        "examples"
+    };
+    let mut summary = format!("{topic}: {count} digest signal(s)");
+    if let Some(items) = value[example_key].as_array() {
+        let examples = items.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        summary.push_str("; latest examples: ");
+        summary.push_str(&examples.join(" | "));
+    }
     Some(serde_json::json!({
         "key": key,
         "value": value,
@@ -183,7 +146,7 @@ pub(super) fn precomputed_observation_from_kv(
         "source": source,
         "category": category,
         "signature": signature,
-        "summary": summary,
+        "summary": truncate_chars(&summary, 240),
         "weight": weight,
         "occurrences": count,
         "evidence_ref": format!("kv_meta:{key}"),

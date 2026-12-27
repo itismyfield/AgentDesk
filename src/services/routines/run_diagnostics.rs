@@ -1,6 +1,7 @@
 pub(super) mod formatting;
 use super::runtime::RoutineRunOutcome;
 use super::store::{ClaimedRoutineRun, RoutineStore};
+use super::text::compact_multiline;
 use formatting::*;
 use serde_json::Value;
 async fn record(store: &RoutineStore, run_id: &str, key: &str, text: &str) {
@@ -56,7 +57,13 @@ pub async fn started(
     let instance_id = instance_id
         .filter(|id| !id.trim().is_empty())
         .unwrap_or("unknown");
-    let mut section = run_started_section(claimed);
+    let script = script_ref_for_message(&claimed.script_ref, 120);
+    let mut section = run_section(
+        "루틴 실행 시작",
+        &claimed.name,
+        &claimed.run_id,
+        &format!("script: {script}"),
+    );
     section.push_str(&format!(
         "\nrun_id: {}\nentry_path: {entry_path}\ninstance_id: {instance_id}",
         claimed.run_id,
@@ -72,7 +79,15 @@ pub async fn inputs(
     checkpoint: Option<&Value>,
     trigger: Option<&Value>,
 ) {
-    let mut inputs = run_js_inputs_section(claimed, observations, inventory, checkpoint);
+    let checkpoint = checkpoint
+        .map(checkpoint_state_summary)
+        .unwrap_or_else(|| "없음".to_owned());
+    let mut inputs = run_section(
+        "루틴 JS 처리 준비",
+        &claimed.name,
+        &claimed.run_id,
+        &format!("observations: {observations}\ninventory: {inventory}\ncheckpoint: {checkpoint}"),
+    );
     if let Some(trigger) = trigger {
         let source = trigger["source"].as_str().unwrap_or_default();
         let status = trigger["status"].as_str().unwrap_or("received");
@@ -89,13 +104,31 @@ pub async fn action(
     prompt: Option<&str>,
     checkpoint_update: bool,
 ) {
-    record(
-        store,
+    let checkpoint = if checkpoint_update {
+        "있음"
+    } else {
+        "없음"
+    };
+    let mut details = format!("action: \"{action}\"\ncheckpoint: {checkpoint}");
+    if let Some(summary) = nonempty(summary) {
+        details.push_str(&format!(
+            "\n\n[요약]\njs: {}",
+            compact_multiline(summary, 600)
+        ));
+    }
+    if let Some(prompt) = nonempty(prompt) {
+        details.push_str(&format!(
+            "\n\n[프롬프트]\nagent: {}",
+            compact_multiline(prompt, 900)
+        ));
+    }
+    let section = run_section(
+        "루틴 JS 처리 결과",
+        &claimed.name,
         &claimed.run_id,
-        "js_action",
-        &run_js_action_section(claimed, action, summary, prompt, checkpoint_update),
-    )
-    .await
+        &details,
+    );
+    record(store, &claimed.run_id, "js_action", &section).await
 }
 
 pub async fn outcome(store: &RoutineStore, outcome: &RoutineRunOutcome) {
