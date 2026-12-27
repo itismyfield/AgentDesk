@@ -120,6 +120,15 @@ pub(in crate::services::discord) async fn begin<C>(
     let mut state = store.lock().await;
     let settlement = state.settlement();
     let active = snapshot.active_user_message_id.map(|id| id.get());
+    let opener = match turn {
+        ControlTurn::Restarted {
+            codex_opener: Some(row),
+            ..
+        } => settlement
+            .attempts()
+            .find_map(|(id, _)| (settlement.user_receipt(id)?.0 == row).then_some(id)),
+        _ => None,
+    };
     let matches = settlement.attempts().filter_map(|(id, candidate)| {
         let attr = candidate.attribution.as_ref()?;
         let phase = &candidate.phase;
@@ -133,13 +142,14 @@ pub(in crate::services::discord) async fn begin<C>(
             ControlTurn::Restarted {
                 execution,
                 turn_nonce,
-                codex_opener,
+                ..
             } => {
                 let owned = match &attr.owning_episode {
                     Some(e) => turn_nonce == Some(e.turn_nonce.as_str()),
-                    None => settlement.user_receipt(id)?.0 == codex_opener?,
+                    None => opener.is_some(),
                 };
                 owned
+                    && opener.is_none_or(|opener| opener == id)
                     && phase.may_have_sent()
                     && phase.unresolved()
                     && execution.holds_target(&json!(attr.key.attempt.target))
