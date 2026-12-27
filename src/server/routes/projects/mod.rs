@@ -5,7 +5,7 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -431,11 +431,22 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
     let (pipeline, workspace) = current(&scope, &id).await?;
     let saved = pipelines::candidates(&scope.pool, &id).await;
     let saved = saved.map_err(error)?;
-    let options = scope
-        .config
-        .workspaces
-        .get(&workspace)
-        .map(|ws| pipeline_options::list(&ws.tools, &pipeline.definition, &saved));
+    let Some(ws) = scope.config.workspaces.get(&workspace) else {
+        let options = None;
+        return Ok(Json(PipelineResponse { pipeline, options }));
+    };
+    let mut agents = BTreeSet::from([ws.decision_agent.as_str()]);
+    agents.extend(saved.iter().filter_map(|by| by["agent"].as_str()));
+    let mut threads = Vec::new();
+    for agent in agents {
+        let channels = scope.channels(agent).await?;
+        for provider in channels.iter().flat_map(|by| by.owner_providers()) {
+            threads.push(json!({"agent": agent, "provider": provider.as_str()}));
+        }
+    }
+    threads.extend(saved.into_iter().filter(|by| by["lane"].is_null()));
+    let options = pipeline_options::list(&ws.tools, &pipeline.definition, &threads);
+    let options = Some(options);
     Ok(Json(PipelineResponse { pipeline, options }))
 }
 

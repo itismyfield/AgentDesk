@@ -246,8 +246,7 @@ impl Executor {
     pub fn tool(&self) -> Option<&String> {
         match self {
             Self::Tool(call) => Some(&call.tool),
-            Self::Agent(by) => by.lane.as_ref(),
-            Self::Decision => None,
+            Self::Agent(_) | Self::Decision => None,
         }
     }
 }
@@ -321,12 +320,11 @@ impl Run {
     }
 
     pub fn occupies_item_seat(&self) -> bool {
-        let called = self.check_after.is_none() || self.resource_held && self.agent().is_some();
         self.owner == Owner::Server
             && self.executor != Executor::Decision
             && self.open()
             && self.state != State::Unknown
-            && called
+            && self.check_after.is_none()
             && !self.excused()
     }
 

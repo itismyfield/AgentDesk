@@ -537,7 +537,7 @@ impl Case {
             match (desk.load)(stage, role, by) {
                 Err("not_asked") if reason != NO_CANDIDATE => continue,
                 _ if full.is_some_and(Run::limited) => reason = "provider_limited",
-                _ if full.is_some() => reason = "lane_full",
+                _ if full.is_some() => reason = "agent_runs_full",
                 Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
                 Err(blocked) => reason = blocked,
             }

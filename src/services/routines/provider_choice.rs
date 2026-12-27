@@ -95,7 +95,7 @@ impl AgentProviderChannels {
         }
     }
 
-    pub(super) fn owner_providers(&self) -> Vec<ProviderKind> {
+    pub fn owner_providers(&self) -> Vec<ProviderKind> {
         let configured = self
             .bindings
             .provider_channels
