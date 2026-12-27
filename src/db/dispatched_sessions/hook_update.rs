@@ -1,37 +1,12 @@
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    CanonicalSessionIdentity, HookSessionUpsertError, HookSessionUpsertOutcome, SessionEvidence,
-    SessionIdentityConflictKind, conflict, database_error, preserve_alias, retired_revival_fence,
+    CanonicalSessionIdentity, HookSessionUpsertError, SessionIdentityConflictKind, conflict,
+    database_error,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
-pub(super) async fn update_existing(
-    tx: &mut Transaction<'_, Postgres>,
-    target: SessionEvidence,
-    params: &HookSessionUpsert<'_>,
-    identity: Option<CanonicalSessionIdentity<'_>>,
-    alias_nonce: Option<&str>,
-) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
-    update_target(tx, target.id, params, identity, alias_nonce).await?;
-    preserve_alias(tx, params.session_key, target.id).await?;
-    Ok((
-        HookSessionUpsertOutcome {
-            inserted: false,
-            session_key: target.session_key,
-        },
-        target.id,
-    ))
-}
-
-fn actor_state_changed() -> HookSessionUpsertError {
-    conflict(
-        SessionIdentityConflictKind::OwnershipMismatch,
-        "hook session actor state changed after observation",
-    )
-}
-
-async fn update_target(
+pub(super) async fn update_target(
     tx: &mut Transaction<'_, Postgres>,
     session_id: i64,
     params: &HookSessionUpsert<'_>,
@@ -39,7 +14,7 @@ async fn update_target(
     expected_terminal_nonce: Option<&str>,
 ) -> Result<(), HookSessionUpsertError> {
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
-    let updated = sqlx::query(concat!(
+    let updated = sqlx::query(
         "UPDATE sessions SET
             status = CASE
               WHEN lower($2) = 'idle' OR (lower($2) = 'awaiting_bg'
@@ -82,9 +57,11 @@ async fn update_target(
             last_heartbeat = NOW()
          WHERE id = $1
            AND (NOT $18 OR active_turn_nonce IS NOT DISTINCT FROM $19)
-           AND ",
-        retired_revival_fence!(),
-    ))
+           AND NOT (lower($2) = 'turn_active'
+                    AND (hosted_execution->>'state') IS NOT DISTINCT FROM 'retired'
+                    AND status IS DISTINCT FROM 'turn_active'
+                    AND ($16::TEXT IS NULL OR $16 IS NOT DISTINCT FROM active_turn_nonce))",
+    )
     .bind(session_id)
     .bind(params.status)
     .bind(params.instance_id)
@@ -108,7 +85,10 @@ async fn update_target(
     .await
     .map_err(database_error)?;
     if updated.rows_affected() == 0 && terminal_actor_fenced {
-        return Err(actor_state_changed());
+        return Err(conflict(
+            SessionIdentityConflictKind::OwnershipMismatch,
+            "hook session actor state changed after observation",
+        ));
     }
     Ok(())
 }
