@@ -1,4 +1,4 @@
-use super::super::parser::herdr_terminal_tests::{event, herdr_token, reply, running_turn};
+use super::super::parser::hosted_terminal_tests::{event, hosted_token, reply, running_turn};
 use super::*;
 
 #[test]
@@ -14,7 +14,7 @@ fn completion_keeps_read_offset_ahead_of_accepted_records() {
         earlier.len() as u64,
         None,
         tx,
-        Some(herdr_token(false)),
+        Some(hosted_token(false)),
         || true,
         None,
     )

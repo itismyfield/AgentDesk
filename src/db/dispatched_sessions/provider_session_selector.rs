@@ -153,6 +153,7 @@ impl HostedExecution {
     pub async fn claim_turn_pg(
         &self,
         pool: &PgPool,
+        raw: &serde_json::Value,
         turn_nonce: Option<String>,
     ) -> Result<bool, sqlx::Error> {
         let owner = &self.owner;
@@ -169,7 +170,7 @@ impl HostedExecution {
         .bind(&owner.channel_id)
         .bind(&owner.discord_token_hash)
         .bind(&owner.owner_node)
-        .bind(Json(self))
+        .bind(raw)
         .bind(turn_nonce)
         .fetch_one(pool)
         .await

@@ -3,11 +3,11 @@
 from . import health_readiness
 
 
-STAGES = ("health_read", "detail_readiness", "herdr_readiness", "herdr_status",
+STAGES = ("health_read", "detail_readiness",
           "writer_not_ready", "busy", "reset_state", "preflight")
 STATUSES = ("healthy", "degraded", "unhealthy")
 CODES = ("turn_presence_unknown", "tui_o:reader_retention_stalled", "tui_o",
-         "o_stall", "pending_queue_depth", "e2e_cell_alarm", "herdr", "unclassified")
+         "o_stall", "pending_queue_depth", "e2e_cell_alarm", "unclassified")
 SCOPES = ("target", "foreign", "unknown")
 
 
@@ -26,7 +26,7 @@ def bounded(value):
     if isinstance(reasons, list):
         pairs = {(reason["code"], reason["scope"]) for reason in reasons
                  if isinstance(reason, dict) and reason.get("code") in CODES and reason.get("scope") in SCOPES}
-        pairs = {(code, scope) for code, scope in pairs if code not in ("herdr", "unclassified") or scope == "unknown"}
+        pairs = {(code, scope) for code, scope in pairs if code != "unclassified" or scope == "unknown"}
         result["reasons"] = [{"code": code, "scope": scope} for code, scope in sorted(pairs)]
     return result
 

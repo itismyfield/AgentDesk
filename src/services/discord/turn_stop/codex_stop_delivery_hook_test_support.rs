@@ -1,4 +1,4 @@
-use super::codex_stop_delivery::{HerdrDelivery, HerdrNotSent, HerdrStop};
+use super::codex_stop_delivery::{HostedDelivery, HostedNotSent, HostedStop};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -14,11 +14,11 @@ pub(crate) type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 
 pub static BEFORE_LATE_STOP: Mutex<Option<Step>> = Mutex::new(None);
 
 thread_local! {
-    pub static AFTER_HERDR_INTENT: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+    pub static AFTER_HOSTED_INTENT: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
 }
 
-pub async fn after_herdr_intent() {
-    if let Some(step) = AFTER_HERDR_INTENT.with_borrow_mut(Option::take) {
+pub async fn after_hosted_intent() {
+    if let Some(step) = AFTER_HOSTED_INTENT.with_borrow_mut(Option::take) {
         step.await;
     }
 }
@@ -57,12 +57,12 @@ pub static REACHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub type Exit = Box<dyn FnOnce() + Send>;
 pub static EXIT: Mutex<Option<(Cut, Exit)>> = Mutex::new(None);
 
-fn word(delivery: Result<HerdrDelivery, HerdrNotSent>) -> &'static str {
-    let delivery = delivery.unwrap_or_else(HerdrDelivery::NotSent);
-    HerdrStop::Requested(delivery).observation().delivery
+fn word(delivery: Result<HostedDelivery, HostedNotSent>) -> &'static str {
+    let delivery = delivery.unwrap_or_else(HostedDelivery::NotSent);
+    HostedStop::Requested(delivery).observation().delivery
 }
 
-pub(crate) fn reached(cut: Cut, delivery: Option<Result<HerdrDelivery, HerdrNotSent>>) {
+pub(crate) fn reached(cut: Cut, delivery: Option<Result<HostedDelivery, HostedNotSent>>) {
     if std::env::var_os(PHASE).is_none() {
         return;
     }

@@ -1,9 +1,9 @@
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::session_host::thread_host::{
     PolicyHost, current_execution_cached, parent_policy,
 };
 
-pub fn endpoint(destination: u64) -> Option<HerdrLaunchEndpoint> {
+pub fn endpoint(destination: u64) -> Option<HostedLaunchEndpoint> {
     let PolicyHost::Hosted {
         endpoint,
         via_parent,
