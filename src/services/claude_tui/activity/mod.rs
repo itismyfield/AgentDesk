@@ -446,6 +446,9 @@ pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     observe_with(session, clock(session), false, None, read_caught_up).background
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub static FINAL_HOOK_DURING_STOP: Mutex<Option<String>> = Mutex::new(None);
+
 pub fn observe_for_stop(session: &str, reported: Option<Osc7501State>) -> Snapshot {
     poll::start();
     observe_with(session, clock(session), true, reported, read_caught_up)
@@ -514,6 +517,16 @@ fn observe_with(
     }
     let snapshot = make_snapshot(source, entry, now, explicit_stop, reported);
     drop(state);
+    #[cfg(any(test, feature = "test-support"))]
+    if explicit_stop
+        && FINAL_HOOK_DURING_STOP
+            .lock()
+            .unwrap()
+            .take_if(|s| s == session)
+            .is_some()
+    {
+        deliver_hook_for_tests(session, super::hook_server::HookEventKind::Stop, None);
+    }
     if snapshot.current() {
         snapshot
     } else {
