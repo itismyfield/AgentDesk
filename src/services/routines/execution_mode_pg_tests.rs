@@ -5,7 +5,7 @@ use std::sync::{
 
 use chrono::{Duration, Utc};
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{ChannelId, CreateMessage, Http};
+use poise::serenity_prelude::{ChannelId, Http};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -13,8 +13,8 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::services::routines::execution_mode::{
     ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
@@ -763,7 +763,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         &'a self,
         target: &'a RoutineInputTarget,
         channel: u64,
-        content: String,
+        content: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async move {
             assert!(Arc::ptr_eq(&target.owner_http, &self.http));
@@ -776,11 +776,11 @@ impl RoutineBotHttpPort for InputBotHttp {
                     "parent must be available for the first notice before the turn starts",
                 );
             }
-            let message = ChannelId::new(channel)
-                .send_message(&*target.owner_http, CreateMessage::new().content(content))
+            let result = crate::services::discord::health::HealthRegistry::new()
+                .post_notice(target, channel, content)
                 .await;
             self.completed_posts.fetch_add(1, Ordering::SeqCst);
-            Ok(message?.id.get())
+            result
         })
     }
 
@@ -916,15 +916,19 @@ async fn attach_input(
     record.id
 }
 
-fn posted_bodies(mock: &MockDiscord, channel: u64) -> Vec<String> {
+fn posted_messages(mock: &MockDiscord, channel: u64) -> Vec<Value> {
     let path = format!("POST /api/v10/channels/{channel}/messages ");
     mock.requests_for(channel)
         .iter()
         .filter_map(|request| request.strip_prefix(&path))
-        .map(|body| {
-            let body: Value = serde_json::from_str(body).unwrap();
-            body["content"].as_str().unwrap().to_owned()
-        })
+        .map(|body| serde_json::from_str(body).unwrap())
+        .collect()
+}
+
+fn posted_bodies(mock: &MockDiscord, channel: u64) -> Vec<String> {
+    posted_messages(mock, channel)
+        .into_iter()
+        .map(|body| body["content"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -1363,14 +1367,21 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
     let store = store(&pool);
     let temp = tempfile::tempdir().unwrap();
     let check = temp.path().join("check");
-    std::fs::write(&check, "#!/bin/sh\nprintf 'x' >> checks\necho ready\n").unwrap();
+    std::fs::write(
+        &check,
+        "#!/bin/sh\nprintf 'x' >> checks\nprintf 'first\\nsecond\\n'\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = temp.path().join("window.js");
     std::fs::write(&path, r#"agentdesk.routines.register({
         name: "window",
         metadata: { check: { entrypoint: "check", oncePerWindow: true,
             window: {days: ["Fri"], start: "10:00", end: "14:00"} } },
-        tick() { return {action:"agent",prompt:"brief",checkpoint:{checkpointAfterDelivery:{cursor:"advanced"}}}; }
+        tick(ctx) {
+            const seen = ctx.trigger.stdout.trim();
+            return {action:"agent",prompt:`brief\n\n[감지 내용]\n${seen}`,checkpoint:{checkpointAfterDelivery:{seen}}};
+        }
     });"#).unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let script_ref = loader.load_script(temp.path(), &path).unwrap();
@@ -1405,7 +1416,8 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].status, expected, "{outcomes:?}");
         if expected != "skipped" {
-            bot.assert_start(PARENT, "brief", &routine.id, &outcomes[0].run_id, 1);
+            let prompt = "brief\n\n[감지 내용]\nfirst\nsecond";
+            bot.assert_start(PARENT, prompt, &routine.id, &outcomes[0].run_id, 1);
         }
         if expected == "failed" {
             let unchanged = store.get_routine(&routine.id).await.unwrap().unwrap();
@@ -1426,7 +1438,7 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
         .unwrap()
         .checkpoint
         .unwrap();
-    assert_eq!(checkpoint["cursor"], "advanced");
+    assert_eq!(checkpoint["seen"], "first\nsecond");
     assert_eq!(
         checkpoint["$adk"]["quiet_until"]
             .as_str()
@@ -1435,10 +1447,66 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
             .unwrap(),
         now + Duration::hours(3)
     );
-    assert_eq!(posted_bodies(&mock, PARENT).len(), 2);
+    let posts = posted_messages(&mock, PARENT);
+    assert_eq!(posts.len(), 2);
+    for post in posts {
+        assert!(post.get("content").is_none(), "{post}");
+        assert_eq!(
+            post["components"][0]["components"],
+            json!([{"type":10,"content":"**window**\nfirst\nsecond"}])
+        );
+    }
     assert_no_outbox(&pool).await;
     pool.close().await;
     db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tick_keeps_unselected_check_lines_out_of_discord_pg() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let check = dir.path().join("check");
+    std::fs::write(&check, "#!/bin/sh\necho first\necho internal-only\n").unwrap();
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("selected.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+        name: "selected", metadata: {check: {entrypoint: "check"}},
+        tick(ctx) {
+            return {action:"agent", prompt:ctx.trigger.stdout.split("\n")[0]};
+        }
+    });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script = loader.load_script(dir.path(), &path).unwrap();
+    let id = attach_input(
+        &store,
+        &script,
+        Some(RoutineExecutionMode::Channel),
+        Some(true),
+    )
+    .await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let (_, runs) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(runs[0].status, "succeeded");
+    bot.assert_start(PARENT, "first", &id, &runs[0].run_id, 1);
+    let posts = posted_messages(&mock, PARENT);
+    assert_eq!(posts.len(), 1);
+    let sent = posts[0].to_string();
+    pool.close().await;
+    db.drop().await;
+    assert!(sent.contains("first"));
+    assert!(!sent.contains("internal-only"), "{sent}");
 }
 
 async fn assert_post_failure(
@@ -1716,9 +1784,10 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
     insert_boot_agent(&pool).await;
     let store = store(&pool);
     let dir = tempfile::tempdir().unwrap();
-    let (loader, attached_id) = attach_command_watch(&store, dir.path()).await;
+    let (loader, attached_id) =
+        attach_command_watch(&store, dir.path(), RoutineExecutionMode::Channel, true).await;
     let probe = dir.path().join("probe");
-    let mock = input_discord(None).await;
+    let mock = input_discord(Some((2, 403))).await;
     let bot = InputBotHttp::new(mock.http.clone());
     assert!(store.claim_run_now(&attached_id).await.unwrap().is_none());
 
@@ -1735,7 +1804,8 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
             .status,
         "enabled"
     );
-    std::fs::write(dir.path().join("detected"), "").unwrap();
+    let detected = "new result @everyone\nsecond https://example.invalid";
+    std::fs::write(dir.path().join("detected"), detected).unwrap();
     let make_due = || RoutinePatch {
         next_due_at: Some(Some(Utc::now() - Duration::minutes(1))),
         ..Default::default()
@@ -1803,24 +1873,37 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
             .unwrap()
             .is_none()
     );
-    let posts = posted_bodies(&mock, PARENT);
+    assert_eq!(
+        completed[0].result_json.as_ref().unwrap()["prompt_post"]["status"],
+        "failed"
+    );
+    let posts = posted_messages(&mock, PARENT);
     assert_eq!(
         posts.len(),
         2,
         "refused and accepted turns each have one notice"
     );
     for post in &posts {
-        assert_non_turn(post);
-        assert!(post.contains("Inspect the result."));
-        assert!(post.contains("new result"));
+        assert!(post.get("content").is_none());
+        assert_eq!(post["allowed_mentions"]["parse"], json!([]));
+        let suppress = poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits();
+        assert_ne!(post["flags"].as_u64().unwrap() & suppress, 0);
+        assert_eq!(
+            post["components"],
+            json!([{"type":17,"components":[
+                {"type":10,"content":format!("**watch**\n{detected}")}
+            ]}])
+        );
     }
     {
         let starts = bot.starts.lock().unwrap();
         assert_eq!(starts.len(), 2);
         for (request, attempts) in starts.iter() {
             assert_eq!(*attempts, 1);
-            assert!(request.prompt.contains("Inspect the result."));
-            assert!(request.prompt.contains("new result"));
+            assert_eq!(
+                request.prompt,
+                format!("Inspect the result.\n[감지 내용]\n{detected}")
+            );
         }
     }
     assert_no_outbox(&pool).await;
@@ -1830,9 +1913,89 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn wake_notice_keeps_one_thread_card_or_the_existing_text_pg() {
+    use crate::domain::outbound::alert_origin::strip_operational_alert_origin;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    insert_boot_agent(&pool).await;
+    let many = "first\n".to_owned() + &"item\n".repeat(12);
+    for (full, output, display) in [
+        (true, many.as_str(), Some("밀린 결정 확인")),
+        (true, many.as_str(), None),
+        (false, "private", None),
+        (true, "", None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (loader, id) =
+            attach_command_watch(&store, dir.path(), RoutineExecutionMode::Thread, full).await;
+        if let Some(name) = display {
+            store
+                .patch_routine(
+                    &id,
+                    RoutinePatch {
+                        name: Some(name.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let expected = display.unwrap_or("watch");
+        std::fs::write(dir.path().join("detected"), output).unwrap();
+        let mock = input_discord(None).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        let (_, runs) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].status, "succeeded");
+        assert!(posted_messages(&mock, PARENT).is_empty());
+        let messages = posted_messages(&mock, FIRST_THREAD);
+        assert_eq!(messages.len(), 1);
+        let path = format!("POST /api/v10/channels/{PARENT}/threads ");
+        let requests = mock.requests_for(PARENT);
+        let thread = requests
+            .iter()
+            .find_map(|request| request.strip_prefix(&path))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(thread).unwrap()["name"],
+            expected
+        );
+        let post = &messages[0];
+        if full && !output.is_empty() {
+            let text = post["components"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                text,
+                format!("**{expected}**\nfirst\n{}외 5건", "item\n".repeat(7))
+            );
+        } else {
+            let body = post["content"].as_str().unwrap();
+            assert_non_turn(body);
+            assert_eq!(
+                strip_operational_alert_origin(body).0,
+                if full {
+                    "-# ⏰ 루틴 watch 프롬프트\nInspect the result."
+                } else {
+                    "-# ⏰ 루틴 watch 실행 시작"
+                }
+            );
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
 async fn attach_command_watch(
     store: &RoutineStore,
     dir: &std::path::Path,
+    mode: RoutineExecutionMode,
+    post_prompt: bool,
 ) -> (RoutineScriptLoader, String) {
     use std::os::unix::fs::PermissionsExt;
     let manifest = dir.join("watch.js");
@@ -1844,19 +2007,16 @@ async fn attach_command_watch(
     )
     .unwrap();
     let probe = dir.join("probe");
-    std::fs::write(
-        &probe,
-        "#!/bin/sh\ntest -f detected || exit 1\nprintf 'new result'\n",
-    )
-    .unwrap();
+    std::fs::write(&probe, "#!/bin/sh\ncat detected\n").unwrap();
     std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let script_ref = loader.load_script(dir, &manifest).unwrap();
     let definition = ExecutionDefinition {
-        mode: RoutineExecutionMode::Channel,
+        mode,
         runner: RunnerSpec::quickjs(&script_ref),
     };
     let mut scheduled = routine(&script_ref, "fresh", None);
+    scheduled.post_prompt = Some(post_prompt);
     scheduled.schedule = Some("@every 60s".into());
     let attached = store
         .attach_routine_with_choice(
@@ -1885,10 +2045,11 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     insert_boot_agent(&pool).await;
     let store = store(&pool);
     let dir = tempfile::tempdir().unwrap();
-    let (loader, id) = attach_command_watch(&store, dir.path()).await;
+    let (loader, id) =
+        attach_command_watch(&store, dir.path(), RoutineExecutionMode::Channel, true).await;
     let mock = input_discord(None).await;
     let bot = InputBotHttp::new(mock.http.clone());
-    std::fs::write(dir.path().join("detected"), "").unwrap();
+    std::fs::write(dir.path().join("detected"), "new result").unwrap();
     let claims = store.claim_due_runs(1).await.unwrap();
     assert_eq!(claims.len(), 1);
     assert!(store.pause_routine(&id).await.unwrap());

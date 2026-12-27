@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { Agent, CliProvider } from "../../types";
 import type { DetailPending } from "./AgentOverlay";
 import type { Translator } from "./types";
@@ -8,11 +8,12 @@ import {
   dryRunDuplicateAgent,
 } from "../../api/agentsSetup";
 import {
-  WIZARD_STEPS,
+  CHANNEL_ID_RE,
+  WIZARD_INPUT_STEPS,
   buildSetupBody,
   buildDuplicateBody,
   detectProviderSuffix,
-  validateAllSteps,
+  validateWizardStep,
   type WizardDraft,
 } from "./setupWizardHelpers";
 
@@ -30,7 +31,7 @@ export interface AgentSetupWizardProps {
   onDone: () => void;
 }
 
-export const steps = WIZARD_STEPS;
+export const steps = [...WIZARD_INPUT_STEPS, "preview"] as const;
 
 function setupReport(value: unknown): api.AgentSetupResponse | null {
   if (!value || typeof value !== "object") return null;
@@ -73,19 +74,12 @@ export function labelForStep(step: (typeof steps)[number], tr: Translator): stri
   }
 }
 
-interface UseAgentSetupWizardStateOptions {
-  open: boolean;
-  mode: WizardMode;
-  sourceAgent?: Agent | null;
-  onDone: () => void;
-}
-
 export function useAgentSetupWizardState({
   open,
   mode,
   sourceAgent,
   onDone,
-}: UseAgentSetupWizardStateOptions) {
+}: Pick<AgentSetupWizardProps, "open" | "mode" | "sourceAgent" | "onDone">) {
   const [stepIndex, setStepIndex] = useState(0);
   const [draft, setDraft] = useState<WizardDraft>(() => buildDefaultDraft(sourceAgent));
   const [preview, setPreview] = useState<api.AgentSetupResponse | null>(null);
@@ -116,7 +110,7 @@ export function useAgentSetupWizardState({
   useEffect(() => {
     if (!open) return;
     const channelId = draft.channelId.trim();
-    if (!/^\d{10,32}$/.test(channelId)) {
+    if (!CHANNEL_ID_RE.test(channelId)) {
       setChannelName(null);
       return;
     }
@@ -152,30 +146,30 @@ export function useAgentSetupWizardState({
     }
   }, [channelName, draft.agentId, draft.provider, open]);
 
-  const validationResults = useMemo(
-    () => validateAllSteps(draft, mode),
-    [draft, mode],
-  );
-  const validationByStep = validationResults.map((result) => result.valid);
+  const validationByStep = useMemo(() => {
+    const valid = WIZARD_INPUT_STEPS.map((step) => validateWizardStep(step, draft, mode).valid);
+    return [...valid, valid.every(Boolean)];
+  }, [draft, mode]);
+  const [roleValid, discordValid, promptValid] = validationByStep;
   const currentValid = validationByStep[stepIndex];
   const currentStep = steps[stepIndex];
+  const readDraft = useEffectEvent(() => draft);
 
   useEffect(() => {
     if (!open) return;
-    const structurallyValid =
-      validationByStep[0] && validationByStep[1] && validationByStep[2];
-    if (!structurallyValid) {
+    if (!roleValid || !discordValid || !promptValid) {
       setLiveValidation(null);
       setLiveValidationError(null);
       return;
     }
+    const snapshot = readDraft();
     let cancelled = false;
     const timer = setTimeout(() => {
       setValidating(true);
       const request =
         mode === "duplicate" && sourceAgent
-          ? dryRunDuplicateAgent(sourceAgent.id, buildDuplicateBody(draft, true))
-          : dryRunSetupAgent(buildSetupBody(draft, true));
+          ? dryRunDuplicateAgent(sourceAgent.id, buildDuplicateBody(snapshot, true))
+          : dryRunSetupAgent(buildSetupBody(snapshot, true));
       request
         .then((result) => {
           if (cancelled) return;
@@ -197,9 +191,6 @@ export function useAgentSetupWizardState({
       cancelled = true;
       clearTimeout(timer);
     };
-    // We intentionally depend on individual draft fields so updates to any
-    // wizard input re-run the dry-run conflict check.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     open,
     mode,
@@ -209,9 +200,9 @@ export function useAgentSetupWizardState({
     draft.provider,
     draft.promptTemplatePath,
     draft.skillsText,
-    validationByStep[0],
-    validationByStep[1],
-    validationByStep[2],
+    roleValid,
+    discordValid,
+    promptValid,
   ]);
 
   const runPreview = useCallback(async () => {

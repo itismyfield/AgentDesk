@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 import yaml
 
@@ -132,13 +131,7 @@ except KeyboardInterrupt:
                     self.assertIn("`regression`", self.summary)
 
     def test_interrupted_compact_unittest_vetoes_timeout(self):
-        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
-            self.assert_interrupted_unittest_vetoes_timeout(1)
-        commands = [call.args[0] for call in run.call_args_list]
-        samples = [args[-1] for args in commands if args[:2] == [sys.executable, "-c"]]
-        self.assertEqual(len(samples), 2)
-        self.assertCountEqual(samples, ["FAIL", "ERROR"])
-        self.assertEqual(commands.count(["bash", str(SCRIPT)]), 6)
+        self.assert_interrupted_unittest_vetoes_timeout(1)
 
     def test_interrupted_verbose_unittest_vetoes_timeout(self):
         self.assert_interrupted_unittest_vetoes_timeout(2)

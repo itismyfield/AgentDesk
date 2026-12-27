@@ -7,14 +7,8 @@ use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChannelKind {
-    Channel,
-    Direct,
-}
-
 pub struct ChannelContext {
-    kind: ChannelKind,
+    direct: bool,
     name: Option<String>,
     category: Option<String>,
     provider: Option<String>,
@@ -28,16 +22,9 @@ impl ChannelContext {
         provider: &ProviderKind,
         direct: bool,
     ) -> Self {
-        let kind = if direct {
-            ChannelKind::Direct
-        } else {
-            ChannelKind::Channel
-        };
         Self {
-            kind,
-            name: name
-                .filter(|_| kind != ChannelKind::Direct)
-                .map(str::to_owned),
+            direct,
+            name: name.filter(|_| !direct).map(str::to_owned),
             category: category.map(str::to_owned),
             provider: Some(provider.as_str().to_owned()),
             literal: None,
@@ -49,11 +36,7 @@ impl ChannelContext {
 impl From<&str> for ChannelContext {
     fn from(context: &str) -> Self {
         Self {
-            kind: if context.trim() == "Discord context: DM" {
-                ChannelKind::Direct
-            } else {
-                ChannelKind::Channel
-            },
+            direct: context.trim() == "Discord context: DM",
             name: None,
             category: None,
             provider: None,
@@ -88,7 +71,7 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
 
 impl ChannelVm<'_> {
     pub(super) fn render(&self) -> Option<Rendered> {
-        let direct = self.context.kind == ChannelKind::Direct;
+        let direct = self.context.direct;
         let choices = !direct && session_choices(self.context.provider.as_deref(), self.id);
         let values = Bindings::default()
             .value("legacy_context", self.context.literal.clone())

@@ -92,29 +92,15 @@ impl TurnViewReconciler {
             if pin != expected {
                 return Ok(());
             }
-            let delivery =
-                if view.applied.is_queue_marker() && !view.legacy_queue_reactions.is_empty() {
-                    self.remove_legacy_queue_reactions(
-                        shared,
-                        target,
-                        &view.legacy_queue_reactions,
-                        &view.identity,
-                        CLASSIFIER_ABORT_SOURCE,
-                    )
-                    .await
-                } else {
-                    self.apply_diff_or_cold_terminal(
-                        shared,
-                        target,
-                        view.applied,
-                        TurnViewState::None,
-                        false,
-                        &view.legacy_queue_reactions,
-                        &view.identity,
-                        CLASSIFIER_ABORT_SOURCE,
-                    )
-                    .await
-                };
+            let delivery = self
+                .apply_view_change(
+                    shared,
+                    target,
+                    &view,
+                    TurnViewState::None,
+                    CLASSIFIER_ABORT_SOURCE,
+                )
+                .await;
             if delivery == TurnViewDelivery::Failed {
                 return Err("native classifier waiting view not settled".into());
             }
@@ -165,8 +151,7 @@ impl TurnViewReconciler {
     ) -> TurnViewDelivery {
         let effect =
             self.note_state_delivery_with_attempt(shared, target, owner, identity, desired, source);
-        let observe = target.kind == TurnViewTargetKind::IntakeUserMessage
-            && (desired == TurnViewState::Pending || desired.is_queue_marker());
+        let observe = reaction_set::intake_marker(target, desired).is_some();
         let (delivery, _) = crate::logging::intake_stage::after_if(observe, effect).await;
         delivery
     }
@@ -211,9 +196,7 @@ impl TurnViewReconciler {
         }
 
         let target_lock = self.target_lock(target);
-        let intake_message = if target.kind == TurnViewTargetKind::IntakeUserMessage
-            && (desired == TurnViewState::Pending || desired.is_queue_marker())
-        {
+        let intake_message = if reaction_set::intake_marker(target, desired).is_some() {
             target.message_id.get()
         } else {
             0
@@ -238,10 +221,7 @@ impl TurnViewReconciler {
         }
 
         let finalized = self.recently_finalized_state(target, owner.generation);
-        if desired.is_queue_marker()
-            && finalized.is_some()
-            && !queue_repair::allows(shared, target, None, source).await
-        {
+        if desired.is_queue_marker() && finalized.is_some() {
             tracing::debug!(
                 channel_id = target.channel_id.get(),
                 message = target.message_id.get(),
@@ -282,25 +262,14 @@ impl TurnViewReconciler {
                 return (TurnViewDelivery::Delivered, None);
             }
         }
-        if let Some(current) = current.as_ref() {
-            if desired == TurnViewState::None
-                && clear_start_attempt.is_none()
-                && !current.legacy_queue_reactions.is_empty()
-            {
-                let delivery = self
-                    .remove_legacy_queue_reactions(
-                        shared,
-                        target,
-                        &current.legacy_queue_reactions,
-                        &current.identity,
-                        source,
-                    )
-                    .await;
-                if delivery.delivered() || matches!(delivery, TurnViewDelivery::FailedPermanent) {
-                    self.discard_target_locked(target, source, &target_lock);
-                }
-                return (delivery, None);
-            }
+        let clearing_legacy = desired == TurnViewState::None
+            && clear_start_attempt.is_none()
+            && current
+                .as_ref()
+                .is_some_and(|view| !view.legacy_queue_reactions.is_empty());
+        if let Some(current) = current.as_ref()
+            && !clearing_legacy
+        {
             if desired == TurnViewState::None
                 && let Some(clear_start_attempt) = clear_start_attempt
                 && (current.owner != owner
@@ -346,11 +315,7 @@ impl TurnViewReconciler {
                 return (TurnViewDelivery::Delivered, None);
             }
             if current.owner != owner {
-                if desired == TurnViewState::Pending
-                    && current.applied == TurnViewState::Queued
-                    && current.owner.turn_id == owner.turn_id
-                {
-                } else if desired == TurnViewState::Pending || desired.is_queue_marker() {
+                if desired == TurnViewState::Pending || desired.is_queue_marker() {
                     if current.applied == desired {
                         let transferred = Self::applied_target(
                             owner,
@@ -404,53 +369,44 @@ impl TurnViewReconciler {
             }
         }
 
-        let resolved_identity = match current.as_ref() {
-            Some(current) => current.identity.clone(),
-            None => match self.resolve_identity(shared, target.kind, identity, source) {
-                Some(identity) => identity,
-                None => {
-                    display_result(target, desired, "identity_unavailable");
-                    return (TurnViewDelivery::Failed, None);
-                }
-            },
-        };
-
-        if current.is_none() && desired == TurnViewState::None {
+        let (resolved_identity, delivery) = if let Some(view) = current {
             let delivery = self
-                .apply_unknown_clear(shared, target, &resolved_identity, source)
+                .apply_view_change(shared, target, &view, desired, source)
                 .await;
-            if delivery.delivered() {
-                self.discard_target_locked(target, source, &target_lock);
-            }
-            return (delivery, None);
-        }
-
-        let applied = current
-            .as_ref()
-            .map(|entry| entry.applied)
-            .unwrap_or_else(|| {
-                if desired.terminal() {
-                    TurnViewState::Pending
-                } else {
-                    TurnViewState::None
+            (view.identity, delivery)
+        } else {
+            let Some(identity) = self.resolve_identity(shared, target.kind, identity, source)
+            else {
+                display_result(target, desired, "identity_unavailable");
+                return (TurnViewDelivery::Failed, None);
+            };
+            let mut delivery = if desired == TurnViewState::None || desired.terminal() {
+                self.apply_unknown_clear(shared, target, &identity, source)
+                    .await
+            } else {
+                TurnViewDelivery::Delivered
+            };
+            if desired == TurnViewState::None {
+                if delivery.delivered() {
+                    self.discard_target_locked(target, source, &target_lock);
                 }
-            });
-
-        let delivery = self
-            .apply_diff_or_cold_terminal(
-                shared,
-                target,
-                applied,
-                desired,
-                current.is_none(),
-                current
-                    .as_ref()
-                    .map(|entry| entry.legacy_queue_reactions.as_slice())
-                    .unwrap_or_default(),
-                &resolved_identity,
-                source,
-            )
-            .await;
+                return (delivery, None);
+            }
+            if delivery != TurnViewDelivery::FailedPermanent {
+                delivery = delivery.merge(
+                    self.apply_diff(
+                        shared,
+                        target,
+                        TurnViewState::None,
+                        desired,
+                        &identity,
+                        source,
+                    )
+                    .await,
+                );
+            }
+            (identity, delivery)
+        };
         if !delivery.delivered() {
             if matches!(delivery, TurnViewDelivery::FailedPermanent) {
                 self.discard_target_locked(target, source, &target_lock);
@@ -459,15 +415,15 @@ impl TurnViewReconciler {
         }
         if desired == TurnViewState::None {
             self.discard_target_locked(target, source, &target_lock);
-        } else if desired.terminal() {
-            let applied_target = Self::applied_target(owner, desired, resolved_identity, None);
-            self.targets.insert(target, applied_target.clone());
-            self.finalize_target_locked(target, &applied_target, source, &target_lock);
         } else {
             let applied_target =
                 Self::applied_target(owner, desired, resolved_identity, start_attempt);
             self.targets.insert(target, applied_target.clone());
-            self.persist_target(target, &applied_target, shared, source);
+            if desired.terminal() {
+                self.finalize_target_locked(target, &applied_target, source, &target_lock);
+            } else {
+                self.persist_target(target, &applied_target, shared, source);
+            }
         }
         (TurnViewDelivery::Delivered, start_attempt)
     }

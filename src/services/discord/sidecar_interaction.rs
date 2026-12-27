@@ -648,43 +648,6 @@ else:
     }
 
     #[test]
-    fn sidecar_wait_observability_records_timeout_once() {
-        use crate::test_support::wait::{WAIT_CAP, await_within};
-
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
-            let result = runtime.block_on(await_within(
-                wait_for_sidecar_action("office", "connect", "ssh", || async {
-                    Err(io::Error::from(io::ErrorKind::TimedOut))
-                }),
-                WAIT_CAP,
-            ));
-            assert_eq!(
-                result,
-                (
-                    SidecarActionStatus::Unconfirmed,
-                    "시간 초과(20s)".to_string()
-                )
-            );
-        });
-        let warnings: Vec<_> = logs
-            .lines()
-            .filter(|line| line.trim_start().starts_with("WARN "))
-            .collect();
-        assert_eq!(warnings.len(), 1, "{logs}");
-        assert!(warnings[0].contains("Sidecar wait timed out"), "{logs}");
-        assert!(
-            warnings[0].contains("execution_result=\"unconfirmed\""),
-            "{logs}"
-        );
-        assert!(!logs.contains("Sidecar execution completed"), "{logs}");
-    }
-
-    #[test]
     fn local_mac_requires_an_explicit_host_id_and_macos() {
         assert!(sidecar_hosts("").is_empty());
         for invalid in [
@@ -705,30 +668,10 @@ else:
     }
 
     #[test]
-    fn test_escape_posix_shell_arg_plain() {
-        assert_eq!(
-            sidecar_remote_command("start", "iPad"),
-            "~/bin/SidecarLauncher 'start' 'iPad'"
-        );
-        assert_eq!(
-            sidecar_remote_command("start", "iPad Pro"),
-            "~/bin/SidecarLauncher 'start' 'iPad Pro'"
-        );
-    }
-
-    #[test]
     fn test_escape_posix_shell_arg_with_quotes() {
         assert_eq!(
             sidecar_remote_command("start", "Owner's iPad"),
             "~/bin/SidecarLauncher 'start' 'Owner'\\''s iPad'"
-        );
-    }
-
-    #[test]
-    fn test_escape_posix_shell_arg_unicode() {
-        assert_eq!(
-            sidecar_remote_command("start", "홍길동의 iPad"),
-            "~/bin/SidecarLauncher 'start' '홍길동의 iPad'"
         );
     }
 

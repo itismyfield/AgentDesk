@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
 use super::discord_port::{
-    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest,
+    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest,
 };
 use super::execution_mode::RoutineExecutionMode;
 use super::provider_choice::{ProviderRoute, channel_snowflake, routine_thread_route};
 use super::store::{ClaimedRoutineRun, RoutineStore};
-use super::text::compact_multiline;
+use super::text::{compact, compact_multiline};
 use crate::domain::message_split::{
     PLAIN_MESSAGE_SPLIT_LIMIT, discord_message_units, split_message_with_limit,
 };
@@ -32,6 +32,7 @@ pub(super) async fn deliver(
     bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: &ClaimedRoutineRun,
     prompt: String,
+    detection: Option<&str>,
     checkpoint: Option<&Value>,
 ) -> InputOutcome {
     let mut result = json!({});
@@ -56,7 +57,7 @@ pub(super) async fn deliver(
         claimed_input = true;
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
         let channel = if thread {
-            let thread = target.open_thread(parent, &claimed.name).await?;
+            let thread = target.open_thread(parent, &claimed.display_name).await?;
             result["input_thread_id"] = json!(thread.to_string());
             thread
         } else {
@@ -69,16 +70,16 @@ pub(super) async fn deliver(
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
         };
-        let post = post_prompt_notice(
+        result["prompt_post"] = post_prompt_notice(
             bot_http,
             &target,
             channel,
-            &claimed.name,
+            &claimed.display_name,
             &prompt,
             post_prompt,
+            detection,
         )
         .await;
-        result["prompt_post"] = post;
         let outcome = bot_http
             .start_agent_turn(
                 &target,
@@ -140,12 +141,31 @@ pub(super) async fn agent_channel<'a>(
     Ok((agent_id, route, parent))
 }
 
-fn notice_chunks(name: &str, prompt: &str, post_prompt: bool) -> Vec<String> {
+fn notice_chunks(
+    name: &str,
+    prompt: &str,
+    post_prompt: bool,
+    detection: Option<&str>,
+) -> Vec<RoutineNotice> {
     let name = compact_multiline(name, 80);
     if !post_prompt {
-        return vec![prepend_inline_operational_alert_origin(&format!(
-            "-# ⏰ 루틴 {name} 실행 시작"
-        ))];
+        let start = format!("-# ⏰ 루틴 {name} 실행 시작");
+        return vec![RoutineNotice::Text(
+            prepend_inline_operational_alert_origin(&start),
+        )];
+    }
+    if let Some(output) = detection {
+        let mut lines = output.lines().filter(|line| !line.trim().is_empty());
+        let mut text = format!("**{name}**");
+        for line in lines.by_ref().take(8) {
+            text.push('\n');
+            text.push_str(&compact(line, 200));
+        }
+        let remaining = lines.count();
+        if remaining > 0 {
+            text.push_str(&format!("\n외 {remaining}건"));
+        }
+        return vec![RoutineNotice::Detection(text)];
     }
     let header = format!("-# ⏰ 루틴 {name} 프롬프트");
     let digits = prompt.len().max(1).ilog10() as usize + 1;
@@ -158,12 +178,11 @@ fn notice_chunks(name: &str, prompt: &str, post_prompt: bool) -> Vec<String> {
         .into_iter()
         .enumerate()
         .map(|(i, chunk)| {
-            let index = if total > 1 {
-                format!(" ({}/{total})", i + 1)
+            RoutineNotice::Text(if total == 1 {
+                format!("{marked_header}\n{chunk}")
             } else {
-                String::new()
-            };
-            format!("{marked_header}{index}\n{chunk}")
+                format!("{marked_header} ({}/{total})\n{chunk}", i + 1)
+            })
         })
         .collect()
 }
@@ -175,9 +194,10 @@ async fn post_prompt_notice(
     name: &str,
     prompt: &str,
     post_prompt: bool,
+    detection: Option<&str>,
 ) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let chunks = notice_chunks(name, prompt, post_prompt);
+    let chunks = notice_chunks(name, prompt, post_prompt, detection);
     let total = chunks.len();
     let mut ids = Vec::new();
     let mut failure = None;
