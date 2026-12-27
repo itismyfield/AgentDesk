@@ -1322,6 +1322,14 @@ class BaseDiff(Fixture):
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
 
+    def test_conflicting_removal_files_fail_base_diff(self):
+        self.same_plans()
+        for name in ("one", "two"):
+            self.write(f"test-removals/{name}.txt", f"{BIN} m::a | removed | {name}\n")
+        rc, err = self.diff(SHA)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("two.txt:1: agentdesk m::a removed is listed twice", err)
+
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
         self.plan_ok(["m::a"], workers=1)
@@ -1619,6 +1627,23 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 class BaseDiffScript(ScriptRepo):
     from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
+
+    def test_removal_files_and_legacy_list_share_the_comparison_base(self):
+        directory = "repo/scripts/ci/test-removals"
+        self.write(f"{directory}/old.txt", f"{BIN} m::* | removed | previous batch\n")
+        self.base_sha = self.commit(self.LIB, "previous batch")
+        self.git("update-ref", "refs/remotes/origin/main", self.base_sha)
+        self.write("repo/scripts/ci/test-removal-justifications.txt", f"{BIN} m::b | removed | obsolete")
+        shared = f"{BIN} m::shared | removed | duplicate"
+        self.write(f"{directory}/one.txt", shared + f"\n{BIN} m::c | removed | redundant")
+        self.write(f"{directory}/two.txt", shared + f"\n{BIN} m::d | removed | merged")
+        head = self.head_plan(["m::a"])
+        base = self.baseline(["m::a", "m::b", "m::c", "m::d", "m::e", "m::shared"])
+        rc, out, _, _ = self.run_script(head, **self.main_success(base))
+        self.assertEqual(rc, 1, out)
+        diff = json.loads((self.dir / "nextest/base/diff.json").read_text())
+        self.assertEqual(diff["unjustified"], [f"{BIN} m::e | removed"])
+        self.assertIn(f"{BIN} m::* | removed", diff["landed_justifications"])
 
     def test_main_baseline_is_used_when_it_matches(self):
         head = self.head_plan(["m::a", "m::b"])
