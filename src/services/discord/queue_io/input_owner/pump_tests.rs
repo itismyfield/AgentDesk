@@ -111,6 +111,7 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
     use super::super::refusal::{Cause, NoKey};
     use crate::services::claude_tui::owner_input as scope;
 
+    const PHYSICAL: &str = "/pump#t0";
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
     let (first, ..) = admitted(&registry, 7_272_486, "first").await;
@@ -128,13 +129,13 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
             let owner = slot.as_mut().unwrap();
             let key = owner.active_attempt()?;
             let mut lease = owner.arm_bootstrap(&key, 10_000)?.consume(&key)?;
-            lease.add_physical("herdr_core:shared-physical-9101".into())?;
+            lease.add_physical(format!("{}:{PHYSICAL}", key.attempt.target.host))?;
             Ok(lease)
         })
         .await
         .unwrap();
     let leaf: Leaf = Box::new(|_| {
-        scope::bind_writer("shared-physical-9101")?;
+        scope::bind_writer(PHYSICAL)?;
         match scope::ready_payload() {
             Err(scope::ReadyRefusal::Lease(_)) => Ok(Completion::Held(NoKey::new(
                 Cause::WriterBusy,

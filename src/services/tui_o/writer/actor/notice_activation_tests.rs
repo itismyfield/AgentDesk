@@ -576,6 +576,7 @@ fn running(nonce: &str) {
     location.execution_node = "node".into();
     location.endpoint_config_key = "node-endpoint".into();
     location.socket_addr = "/adk/hosted/agentdesk.sock".into();
+    location.named_session = crate::domain::provider::naming::build_hosted_session_name(CHANNEL);
     assert!(session_host::restore_execution_fence(&stored));
 }
 
