@@ -7,7 +7,7 @@ use super::super::model::CreateSpec;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
+use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
@@ -153,7 +153,7 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
                     clear.await;
                 }
                 let cleared =
-                    clear_retired_selector_pg(&rig.pool, rig.row().session_id(), &rig.record())
+                    clear_after_retirement_pg(&rig.pool, rig.row().session_id(), &rig.record())
                         .await;
                 assert_eq!(cleared, Ok(true), "{case}");
                 assert_eq!(rig.turn(), Ok(()), "{case}");

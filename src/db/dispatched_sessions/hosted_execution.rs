@@ -67,6 +67,23 @@ impl PartialEq for HostedObservation {
 }
 
 impl HostedObservation {
+    pub(super) fn execution(&self) -> Option<(&HostedExecution, &Value)> {
+        let HostedRecord::Known(record) = &self.record else {
+            return None;
+        };
+        Some((record, self.raw.as_ref()?))
+    }
+
+    pub async fn retired_pg(pool: &PgPool, id: i64, expected: &HostedExecution) -> Option<Self> {
+        let HostedLookup::Found(row) = load_hosted_row_pg(pool, id, None, None).await else {
+            return None;
+        };
+        let (record, _) = row.execution()?;
+        let mut retired = expected.clone();
+        retired.state = HostedState::Retired;
+        (record == &retired).then_some(row)
+    }
+
     pub fn session_id(&self) -> i64 {
         self.session_id
     }
@@ -99,7 +116,7 @@ impl HostedObservation {
         &self,
         pool: &PgPool,
     ) -> Result<Option<super::ProviderSessionIds>, String> {
-        let (Some(raw), HostedRecord::Known(record)) = (&self.raw, &self.record) else {
+        let Some((record, raw)) = self.execution() else {
             return Ok(None);
         };
         super::provider_session_selector::load_for_hosted_execution_pg(
@@ -706,13 +723,7 @@ impl CleanupRow {
         })
     }
 
-    fn observed(self, mut record: HostedRecord, status: Option<String>) -> HostedObservation {
-        if let HostedRecord::Known(execution) = &mut record
-            && execution.on_retired_host()
-        {
-            execution.state = HostedState::Retired;
-        }
-
+    fn observed(self, record: HostedRecord, status: Option<String>) -> HostedObservation {
         HostedObservation {
             session_id: self.id,
             session_key: self.session_key,

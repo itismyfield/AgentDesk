@@ -137,7 +137,7 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
 
 mod retired_selector {
     use super::*;
-    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
+    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
     };
@@ -629,7 +629,7 @@ mod retired_selector {
             let mut other_owner = record.clone();
             other_owner.owner.logical_key = "AgentDesk-claude-another".into();
             for other in [&other_nonce, &other_owner] {
-                let cleared = clear_retired_selector_pg(&seeded.pool, id, other).await;
+                let cleared = clear_after_retirement_pg(&seeded.pool, id, other).await;
                 assert_eq!(cleared, Ok(false), "{other:?}");
                 let mut report = ClearReport::default();
                 super::super::super::clear_teardown::note_retired_selector(cleared, &mut report);
@@ -638,13 +638,13 @@ mod retired_selector {
             }
             sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', '\"bound\"') WHERE id = $1")
                 .bind(id).execute(&seeded.pool).await.unwrap();
-            let live = clear_retired_selector_pg(&seeded.pool, id, &record).await;
+            let live = clear_after_retirement_pg(&seeded.pool, id, &record).await;
             assert_eq!(live, Ok(false), "a live execution keeps its selector");
             assert_eq!(seeded.selected().await.as_deref(), Some(SELECTOR));
             sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', '\"retired\"') WHERE id = $1")
                 .bind(id).execute(&seeded.pool).await.unwrap();
 
-            let exact = clear_retired_selector_pg(&seeded.pool, id, &record).await;
+            let exact = clear_after_retirement_pg(&seeded.pool, id, &record).await;
 
             assert_eq!(exact, Ok(true));
             let mut report = ClearReport::default();

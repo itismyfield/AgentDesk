@@ -179,8 +179,10 @@ impl HostedExecution {
         let at = self.location.as_ref().map(|at| at.host.as_str());
         let launch = self.launch.as_ref().map(|launch| launch.host.as_str());
         self.external().is_none()
-            && at.or(launch) == Some(RETIRED_HOST)
-            && launch.or(at) == Some(RETIRED_HOST)
+            && at
+                .into_iter()
+                .chain(launch)
+                .all(|host| host == RETIRED_HOST)
     }
 
     pub fn bound_as(&self, current: &Self) -> bool {
@@ -300,7 +302,15 @@ impl HostedRecord {
             .then(|| serde_json::from_value::<Box<HostedExecution>>(raw.clone()).ok())
             .flatten()
             .filter(|record| record.is_consistent());
-        known.map_or_else(|| Self::Unknown(raw.clone()), Self::Known)
+        known.map_or_else(
+            || Self::Unknown(raw.clone()),
+            |mut record| {
+                if record.on_retired_host() {
+                    record.state = HostedState::Retired;
+                }
+                Self::Known(record)
+            },
+        )
     }
 
     pub(crate) fn deletable(&self) -> bool {

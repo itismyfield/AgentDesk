@@ -6,7 +6,7 @@ use uuid::Uuid;
 #[cfg(unix)]
 use super::HookSessionUpsert;
 #[cfg(unix)]
-use super::hosted_execution::{HostedExecution, HostedOwner};
+use super::hosted_execution::{HostedObservation, HostedOwner};
 #[cfg(unix)]
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
@@ -158,11 +158,12 @@ pub async fn set_for_channel_pg(
 #[cfg(unix)]
 pub async fn set_for_execution_pg(
     pool: &PgPool,
-    session_row_id: i64,
-    record: &HostedExecution,
+    row: &HostedObservation,
     selector: Option<&str>,
 ) -> Result<bool, String> {
-    let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    let Some((record, raw)) = row.execution() else {
+        return Ok(false);
+    };
     let owner = &record.owner;
     let updated = sqlx::query(
         "UPDATE sessions
@@ -176,7 +177,7 @@ pub async fn set_for_execution_pg(
            AND discord_token_hash = $3 AND channel_id = $4 AND hosted_execution = $5
            AND ($7::TEXT IS NULL OR raw_provider_session_id = $7)",
     )
-    .bind(session_row_id)
+    .bind(row.session_id())
     .bind(&owner.provider)
     .bind(&owner.discord_token_hash)
     .bind(&owner.channel_id)

@@ -553,14 +553,7 @@ async fn first_clear_after_host_retirement_removes_the_selector_pg() {
         .await
         .unwrap();
     let row = fixture.row().await;
-    let HostedRecord::Known(record) = &row.record else {
-        panic!("missing execution")
-    };
-    assert!(
-        clear_retired_selector_pg(pool, row.session_id(), record)
-            .await
-            .unwrap()
-    );
+    assert!(clear_retired_selector_pg(pool, &row).await.unwrap());
     let stored: (Option<String>, serde_json::Value) = sqlx::query_as(
         "SELECT raw_provider_session_id, hosted_execution FROM sessions WHERE id = $1",
     )

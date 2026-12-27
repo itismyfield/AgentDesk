@@ -107,12 +107,7 @@ pub(super) async fn clear(
         };
         if same {
             super::clear_teardown::record_hosted_clear(channel.get(), record);
-            let cleared = hosted_execution::http_force::clear_retired_selector_pg(
-                pool,
-                row.session_id(),
-                record,
-            )
-            .await;
+            let cleared = hosted_execution::http_force::clear_retired_selector_pg(pool, &row).await;
             if super::clear_teardown::note_retired_selector(cleared, report) {
                 commit_conversation_reset(shared, channel, previous, report).await;
             }
@@ -124,31 +119,18 @@ pub(super) async fn clear(
         }
     } else {
         let current = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
-        let exact = match current {
-            HostedLookup::Found(current) if current.session_id() == row.session_id() => {
-                match current.record {
-                    HostedRecord::Known(current)
-                        if current.execution_nonce == record.execution_nonce
-                            && current.owner == record.owner =>
-                    {
-                        Some(current)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let fenced = match exact {
-            Some(current) => {
+        let fenced = match current {
+            HostedLookup::Found(current)
+                if current.session_id() == row.session_id()
+                    && matches!(&current.record, HostedRecord::Known(now)
+                     if now.execution_nonce == record.execution_nonce && now.owner == record.owner) =>
+            {
                 crate::db::dispatched_sessions::provider_resume_fence::set_for_execution_pg(
-                    pool,
-                    row.session_id(),
-                    &current,
-                    None,
+                    pool, &current, None,
                 )
                 .await
             }
-            None => Ok(false),
+            _ => Ok(false),
         };
         match fenced {
             Ok(true) => {

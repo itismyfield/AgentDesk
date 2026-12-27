@@ -919,10 +919,22 @@ impl ExpiryTurn {
         let HostedRecord::Known(record) = &row.record else {
             return Ok(());
         };
-        let mut retired = record.clone();
-        retired.state = HostedState::Retired;
         let pool = self.expiry_pool()?;
-        match set_for_execution_pg(pool, row.session_id(), &retired, Some(&self.id)).await {
+        let retired;
+        let current = if record.state == HostedState::Retired {
+            row
+        } else {
+            retired =
+                crate::db::dispatched_sessions::hosted_execution::HostedObservation::retired_pg(
+                    pool,
+                    row.session_id(),
+                    record,
+                )
+                .await
+                .ok_or("expired_herdr_row_changed")?;
+            &retired
+        };
+        match set_for_execution_pg(pool, current, Some(&self.id)).await {
             Ok(true) => Ok(()),
             _ => Err("expired_herdr_row_changed"),
         }

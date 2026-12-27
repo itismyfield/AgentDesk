@@ -393,9 +393,7 @@ async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Appl
     let Some(record) = held.execution() else {
         return Applied::Failed;
     };
-    let mut retired = record.clone();
-    retired.state = HostedState::Retired;
-    match hosted_execution::http_force::clear_retired_selector_pg(pool, id, &retired).await {
+    match hosted_execution::http_force::clear_after_retirement_pg(pool, id, record).await {
         Ok(true) => Applied::Cleared,
         Ok(false) | Err(_) => Applied::Failed,
     }

@@ -5073,7 +5073,8 @@ async fn parked_timer_reservation_retries_the_claimed_nonce_without_taking_new_i
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,channel_id,discord_token_hash,instance_id,hosted_execution,active_turn_nonce)
                  VALUES ('timer-boot','antigravity','turn_active','discord_channel','7','fixture','fixture-node',$1,$2)")
         .bind(sqlx::types::Json(&record)).bind(next.to_string()).execute(&pool).await.unwrap();
-    let claim = || boot_recovery::check_owner(&pool, &record, Some(timer));
+    let raw = serde_json::to_value(&record).unwrap();
+    let claim = || boot_recovery::check_owner(&pool, &record, &raw, Some(timer));
     let read = || {
         sqlx::query_scalar::<_, Option<String>>(
             "SELECT active_turn_nonce FROM sessions WHERE session_key='timer-boot'",

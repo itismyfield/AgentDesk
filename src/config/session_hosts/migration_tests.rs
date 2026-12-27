@@ -162,14 +162,15 @@ async fn migration_live_row_variants_refuse_moves_and_legacy_or_retired_allow_th
     }
     let mut old = record(&owner("41"), "old-execution", HostedState::Bound);
     old.location.as_mut().unwrap().host = "herdr".into();
-    let pending = record(&owner("41"), "old-pending", HostedState::Pending);
+    let mut pending = record(&owner("41"), "old-pending", HostedState::Pending);
+    pending.launch = None;
     let decode = |record| HostedRecord::decode(Some(&serde_json::to_value(record).unwrap()));
     for (name, value, refuses) in [
         ("retired host bound", decode(old), false),
         ("retired host unplaced", decode(pending), false),
         (
-            "undecoded pending",
-            HostedRecord::Known(Box::new(record(&owner("41"), "n", HostedState::Pending))),
+            "hc pending",
+            decode(record(&owner("41"), "n", HostedState::Pending)),
             true,
         ),
         ("pending with location", located(HostedState::Pending), true),

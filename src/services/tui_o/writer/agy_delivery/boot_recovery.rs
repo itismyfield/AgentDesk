@@ -33,7 +33,7 @@ pub async fn bound_executions(
     let records = local_records(scope, node.as_deref(), None).await?;
     Ok(records
         .iter()
-        .filter_map(|record| {
+        .filter_map(|(record, _)| {
             Some((
                 record.owner.channel_id.parse().ok()?,
                 uuid::Uuid::parse_str(&record.execution_nonce).ok()?,
@@ -46,7 +46,7 @@ async fn local_records(
     scope: &RecoveryScope<'_>,
     node: Option<&str>,
     only: Option<u64>,
-) -> Result<Vec<HostedExecution>, sqlx::Error> {
+) -> Result<Vec<(HostedExecution, Value)>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, Value)>(
         "SELECT channel_id, hosted_execution FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
          AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
@@ -55,7 +55,9 @@ async fn local_records(
     Ok(rows
         .into_iter()
         .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
-            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(*r),
+            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => {
+                Some((*r, raw))
+            }
             _ => None,
         })
         .collect())
@@ -78,7 +80,7 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
 
 fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
     use crate::services::session_host::{HostRecovery, registry};
-    if record.on_retired_host() {
+    if record.state == HostedState::Retired {
         return Some(HostRecovery::Gone);
     }
     let reader = registry::reader_of(record)?;
@@ -137,10 +139,11 @@ async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
 pub(super) async fn check_owner(
     pool: &sqlx::PgPool,
     record: &HostedExecution,
+    raw: &Value,
     timer: Option<super::TurnLease>,
 ) -> Result<bool, sqlx::Error> {
     record
-        .claim_turn_pg(pool, timer.map(|turn| turn.key.nonce.to_string()))
+        .claim_turn_pg(pool, raw, timer.map(|turn| turn.key.nonce.to_string()))
         .await
 }
 
@@ -212,7 +215,7 @@ where
     };
     let mut connect = std::pin::pin!(connect);
     let transport = tokio::sync::OnceCell::new();
-    for record in records {
+    for (record, raw) in records {
         let Some((channel, log_id, dir)) = relay_source(&record) else {
             continue;
         };
@@ -272,7 +275,14 @@ where
         } else {
             None
         };
-        match super::guarded(&gate, epoch, check_owner(pool, &record, timer), || Ok(())).await {
+        match super::guarded(
+            &gate,
+            epoch,
+            check_owner(pool, &record, &raw, timer),
+            || Ok(()),
+        )
+        .await
+        {
             Ok(Ok(true)) => {}
             Ok(Err(error)) => {
                 tracing::warn!(channel, %error, "agy recovery execution could not be rechecked");

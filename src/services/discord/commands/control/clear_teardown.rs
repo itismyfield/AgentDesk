@@ -385,7 +385,7 @@ pub(super) async fn end_hosted(
         {
             report.fail("agy_delivery_clear", &error);
         }
-        let cleared = clear_retired_selector_pg(pool, session_id, record).await;
+        let cleared = clear_retired_selector_pg(pool, &row).await;
         note_retired_selector(cleared, report);
         report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
         return HostedEnd::Ended;
@@ -416,7 +416,7 @@ pub(super) async fn end_hosted(
             let channel = exclusion.channel().get();
             let end = record_hosted_end(channel, record);
             let delivery = close_agy_journal(&clear_shared, &clear_provider, channel, Some(&record.execution_nonce)).await;
-            let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
+            let cleared = crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg(&selector_pool, session_id, record).await;
             let _ = answer.send((cleared, end, delivery));
         }
         drop(exclusion);

@@ -25,7 +25,16 @@ pub fn pending(owner: &HostedOwner, nonce: &str) -> HostedExecution {
         initial_source: None,
         baseline_event_seq: None,
     };
-    HostedExecution::pending(owner.clone(), nonce.into(), source_ref)
+    let mut value = HostedExecution::pending(owner.clone(), nonce.into(), source_ref);
+    let at = location("pending");
+    value.launch = Some(HostedLaunch {
+        host: at.host,
+        endpoint_config_key: at.endpoint_config_key,
+        socket_addr: at.socket_addr,
+        model: None,
+        effort: None,
+    });
+    value
 }
 
 pub fn location(pane_id: &str) -> HostedLocation {
@@ -58,6 +67,7 @@ pub fn expected(nonce: &str, root_pid: u32) -> ExpectedExecution {
 pub fn record(owner: &HostedOwner, nonce: &str, state: HostedState) -> HostedExecution {
     let mut record = pending(owner, nonce);
     if state != HostedState::Pending {
+        record.launch = None;
         record.location = Some(location("pane-1"));
         record.expected = Some(expected(nonce, 100));
     }
