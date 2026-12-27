@@ -19,20 +19,13 @@ pub(super) fn build_memory_injection_plan(
     has_session_id: bool,
     dispatch_profile: DispatchProfile,
 ) -> MemoryInjectionPlan {
-    let shared_knowledge = crate::services::discord::shared_memory::load_shared_knowledge();
-    let should_inject_shared_knowledge =
-        dispatch_profile == DispatchProfile::Full && !has_session_id;
-    let shared_knowledge_for_context =
-        if should_inject_shared_knowledge && !matches!(provider, ProviderKind::Claude) {
-            shared_knowledge.as_deref().map(str::to_owned)
+    let shared_knowledge = crate::services::discord::shared_memory::load_shared_knowledge()
+        .filter(|_| dispatch_profile == DispatchProfile::Full);
+    let (shared_knowledge_for_context, shared_knowledge_for_system_prompt) =
+        if matches!(provider, ProviderKind::Claude) {
+            (None, shared_knowledge)
         } else {
-            None
-        };
-    let shared_knowledge_for_system_prompt =
-        if dispatch_profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {
-            shared_knowledge.as_deref().map(str::to_owned)
-        } else {
-            None
+            (shared_knowledge.filter(|_| !has_session_id), None)
         };
 
     MemoryInjectionPlan {
@@ -46,29 +39,6 @@ pub(super) fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'sta
         DispatchProfile::Full => "full",
         DispatchProfile::Lite => "lite",
         DispatchProfile::ReviewLite => "review_lite",
-    }
-}
-
-pub(super) fn format_turn_end_wip_warning_injection(warning: &str) -> Option<String> {
-    let warning = warning.trim();
-    if warning.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\n{warning}"
-        ))
-    }
-}
-
-pub(super) fn merge_reply_contexts(
-    primary: Option<String>,
-    secondary: Option<String>,
-) -> Option<String> {
-    match (primary, secondary) {
-        (Some(primary), Some(secondary)) => Some(format!("{secondary}\n\n{primary}")),
-        (Some(primary), None) => Some(primary),
-        (None, Some(secondary)) => Some(secondary),
-        (None, None) => None,
     }
 }
 
@@ -126,25 +96,13 @@ pub(super) fn build_race_requeued_intervention(
     merge_consecutive: bool,
     pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> Intervention {
-    let queued_generation = crate::services::discord::runtime_store::process_generation();
-    let source_generation = if preserve_on_cancel {
-        crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
-            user_msg_id,
-            queued_generation,
-        )
-    } else {
-        crate::services::turn_orchestrator::SourceMessageQueuedGeneration::new(
-            user_msg_id,
-            queued_generation,
-        )
-    };
-    Intervention {
+    let mut intervention = Intervention {
         author_id: request_owner,
         author_is_bot: false,
         message_id: user_msg_id,
-        queued_generation,
-        source_message_ids: vec![user_msg_id],
-        source_message_queued_generations: vec![source_generation],
+        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        source_message_ids: Vec::new(),
+        source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
         text: user_text.into(),
         mode: super::super::InterventionMode::Soft,
@@ -153,6 +111,22 @@ pub(super) fn build_race_requeued_intervention(
         has_reply_boundary,
         merge_consecutive,
         pending_uploads,
+    };
+    append_queued_sources(&mut intervention, [user_msg_id], preserve_on_cancel);
+    intervention
+}
+
+pub(super) fn append_queued_sources(
+    intervention: &mut Intervention,
+    sources: impl IntoIterator<Item = MessageId>,
+    preserve_on_cancel: bool,
+) {
+    use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
+    for source in sources {
+        let mut queued = SourceMessageQueuedGeneration::new(source, intervention.queued_generation);
+        queued.preserve_on_cancel = preserve_on_cancel;
+        intervention.source_message_ids.push(source);
+        intervention.source_message_queued_generations.push(queued);
     }
 }
 

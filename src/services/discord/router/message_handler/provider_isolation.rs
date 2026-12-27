@@ -201,18 +201,6 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
     stale_session_id: Option<String>,
 }
 
-fn reconstruct_unowned_managed_worktree(
-    session: &mut DiscordSession,
-    conflict: Option<&str>,
-    canonical: &str,
-) -> bool {
-    if conflict.is_some() {
-        return false;
-    }
-    reconstruct_managed_worktree_metadata(session, canonical);
-    session.worktree.is_some()
-}
-
 pub(super) async fn ensure_provider_worktree_isolation(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -250,9 +238,11 @@ pub(super) async fn ensure_provider_worktree_isolation(
             .get(&channel_id)
             .and_then(|session| session.worktree.as_ref())
             .is_some();
-        let reconstructed = data.sessions.get_mut(&channel_id).is_some_and(|session| {
-            reconstruct_unowned_managed_worktree(session, conflict.as_deref(), &canonical)
-        });
+        let reconstructed = conflict.is_none()
+            && data.sessions.get_mut(&channel_id).is_some_and(|session| {
+                reconstruct_managed_worktree_metadata(session, &canonical);
+                session.worktree.is_some()
+            });
         let session_channel_name = data
             .sessions
             .get(&channel_id)
@@ -264,7 +254,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
             conflict,
         )
     };
-    if already_isolated || (conflict.is_none() && reconstructed) {
+    if already_isolated || reconstructed {
         return ProviderWorktreeIsolationOutcome::default();
     }
 

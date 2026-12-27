@@ -278,11 +278,12 @@ impl HttpStart {
             .and_then(|thread| thread.start_name)
             .or(self.channel_name_hint);
         let (ctx, token) = &self.runtime;
-        let outcome = router::start_reserved_headless_turn(
+        let outcome = router::start_reserved_headless_turn_with_owner(
             ctx,
             self.channel,
             &prompt,
             self.source.as_deref().unwrap_or("system"),
+            serenity::UserId::new(1),
             &self.shared,
             token,
             self.source.as_deref(),
