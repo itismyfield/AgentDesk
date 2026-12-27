@@ -118,7 +118,7 @@ test('voice_gateway_roundtrip', async t => {
   await setImmediate()
   const frames = f.events.filter(e => e.type === 'frame')
   assert.deepEqual(frames.map(e => e.userId), ['one', 'two'])
-  assert.deepEqual(f.events.filter(e => e.type === 'speechStart').map(e => e.userId), ['one', 'two'])
+  assert.deepEqual(f.events.flatMap(e => e.type === 'speechStart' ? [e.userId] : []), ['one', 'two'])
   assert.equal(frames[0].pcm16.length, 640)
   assert.ok(frames[0].pcm16.some(Boolean))
   assert.deepEqual(frames[1].pcm16, Buffer.from(new Decoder({ channels: 1, sample_rate: 16000 }).decode(other)))
