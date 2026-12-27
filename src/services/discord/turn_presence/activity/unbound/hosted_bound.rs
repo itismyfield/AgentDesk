@@ -6,22 +6,23 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookupKey, load_channel_hosted_executions_pg, load_hosted_execution_pg,
 };
 use crate::services::discord::SharedData;
+use crate::services::discord::recovery_engine::session_reader::admission;
 use crate::services::session_host::thread_host::{
     ReattachRoute, reattach_route, reattach_route_is_current,
 };
 use poise::serenity_prelude::ChannelId;
 use std::collections::HashMap;
 
-pub(in crate::services::discord::turn_presence::activity) struct Admitted {
+pub(in crate::services::discord::turn_presence::activity) struct View {
     pub record: Box<HostedExecution>,
     pub route: ReattachRoute,
 }
 
-pub(in crate::services::discord::turn_presence::activity) async fn read_admitted(
+pub(in crate::services::discord::turn_presence::activity) async fn read_view(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-) -> Option<(Admitted, HostedObservation)> {
+) -> Option<(View, HostedObservation)> {
     let route = reattach_route(channel.get())?;
     let pool = shared.pg_pool.as_ref()?;
     let channel_text = channel.to_string();
@@ -29,14 +30,8 @@ pub(in crate::services::discord::turn_presence::activity) async fn read_admitted
     let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
-    let record = admitted_on(shared, provider, channel, &found, &route)?;
-    Some((
-        Admitted {
-            record: Box::new(record.clone()),
-            route,
-        },
-        found,
-    ))
+    let view = view_on(shared, provider, channel, &found, &route)?;
+    Some((view, found))
 }
 
 pub(in crate::services::discord::turn_presence::activity) async fn read_admitted_names(
@@ -58,21 +53,25 @@ pub(in crate::services::discord::turn_presence::activity) async fn read_admitted
         let Some(HostedLookup::Found(found)) = lookups.get(&channel.get()) else {
             return None;
         };
-        let record = admitted_on(shared, provider, channel, found, &route)?;
-        Some((channel, record.owner.logical_key.clone()))
+        let View { record, .. } = view_on(shared, provider, channel, found, &route)?;
+        (record.state == HostedState::Bound).then_some((channel, record.owner.logical_key))
     };
     routes.into_iter().filter_map(admitted).collect()
 }
 
-pub(super) fn admitted_on<'a>(
+pub(super) fn view_on(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-    found: &'a HostedObservation,
+    found: &HostedObservation,
     route: &ReattachRoute,
-) -> Option<&'a HostedExecution> {
+) -> Option<View> {
     reattach_route_is_current(channel.get(), provider, route).then_some(())?;
-    admitted_at(shared, provider, channel, found, &route.endpoint)
+    let record = view_at(shared, provider, channel, found, &route.endpoint)?;
+    Some(View {
+        record: Box::new(record.clone()),
+        route: route.clone(),
+    })
 }
 
 pub(super) fn canonical_key<'a>(
@@ -90,7 +89,7 @@ pub(super) fn canonical_key<'a>(
     }
 }
 
-pub(super) fn admitted_at<'a>(
+pub(super) fn view_at<'a>(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -99,13 +98,15 @@ pub(super) fn admitted_at<'a>(
 ) -> Option<&'a HostedExecution> {
     let record = local_record_at(
         found,
-        HostedState::Bound,
         endpoint,
         provider,
         channel.get(),
         &shared.token_hash,
         crate::config::runtime_root().as_deref(),
     )?;
-    crate::services::discord::recovery_engine::session_reader::admission(channel.get(), record)
-        .map(|_| record)
+    match record.state {
+        HostedState::Bound => admission(channel.get(), record).map(|_| record),
+        HostedState::Pending => Some(record),
+        HostedState::Retired => None,
+    }
 }

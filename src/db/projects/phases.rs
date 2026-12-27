@@ -36,7 +36,7 @@ macro_rules! listed {
                      END AS pause,
                      CASE WHEN c.reason IS NOT NULL THEN jsonb_build_object(
                          'reason', c.reason, 'stage', c.stage, 'text', CASE c.reason
-                             WHEN 'user_reply' THEN '사용자의 답변을 기다려요'
+                             WHEN 'user_reply' THEN COALESCE(run.prompt, '사용자의 답변을 기다려요')
                              WHEN 'result' THEN CASE run.tool WHEN 'ci_status' THEN '시험' ELSE COALESCE((
                                  SELECT s->>'name' FROM project_pipeline_revisions v,
                                      jsonb_array_elements(v.definition->'stages') s
@@ -76,7 +76,7 @@ macro_rules! listed {
                        AND r.revoked_at IS NULL
                      ORDER BY r.settled_at DESC LIMIT 1) f ON true
                  LEFT JOIN LATERAL (
-                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, r.evidence->>'error' AS repo_error,
+                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, r.evidence->>'error' AS repo_error,
                          max(COALESCE(r.started_at, r.reserved_at))
                              FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
@@ -97,9 +97,16 @@ macro_rules! listed {
                              ORDER BY stage.is_review DESC, r.reserved_at, r.stage_id, r.instance_key
                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS phases
                      FROM stage_runs r
+                     LEFT JOIN LATERAL (
+                         SELECT k.value::jsonb->'prompt'->>'waiting' AS prompt
+                         FROM sessions s JOIN kv_meta k ON k.key = 'session_choice:' || (s.hosted_execution->>'execution_nonce')
+                         WHERE s.channel_id = r.evidence->>'thread_id' AND s.hosted_execution->>'state' IN ('pending','bound')
+                           AND CASE WHEN starts_with(k.key, 'session_choice:') THEN k.value::jsonb->>'state' END = 'open'
+                         LIMIT 1) q ON true
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
+                         WHEN q.prompt IS NOT NULL THEN 'user_reply'
                          WHEN r.verdict->'report'->>'status' = 'pending'
                               AND r.verdict->'report'->>'reason' ~* (
                                   '사용자(님)?(의|가|에게|로부터)? *(답변|답장|답|응답|회신|확인|승인|입력|선택|결정)'
@@ -134,7 +141,7 @@ macro_rules! listed {
                            AND (t.outcome IS NULL OR t.outcome NOT IN ('cancelled','not_started','superseded'))) n
                      WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.revoked_at IS NULL
                        AND r.executor->>'type' IS DISTINCT FROM 'decision'
-                     ORDER BY y.why IS NOT DISTINCT FROM 'unknown' DESC, y.why IS NULL DESC,
+                     ORDER BY y.why IS NOT DISTINCT FROM 'unknown' DESC, (q.prompt IS NOT NULL) DESC, y.why IS NULL DESC,
                          y.why IS DISTINCT FROM 'seat' DESC,
                          stage.is_review DESC, r.reserved_at, r.stage_id LIMIT 1) run ON true
                  LEFT JOIN LATERAL (
