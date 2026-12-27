@@ -1,0 +1,79 @@
+export interface Target { agentId: string; channelId: string; parentId?: string }
+export type Api = (path: string, init: RequestInit) => Promise<Response>
+type Read = <T>(path: string, body?: object) => Promise<T>
+type Watcher = { mailbox_active_user_msg_id?: string; relay_health?: { channel_id: string; active_turn: string } }
+type Transcript = { turn_id: string; channel_id: string; dispatch_id?: string; parent_turn_id?: string }
+type Result = {
+  ok: boolean; contract: string; origin_id: string; channel_id: string; agent_id: string; turn_id: string; consumption: string
+  terminal?: { outcome: string; status: string; final_answer_text: string; summary?: string; final_answer_boundary?: { turn_id: string } }
+}
+
+export const snowflake = (id: unknown): id is string =>
+  typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id) && BigInt(id) < 8_000_000_000_000_000_000n
+
+export function results({ agentId, channelId, parentId }: Target, read: Read, say: (text: string) => void) {
+  const base = '/api/agents/' + encodeURIComponent(agentId)
+  const prefix = 'discord:' + channelId + ':'
+  const waiting = new Set<string>(), ignored = new Set<string>(), spoken = new Set<string>()
+  const start = BigInt(Date.now() - 1420070400000) << 22n
+  let nextStatus = Date.now() + 30_000
+
+  async function watcher() {
+    const w = await read<Watcher>(`/api/channels/${channelId}/watcher-state`)
+    const id = w?.mailbox_active_user_msg_id
+    if (w?.relay_health?.channel_id !== channelId || !snowflake(id)) return
+    if (w.relay_health.active_turn === 'foreground') return id
+    ignored.add(id)
+  }
+
+  async function control(stop: boolean) {
+    const id = await watcher()
+    if (!id) return say('확인된 전경 작업이 없어요.')
+    if (!stop) return say('현재 작업이 실행 중이에요.')
+    const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
+    say(reply.ok ? '중단을 요청했어요.' : '중단 여부를 확인하지 못했어요.')
+  }
+
+  async function discover() {
+    const page = await read<{ agent_id: string; transcripts: Transcript[] }>(
+      `${base}/transcripts?channel_id=${channelId}&events=summary&limit=32`)
+    if (page?.agent_id !== agentId) return
+    for (const row of page.transcripts) {
+      if (row.channel_id !== channelId || row.dispatch_id || row.parent_turn_id || !row.turn_id.startsWith(prefix)) continue
+      const id = row.turn_id.slice(prefix.length)
+      if (snowflake(id) && BigInt(id) >= start && !ignored.has(id)) waiting.add(id)
+    }
+  }
+
+  async function check(id: string) {
+    const origin = 'dlg:' + prefix + id + '#delivered'
+    const r = await read<Result>(base + '/input-result?origin_id=' + encodeURIComponent(origin))
+    if (!r?.ok || r.contract !== 'input-result-v1' || r.origin_id !== origin || r.agent_id !== agentId ||
+        ![channelId, parentId ?? channelId].includes(r.channel_id) || r.consumption !== 'consumed' || !r.terminal) return
+    const t = r.terminal
+    const primary = r.turn_id?.slice(prefix.length)
+    if (!r.turn_id?.startsWith(prefix) || !snowflake(primary) || ignored.has(primary)) return
+    waiting.delete(id)
+    ignored.add(id)
+    if (spoken.has(primary) || t.outcome !== 'completed' || ['failed', 'cancelled'].includes(t.status)
+        || !t.final_answer_text?.trim() || t.final_answer_boundary?.turn_id !== r.turn_id) return
+    spoken.add(primary)
+    const text = (t.summary?.trim() || t.final_answer_text).slice(0, 400)
+    const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(text)
+    say(Array.from(sentences, s => s.segment).slice(0, 2).join('').trim())
+  }
+
+  async function poll() {
+    const id = await watcher()
+    if (id) {
+      if (!ignored.has(id)) waiting.add(id)
+      if (Date.now() >= nextStatus) {
+        nextStatus = Date.now() + 30_000
+        say('현재 작업이 실행 중이에요.')
+      }
+    }
+    await discover()
+    for (const pending of waiting) if (!ignored.has(pending)) await check(pending)
+  }
+  return { control, poll, track(id: string) { waiting.add(id) } }
+}

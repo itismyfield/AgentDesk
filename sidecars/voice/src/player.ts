@@ -103,6 +103,12 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
 
   return {
     observe,
+    playing: () => (active ?? paused)?.text ?? '',
+    say(clip: SpokenClip, source: number, userId: string) {
+      if (source !== generation) return
+      queue.push({ ...clip, userId, offset: 0, filler: false })
+      pump()
+    },
     speechDecision(source: number, userId: string, id: number, decision: SpeechDecision) {
       if (source !== generation || pending.get(userId) !== id) return
       pending.delete(userId)

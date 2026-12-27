@@ -1,0 +1,223 @@
+import { randomBytes } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { answer } from './answer.ts'
+import type { VoiceBudget } from './budget.ts'
+import { classify, turnRequest, VoiceScope, type Classified } from './classify.ts'
+import type { VoiceCall, VoiceEvent } from './events.ts'
+import { listen, type Turn } from './listen.ts'
+import { modelConfig, type VoiceTransport } from './model_config.ts'
+import { voicePlayer } from './player.ts'
+import { results, snowflake, type Api, type Target } from './results.ts'
+import { synthesize } from './tts.ts'
+
+interface Binding extends Target {
+  callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
+}
+interface Ports {
+  db: DatabaseSync; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
+  authorized(binding: Readonly<Binding>): boolean
+  failed(): void
+  models?: Parameters<typeof listen>[2]
+}
+type Pending = { ref: string; content: string; id: string; announced: boolean }
+type Decision = {
+  request_id: string; ref: string; agent_id: string; target_channel_id: string; logical_channel_id: string
+  record_only: boolean; recipient?: string; context: string; publication: string; forum_thread_id?: string
+  lifecycle: string; closed_at: string | null; selected_option: number | null; selected_options: number[] | null
+  options: { label: string }[]
+}
+const options = ['승인', '거절'].map(label => ({ label, recommendation_percent: 50 }))
+const notice = '이 방에서 하는 말은 이 기기에 글로 기록하고 30일 동안 보관합니다. 주인의 요청만 외부 서비스로 보낼 수 있어요.'
+const unknown = '음성 요청을 보냈는지 확인하지 못했어요. 글방을 확인해 주세요. 다시 보내지 않을게요.'
+
+export function connectVoice(input: Binding, ports: Ports) {
+  const binding = Object.freeze({ ...input })
+  const { ownerId, generation, channelId, parentId, agentId, guildId, callId } = binding
+  const { db, call, failed } = ports
+  if (!callId || !agentId || ![ownerId, channelId, guildId, parentId ?? channelId].every(snowflake)) throw new Error('invalid voice binding')
+  const scope = new VoiceScope(binding, ports.budget)
+  const capability = randomBytes(32).toString('hex')
+  const player = voicePlayer(call, () => undefined)
+  const config = modelConfig()
+  const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
+  const valid = () => joined && !left && scope.accepts(speaker) && ports.authorized(binding)
+  const work = results(binding, read, say)
+  let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
+  let joined = false, left = false, polling = false, clarifying = false
+  let speech = Promise.resolve(), noticeAudio: Buffer | undefined
+  db.exec(`CREATE TABLE IF NOT EXISTS voice_log(
+    ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (unixepoch()));
+    CREATE TABLE IF NOT EXISTS voice_requests(
+    ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
+    state TEXT, message TEXT, created INTEGER DEFAULT (unixepoch()))`)
+  function prune() {
+    db.exec(`DELETE FROM voice_requests WHERE created <= unixepoch() - 2592000;
+      DELETE FROM voice_log WHERE created <= unixepoch() - 2592000`)
+  }
+  prune()
+  const hourly = setInterval(prune, 3600000).unref()
+
+  async function read<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+    if (!valid() && !path.endsWith('/close')) throw new Error('expired call')
+    const headers = new Headers({ 'content-type': 'application/json' })
+    if (path.startsWith('/api/decisions')) headers.set('x-agentdesk-decision-owner', capability)
+    const response = await ports.api(path, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
+      redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(10_000), ...signal ? [signal] : []]) })
+    if (!response.ok) {
+      if (!body && response.status === 404) return null as T
+      throw new Error('voice API unavailable')
+    }
+    return JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
+      typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
+  }
+  const io: VoiceTransport = {
+    interaction: ports.interaction,
+    async decision(path, body, signal) {
+      signal.throwIfAborted()
+      return { status: 200, body: await read(path, body as object, signal) }
+    },
+  }
+  function say(text: string) {
+    speech = speech.then(async () => {
+      if (!valid()) return
+      const result = await synthesize(scope, speaker, config, text, io)
+      if ('clip' in result && valid()) {
+        if (text === notice) noticeAudio = result.clip.pcm16
+        player.say(result.clip, generation, ownerId)
+      } else if (valid()) failed()
+    }).catch(failed)
+  }
+  async function send(bot: 'command' | 'notify', content: string) {
+    const r = await read<{ ok: boolean; channel_id: string; message_id: string; bot: string }>(
+      '/api/discord/send', { channel_id: channelId, content, bot })
+    if (!r.ok || r.bot !== bot || r.channel_id !== channelId || !snowflake(r.message_id)) throw new Error('no receipt')
+    return r.message_id
+  }
+  async function deliver(p: Pending) {
+    if (!valid()) return
+    const claim = db.prepare(`UPDATE voice_requests SET state='sending' WHERE ref=? AND content=? AND
+      decision IS ? AND state='waiting' AND owner=? AND channel=? AND agent=?`)
+    if (!claim.run(p.ref, p.content, p.id || null, ownerId, channelId, agentId).changes) return
+    try {
+      const id = await send('command', p.content)
+      db.prepare("UPDATE voice_requests SET state='sent', message=? WHERE ref=?").run(id, p.ref)
+      work.track(id)
+    } catch { say(unknown); failed() }
+  }
+  async function close(p: Pending) {
+    db.prepare("UPDATE voice_requests SET state='expired' WHERE ref=? AND state='waiting'").run(p.ref)
+    if (p.id) await read('/api/decisions/' + p.id + '/close', { body: '통화 종료로 요청이 만료됐습니다.' })
+  }
+  async function approval(p: Pending) {
+    if (!p.id) return
+    const d = await read<Decision>('/api/decisions/' + p.id)
+    if (!valid() || p !== pending || d?.request_id !== p.id || d.ref !== p.ref || d.context !== p.content ||
+        d.agent_id !== agentId || d.target_channel_id !== channelId || d.logical_channel_id !== (parentId ?? channelId) ||
+        d.record_only !== true || d.recipient != null || d.options?.[0]?.label !== '승인' || d.publication !== 'disabled') return
+    if (d.lifecycle === 'closed') {
+      pending = undefined
+      if (d.closed_at === null && d.selected_option === 1 && d.selected_options?.length === 1 && d.selected_options[0] === 1)
+        await deliver(p)
+      else db.prepare("UPDATE voice_requests SET state='declined' WHERE ref=?").run(p.ref)
+    } else if (!p.announced && d.lifecycle === 'open' && d.selected_option === null && snowflake(d.forum_thread_id)) {
+      p.announced = true
+      say('방금 요청을 실행할까요? 결정 글에서 승인하거나 거절해 주세요.')
+      await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
+    }
+  }
+  async function accept(turn: Turn, result?: Classified) {
+    if (!valid() || !result) return
+    player.classified('stop', generation, ownerId)
+    const u = { ...turn, confidence: turn.confidence ?? 0 }
+    if (!scope.accepts(u)) return
+    clarifying = false
+    if (result.intent === 'stop' || result.intent === 'status') return work.control(result.intent === 'stop')
+    if (pending) return
+    if (result.route === 'conversation') {
+      await answer(scope, u, config, io, clip => { if (valid()) player.say(clip, generation, ownerId) }, true, undefined, player.history())
+      return
+    }
+    const draft = turnRequest(scope, u, result)
+    if (!draft) return
+    const ref = reference(turn)
+    const direct = result.route === 'direct' && result.intent === 'research'
+    const content = (direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.') + '\n' + draft.request
+    if (content.length > 1200) return say('요청이 너무 길어요. 글로 남겨 주세요.')
+    const p = { ref, content, id: '', announced: false }
+    const insert = db.prepare("INSERT OR IGNORE INTO voice_requests(ref,owner,channel,agent,content,state) VALUES(?,?,?,?,?,'waiting')")
+    if (!insert.run(ref, ownerId, channelId, agentId, content).changes) return
+    if (direct) return deliver(p)
+    pending = p
+    try {
+      const d = await read<{ request_id: string }>('/api/decisions', { agent_id: agentId, target: { channel_id: channelId },
+        ref, record_only: true, title: '이 음성 요청을 실행할까요?', context: content, options })
+      if (!/^[a-f0-9-]{36}$/.test(d.request_id)) throw new Error('invalid decision')
+      p.id = d.request_id
+      db.prepare('UPDATE voice_requests SET decision=? WHERE ref=?').run(p.id, ref)
+      if (!valid()) return close(p)
+      await approval(p)
+    } catch (error) { if (!p.id) pending = undefined; throw error }
+  }
+  function clarify() {
+    if (!clarifying && valid()) say('잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
+    clarifying = true
+  }
+  const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
+  const receiveAudio = listen<Classified | 'clarify' | undefined>(ownerId, {
+    playing: player.playing, speech() {}, failed,
+    record(turn) {
+      db.prepare('INSERT INTO voice_log(ref,speaker,transcript,confidence) VALUES(?,?,?,?)')
+        .run(reference(turn), turn.userId, turn.text, turn.confidence)
+    },
+    async classify(_, turn) {
+      if (!valid() || pending || /^\s*(응|네|그래|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
+      if ((turn.confidence ?? 0) < 0.9) return 'clarify' as const
+      return classify(scope, { ...turn, confidence: turn.confidence! }, io)
+    },
+    clarify,
+    accept(turn, intent) {
+      if (intent === 'clarify') return clarify()
+      void accept(turn, intent).catch(failed)
+    },
+  }, ports.models)
+
+  async function poll() {
+    if (polling || left || !joined) return
+    if (!valid()) return leave()
+    polling = true
+    try { await Promise.all([work.poll().catch(failed), pending && approval(pending).catch(failed)]) }
+    finally { polling = false }
+  }
+  async function leave() {
+    if (left) return
+    left = true
+    clearInterval(timer)
+    clearInterval(hourly)
+    scope.leave()
+    const event = { type: 'left', generation } as const
+    player.observe(event)
+    await receiveAudio(event)
+    if (pending) await close(pending).catch(failed)
+  }
+  async function receive(event: VoiceEvent) {
+    if (event.generation !== generation || left) return
+    if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) return leave()
+    if (event.type === 'joined' && !joined) {
+      joined = true
+      if (!valid()) return leave()
+      say(notice)
+      timer = setInterval(poll, 3000).unref()
+      const debts = db.prepare("SELECT ref FROM voice_requests WHERE state='sending' AND owner=? AND channel=? AND created>unixepoch()-2592000")
+      for (const { ref } of debts.all(ownerId, channelId))
+        void send('notify', unknown).then(() => db.prepare("UPDATE voice_requests SET state='unknown' WHERE ref=?").run(ref)).catch(failed)
+    }
+    if (!valid()) return leave()
+    if (event.type === 'participant') {
+      if (!event.present && event.userId === ownerId) return leave()
+      if (event.present && noticeAudio) player.say({ text: notice, pcm16: noticeAudio }, generation, ownerId)
+    }
+    if (event.type !== 'speechStart') player.observe(event)
+    await receiveAudio(event)
+  }
+  return { receive, poll, leave }
+}
