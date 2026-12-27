@@ -53,11 +53,17 @@ pub(in crate::services::agy_acp::relay) fn session_start_intent(
 pub(in crate::services::agy_acp::relay) fn system_intent(
     body: &Value,
 ) -> Option<(TurnKey, blake3::Hash)> {
+    let mut body = body.clone();
+    take_baseline(&mut body);
     let hash = blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?;
     let key = serde_json::from_value(body.clone()).ok()?;
     let mut expected = prompt_intent(key);
     expected["system_hash"] = hash.to_string().into();
-    (*body == expected).then_some((key, hash))
+    (body == expected).then_some((key, hash))
+}
+
+fn take_baseline(body: &mut Value) -> Option<PromptBaseline> {
+    serde_json::from_value(body.as_object_mut()?.remove("baseline")?).ok()
 }
 
 pub(crate) const UNSENT: &str = "prompt_unsent";
@@ -81,6 +87,7 @@ pub enum RecordedTerminal {
 pub struct RecordedPrompt {
     eligible: bool,
     rpc_error: Option<rpc::RpcError>,
+    baseline: Option<PromptBaseline>,
     pub(crate) failure: Option<TurnFailure>,
     pub(crate) followup: bool,
     pub(crate) compact: bool,
@@ -112,6 +119,7 @@ impl RecordedPrompt {
         Self {
             eligible: false,
             rpc_error: None,
+            baseline: None,
             failure: None,
             followup: false,
             compact: false,
@@ -144,7 +152,7 @@ impl RecordedPrompt {
         body
     }
 
-    fn classify(&mut self, baseline: Option<&PromptBaseline>) {
+    fn classify(&mut self) {
         let result = match (&self.terminal, &self.rpc_error) {
             (Some((_, RecordedTerminal::Stop(stop))), _) if !self.output.dialect.streams() => {
                 Ok(stop)
@@ -152,7 +160,7 @@ impl RecordedPrompt {
             (Some((_, RecordedTerminal::Refused)), Some(error)) => Err(error),
             _ => return,
         };
-        self.failure = prompt_failure(baseline, result, self.terminal_at);
+        self.failure = prompt_failure(self.baseline.as_ref(), result, self.terminal_at);
     }
 
     fn recovery_intent(&self) -> Option<Value> {
@@ -226,6 +234,7 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     intent: Option<(u64, u64, TurnKey)>,
     session_start: Option<(u64, u64, bool, usize)>,
     media_intent: Option<(u64, u64)>,
+    baseline: Option<PromptBaseline>,
     recovered: bool,
     active: Option<(RecordedPrompt, Fold)>,
     exited: bool,
@@ -259,6 +268,7 @@ impl PromptReader {
                 intent: None,
                 session_start: None,
                 media_intent: None,
+                baseline: None,
                 recovered: false,
                 active: None,
                 exited: false,
@@ -270,7 +280,11 @@ impl PromptReader {
         reader.swap_output();
         let action_key = prompt_action(key);
         let media_key = format!("{action_key}:media");
-        while let Some(entry) = reader.prefix.next_until(end)? {
+        while let Some(mut entry) = reader.prefix.next_until(end)? {
+            let baseline = match &mut entry.record {
+                Record::Intent { body, .. } => take_baseline(body),
+                _ => None,
+            };
             match &entry.record {
                 Record::Intent { epoch, body }
                     if reader.active.as_ref().is_some_and(|(p, _)| {
@@ -293,6 +307,7 @@ impl PromptReader {
                     {
                         return Err(invalid("invalid media recovery intent"));
                     }
+                    reader.baseline = baseline;
                 }
                 Record::Intent { epoch, body }
                     if matches!(
@@ -306,6 +321,9 @@ impl PromptReader {
                         continue;
                     };
                     if (owner.destination, owner.nonce) != (key.destination, key.nonce) {
+                        if let Some((prompt, _)) = &mut reader.active {
+                            prompt.baseline = None;
+                        }
                         continue;
                     }
                     let pairs = body["recovery_pairs"]
@@ -331,6 +349,7 @@ impl PromptReader {
                     {
                         return Err(invalid("duplicate agy prompt intent"));
                     }
+                    reader.baseline = baseline;
                 }
                 Record::Accepted { epoch, action }
                     if action.key == media_key
@@ -385,6 +404,7 @@ impl PromptReader {
                     let mut prompt = RecordedPrompt {
                         text: prompt_text(&params),
                         accepted_ms: entry.observed_ms,
+                        baseline: reader.baseline.take(),
                         compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
                         context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
                         recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
@@ -426,6 +446,7 @@ impl PromptReader {
                             fold.finish(entry.span.end);
                         } else {
                             prompt.key = next;
+                            prompt.baseline = None;
                             prompt.followup = true;
                             prompt.steered.clear();
                             prompt.context_lost = false;
@@ -474,18 +495,13 @@ impl PromptReader {
         }
         reader.swap_output();
         if let Some((prompt, _)) = &mut reader.active {
-            prompt.classify(None);
+            prompt.classify();
         }
         Ok(reader)
     }
 
-    pub(in crate::services::agy_acp::relay) fn classify(
-        &mut self,
-        baseline: Option<&PromptBaseline>,
-    ) -> Option<Value> {
-        let (prompt, _) = self.active.as_mut()?;
-        prompt.classify(baseline);
-        prompt.recovery_intent()
+    pub(in crate::services::agy_acp::relay) fn recovery_intent(&self) -> Option<Value> {
+        self.active.as_ref()?.0.recovery_intent()
     }
 
     fn swap_output(&mut self) {
