@@ -17,6 +17,7 @@ const CHANNEL: u64 = 41;
 struct Agent {
     dialect: Dialect,
     peer: Peer,
+    notices: bool,
 }
 
 impl Agent {
@@ -50,7 +51,10 @@ impl Agent {
     }
 
     async fn greet(&mut self) {
-        let id = self.peer.request("initialize").await;
+        let frame = self.frame().await;
+        assert_eq!(frame["method"], "initialize");
+        let id = frame["id"].as_u64().unwrap();
+        self.notices = frame["params"]["clientCapabilities"]["session"]["notices"].is_object();
         let name = match self.dialect {
             Dialect::Agy => "antigravity",
             Dialect::Claude => "@agentclientprotocol/claude-agent-acp",
@@ -141,7 +145,11 @@ impl Stream {
             relay,
             epoch: gate.acquired(),
             gate,
-            agent: Agent { dialect, peer },
+            agent: Agent {
+                dialect,
+                peer,
+                notices: false,
+            },
         }
     }
 
@@ -967,7 +975,16 @@ async fn sealed(
             .turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 for update in updates {
-                    agent.update(update.clone()).await;
+                    if update["sessionUpdate"] == "notice" && !agent.notices {
+                        let title = update["title"].as_str().unwrap();
+                        let line =
+                            json!({"type": "text", "text": format!("\n\n> **{title}**\n\n")});
+                        let chunk =
+                            json!({"sessionUpdate": "agent_message_chunk", "content": line});
+                        agent.update(chunk).await;
+                    } else {
+                        agent.update(update.clone()).await;
+                    }
                 }
                 if ending.is_null() {
                     let refused = json!({"code": -32603, "message": "Internal error"});
@@ -998,6 +1015,19 @@ fn shown(journal: &Value) -> (Option<&str>, &str) {
     let recorded = &journal["recorded"];
     let body = recorded["terminal"]["Done"]["body"].as_str();
     (body, recorded["footer"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn startup_notice_leaves_the_first_reply_to_the_answer() {
+    let notice = json!({"sessionUpdate": "notice", "severity": "info",
+        "title": "Remote Control connected"});
+    let ended = json!({"stopReason": "end_turn"});
+    for updates in [&[notice, text("answer")][..], &[text("answer")]] {
+        let (outcome, journal, to_post) = sealed(Dialect::Claude, updates, ended.clone()).await;
+        assert_eq!(outcome, TerminalOutcome::Completed);
+        assert_eq!(shown(&journal).0, Some("answer"));
+        assert_eq!(to_post, ["answer"]);
+    }
 }
 
 #[tokio::test]

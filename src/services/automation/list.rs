@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
+use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 
 use crate::db::agents::{
@@ -250,6 +251,26 @@ pub(crate) fn forbidden(reason: &str) -> AppError {
 }
 
 impl Automations {
+    pub(crate) fn new<R: LiveInputs + 'static>(
+        state: &crate::app_state::AppState<R>,
+    ) -> AppResult<Self> {
+        let registry = state.health_registry.clone();
+        Ok(Self {
+            store: RoutineStore::new_with_timezone_and_checkpoint_limit(
+                Arc::new(state.require_pg_pool()?.clone()),
+                state.config.routines.default_timezone.clone(),
+                state.config.routines.max_checkpoint_bytes,
+            ),
+            registry: registry.map(|registry| registry as Arc<dyn LiveInputs>),
+            nodes: ForwardCallerContext::from(state),
+            thread_parent: |id| {
+                crate::services::channel_roles::config_projection::known_thread_parent(
+                    ChannelId::new(id),
+                )
+            },
+        })
+    }
+
     pub(crate) async fn routine_requester(
         &self,
         agent: &str,
