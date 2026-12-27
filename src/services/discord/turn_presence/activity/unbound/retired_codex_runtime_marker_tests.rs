@@ -540,3 +540,36 @@ async fn retired_engine_history_leaves_the_channel_free_without_rewriting_eviden
         );
     }
 }
+
+#[tokio::test]
+async fn first_clear_after_host_retirement_removes_the_selector_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
+    let fixture = RetiredCodex::seed(69_186_908, HerdrCore, Some(HostedState::Bound)).await;
+    let pool = fixture.rig.pool();
+    sqlx::query("UPDATE sessions SET raw_provider_session_id = $1 WHERE session_key = $2")
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&fixture.key)
+        .execute(pool)
+        .await
+        .unwrap();
+    let row = fixture.row().await;
+    let HostedRecord::Known(record) = &row.record else {
+        panic!("missing execution")
+    };
+    assert!(
+        clear_retired_selector_pg(pool, row.session_id(), record)
+            .await
+            .unwrap()
+    );
+    let stored: (Option<String>, serde_json::Value) = sqlx::query_as(
+        "SELECT raw_provider_session_id, hosted_execution FROM sessions WHERE id = $1",
+    )
+    .bind(row.session_id())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (None, serde_json::to_value(&fixture.execution).unwrap())
+    );
+}

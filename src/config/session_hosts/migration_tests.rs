@@ -160,9 +160,15 @@ async fn migration_live_row_variants_refuse_moves_and_legacy_or_retired_allow_th
     if let HostedRecord::Known(value) = &mut remote {
         value.location.as_mut().unwrap().execution_node = "another-node".into();
     }
+    let mut old = record(&owner("41"), "old-execution", HostedState::Bound);
+    old.location.as_mut().unwrap().host = "herdr".into();
+    let pending = record(&owner("41"), "old-pending", HostedState::Pending);
+    let decode = |record| HostedRecord::decode(Some(&serde_json::to_value(record).unwrap()));
     for (name, value, refuses) in [
+        ("retired host bound", decode(old), false),
+        ("retired host unplaced", decode(pending), false),
         (
-            "pending without location",
+            "undecoded pending",
             HostedRecord::Known(Box::new(record(&owner("41"), "n", HostedState::Pending))),
             true,
         ),
