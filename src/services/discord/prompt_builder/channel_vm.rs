@@ -1,7 +1,6 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::runtime_guide::{Bindings, Rendered, render_section};
-use crate::domain::host_observation::HostKind;
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 use crate::services::discord::UserRecord;
@@ -83,7 +82,7 @@ fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
     else {
         return false;
     };
-    matches!(endpoint.host, HostKind::HerdrCore | HostKind::Rex)
+    endpoint.host.reports_choice_windows()
         && channel_has_agent_binding(via_parent.map_or(channel, ChannelId::new), None)
 }
 
