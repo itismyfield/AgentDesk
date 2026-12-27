@@ -2047,7 +2047,7 @@ async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
     )) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Codex;
@@ -2059,7 +2059,7 @@ async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
     let parts = prepare();
     parts.gate.acquired();
     let port = parts.io.port_for(ch).await.unwrap();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &root)
         .unwrap()
         .unwrap();
     let era = store

@@ -153,7 +153,6 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::tui_o::cutover::test_override::force_channels;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let view = &shared.turn_view_reconciler;
     let target = target();
@@ -280,7 +279,6 @@ async fn native_return_requires_queue_custody_and_replaces_joined_even_after_res
 #[tokio::test]
 async fn native_clear_removes_only_cancelled_intake_marks() {
     use crate::domain::provider::ProviderKind;
-    let _root = scoped_runtime_root();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider;
@@ -399,8 +397,6 @@ async fn native_clear_marks(shared: &SharedData) {
 
 #[tokio::test]
 async fn queued_states_are_marker_only() {
-    let _root = scoped_runtime_root();
-
     for (index, state, emoji) in [
         (0, TurnViewState::Queued, '📬'),
         (1, TurnViewState::QueuedMerged, '📬'),
@@ -453,7 +449,6 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         }
     }
 
-    let root = scoped_runtime_root();
     let effects = Arc::new(AtomicU64::new(0));
     let (seen, respond) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let reject = Arc::new(AtomicU16::new(0));
@@ -620,7 +615,6 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         assert_eq!(effects.load(Ordering::SeqCst), after_done, "late markers must not follow completion");
     }.with_subscriber(subscriber)).await.expect("local Discord HTTP barrier completed");
     server.abort();
-    drop(root);
 }
 
 async fn seed_start_attempt(
@@ -645,7 +639,6 @@ async fn seed_start_attempt(
 
 #[tokio::test]
 async fn regression_4049_attempt_scoped_clear_removes_matching_pending() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_147, 100_000_000_000_148);
@@ -733,7 +726,6 @@ async fn assert_stale_attempt_clear_keeps_redispatch_pending(
 
 #[tokio::test]
 async fn regression_4049_dispatch_already_running_stale_clear_keeps_redispatch_pending() {
-    let _root = scoped_runtime_root();
     assert_stale_attempt_clear_keeps_redispatch_pending(
         target_with(100_000_000_000_149, 100_000_000_000_150),
         "dispatch-already-running-clear",
@@ -744,7 +736,6 @@ async fn regression_4049_dispatch_already_running_stale_clear_keeps_redispatch_p
 
 #[tokio::test]
 async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_155, 100_000_000_000_156);
     clear_persisted(target);
@@ -777,7 +768,6 @@ async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
 
 #[tokio::test]
 async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_165, 100_000_000_000_166);
     clear_persisted(target);
@@ -821,7 +811,6 @@ async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
 
 #[tokio::test]
 async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (index, generic) in [(0_u64, false), (2, true)] {
         let target = target_with(100_000_000_000_167 + index, 100_000_000_000_168 + index);
@@ -874,7 +863,6 @@ async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
 
 #[tokio::test]
 async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_attempt() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_157, 100_000_000_000_158);
     clear_persisted(target);
@@ -910,7 +898,6 @@ async fn regression_4049_attempt_scoped_clear_preserves_pending_without_start_at
 
 #[tokio::test]
 async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_151, 100_000_000_000_152);
@@ -992,7 +979,6 @@ async fn regression_4049_late_queued_after_started_and_cancel_are_noops() {
 
 #[tokio::test]
 async fn queued_cancel_ignores_nonmatching_generation() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_161, 100_000_000_000_162);
@@ -1041,7 +1027,6 @@ async fn queued_cancel_ignores_nonmatching_generation() {
 
 #[tokio::test]
 async fn stale_completion_after_newer_turn_started_is_ignored() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target();
@@ -1095,7 +1080,6 @@ async fn stale_completion_after_newer_turn_started_is_ignored() {
 
 #[tokio::test]
 async fn regression_3164_adder_identity_equals_remover_identity_on_thread_target() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let thread = ChannelId::new(100_000_000_000_202);
@@ -1178,7 +1162,6 @@ async fn cold_terminal_uses_persisted_pending_adder_identity_after_identity_chan
 
 #[tokio::test]
 async fn regression_4049_late_queued_after_terminal_eviction_is_noop() {
-    let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_471, 100_000_000_000_472);
@@ -1241,7 +1224,6 @@ async fn regression_4049_late_queued_after_terminal_eviction_is_noop() {
 #[tokio::test]
 async fn regression_3303_success_path_leaves_no_hourglass_residue() {
     use TurnViewState::{Completed, None, Pending};
-    let _root = scoped_runtime_root();
     for states in [&[Pending, Completed][..], &[Pending, None, Completed]] {
         let reconciler = note_sequence(states).await;
         assert_eq!(
@@ -1254,7 +1236,6 @@ async fn regression_3303_success_path_leaves_no_hourglass_residue() {
 
 #[tokio::test]
 async fn queued_terminal_notification_uses_existing_lock_while_prior_terminal_evicts() {
-    let _root = scoped_runtime_root();
     let reconciler = std::sync::Arc::new(TurnViewReconciler::default());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_551, 100_000_000_000_552);
@@ -1343,7 +1324,6 @@ async fn queued_terminal_notification_uses_existing_lock_while_prior_terminal_ev
 
 #[tokio::test]
 async fn regression_4041_duplicate_transitions_are_coalesced() {
-    let _root = scoped_runtime_root();
     let reconciler = note_sequence(&[
         TurnViewState::Pending,
         TurnViewState::Pending,
@@ -1369,7 +1349,6 @@ async fn regression_4041_duplicate_transitions_are_coalesced() {
 
 #[tokio::test]
 async fn failed_queue_marker_apply_leaves_no_persisted_state() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_591, 100_000_000_000_592);
     clear_persisted(target);
@@ -1580,7 +1559,6 @@ async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
 
 #[test]
 fn persisted_provider_mismatch_deletes_file_and_loads_cold() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (index, provider, applied) in [
         (0_u64, "codex", "pending"),
@@ -1699,7 +1677,6 @@ async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTar
 
 #[tokio::test]
 async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_330, 100_000_000_078_331);
     assert!(!super::super::turn_presence::supervisor::observes(
@@ -1725,7 +1702,6 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
 async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
     use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_340, 100_000_000_078_341);
     let http = Arc::new(serenity::http::Http::new("test-token"));
@@ -1787,7 +1763,6 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() {
-    let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
@@ -1918,7 +1893,6 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmation() {
-    let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![
@@ -1984,7 +1958,6 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
 
 #[tokio::test]
 async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
-    let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::FailedPermanent]);
@@ -2009,7 +1982,6 @@ async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
 
 #[tokio::test]
 async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_mailboxes() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (index, desired) in [TurnViewState::None, TurnViewState::Completed]
         .into_iter()
@@ -2040,7 +2012,6 @@ async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_
 
 #[tokio::test]
 async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for version in [1, 2, 3] {
         let target = target_with(
@@ -2085,7 +2056,6 @@ async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
 
 #[tokio::test]
 async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_370, 100_000_000_078_371);
     let http = Arc::new(serenity::http::Http::new("test-token"));
@@ -2135,7 +2105,6 @@ async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
     use axum::http::{Method, StatusCode};
     use tokio::sync::Notify;
 
-    let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let writes = Arc::new(std::sync::Mutex::new(Vec::new()));

@@ -763,7 +763,6 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 #[tokio::test(flavor = "current_thread")]
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
     let channel = 6_100_041_u64;
@@ -915,7 +914,6 @@ async fn s1_actual_tail_initial_resume_and_poll_have_bounded_hash_free_reads() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(69_183_600);
     let probe = Probe::new(ShadowProvider::Claude, Vec::new());

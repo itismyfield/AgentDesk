@@ -212,7 +212,6 @@ pub(crate) fn run<F: Future>(future: F) -> F::Output {
 
 #[test]
 fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let fx = Channel::new(5_340_131_000).await;
         let target = fx.target();
@@ -261,7 +260,6 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
 #[test]
 fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
     use crate::services::turn_orchestrator::PendingQueueItem;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let fx = Channel::new(5_340_134_000).await;
         let target = fx.target();
@@ -314,7 +312,6 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
 
 #[test]
 fn a_force_kill_keeps_a_superseded_turn() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let fx = Channel::new(5_340_132_000).await;
         let (result, next) = tokio::join!(fx.force_kill(), fx.admit_successor_after_cancel());
@@ -325,7 +322,6 @@ fn a_force_kill_keeps_a_superseded_turn() {
 
 #[test]
 fn c1_lookup_stop_keeps_runtime_when_live_receiver_drops_judgement_reply() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let fx = Channel::new(6_325_451).await;
         fx.shared
@@ -347,7 +343,6 @@ fn c1_lookup_stop_keeps_runtime_when_live_receiver_drops_judgement_reply() {
 
 #[test]
 fn a_lookup_stop_finishes_only_the_turn_it_judged() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let cases = [
             "superseded",
