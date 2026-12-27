@@ -33,6 +33,7 @@ pub(in crate::services::discord) fn slash_commands() -> Vec<poise::Command<Data,
         commands::cmd_system_prompt(),
         commands::cmd_restart(),
         commands::cmd_terminal(),
+        commands::cmd_tuimode(),
     ]);
     slash_commands
 }

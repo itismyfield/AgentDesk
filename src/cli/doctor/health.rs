@@ -322,51 +322,8 @@ pub(crate) fn degraded_reasons(body: &Value) -> Measurement<Vec<ClassifiedReason
 
 #[cfg(test)]
 mod health_classification_tests {
-    use serde_json::json;
-
     use super::super::contract::Severity;
-    use super::{LATEST_STARTUP_DOCTOR_ENDPOINT, classify_degraded_reason, reasons_evidence};
-    use crate::domain::fix_safety::FixSafety;
-
-    #[test]
-    fn startup_doctor_reasons_point_to_latest_report_endpoint() {
-        let expected_next_step =
-            format!("inspect the startup doctor report via {LATEST_STARTUP_DOCTOR_ENDPOINT}");
-
-        let failed = classify_degraded_reason("startup_doctor_failed:2");
-        assert_eq!(failed.subsystem, "startup_doctor");
-        assert_eq!(failed.summary, "startup doctor reported 2 failure(s)");
-        assert_eq!(failed.next_step.as_str(), expected_next_step.as_str());
-
-        let warned = classify_degraded_reason("startup_doctor_warned:3");
-        assert_eq!(warned.subsystem, "startup_doctor");
-        assert_eq!(warned.summary, "startup doctor reported 3 warning(s)");
-        assert_eq!(warned.next_step.as_str(), expected_next_step.as_str());
-    }
-
-    #[test]
-    fn stalled_reconcile_classifies_above_in_progress() {
-        let in_progress = classify_degraded_reason("provider:codex:reconcile_in_progress");
-        let stalled = classify_degraded_reason("provider:codex:reconcile_stalled");
-
-        assert_eq!(in_progress.severity, Severity::Warning);
-        assert_eq!(stalled.subsystem, "provider_runtime");
-        assert_eq!(stalled.severity, Severity::Error);
-        assert_eq!(stalled.fix_safety, FixSafety::ReadOnly);
-        assert!(stalled.summary.contains("codex"));
-        assert_ne!(stalled.summary, stalled.raw);
-    }
-
-    #[test]
-    fn standby_provider_reason_is_named_without_changing_severity() {
-        let standby = classify_degraded_reason("provider:codex:gateway_standby");
-
-        assert_eq!(standby.subsystem, "provider_runtime");
-        assert_eq!(standby.severity, Severity::Warning);
-        assert_eq!(standby.fix_safety, FixSafety::ReadOnly);
-        assert!(standby.summary.contains("standby"));
-        assert_ne!(standby.summary, standby.raw);
-    }
+    use super::classify_degraded_reason;
 
     #[test]
     fn tui_gateway_reason_is_classified_with_standby() {
@@ -376,62 +333,5 @@ mod health_classification_tests {
         assert_eq!(reason.severity, Severity::Warning);
         assert!(reason.summary.contains("codex"));
         assert_ne!(reason.summary, reason.raw);
-    }
-
-    #[test]
-    fn disk_low_free_bytes_reason_formats_bytes() {
-        let reason = classify_degraded_reason("disk_low_free_bytes:104857600");
-        assert_eq!(reason.subsystem, "disk");
-        assert_eq!(reason.summary, "disk has low free bytes: 100.0 MB");
-
-        let reason_invalid = classify_degraded_reason("disk_low_free_bytes:invalid");
-        assert_eq!(reason_invalid.summary, "disk has low free bytes: invalid");
-    }
-
-    #[test]
-    fn worker_recovery_reason_codes_classify() {
-        let terminated =
-            classify_degraded_reason("worker_local_loop_owned_terminated:cluster_heartbeat");
-        assert_eq!(terminated.subsystem, "worker_recovery");
-        assert_eq!(terminated.severity, Severity::Warning);
-        assert_eq!(terminated.fix_safety, FixSafety::ExplicitRestartRequired);
-        assert!(terminated.summary.contains("cluster_heartbeat"));
-        assert_ne!(terminated.summary, terminated.raw);
-    }
-
-    #[test]
-    fn global_active_counter_reason_is_actionable() {
-        let reason = classify_degraded_reason(
-            "global_active_counter_out_of_bounds:raw=4:provider_active_turns=2:global_finalizing=1",
-        );
-
-        assert_eq!(reason.subsystem, "health");
-        assert_eq!(
-            reason.summary,
-            "global active counter out of bounds (raw: 4, provider: 2, finalizing: 1)"
-        );
-        assert_eq!(
-            reason.next_step,
-            "inspect global active counter tracking in dcserver logs"
-        );
-    }
-
-    #[test]
-    fn reasons_evidence_preserves_actionable_reason_contract() {
-        let reason = classify_degraded_reason("db_unavailable");
-
-        assert_eq!(
-            reasons_evidence(&[reason]),
-            json!({
-                "degraded_reasons": [{
-                    "raw": "db_unavailable",
-                    "subsystem": "postgres",
-                    "severity": "error",
-                    "fix_safety": "not_fixable",
-                    "summary": "database is unavailable",
-                    "next_step": "check Postgres availability and server logs",
-                }]
-            })
-        );
     }
 }

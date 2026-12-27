@@ -410,17 +410,16 @@ pub fn live_process(
         HostLiveness::Live => {}
     }
     let unread = || HostError::Protocol("the session's process is unreadable".into());
-    let pid = host.execution_pid(session)?.ok_or_else(unread)?;
-    let start = HostOs.start(pid).map_err(|_| unread())?;
-    Ok(Some(ProcessStamp {
-        pid,
-        start: start_text(start.identity),
-    }))
-}
-
-#[cfg(unix)]
-fn shown<T>(read: Result<T, impl std::fmt::Debug>) -> Result<T, String> {
-    read.map_err(|why| format!("{why:?}"))
+    let root = host.execution_pid(session)?;
+    if let Some(pid) = root
+        && let Ok(start) = HostOs.start(pid)
+    {
+        let start = start_text(start.identity);
+        return Ok(Some(ProcessStamp { pid, start }));
+    }
+    let exited = root.is_some_and(|pid| HostOs.exists(pid) == Ok(false))
+        || host.liveness(session) == HostLiveness::DeadOrAbsent;
+    exited.then_some(None).ok_or_else(unread)
 }
 
 pub struct CoreExecution {
@@ -617,6 +616,11 @@ impl CoreExecution {
         }
     }
 
+    #[cfg(unix)]
+    pub fn check_child_close(&self) -> Result<(), String> {
+        self.closable().map_err(|why| format!("{why:?}"))
+    }
+
     pub fn fence(&self) -> Result<TerminationFence, HostedGateRefusal> {
         self.closable()?;
         close_recorded(&self.at, &self.nonce)
@@ -726,13 +730,6 @@ impl RecordedExecution for CoreExecution {
     fn capture(&self, history_lines: u32) -> Option<Captured> {
         let screen = self.host().capture_screen(self.session(), history_lines);
         (self.liveness() == HostLiveness::Live).then(|| (self.host().kind().as_str(), screen))
-    }
-}
-
-impl CoreExecution {
-    #[cfg(unix)]
-    pub fn check_child_close(&self) -> Result<(), String> {
-        shown(self.closable())
     }
 }
 

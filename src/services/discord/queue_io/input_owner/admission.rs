@@ -120,11 +120,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn input(id: u64, text: &str) -> PendingQueueItem {
-        serde_json::from_value(
-            serde_json::json!({"author_id":7,"message_id":id,"channel_id":7272,
-            "source_message_ids":[id],"queued_generation":5,"text":text}),
-        )
-        .unwrap()
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        queue_item(7272, id, 7, 5, text)
     }
 
     async fn owner(

@@ -9,8 +9,6 @@ use sha2::{Digest, Sha256};
 
 use super::Unverified;
 
-const LIMIT: u64 = 256 * 1024;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(unix, derive(serde::Serialize))]
 pub(crate) struct FileIdentity {
@@ -61,30 +59,13 @@ impl FileToken {
             Err(Unverified::Changed)
         }
     }
-
-    pub(crate) fn unchanged(&self) -> Result<(), Unverified> {
-        let now = snapshot(&self.logical_path, self.limit, || {})?;
-        if now == *self {
-            Ok(())
-        } else {
-            Err(Unverified::Changed)
-        }
-    }
-}
-
-pub(crate) fn read(path: &Path) -> Result<FileToken, Unverified> {
-    snapshot(path, Some(LIMIT), || {})
 }
 
 pub fn image(path: &Path) -> Result<FileToken, Unverified> {
-    snapshot(path, None, || {})
+    snapshot(path, || {})
 }
 
-fn snapshot(
-    path: &Path,
-    limit: Option<u64>,
-    between: impl FnOnce(),
-) -> Result<FileToken, Unverified> {
+fn snapshot(path: &Path, between: impl FnOnce()) -> Result<FileToken, Unverified> {
     let (resolved_path, symlink_chain) = resolve(path)?;
     let at_open = std::fs::metadata(&resolved_path).map_err(|_| Unverified::File)?;
     if !at_open.is_file() {
@@ -93,7 +74,7 @@ fn snapshot(
     let mut file = File::open(&resolved_path).map_err(|_| Unverified::File)?;
     let metadata = file.metadata().map_err(|_| Unverified::File)?;
     let before = identity(&metadata)?;
-    if !metadata.is_file() || limit.is_some_and(|limit| before.size > limit) {
+    if !metadata.is_file() {
         return Err(Unverified::File);
     }
     let mut hash = Sha256::new();
@@ -110,9 +91,6 @@ fn snapshot(
             break;
         }
         size = size.checked_add(read as u64).ok_or(Unverified::File)?;
-        if limit.is_some_and(|limit| size > limit) {
-            return Err(Unverified::File);
-        }
         if size > before.size {
             return Err(Unverified::Changed);
         }
@@ -136,7 +114,7 @@ fn snapshot(
         identity: before,
         hash: hash.finalize().into(),
         symlink_chain,
-        limit,
+        limit: None,
     })
 }
 

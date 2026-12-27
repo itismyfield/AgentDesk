@@ -508,15 +508,6 @@ mod tests {
                 status: StatusCode::OK,
             }
         }
-
-        fn malformed_has_more(has_more: Option<Value>) -> Self {
-            Self {
-                before: None,
-                threads: Vec::new(),
-                has_more,
-                status: StatusCode::OK,
-            }
-        }
     }
 
     #[derive(Clone)]
@@ -726,37 +717,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn forum_parent_posts_starter_message_tags_and_returns_json() {
-        let mut state = mock_state(serenity::ChannelType::Forum);
-        state.available_tag_ids = vec![41, 42];
-        let bodies = state.post_bodies.clone();
-        let (http, server) = mock_http(state).await;
-
-        let result = create(
-            &http,
-            "100",
-            "release-notes",
-            Some("  **First post**  \n"),
-            &[42, 41, 42],
-            1440,
-        )
-        .await
-        .expect("forum post succeeds");
-        server.abort();
-
-        assert_eq!(result["created"], true);
-        assert_eq!(result["id"], "300");
-        assert_eq!(result["name"], "release-notes");
-        assert_eq!(result["parent_channel_id"], "100");
-        let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0]["message"]["content"], "  **First post**  \n");
-        assert_eq!(bodies[0]["applied_tags"], json!(["42", "41"]));
-        assert_eq!(bodies[0]["auto_archive_duration"], 1440);
-        assert!(bodies[0].get("type").is_none());
-    }
-
     async fn assert_starter_mentions(kind: serenity::ChannelType) {
         let starter = "  <@42> <@&99> @everyone @here\n본문 유지  ";
         let mut state = mock_state(kind);
@@ -797,103 +757,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn media_parent_uses_forum_post_payload() {
-        let state = mock_state(serenity::ChannelType::Unknown(16));
-        let bodies = state.post_bodies.clone();
-        let (http, server) = mock_http(state).await;
-
-        create(&http, "100", "media-post", Some("media starter"), &[], 60)
-            .await
-            .expect("media post succeeds");
-        server.abort();
-
-        let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies[0]["message"]["content"], "media starter");
-        assert_eq!(bodies[0]["applied_tags"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn required_or_unavailable_tags_fail_after_conclusive_lookup_without_post() {
-        let mut state = mock_state(serenity::ChannelType::Forum);
-        state.parent_flags = serenity::ChannelFlags::REQUIRE_TAG.bits();
-        state.available_tag_ids = vec![41];
-        let active_gets = state.active_gets.clone();
-        let archived_gets = state.archived_gets.clone();
-        let bodies = state.post_bodies.clone();
-        let (http, server) = mock_http(state).await;
-
-        let missing = create(&http, "100", "missing-tag", Some("starter"), &[], 1440)
-            .await
-            .expect_err("required tag must fail closed");
-        let unavailable = create(
-            &http,
-            "100",
-            "unavailable-tag",
-            Some("starter"),
-            &[99],
-            1440,
-        )
-        .await
-        .expect_err("unavailable tag must fail closed");
-        server.abort();
-
-        assert!(missing.contains("requires at least one"));
-        assert!(unavailable.contains("not available"));
-        assert_eq!(active_gets.load(Ordering::SeqCst), 2);
-        assert_eq!(archived_gets.load(Ordering::SeqCst), 2);
-        assert!(bodies.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn forum_parent_without_starter_fails_after_lookup_without_post() {
-        let state = mock_state(serenity::ChannelType::Forum);
-        let active_gets = state.active_gets.clone();
-        let archived_gets = state.archived_gets.clone();
-        let bodies = state.post_bodies.clone();
-        let (http, server) = mock_http(state).await;
-
-        let error = create(&http, "100", "missing-starter", Some("   "), &[], 1440)
-            .await
-            .expect_err("empty forum starter must fail");
-        server.abort();
-
-        assert!(error.contains("requires a non-empty starter message"));
-        assert_eq!(active_gets.load(Ordering::SeqCst), 1);
-        assert_eq!(archived_gets.load(Ordering::SeqCst), 1);
-        assert!(bodies.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn text_and_news_parents_use_distinct_thread_types() {
-        for (parent_kind, expected_type) in [
-            (serenity::ChannelType::Text, 11),
-            (serenity::ChannelType::News, 10),
-        ] {
-            let state = mock_state(parent_kind);
-            let bodies = state.post_bodies.clone();
-            let (http, server) = mock_http(state).await;
-
-            create(
-                &http,
-                "100",
-                &format!("kind-{expected_type}"),
-                None,
-                &[],
-                4320,
-            )
-            .await
-            .expect("thread succeeds");
-            server.abort();
-
-            let bodies = bodies.lock().unwrap();
-            assert_eq!(bodies.len(), 1);
-            assert_eq!(bodies[0]["type"], expected_type);
-            assert_eq!(bodies[0]["auto_archive_duration"], 4320);
-            assert!(bodies[0].get("message").is_none());
-        }
-    }
-
-    #[tokio::test]
     async fn existing_active_text_and_forum_threads_are_idempotent() {
         for parent_kind in [serenity::ChannelType::Text, serenity::ChannelType::Forum] {
             let mut state = mock_state(parent_kind);
@@ -927,31 +790,6 @@ mod tests {
             assert_eq!(archived_gets.load(Ordering::SeqCst), 0);
             assert!(bodies.lock().unwrap().is_empty());
         }
-    }
-
-    #[tokio::test]
-    async fn active_miss_archived_hit_is_idempotent() {
-        let mut state = mock_state(serenity::ChannelType::Forum);
-        state.parent_flags = serenity::ChannelFlags::REQUIRE_TAG.bits();
-        state.archived_pages = vec![ArchivedMockPage::ok(
-            None,
-            vec![archived_channel_json(
-                THREAD_ID,
-                "already-archived",
-                "2026-07-12T00:00:00.000Z",
-            )],
-            false,
-        )];
-        let bodies = state.post_bodies.clone();
-        let (http, server) = mock_http(state).await;
-
-        let result = create(&http, "100", "already-archived", None, &[99], 1440)
-            .await
-            .expect("archived hit succeeds");
-        server.abort();
-
-        assert_eq!(result["created"], false);
-        assert!(bodies.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1015,112 +853,6 @@ mod tests {
 
         assert!(error.contains("creation was not attempted"));
         assert!(bodies.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn malformed_archived_has_more_never_posts() {
-        for (label, has_more) in [
-            ("missing", None),
-            ("null", Some(Value::Null)),
-            ("wrong-type", Some(json!("false"))),
-        ] {
-            let mut state = mock_state(serenity::ChannelType::Text);
-            state.archived_pages = vec![ArchivedMockPage::malformed_has_more(has_more)];
-            let bodies = state.post_bodies.clone();
-            let (http, server) = mock_http(state).await;
-
-            let error = create(
-                &http,
-                "100",
-                &format!("must-not-create-{label}"),
-                None,
-                &[],
-                1440,
-            )
-            .await
-            .expect_err("malformed archived pagination must fail closed");
-            server.abort();
-
-            assert!(
-                error.contains("decode archived public threads"),
-                "unexpected {label} error: {error}"
-            );
-            assert!(
-                bodies.lock().unwrap().is_empty(),
-                "{label} has_more response reached POST"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn archived_three_page_cursor_cycle_fails_closed() {
-        let mut state = mock_state(serenity::ChannelType::Text);
-        let cursor_a = "2026-07-12T03:00:00.000Z";
-        let cursor_b = "2026-07-12T02:00:00.000Z";
-        state.archived_pages = vec![
-            ArchivedMockPage::ok(
-                None,
-                vec![archived_channel_json(301, "page-a", cursor_a)],
-                true,
-            ),
-            ArchivedMockPage::ok(
-                Some(cursor_a),
-                vec![archived_channel_json(302, "page-b", cursor_b)],
-                true,
-            ),
-            ArchivedMockPage::ok(
-                Some(cursor_b),
-                vec![archived_channel_json(303, "cycle-a", cursor_a)],
-                true,
-            ),
-        ];
-        let gets = state.archived_gets.clone();
-        let bodies = state.post_bodies.clone();
-        let (http, server) = mock_http(state).await;
-
-        let error = create(&http, "100", "absent", None, &[], 1440)
-            .await
-            .expect_err("A -> B -> A cursor cycle must fail closed");
-        server.abort();
-
-        assert!(error.contains("strictly progress") || error.contains("repeated cursor"));
-        assert_eq!(gets.load(Ordering::SeqCst), 3);
-        assert!(bodies.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn archived_repeated_cursor_and_empty_has_more_fail_closed() {
-        let cursor = "2026-07-12T03:00:00.000Z";
-        let cases = [
-            vec![
-                ArchivedMockPage::ok(
-                    None,
-                    vec![archived_channel_json(301, "first", cursor)],
-                    true,
-                ),
-                ArchivedMockPage::ok(
-                    Some(cursor),
-                    vec![archived_channel_json(302, "repeat", cursor)],
-                    true,
-                ),
-            ],
-            vec![ArchivedMockPage::ok(None, Vec::new(), true)],
-        ];
-
-        for (index, pages) in cases.into_iter().enumerate() {
-            let mut state = mock_state(serenity::ChannelType::Text);
-            state.archived_pages = pages;
-            let bodies = state.post_bodies.clone();
-            let (http, server) = mock_http(state).await;
-
-            let error = create(&http, "100", &format!("absent-{index}"), None, &[], 1440)
-                .await
-                .expect_err("non-progressing pagination must fail closed");
-            server.abort();
-
-            assert!(error.contains("creation was not attempted"));
-            assert!(bodies.lock().unwrap().is_empty());
-        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

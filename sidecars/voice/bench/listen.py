@@ -7,14 +7,10 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from pathlib import Path
-from threading import Event
 from time import perf_counter
 
 import numpy as np
 import soundfile as sf
-
-from models.endpoint import load_endpoint
-from models.vad import load_vad
 
 
 def clean(text):
@@ -60,6 +56,9 @@ def segment(audio, scores, cutoff=0.5):
 
 
 def measure(recognize):
+    from models.endpoint import load_endpoint
+    from models.vad import load_vad
+
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--limit", type=int, default=100)
@@ -89,14 +88,11 @@ def measure(recognize):
         text = recognize(pcm)["text"]
         asr.append((perf_counter() - start) * 1000)
         if args.queue:
-            submitted = Event()
             long_clip = (pcm * (9600000 // len(pcm) + 1))[:9600000]
             with ThreadPoolExecutor(1) as pool:
-                long_job = pool.submit(recognize, long_clip, submitted)
-                if not submitted.wait(15):
-                    raise TimeoutError("long recording not submitted")
+                long_job = pool.submit(recognize, long_clip)
                 start = perf_counter()
-                recognize(pcm)
+                pool.submit(recognize, pcm).result()
                 busy = (perf_counter() - start) * 1000
                 long_job.result()
             print(json.dumps(dict(idle_ms=asr[-1], busy_ms=busy, extra_ms=busy - asr[-1])))

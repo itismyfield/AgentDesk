@@ -64,21 +64,21 @@ pub fn detect_provider_credentials_with_overlay(
     if let Some(overlay) = overlay.filter(|overlay| !overlay.is_default()) {
         return detect_named_overlay_credentials(overlay, spec);
     }
+    detect_default_credentials(provider_id, spec, |key| std::env::var(key).ok())
+}
+
+fn detect_default_credentials(
+    provider_id: &str,
+    spec: &ProviderAuthSpec,
+    env: impl Fn(&str) -> Option<String>,
+) -> ProviderCredentialStatus {
     let provider = provider_id.trim().to_ascii_lowercase();
-    let file_source = detect_provider_file_auth(&provider, read_claude_keychain_token);
-    if let Some(source) = file_source {
+    if let Some(source) = detect_provider_file_auth(&provider, read_claude_keychain_token) {
         return ProviderCredentialStatus::present(source);
     }
-
-    if let Some(env_key) = spec
-        .env_keys
-        .iter()
-        .copied()
-        .find(|key| env_value_present(key))
-    {
-        return ProviderCredentialStatus::present(format!("env:{env_key}"));
+    if let Some(key) = credential_env_key(spec, env) {
+        return ProviderCredentialStatus::present(format!("env:{key}"));
     }
-
     ProviderCredentialStatus::missing()
 }
 
@@ -188,7 +188,7 @@ pub(crate) fn readiness_credential_present(
             None
         }
     });
-    if file.is_some() || spec.env_keys.iter().any(|key| env_value_present(key)) {
+    if file.is_some() || credential_env_key(spec, |key| std::env::var(key).ok()).is_some() {
         Ok(true)
     } else if failed {
         Err(())
@@ -217,22 +217,19 @@ pub(crate) fn read_json_path(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&raw).ok()
 }
 
-fn env_value_present(key: &str) -> bool {
-    std::env::var(key)
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
+fn credential_env_key(
+    spec: &ProviderAuthSpec,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<&'static str> {
+    spec.env_keys
+        .iter()
+        .copied()
+        .find(|key| env(key).is_some_and(|value| !value.trim().is_empty()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn env_guard() -> MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
-    }
 
     #[cfg(unix)]
     #[test]
@@ -293,30 +290,24 @@ mod tests {
 
     #[test]
     fn detect_provider_credentials_reports_env_presence_without_auth_claim() {
-        let _guard = env_guard();
-        let original = std::env::var_os("AGENTDESK_PROVIDER_AUTH_TEST_KEY");
-        unsafe {
-            std::env::set_var("AGENTDESK_PROVIDER_AUTH_TEST_KEY", "token");
-        }
         let spec = ProviderAuthSpec {
             credential_paths: &[],
             env_keys: &["AGENTDESK_PROVIDER_AUTH_TEST_KEY"],
             auth_check_argv: None,
         };
 
-        let status = detect_provider_credentials("test-provider", &spec);
+        let status = detect_default_credentials("test-provider", &spec, |key| {
+            (key == "AGENTDESK_PROVIDER_AUTH_TEST_KEY").then(|| "token".into())
+        });
 
         assert!(status.credential_present);
         assert_eq!(
             status.source.as_deref(),
             Some("env:AGENTDESK_PROVIDER_AUTH_TEST_KEY")
         );
-        unsafe {
-            match original {
-                Some(value) => std::env::set_var("AGENTDESK_PROVIDER_AUTH_TEST_KEY", value),
-                None => std::env::remove_var("AGENTDESK_PROVIDER_AUTH_TEST_KEY"),
-            }
-        }
+        let missing = detect_default_credentials("test-provider", &spec, |_| None);
+        assert!(!missing.credential_present);
+        assert_eq!(missing.source, None);
     }
 
     #[test]

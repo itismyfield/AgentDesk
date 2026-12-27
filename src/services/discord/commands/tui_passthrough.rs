@@ -1,15 +1,13 @@
-#[cfg(unix)]
-use crate::domain::provider::ProviderCompactionAdapter;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::SettingError;
+use crate::services::session_host::{SettingError, surface_policy::uses_relay};
 
 #[cfg(unix)]
 mod compact;
 pub(super) mod hosted_settings;
 
-use super::super::{Context, Error, SharedData, check_auth};
+use super::super::{Context, Error, SharedData};
 use super::channel_settings::{SettingOutcome::*, SettingResult, Target};
 use super::config::feature_target;
 use super::effort_capability::DEFAULT_EFFORT;
@@ -50,6 +48,7 @@ async fn save_effort(
         );
     }
     let method = match provider.session_feature(|f| f.effort) {
+        Ok(_) if uses_relay(provider, channel_id.get()) => AcpOption,
         Ok(method) => method,
         Err(reason) => return (Refused, reason.into()),
     };
@@ -222,9 +221,9 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     }
 
     #[cfg(unix)]
-    if effective_provider.compaction_adapter() == Some(ProviderCompactionAdapter::AgyRecorded) {
+    if uses_relay(&effective_provider, ctx.channel_id().get()) {
         ctx.defer_ephemeral().await?;
-        text_reply::say(ctx, compact::agy_notice(ctx).await).await?;
+        text_reply::say(ctx, compact::relay_notice(ctx).await).await?;
         return Ok(());
     }
     let Some(channel_name) = channel_name else {
@@ -277,22 +276,7 @@ pub(in crate::services::discord) async fn cmd_effort(
     #[autocomplete = "autocomplete_effort"]
     level: String,
 ) -> Result<(), Error> {
-    let user_name = &ctx.author().name;
-    if !check_auth(
-        ctx.author().id,
-        user_name,
-        &ctx.data().shared,
-        &ctx.data().token,
-    )
-    .await
-    {
-        return Ok(());
-    }
-    log_command_received!(
-        ctx.channel_id().get(),
-        user_name,
-        format!("/effort {}", level.escape_debug())
-    );
+    authorize_command!(ctx, format!("/effort {}", level.escape_debug()));
     ctx.defer().await?;
     let (provider, _) = feature_target(ctx).await;
     let (shared, token) = (&ctx.data().shared, &ctx.data().token);

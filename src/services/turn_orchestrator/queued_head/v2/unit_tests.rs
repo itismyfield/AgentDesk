@@ -18,11 +18,8 @@ fn item(n: u64, text: &str) -> PendingQueueItem {
 }
 
 fn by(n: u64, author: u64, text: &str) -> PendingQueueItem {
-    serde_json::from_value(
-        json!({"author_id":author,"message_id":BASE + n,"channel_id":7272,
-        "source_message_ids":[BASE + n],"queued_generation":5,"text":text}),
-    )
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(7272, BASE + n, author, 5, text)
 }
 
 fn ticket(n: u64) -> Ticket {

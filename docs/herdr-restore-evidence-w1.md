@@ -30,4 +30,4 @@ ADK_TEST_HERDR_PIDS="$scratch/w1.pids.jsonl" \
   --nocapture
 ```
 
-시험 출력에서 한 건 실행·한 건 통과와 `w1_result`의 `pane_close=0`을 확인한다. `w1_created`, `w1_snapshot`, `w1_process` 이벤트의 원시 응답은 임시 JSONL에 남는다. 상태 차트는 `HerdrClearRestoreRestore*.cfg` 7개를 그대로 사용한다. [기대 결과와 실행법](statecharts/session-lifecycle/herdr-clear-restore.report.md#검증-규칙과-설정)
+시험 출력에서 한 건 실행·한 건 통과와 `w1_result`의 `pane_close=0`을 확인한다. `w1_created`, `w1_snapshot`, `w1_process` 이벤트의 원시 응답은 임시 JSONL에 남는다.

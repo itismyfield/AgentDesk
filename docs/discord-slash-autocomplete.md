@@ -2,7 +2,7 @@
 
 초기 조사 기준 main: `832254536a342caf0d94bf91abf281a93f43e2ce`. 실제 등록 진입점은
 `src/services/discord/runtime_bootstrap/framework_setup.rs:117`의
-`run_bot_build_slash_commands`다. 현행 최상위 명령은 23개이며 하위 명령은 없다.
+`run_bot_build_slash_commands`다. 현행 최상위 명령은 24개이며 하위 명령은 없다.
 파일 좌표는 이번 조각의 소스 기준이며 아래 경로는 `src/services/discord/` 기준이다. 인자가 없는 명령도 누락 판단을 위해 적었다.
 
 | 명령 | 인자 | 처리 | 코드 좌표 | 소유 레인 |
@@ -15,7 +15,7 @@
 | `/cancel-queued` | `message_id` | 선택 문자열. 현재 actor가 가진 취소 가능한 대기·보관 입력을 autocomplete로 표시하며, 생략하면 실행 중 턴과 전달 중 head를 남기고 비운다 | `commands/control.rs:703` | #7678-2 |
 | `/skill` | `skill` | 기존 autocomplete 재사용: builtin·runtime cache 이름 / 값 skill 식별자. 권한·25개·이름 100자·값 100자·중복·응답 시간 제한 적용 | `commands/skill.rs` (`autocomplete_skill`) | #7678-1 |
 | `/skill` | `args` | 임의 프롬프트 문자열, ID·이름 목록이 아님. 선택지 제외 | `commands/skill.rs` (`args`) | #7678-1 |
-| `/model` | 없음 | 이미 실행 후 런타임 모델 선택 UI 제공. 문자열 인자 추가 불필요 | `commands/model_picker.rs` (`cmd_model`), `commands/model_ui.rs:220` | #7678-1; 설정 저장 #6486 |
+| `/model` | 없음 | 이미 실행 후 런타임 모델 선택 UI 제공. 문자열 인자 추가 불필요 | `commands/model_picker.rs` (`cmd_model`), `commands/model_ui.rs` | #7678-1; 설정 저장 #6486 |
 | `/node` | 없음 | 이미 실행 후 노드 이름·instance ID 선택 UI 제공 | `commands/node.rs:292`, `commands/node.rs:169` | #7678-1 |
 | `/sidecar` | 없음 | 대상 인자 없음 | `commands/sidecar.rs:10` | #7678-1 |
 | `/fast` | 없음 | 토글, 대상 인자 없음 | `commands/fast_mode.rs:40` | #7678-1 |
@@ -32,6 +32,7 @@
 | `/system-prompt` | 없음 | 대상 인자 없음 | `commands/system_prompt.rs:97` | #7678-1 |
 | `/restart` | 없음 | 대상 인자 없음 | `commands/restart.rs` (`cmd_restart`) | #7678-1 |
 | `/terminal` | `engine` | 필수 choices: hc / rex. 세션을 끝내고 다음 입력부터 고른 엔진에서 같은 대화를 이어 간다 | `commands/restart.rs` (`cmd_terminal`) | #7583 |
+| `/tuimode` | `mode` | 선택 choices: on(화면) / off(공식 통신 방식), 생략하면 지금 모드 표시. 바꾸면 세션을 끝내고 고른 모드에서 같은 대화를 이어 간다 | `commands/tuimode.rs` (`cmd_tuimode`) | #8834 |
 
 등록 계약 시험은 `run_bot_build_slash_commands`가 만든 Discord 등록 JSON의 모든 명령·하위 명령·인자를 이 표와 대조한다.
 문자열 인자는 autocomplete나 choices가 필요하며, 명시적 예외는 임의 프롬프트인 `skill.args`다.

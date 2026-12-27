@@ -18,7 +18,7 @@ node bench/playback.ts
 |---|---|---|
 | 환경 변수 누락, 다른 기기, 미등록 모델, 실험 승인 누락, 외부 전송 해제 | 접속과 결제 전에 중지 | `voice_startup_isolated`, `voice_external_opt_out` |
 | 음성 상태 디렉터리와 임시 디렉터리 | 정상 퇴장과 강제 종료 후 전사 원음·임시 WAV 없음 | `voice_audio_never_persisted`, `voice_kill_keeps_text`, 맥미니 파일 생성 관찰 |
-| 전사 주소 부재, 외부 URL, 예열 실패 | 실패한 전사로 턴을 만들지 않음 | `test_voice_local_transcription_contract`, `voice_model_readiness` |
+| 로컬 전사 모델 부재, 미지원 형식, 예열 실패 | 실패한 전사로 턴을 만들지 않음 | `test_voice_unsupported_local_model_fails_closed`, `voice_model_readiness` |
 | 동일 계정의 선입장과 세션 교체, 인증 횟수 소진 | 중복 연결 거부, 다른 세션 퇴장 명령 없음 | `voice_two_node_call`, `voice_gateway_opt_in_and_rolling_identify_limit` |
 | 주인 이탈, 연결 단절, 승인 만료 | 음성 수신 종료, 뒤늦은 승인으로 게시하지 않음 | `voice_owner_departure`, `voice_approval_once` |
 | 백그라운드·하위 작업과 전경 작업 교체 | 중단·최종 답 범위 유지 | `voice_stop_is_fenced`, `voice_terminal_projection` |

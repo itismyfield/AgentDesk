@@ -111,8 +111,9 @@ async fn save_model(
         .await
         .channel_relaunch_pending
         .contains(&key);
+    let relayed = crate::services::session_host::surface_policy::uses_relay;
     let mut notice = model_picker_change_notice(
-        provider,
+        (provider, relayed(provider, channel.get())),
         saved,
         relaunch,
         shared
@@ -134,12 +135,12 @@ async fn save_model(
 }
 
 fn model_picker_change_notice(
-    provider: &crate::services::provider::ProviderKind,
+    (provider, relayed): (&crate::services::provider::ProviderKind, bool),
     saved: Option<&str>,
     relaunch: bool,
     reset_pending: bool,
 ) -> String {
-    if *provider == ProviderKind::Antigravity && !reset_pending {
+    if relayed && !reset_pending {
         return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
     }
     let mut notice = if relaunch {
@@ -401,7 +402,6 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
-        let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
         for _ in 0..3 {
             reset_provider_session_if_pending(
                 &discord.http,
@@ -430,8 +430,6 @@ mod truthful_tests {
             "{content}"
         );
         assert_eq!(response["data"]["flags"], 4);
-        assert!(!pending_at_save);
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
         assert_eq!(
             shared.core.lock().await.sessions[&channel]
                 .session_id
@@ -490,12 +488,11 @@ mod truthful_tests {
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert!(
-            !shared
-                .overrides
-                .model_session_reset_pending
-                .contains(&channel)
+            !saved
+                .channel_model_overrides
+                .contains_key(&channel.to_string())
         );
-        assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

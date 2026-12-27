@@ -44,14 +44,14 @@ use crate::services::process::child_group::UnreapedChild;
 use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
-pub(super) use idle::sealed_quiet;
+pub(super) use idle::{ended, sealed_quiet};
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
 pub(crate) use steering::{SteerRequest, Steered, observe_steering_at_barrier, steering_outcome};
 pub use transport::Controller;
 pub(crate) use transport::{
-    cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
+    cancel_execution, close, fence_steering, retire_idle, retire_quiet, submit_steering,
 };
 
 use journal::{Journal, invalid};
@@ -158,7 +158,8 @@ impl State {
             update["sessionUpdate"] == "tool_call_update"
                 && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
         });
-        let observed_ms = (ended.is_some()
+        let observed_ms = (matches!(record, Record::Accepted { .. })
+            || ended.is_some()
             || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
         if observed_ms.is_some()
@@ -369,6 +370,8 @@ impl RelayChild {
 const SPAWN_FAILED: &str = "spawn_failed";
 #[cfg(unix)]
 const GROUP_EXIT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const CHILD: &str = "child.json";
 
 fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     log.append(&Record::Intent {
@@ -500,7 +503,7 @@ impl Relay {
         let listener = Listener::from_std(self.listener);
         #[cfg(windows)]
         let listener = Listener::bind(&self.dir);
-        let (mut listener, stdin, mut stdout) = match listener.and_then(|listener| {
+        let (mut listener, mut stdin, mut stdout) = match listener.and_then(|listener| {
             child
                 .pipes()
                 .map(|(stdin, stdout)| (listener, stdin, stdout))
@@ -537,7 +540,7 @@ impl Relay {
                 self.state.hold_on_error(pump(
                     &self.dir,
                     &self.header,
-                    stdin,
+                    &mut stdin,
                     &self.state,
                     self.progress.clone()
                 )),
@@ -658,23 +661,26 @@ async fn reap(
     use tokio::signal::unix::{SignalKind, signal};
     let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
     let mut child_exit = signal(SignalKind::child())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let (ended, drain) = tokio::select! {
         biased;
         result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
         result = wait_retirement(shared, progress) => { result?; (false, false) }
+        _ = hangup.recv() => (false, false),
+        _ = terminate.recv() => (false, false),
         closed = stdout_eof => (false, closed.is_ok()),
     };
-    shared
+    let grace = shared
         .with(move |s| {
             if drain {
                 s.stdout_closed = true;
             } else {
                 s.progress.send_modify(|p| p.retiring = true);
             }
-            Ok(())
+            Ok(s.idle.dialect().exit_grace())
         })
         .await?;
-    let grace = Duration::from_millis(200);
     let deadline = Instant::now() + grace;
     let signalled = !ended && !group.exited()? && group.signal_group(false)?;
     if !ended {
@@ -779,7 +785,7 @@ async fn capture(
 async fn pump(
     dir: &Path,
     header: &Header,
-    mut stdin: ChildStdin,
+    stdin: &mut ChildStdin,
     shared: &Shared,
     mut progress: watch::Receiver<Progress>,
 ) -> io::Result<()> {
@@ -803,25 +809,30 @@ async fn pump(
         .await??;
         reader = next;
         if let Some((accepted_start, raw)) = pending {
+            let mut sent = 0;
             if writable {
                 writable = tokio::select! {
                     biased;
                     _ = progress.wait_for(|p| p.retiring || p.exited) => false,
                     res = async {
-                        stdin.write_all(&raw).await?;
+                        while sent < raw.len() {
+                            sent += match stdin.write(&raw[sent..]).await? {
+                                0 => return Err(io::ErrorKind::WriteZero.into()),
+                                written => written,
+                            };
+                        }
                         stdin.flush().await
                     } => res.is_ok(),
                 };
-            } else {
-                writable = false;
             }
-            let complete = writable;
+            let (complete, unsent) = (writable, sent == 0);
             shared
                 .with(move |s| {
                     s.input_failed |= !complete;
                     s.append(Record::WriteResult {
                         accepted_start,
                         complete,
+                        unsent,
                     })
                 })
                 .await?;
@@ -838,7 +849,6 @@ async fn pump(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod steering_tests {
-    use super::super::dialect::Dialect;
     use super::super::recorded_steering::SteeringSeat;
     use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -879,11 +889,14 @@ pub mod steering_tests {
         gateway: u64,
     ) -> impl Drop + use<> {
         let mut end = controller.frontier().await.unwrap();
-        while output::recorded_prompt(dir, header, key).unwrap().is_none() {
+        let dialect = loop {
+            if let Some(prompt) = output::recorded_prompt(dir, header, key).unwrap() {
+                break prompt.output.dialect;
+            }
             end = controller.after(end).await.unwrap();
-        }
+        };
         let epoch = controller.steering_epoch().unwrap();
-        SteeringSeat::register(dir, header, key, epoch, (Dialect::Agy, gateway), None)
+        SteeringSeat::register(dir, header, key, epoch, (dialect, None, gateway), None)
     }
 
     pub fn assert_steered(dir: &Path, header: &Header, key: TurnKey, message: u64) {

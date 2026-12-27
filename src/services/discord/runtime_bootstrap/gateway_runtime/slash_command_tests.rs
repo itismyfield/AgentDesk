@@ -967,6 +967,7 @@ fn registered_choices_cover_every_fixed_slash_parameter() {
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
         ("terminal", "engine", vec!["hc", "rex"]),
+        ("tuimode", "mode", vec!["on", "off"]),
     ] {
         let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered

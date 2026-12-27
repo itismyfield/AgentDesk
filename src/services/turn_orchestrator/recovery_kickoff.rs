@@ -30,29 +30,15 @@ pub(super) fn kickoff_refusal(
         return Some(RecoveryKickoffResult::Unavailable);
     }
     let occupant = state.cancel_token.as_deref()?;
-    Some(occupied_kickoff_outcome(
-        state,
-        occupant,
-        candidate,
-        user_message_id,
-    ))
-}
-
-fn occupied_kickoff_outcome(
-    state: &ChannelMailboxState,
-    occupant: &CancelToken,
-    candidate: &CancelToken,
-    user_message_id: Option<MessageId>,
-) -> RecoveryKickoffResult {
     if occupant.cancelled.load(Ordering::Relaxed) {
-        return RecoveryKickoffResult::OccupiedCancelled;
+        return Some(RecoveryKickoffResult::OccupiedCancelled);
     }
     let same_nonce = candidate
         .turn_nonce()
         .is_some_and(|nonce| state.active_turn_nonce.as_deref() == Some(nonce));
     if same_nonce && state.active_user_message_id == user_message_id {
-        RecoveryKickoffResult::AlreadyActiveSameEpisode
+        Some(RecoveryKickoffResult::AlreadyActiveSameEpisode)
     } else {
-        RecoveryKickoffResult::OccupiedDifferentEpisode
+        Some(RecoveryKickoffResult::OccupiedDifferentEpisode)
     }
 }

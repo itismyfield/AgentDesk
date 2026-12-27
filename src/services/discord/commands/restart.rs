@@ -26,13 +26,13 @@ const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
 const LOSES_TURN: &str = "⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum RestartAction {
+enum RestartAction {
     NoActiveSession,
     ActiveSessionWithoutSessionId,
     ActiveSessionResumable { session_id: String },
 }
 
-pub(super) async fn resolve_restart_action(
+async fn resolve_restart_action(
     shared: &SharedData,
     channel_id: poise::serenity_prelude::ChannelId,
 ) -> RestartAction {
@@ -42,20 +42,17 @@ pub(super) async fn resolve_restart_action(
             .get(&channel_id)
             .map(|session| session.session_id.clone())
     };
-    classify_restart_action(snapshot)
-}
-
-pub(super) fn classify_restart_action(session_snapshot: Option<Option<String>>) -> RestartAction {
-    match session_snapshot {
+    match snapshot {
         None => RestartAction::NoActiveSession,
-        Some(None) => RestartAction::ActiveSessionWithoutSessionId,
-        Some(Some(sid)) if sid.trim().is_empty() => RestartAction::ActiveSessionWithoutSessionId,
-        Some(Some(sid)) => RestartAction::ActiveSessionResumable { session_id: sid },
+        Some(Some(session_id)) if !session_id.trim().is_empty() => {
+            RestartAction::ActiveSessionResumable { session_id }
+        }
+        Some(_) => RestartAction::ActiveSessionWithoutSessionId,
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum RestartSeedStatus {
+enum RestartSeedStatus {
     Started,
     Busy,
     Failed(String),
@@ -100,21 +97,13 @@ fn build_restart_response(
     seed_status: &RestartSeedStatus,
 ) -> String {
     let header = format!("♻ 세션 재시작 요청 결과 (provider={}).", provider.as_str());
-    let parts = [
-        header,
-        if *seed_status == RestartSeedStatus::Started {
-            restart_resume_note(provider, action)
-        } else {
-            String::new()
-        },
-        restart_seed_note(seed_status),
-    ];
-    parts
-        .iter()
-        .filter(|line| !line.is_empty())
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n")
+    let seed = restart_seed_note(seed_status);
+    if *seed_status == RestartSeedStatus::Started {
+        let resume = restart_resume_note(provider, action);
+        format!("{header}\n{resume}\n{seed}")
+    } else {
+        format!("{header}\n{seed}")
+    }
 }
 
 async fn start_restart_seed_turn(
@@ -190,7 +179,7 @@ async fn restart_managed_session<Warn, WarnFut>(
     channel_id: serenity::ChannelId,
     command_name: &'static str,
     warn_in_flight: Warn,
-) -> Result<Result<Option<String>, String>, Error>
+) -> Result<Result<(), String>, Error>
 where
     Warn: FnOnce() -> WarnFut,
     WarnFut: std::future::Future<Output = Result<(), Error>>,
@@ -233,7 +222,7 @@ where
     )
     .await;
     Ok(match reset {
-        ManagedReset::Applied(tmux_name) => Ok(tmux_name),
+        ManagedReset::Applied(_) => Ok(()),
         ManagedReset::Refused(reason) => Err(reason),
     })
 }
@@ -305,7 +294,10 @@ where
     Ok(())
 }
 
-async fn run_restart(ctx: Context<'_>, command_name: &'static str) -> Result<(), Error> {
+/// Restart the current provider session immediately.
+#[poise::command(slash_command, rename = "restart")]
+pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
+    let command_name = "/restart";
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
@@ -347,12 +339,6 @@ pub(super) async fn run_text_restart(
     .await
 }
 
-/// Restart the current provider session immediately.
-#[poise::command(slash_command, rename = "restart")]
-pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
-    run_restart(ctx, "/restart").await
-}
-
 use crate::domain::host_observation::hosted_kinds;
 
 pub(in crate::services::discord) fn cmd_terminal() -> poise::Command<Data, Error> {
@@ -391,6 +377,17 @@ async fn terminal(ctx: Context<'_>, engine: usize) -> Result<(), Error> {
 }
 
 #[cfg(unix)]
+pub(super) async fn known_conversation(
+    data: &Data,
+    channel_id: serenity::ChannelId,
+) -> Option<String> {
+    match resolve_restart_action(&data.shared, channel_id).await {
+        RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
 async fn switch_terminal<Say, SayFut>(
     data: &Data,
     channel_id: serenity::ChannelId,
@@ -403,23 +400,37 @@ where
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let shared = &data.shared;
-    let conversation = match resolve_restart_action(shared, channel_id).await {
-        RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
-        _ => None,
-    };
+    let conversation = known_conversation(data, channel_id).await;
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     let switch = match Switch::admit(of, engine, conversation).await {
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
+    let by = (id, "/terminal", requester);
+    run_switch(data, channel_id, switch, by, LOSES_TURN, say).await
+}
+
+#[cfg(unix)]
+pub(super) async fn run_switch<Say, SayFut>(
+    data: &Data,
+    channel_id: serenity::ChannelId,
+    switch: Switch,
+    by: (&str, &'static str, &str),
+    loses: &str,
+    say: Say,
+) -> Result<(), Error>
+where
+    Say: Fn(String) -> SayFut,
+    SayFut: std::future::Future<Output = Result<(), Error>>,
+{
     let outcome = switch.outcome.clone();
     hosted::run(
-        Arc::clone(shared),
+        Arc::clone(&data.shared),
         data.provider.clone(),
         channel_id,
-        (id, "/terminal", requester),
+        by,
         Some(switch),
-        || say(LOSES_TURN.into()),
+        || say(loses.into()),
         &say,
     )
     .await?;
@@ -531,6 +542,29 @@ pub(in crate::services::discord) async fn switch_terminal_for_tests(
         async { Ok(()) }
     };
     switch_terminal(data, channel, engine, (id, "terminal-fixture"), say).await?;
+    Ok(replies.into_inner().unwrap())
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn switch_mode_for_tests(
+    data: &Data,
+    channel: serenity::ChannelId,
+    id: &str,
+    open: crate::services::session_host::terminal_switch::Opener,
+) -> Result<Vec<String>, Error> {
+    use crate::services::session_host::terminal_choice::Mode;
+    let shared = &data.shared;
+    let conversation = known_conversation(data, channel).await;
+    let at = (shared.pg_pool.as_ref(), &data.provider, channel.get());
+    let switch = Switch::admit_mode(at, Mode::Stream, conversation, open).await?;
+    let replies = std::sync::Mutex::new(Vec::new());
+    let say = |text: String| {
+        replies.lock().unwrap().push(text);
+        async { Ok(()) }
+    };
+    let loses = super::tuimode::native::STOPS_ANSWER;
+    let by = (id, "/tuimode", "mode-fixture");
+    run_switch(data, channel, switch, by, loses, say).await?;
     Ok(replies.into_inner().unwrap())
 }
 

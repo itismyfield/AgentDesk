@@ -11,9 +11,8 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 fn item(channel: u64, id: u64) -> PendingQueueItem {
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":5,"text":format!("original {id}")}))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel, id, 7, 5, format!("original {id}"))
 }
 
 fn ticket(id: u64) -> String {

@@ -41,8 +41,6 @@ pub(super) fn run_bot_build_shared_data(
         global_finalizing,
         shutdown_remaining,
     } = counters;
-    let (fast_mode_session_reset_pending, session_reset_pending) =
-        restored_fast_mode_resets(&bot_settings);
     let process_generation = runtime_store::allocate_process_generation();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
@@ -105,9 +103,7 @@ pub(super) fn run_bot_build_shared_data(
                 restore_model_overrides(&map, restored_model_overrides);
                 map
             },
-            fast_mode_session_reset_pending,
             model_session_reset_pending: dashmap::DashSet::new(),
-            session_reset_pending,
             model_picker_pending: dashmap::DashMap::new(),
         },
         last_message_ids: dashmap::DashMap::new(),
@@ -138,10 +134,12 @@ pub(super) fn run_bot_build_shared_data(
 pub(crate) fn shared_data_without_policy_for_tests(
     registry: &Arc<health::HealthRegistry>,
     pg_pool: Option<sqlx::PgPool>,
+    settings: DiscordBotSettings,
     #[cfg(unix)] owner_wake: Option<fn(&Arc<SharedData>, ChannelId)>,
 ) -> Arc<SharedData> {
+    let models = restored_model_overrides(&settings);
     let shared = run_bot_build_shared_data(
-        DiscordBotSettings::default(),
+        settings,
         &ProviderKind::Claude,
         RuntimeServices {
             initial_skills: Vec::new(),
@@ -155,7 +153,7 @@ pub(crate) fn shared_data_without_policy_for_tests(
             global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         },
-        &[],
+        &models,
     );
     #[cfg(unix)]
     let mut shared = shared;
@@ -177,24 +175,8 @@ pub(in crate::services::discord) mod test_fixture {
         id: u64,
         text: impl Into<String>,
     ) -> crate::services::turn_orchestrator::Intervention {
-        use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-        use serenity::all::{MessageId, UserId};
-        Intervention {
-            author_id: UserId::new(7),
-            author_is_bot: false,
-            message_id: MessageId::new(id),
-            queued_generation: 1,
-            source_message_ids: vec![MessageId::new(id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.into(),
-            mode: InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+        use crate::services::turn_orchestrator::test_support::queue_input;
+        queue_input(id, 7, 1, text, std::time::Instant::now)
     }
 
     pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {
@@ -285,6 +267,85 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restored_fast_reset_is_consumed_once_per_provider_pg() {
+        use crate::services::discord::{
+            admin_host_guard::{ManagedReset, tests::Recorder},
+            commands::{ProviderSettingsExt, reset_provider_session_if_pending as reset},
+            host_defer_gate::tests::{map_channel, postgres},
+        };
+        use ProviderKind::{Antigravity, Claude, Codex};
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
+        let discord = Recorder::start().await;
+        let _rest = shared_state::test_rest::install(discord.http.clone());
+        let [parent, inherited, own] = [930701, 930702, 930703].map(ChannelId::new);
+        let token = "test-token";
+        let codex = format!("CoDeX:{parent}");
+        let agy = format!("{}:{parent}", Antigravity.as_str());
+        let invalid = "bad-reset-entry".to_string();
+        DiscordBotSettings {
+            channel_fast_modes: [(parent.to_string(), true), (own.to_string(), false)].into(),
+            channel_model_overrides: [(own.to_string(), "sonnet".into())].into(),
+            channel_fast_mode_reset_pending: [
+                parent.to_string(),
+                codex.clone(),
+                agy.clone(),
+                invalid.clone(),
+            ]
+            .into(),
+            ..Default::default()
+        }
+        .try_save_bot_settings(token)
+        .unwrap();
+        let (db, pool) = postgres().await;
+        let _restore = RestoreRegistry(health::runtime_registry::runtime_registry());
+        let registry = Arc::new(health::HealthRegistry::new());
+        let shared = shared_data_without_policy_for_tests(
+            &registry,
+            Some(pool.clone()),
+            load_bot_settings(token),
+            None,
+        );
+        shared.http.cached_bot_token.set(token.into()).unwrap();
+        map_channel(&shared, parent, "fast-parent").await;
+        map_channel(&shared, inherited, "fast-thread").await;
+        let input = async |channel, provider: &ProviderKind| {
+            let parent = (channel != parent).then_some(parent);
+            let store = shared.feature_settings_channel_id(channel, parent).await;
+            reset(&discord.http, &shared, provider, channel, store, None).await
+        };
+        assert_eq!(input(own, &Claude).await, None);
+        let transition = shared.session_transition_locks.lock(inherited);
+        let busy = transition.lock().await;
+        assert!(matches!(
+            input(inherited, &Claude).await,
+            Some(ManagedReset::Refused(_))
+        ));
+        drop(busy);
+        let pending = || load_bot_settings(token).channel_fast_mode_reset_pending;
+        for (channel, provider) in [
+            (inherited, Claude),
+            (parent, Codex),
+            (inherited, Antigravity),
+        ] {
+            let first = input(channel, &provider).await;
+            assert!(matches!(first, Some(ManagedReset::Applied(_))), "{first:?}");
+            assert_eq!(input(channel, &provider).await, None);
+            if provider == Claude {
+                assert_eq!(
+                    pending(),
+                    [codex.clone(), agy.clone(), invalid.clone()].into()
+                );
+            }
+        }
+        assert_eq!(pending(), [invalid].into());
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn shared_data_publishes_runtime_registry_without_policy_engine() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -300,6 +361,7 @@ mod tests {
         let shared = shared_data_without_policy_for_tests(
             &registry,
             None,
+            DiscordBotSettings::default(),
             #[cfg(unix)]
             None,
         );
