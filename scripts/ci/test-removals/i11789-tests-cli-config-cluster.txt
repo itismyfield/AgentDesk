@@ -36,7 +36,7 @@ agentdesk cli::decision::tests::* | removed | #11789 명령 인자 이름과 이
 agentdesk cli::direct::runner_config_tests::* | removed | #11789 클러스터 참여 설정의 기본값만 대조한다.
 agentdesk cli::discord::tests::* | removed | #11789 옛 전송 명령의 인자 모양과 내부 호출 연결, 오류 문구를 고정한다.
 agentdesk cli::discord_thread_create::tests::* | removed | #11789 요청 본문 모양과 같은 조회 실패를 값만 바꿔 반복한다. 중복 생성과 잠금, 멘션 차단은 남긴다.
-agentdesk cli::doctor::* | removed | #11789 진단 요약 문구와 증거 필드, 보고 항목 목록을 고정한다. 수리를 막는 판정은 남긴다.
+agentdesk cli::doctor::* | removed | #11789 진단 요약 문구와 증거 필드, 보고 항목 목록, 검사기 실패와 수리 응답의 빠진 값 표시를 확인한다. 수리를 막는 판정과 스킬 캐시·원본의 목록 대조는 남긴다.
 agentdesk cli::guide::* | removed | #11789 안내 문서의 문구와 목록을 대조한다.
 agentdesk cli::init::* | removed | #11789 생성 파일의 문구와 상한 계산을 확인한다. 비밀값 보존과 격리된 실행 인자는 남긴다.
 agentdesk krx_config_unix_tests::lifecycle_tests::run_identity::legacy_lease_without_run_keeps_health_block_absent | removed | #11789 옛 임대에 실행 정보가 없을 때의 표시 필드만 확인한다.
