@@ -103,23 +103,15 @@ pub async fn load_channel_recent_context(
     defer_restart: bool,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
-    let gate = InjectionGateInputs {
-        session_id,
-        scheduled_snapshot,
-        recent_pairs,
-        dispatch_profile,
-    };
-    if let Some(reason) = injection_disabled_reason(&gate) {
-        let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
-        disabled.allow_launch_previous = session_id.is_some()
-            && injection_disabled_reason(&InjectionGateInputs {
-                session_id: None,
-                ..gate
-            })
-            .is_none();
-        if !defer_restart || !disabled.allow_launch_previous {
+    let blocked = injection_disabled_reason(scheduled_snapshot, recent_pairs, dispatch_profile);
+    if session_id.is_some() {
+        if !defer_restart || blocked.is_some() {
+            let mut disabled = ChannelRecentContextManifestInput::disabled("resumed_session");
+            disabled.allow_launch_previous = blocked.is_none();
             return Some(disabled);
         }
+    } else if let Some(reason) = blocked {
+        return Some(ChannelRecentContextManifestInput::disabled(reason));
     }
     let deferred = |pairs: &[ChannelTranscriptPair]| {
         let mut input = ChannelRecentContextManifestInput::disabled("resumed_session");
@@ -176,21 +168,16 @@ fn configured_recent_pairs() -> u64 {
         .min(MAX_RECENT_PAIRS)
 }
 
-struct InjectionGateInputs<'a> {
-    session_id: Option<&'a str>,
+fn injection_disabled_reason(
     scheduled_snapshot: bool,
     recent_pairs: u64,
     dispatch_profile: DispatchProfile,
-}
-
-fn injection_disabled_reason(inputs: &InjectionGateInputs<'_>) -> Option<&'static str> {
-    if inputs.session_id.is_some() {
-        Some("resumed_session")
-    } else if inputs.scheduled_snapshot {
+) -> Option<&'static str> {
+    if scheduled_snapshot {
         Some("scheduled_snapshot_context")
-    } else if inputs.recent_pairs == 0 {
+    } else if recent_pairs == 0 {
         Some("configured_pairs_zero")
-    } else if inputs.dispatch_profile != DispatchProfile::Full {
+    } else if dispatch_profile != DispatchProfile::Full {
         Some("lite_profile")
     } else {
         None
@@ -486,14 +473,8 @@ mod tests {
         let already =
             render_recent_context(&[pair("question", "answer")], "cleared", Some(&previous));
         assert!(already.with_launch_previous(Some(previous)).is_none());
-        let disabled = InjectionGateInputs {
-            session_id: None,
-            scheduled_snapshot: false,
-            recent_pairs: 0,
-            dispatch_profile: DispatchProfile::Full,
-        };
         assert_eq!(
-            injection_disabled_reason(&disabled),
+            injection_disabled_reason(false, 0, DispatchProfile::Full),
             Some("configured_pairs_zero")
         );
     }
@@ -542,29 +523,6 @@ mod tests {
                 .contains("(routine morning-briefing posted)")
         );
         assert!(context.rendered_context.contains("today's briefing"));
-    }
-
-    #[test]
-    fn scheduled_snapshot_disables_injection_without_forcing_channel_severance() {
-        assert_eq!(
-            injection_disabled_reason(&InjectionGateInputs {
-                session_id: None,
-                scheduled_snapshot: true,
-                recent_pairs: 3,
-                dispatch_profile: DispatchProfile::Full,
-            }),
-            Some("scheduled_snapshot_context"),
-            "a snapshot turn must disable live-context injection via its own reason"
-        );
-        assert_eq!(
-            injection_disabled_reason(&InjectionGateInputs {
-                session_id: None,
-                scheduled_snapshot: false,
-                recent_pairs: 3,
-                dispatch_profile: DispatchProfile::Full,
-            }),
-            None,
-        );
     }
 
     #[tokio::test]

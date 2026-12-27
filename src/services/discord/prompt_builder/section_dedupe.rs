@@ -15,11 +15,10 @@ impl PromptSectionTracker {
     }
 
     pub fn record(&mut self, label: &str, content: &str) -> bool {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
+        if content.trim().is_empty() {
             return false;
         }
-        let digest = hash_content(content);
+        let digest = Sha256::digest(content.as_bytes()).into();
         if !self.seen.insert(digest) {
             tracing::warn!(
                 target: "agentdesk.prompt_section_dedupe",
@@ -45,13 +44,4 @@ impl PromptSectionTracker {
     pub fn appended_bytes(&self) -> usize {
         self.appended_bytes
     }
-}
-
-fn hash_content(content: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    let result = hasher.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&result);
-    out
 }
