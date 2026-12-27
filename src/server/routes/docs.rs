@@ -170,11 +170,6 @@ pub async fn api_docs_group_or_category(
     (status, headers, Json(body))
 }
 
-pub async fn api_docs_category(Path(category): Path<String>) -> Reply {
-    let (status, _headers, body) = resolve_docs_segment(&category, false);
-    (status, Json(body))
-}
-
 pub async fn api_docs_group_category(Path((group, category)): Path<(String, String)>) -> Reply {
     if !GROUP_NAMES.contains(&group.as_str()) {
         return error(NOT_FOUND, format!("unknown docs group: {group}"));
