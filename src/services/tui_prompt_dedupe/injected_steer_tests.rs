@@ -1,12 +1,13 @@
 use super::*;
 
 fn frame(nonce: &str) -> String {
-    frame_with(nonce, "same words every time")
-}
-
-fn frame_with(nonce: &str, body: &str) -> String {
-    let frame = crate::services::tui_input::human_frame::plain_inject;
-    frame("discord:1:2", "200", "ann", nonce, body)
+    crate::services::tui_input::human_frame::plain_inject(
+        "discord:1:2",
+        "200",
+        "ann",
+        nonce,
+        "same words every time",
+    )
 }
 
 fn observe(tmux: &str, prompt: &str, entry: Option<&str>, turn: Option<&str>) -> Observed {
