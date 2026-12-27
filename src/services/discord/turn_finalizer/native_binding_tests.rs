@@ -147,6 +147,7 @@ async fn reserve(
     session: &str,
     path: &Path,
 ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let id_channel = ChannelId::new(channel);
     let mailbox = shared.mailbox(id_channel);
     let persistence = persistence_context(shared, &ProviderKind::Claude, id_channel);
@@ -155,11 +156,7 @@ async fn reserve(
         .await
         .unwrap();
     let message = 8_000_000_000_081_489_971u64;
-    let original: PendingQueueItem = serde_json::from_value(json!({
-        "author_id":7,"message_id":message,"channel_id":channel,
-        "source_message_ids":[message],"queued_generation":1,"text":"cold request"
-    }))
-    .unwrap();
+    let original: PendingQueueItem = queue_item(channel, message, 7, 1, "cold request");
     let mut context = ExecutionContext::new(
         ProviderKind::Claude,
         channel,
