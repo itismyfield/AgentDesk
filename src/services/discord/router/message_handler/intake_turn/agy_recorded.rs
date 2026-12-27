@@ -19,10 +19,11 @@ use super::{
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::official_range;
+pub(super) use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
 use crate::services::discord::outbound::o_writer_io::{
-    ChannelLeases, GatewayPort,
-    agy::{AgyProjection, execution_of},
+    ChannelLeases, GatewayPort, agy::execution_of,
 };
+use crate::services::discord::session_termination::restart_recovery::select;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{surface_policy::uses_relay, terminal_choice::switch_resume};
@@ -539,10 +540,9 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl Handoff {
-    pub(super) async fn open(self, shared: &Arc<SharedData>) -> Result<(), SetupError> {
+    pub(super) async fn open(self, projection: AgyProjection) -> Result<(), SetupError> {
         let ready = &self.candidate.channel;
-        let pool = shared.pg_pool.as_ref();
-        let projection = AgyProjection(shared.clone());
+        let pool = projection.usage_pool();
         let opened = open_recorded(
             &self.placement,
             &self.request,
@@ -603,7 +603,11 @@ impl Handoff {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
             }
             if !matches!(error, SetupError::PreviousTurnOpen | SetupError::TimerWoken) {
-                official_range::abandon(&shared, self.candidate.destination).await;
+                let (provider, channel) = (&shared.provider, self.candidate.destination);
+                if let Some(pool) = shared.pg_pool.as_ref() {
+                    let selected = select(&shared, provider, channel).await;
+                    official_range::abandon(pool, selected, channel.get()).await;
+                }
             }
             let (http, state, cancel) = (&self.http, &self.state, &self.cancel);
             let outcome = match owned() {
@@ -1668,7 +1672,7 @@ mod tests {
                 .restart
                 .reconcile_done
                 .store(false, Ordering::Release);
-            let adopted = recovery::adopt_restarted_turns(&shared).await;
+            let adopted = recovery::adopt_restarted_turns(&shared, None).await;
             assert_eq!(adopted, [channel.get()]);
             let connect = std::future::ready(Some(sink.clone()));
             recovery::recover_channels(&shared, Some(channel.get()), connect).await;

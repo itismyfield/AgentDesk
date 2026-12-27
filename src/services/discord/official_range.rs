@@ -1,11 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use sqlx::PgPool;
 
 use super::runtime_store::channel_prefs::{change_surface, settle_move};
-use super::session_termination::restart_recovery::{Selected, select};
-use super::{ChannelId, SharedData};
+use super::session_termination::restart_recovery::Selected;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::codex_tui::rollout_tail::{
     default_codex_home, find_rollout_by_session_id_under,
@@ -167,9 +165,9 @@ pub async fn leave(
     .await
 }
 
-pub async fn conversation(shared: &Arc<SharedData>, channel: ChannelId) -> Option<String> {
-    let moved = switch_resume(channel.get()).map(|moved| moved.native_session);
-    let Selected::Target(target) = select(shared, &shared.provider, channel).await else {
+pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
+    let moved = switch_resume(channel).map(|moved| moved.native_session);
+    let Selected::Target(target) = selected else {
         return moved;
     };
     if target.live() && !target.record.is_recorded() {
@@ -189,26 +187,18 @@ pub async fn conversation(shared: &Arc<SharedData>, channel: ChannelId) -> Optio
     ids.raw_provider_session_id
 }
 
-pub async fn opened(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    before: Option<String>,
-) -> Result<bool, String> {
-    let now = conversation(shared, channel).await;
-    if switch_mode(channel.get()) == Some(Mode::Stream)
-        && let (Some(pool), Some(host)) = (shared.pg_pool.as_ref(), switching(channel.get()))
-    {
-        settle_move(pool, channel.get(), Some(host.as_str())).await?;
+pub async fn settle(pool: &PgPool, channel: u64) -> Result<(), String> {
+    match (switch_mode(channel), switching(channel)) {
+        (Some(Mode::Stream), Some(host)) => settle_move(pool, channel, Some(host.as_str())).await,
+        _ => Ok(()),
     }
-    Ok(before.is_some() && now != before)
 }
 
-pub async fn abandon(shared: &Arc<SharedData>, channel: ChannelId) {
-    let (Some(Mode::Stream), Some(pool)) = (switch_mode(channel.get()), shared.pg_pool.as_ref())
-    else {
+pub async fn abandon(pool: &PgPool, selected: Selected, channel: u64) {
+    if switch_mode(channel) != Some(Mode::Stream) {
         return;
-    };
-    let ended = match select(shared, &shared.provider, channel).await {
+    }
+    let ended = match selected {
         Selected::Vacant => true,
         Selected::Target(target) if !target.live() => true,
         Selected::Target(target) if target.record.is_recorded() => {
@@ -216,7 +206,7 @@ pub async fn abandon(shared: &Arc<SharedData>, channel: ChannelId) {
         }
         _ => false,
     };
-    if ended && let Err(error) = settle_move(pool, channel.get(), None).await {
-        tracing::warn!(channel = channel.get(), error, "an unopened mode is kept");
+    if ended && let Err(error) = settle_move(pool, channel, None).await {
+        tracing::warn!(channel, error, "an unopened mode is kept");
     }
 }

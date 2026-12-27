@@ -46,9 +46,9 @@ pub(in crate::services::discord) mod native {
 
     use poise::serenity_prelude as serenity;
 
-    use super::super::super::{Data, Error, SharedData};
+    use super::super::super::{Data, Error};
     use super::super::config::provider_settings::ProviderSettingsExt;
-    use super::super::restart::{known_conversation, run_switch};
+    use super::super::restart::{hosted::select, known_conversation, run_switch};
     use crate::domain::provider::ProviderKind;
     use crate::services::discord::official_range;
     use crate::services::session_host::surface_policy::{Relation, mode, relation};
@@ -76,20 +76,6 @@ pub(in crate::services::discord) mod native {
         }
     }
 
-    async fn open(
-        (ctx, shared, token): (serenity::Context, Arc<SharedData>, String),
-        channel: serenity::ChannelId,
-        user: serenity::User,
-    ) -> Result<bool, String> {
-        let before = official_range::conversation(&shared, channel).await;
-        let open = shared.router_ports.open_conversation;
-        if let Err(error) = open(&ctx, &shared, &token, channel, &user).await {
-            official_range::abandon(&shared, channel).await;
-            return Err(error.to_string());
-        }
-        official_range::opened(&shared, channel, before).await
-    }
-
     async fn admit(
         data: &Data,
         (ctx, channel, user): (&serenity::Context, serenity::ChannelId, &serenity::User),
@@ -104,11 +90,26 @@ pub(in crate::services::discord) mod native {
                 .await
                 .map_err(|error| error.to_string())??;
         }
-        let conversation = known_conversation(shared, channel).await;
+        let conversation = known_conversation(data, channel).await;
         let at = (shared.pg_pool.as_ref(), provider, channel.get());
-        let with = (ctx.clone(), Arc::clone(shared), data.token.clone());
-        let user = user.clone();
-        let opener = Box::new(move || Box::pin(open(with, channel, user)) as _);
+        let (ctx, user) = (ctx.clone(), user.clone());
+        let (shared, token) = (Arc::clone(shared), data.token.clone());
+        let opener = Box::new(move || {
+            Box::pin(async move {
+                let selected = || select(&shared, &shared.provider, channel);
+                let id = channel.get();
+                let pool = (shared.pg_pool.as_ref()).ok_or("database unavailable")?;
+                let before = official_range::conversation(selected().await, id).await;
+                let open = shared.router_ports.open_conversation;
+                if let Err(error) = open(&ctx, &shared, &token, channel, &user).await {
+                    official_range::abandon(pool, selected().await, id).await;
+                    return Err(error.to_string());
+                }
+                let now = official_range::conversation(selected().await, id).await;
+                official_range::settle(pool, id).await?;
+                Ok::<_, String>(before.is_some() && now != before)
+            }) as _
+        });
         Switch::admit_mode(at, wanted, conversation, opener).await
     }
 

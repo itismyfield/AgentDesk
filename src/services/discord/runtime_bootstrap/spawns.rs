@@ -242,8 +242,7 @@ pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
     let Some(http) = shared.serenity_http_or_token_fallback().filter(|_| streams) else {
         return;
     };
-    let adopted = recovery::adopt_restarted_turns(shared).await;
-    recovery::resume_adopted_turns(&http, shared, adopted);
+    recovery::adopt_restarted_turns(shared, Some(&http)).await;
     let shared = shared.clone();
     let name = format!("{}:recorded_recovery", shared.provider.as_str());
     crate::services::resident_loops::spawn_resident(name, async move {

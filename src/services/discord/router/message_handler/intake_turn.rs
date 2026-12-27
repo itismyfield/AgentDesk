@@ -1314,7 +1314,10 @@ impl TurnStart<'_> {
         #[cfg(unix)]
         if let Some(handoff) = recorded {
             if self.opening {
-                return match handoff.open(shared).await {
+                return match handoff
+                    .open(agy_recorded::AgyProjection(shared.clone()))
+                    .await
+                {
                     Ok(()) => Ok(Running::Opened),
                     Err(error) => Err(SetupRefused { turn, error, owner }),
                 };

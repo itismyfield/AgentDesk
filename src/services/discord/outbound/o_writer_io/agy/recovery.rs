@@ -56,21 +56,6 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     }
 }
 
-pub fn resume_adopted_turns(http: &Arc<Http>, shared: &Arc<SharedData>, adopted: Vec<u64>) {
-    use crate::services::discord::{outbound::o_writer_io::GatewayPort, task_supervisor};
-
-    for channel in adopted {
-        let (http, shared) = (http.clone(), shared.clone());
-        task_supervisor::spawn_observed("agy_resume_adopted_turn", async move {
-            let Some(pool) = shared.pg_pool.as_ref() else {
-                return;
-            };
-            let connect = GatewayPort::for_agy_boot(&http, pool, shared.provider.as_str());
-            recover_channels(&shared, Some(channel), connect).await;
-        });
-    }
-}
-
 pub async fn recover_channels<P: LatePort>(
     shared: &Arc<SharedData>,
     only: Option<u64>,
@@ -102,9 +87,13 @@ pub async fn recover_channels<P: LatePort>(
     .await
 }
 
-pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) -> Vec<u64> {
+pub async fn adopt_restarted_turns(
+    shared: &Arc<SharedData>,
+    resume: Option<&Arc<Http>>,
+) -> Vec<u64> {
     use crate::services::discord::{
         bot_runtime::increment_global_active, mailbox_clear_recovery_marker, serenity,
+        task_supervisor,
     };
     use serenity::{ChannelId, UserId};
 
@@ -153,6 +142,20 @@ pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) -> Vec<u64> {
             mailbox_clear_recovery_marker(shared, channel).await;
             adopted.push(channel.get());
         }
+    }
+    let Some(http) = resume else {
+        return adopted;
+    };
+    for channel in adopted.iter().copied() {
+        let (http, shared) = (http.clone(), shared.clone());
+        task_supervisor::spawn_observed("agy_resume_adopted_turn", async move {
+            let Some(pool) = shared.pg_pool.as_ref() else {
+                return;
+            };
+            let provider = shared.provider.as_str();
+            let connect = o_writer_io::GatewayPort::for_agy_boot(&http, pool, provider);
+            recover_channels(&shared, Some(channel), connect).await;
+        });
     }
     adopted
 }

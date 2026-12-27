@@ -382,10 +382,10 @@ pub(in crate::services::discord) async fn cmd_terminal(
 
 #[cfg(unix)]
 pub(super) async fn known_conversation(
-    shared: &SharedData,
+    data: &Data,
     channel_id: serenity::ChannelId,
 ) -> Option<String> {
-    match resolve_restart_action(shared, channel_id).await {
+    match resolve_restart_action(&data.shared, channel_id).await {
         RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
         _ => None,
     }
@@ -404,7 +404,7 @@ where
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
     let shared = &data.shared;
-    let conversation = known_conversation(shared, channel_id).await;
+    let conversation = known_conversation(data, channel_id).await;
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     let switch = match Switch::admit(of, engine, conversation).await {
         Ok(switch) => switch,
@@ -558,7 +558,7 @@ pub(in crate::services::discord) async fn switch_mode_for_tests(
 ) -> Result<Vec<String>, Error> {
     use crate::services::session_host::terminal_choice::Mode;
     let shared = &data.shared;
-    let conversation = known_conversation(shared, channel).await;
+    let conversation = known_conversation(data, channel).await;
     let at = (shared.pg_pool.as_ref(), &data.provider, channel.get());
     let switch = Switch::admit_mode(at, Mode::Stream, conversation, open).await?;
     let replies = std::sync::Mutex::new(Vec::new());
