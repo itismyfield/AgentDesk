@@ -1,6 +1,6 @@
 use super::thread_child_tests::{booted, install, stored, stored_threads};
 use super::*;
-use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::bound_thread_exchange;
+use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::bound_thread_exchange;
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_retiring_pg;
 use crate::services::session_host::SessionPresence;
 use crate::services::tui_o::store::thread_children::ChildStore;

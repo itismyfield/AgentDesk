@@ -687,7 +687,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                 let stored = StoredRuntime::at(settlement.path());
                 let mut before = stored.restart(case.shared.clone()).await;
                 if case.provider == ProviderKind::Claude && matches!(surface, "cancel" | "agent") {
-                    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::restarted_stop_tests::record_reply;
+                    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::restarted_stop_tests::record_reply;
                     Arc::get_mut(&mut before).unwrap().restart.current_generation = 1;
                     record_reply(&before, case, settlement.path(), &case.record, 0).await;
                 } else if surface != "unrecorded" {

@@ -2069,7 +2069,7 @@ async fn assert_join_not_replayed(
 #[test]
 fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
     use crate::services::discord::commands::control::native::{AFTER_CLEAR_CAPTURE, clear_ports};
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::prepare_steered_group;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::prepare_steered_group;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
 
@@ -2153,7 +2153,7 @@ fn codex_writer_releases_a_receipted_join_after_exit_pg() {
 }
 
 fn recover_receipted_join(name: &str, clear: bool) {
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_group;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::steered_group;
     use crate::services::discord::session_termination::terminate_explicit_session_for_test;
 
     let Some((rig, runtime)) = rig_child(name) else {
@@ -2261,7 +2261,7 @@ async fn steer_inputs(
     answered: &str,
     seed_markers: bool,
 ) -> StoredRuntime {
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_pair;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::steered_pair;
     node.shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(serenity::Http::new("")));
@@ -2699,7 +2699,7 @@ fn terminal_leaves_rex_while_its_ended_turn_still_settles_pg() {
 }
 
 fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::RunningTurn;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::RunningTurn;
     let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
         return;
     };
@@ -2757,15 +2757,13 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
 
 #[test]
 fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        test_support,
-    };
-    use crate::services::discord::internal_api;
-    use adk_discord::services::discord::global_stop;
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::{
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::{
         RunningTurn, steered_group,
     };
+    use crate::services::discord::internal_api;
     use crate::services::discord::router::message_handler::{OwnerTurn, owner_recover};
+    use adk_discord::services::discord::global_stop;
 
     async fn reconcile(node: &Node, port: u16) -> bool {
         node.shared
