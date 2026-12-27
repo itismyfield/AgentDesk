@@ -554,15 +554,17 @@ new binary runs there. The canonical redeploy regenerates the plist from
   shared Postgres schema is cluster-wide, and a binary refuses to boot on a
   migration it does not embed. Every `--all-nodes` peer is pinned to the source
   this node built, schema change or not, so a newer origin/main never reaches it;
-  an external artifact cannot be pinned and is refused. A deploy that advances the
-  schema (manifest floor before the build, candidate `doctor` pending versions
-  before migrating) also deploys its single peer before this node migrates or
-  restarts; without `--all-nodes` or with two or more peers it is refused. A
-  failed peer leg is judged by comparing the same staged binary's schema
-  snapshot before and after: unchanged aborts this
-  node untouched, moved finishes this node forward and still fails the run, and
-  unknown keeps the staged binary without installing it.
-  `AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1` restores the previous unpinned order.
+  an external artifact cannot be pinned and is refused. `--all-nodes` deploys every
+  peer before this node migrates or restarts, so the two restarts never overlap;
+  without a schema change a failed peer leg still finishes this node and fails the
+  run. A deploy that advances the schema (manifest floor before the build, candidate
+  `doctor` pending versions before migrating) is refused without `--all-nodes` or
+  with two or more peers, and its failed peer leg is judged by comparing the same
+  staged binary's schema snapshot before and after: unchanged aborts this node
+  untouched, moved finishes this node forward and still fails the run, and unknown
+  keeps the staged binary without installing it.
+  `AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=1` lifts the pin and these
+  refusals, not the peer-first order.
   This is deploy tooling only: no lease, leader check, or runtime authority is
   added, and two operators deploying from both nodes at once remain unserialized.
 - 2026-07-30 — #5014 / PR #5020 destructive cancel commit: the inflight
