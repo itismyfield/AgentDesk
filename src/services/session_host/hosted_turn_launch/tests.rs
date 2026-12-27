@@ -329,6 +329,10 @@ impl Rig {
         restart_intent::scope(Some("restart-operation".into()), || self.turn())
     }
 
+    pub fn turn_selecting(&self, original: &str) -> Result<(), String> {
+        self.turn_with(Arc::new(CancelToken::new()), Some(original))
+    }
+
     fn turn_with(&self, cancel: Arc<CancelToken>, session_id: Option<&str>) -> Result<(), String> {
         let key = self.session_key();
         let (provider, mode) = (&self.provider, ExecutionMode::Interactive);
@@ -370,7 +374,7 @@ impl Rig {
             row,
             prompt: PROMPT,
             working_dir,
-            session_id: None,
+            session_id,
             force_fresh: false,
             system_prompt: None,
             model: self.model,
@@ -401,7 +405,7 @@ impl Rig {
             ProviderKind::Codex => codex(codex_turn, kind, child, self, sender),
             _ => claude(claude_turn, kind, child, self, sender),
         })?;
-        if let Some(id) = session_id {
+        if let Some(id) = session_id.filter(|_| self.provider == ProviderKind::Codex) {
             let replies = received.try_iter().filter_map(|message| match message {
                 StreamMessage::CodexTuiTerminalDone {
                     result, session_id, ..
@@ -618,7 +622,11 @@ const OWNER_PORT: OwnerPort = OwnerPort {
             let HostedRecord::Known(record) = &row.record else {
                 panic!("{row:?}")
             };
-            CoreExecution::of(record).unwrap().close().unwrap();
+            use crate::services::termination_audit::host_terminate::RetireFailure;
+            CoreExecution::of(record)
+                .unwrap()
+                .close()
+                .map_err(|why| RetireFailure::Unconfirmed(format!("{why:?}")))?;
             registry::retire(pool, row, Scope::Ended).await.unwrap();
             Ok(())
         })
@@ -727,6 +735,12 @@ impl CodexHostedPorts for Rig {
             required: true,
         });
         Ok(operation)
+    }
+
+    fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
+        let mut saved = self.resumes.lock().unwrap();
+        saved.take_if(|intent| intent.operation == operation);
+        Ok(())
     }
 
     fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
@@ -1242,6 +1256,67 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
         assert_eq!(rig.conversation(), conversation, "{kind:?}");
         let sessions = taken(&rig.core(kind).world());
         assert_eq!(sessions, [(false, 4), (true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_model_change_cannot_resume_a_child_after_an_ordinary_exit_pg() {
+    let hc = HostKind::HerdrCore;
+    let mut rig = Rig::open(hc, ProviderKind::Codex, 7_583_361, Some(7_583_360)).await;
+    rig.model = Some("gpt-5.5");
+    rig.answers();
+    rig.turn().unwrap();
+    let original = rig.conversation();
+    rig.core(hc).world().refuse_destroy = true;
+    rig.model = None;
+    assert!(rig.turn().is_err());
+    rig.core(hc).world().refuse_destroy = false;
+    rig.model = Some("gpt-5.5");
+    rig.turn().unwrap();
+    assert_eq!(rig.conversation(), original);
+    rig.core(hc).world().sessions[0].end(Some(0));
+    assert!(rig.turn().is_err());
+    rig.turn().unwrap();
+    assert_ne!(rig.conversation(), original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_plan_rejects_stale_owner_target_and_clear_before_effect_pg() {
+    use crate::services::hosted_launch::clear_epoch::test_support::{Point, watch};
+    let hc = HostKind::HerdrCore;
+    for (channel, drift) in (7_583_362..).zip(["owner", "target", "clear"]) {
+        let rig = Rig::start(hc, ProviderKind::Claude, channel).await;
+        rig.answers();
+        rig.turn().unwrap();
+        rig.end(hc);
+        let pool = rig.pool.clone();
+        let key = rig.session_key();
+        let path = events::log_path(channel).unwrap();
+        let _watch = watch(&rig.owner, Point::Checked, move || {
+            block_in_place(|| {
+                Handle::current().block_on(async {
+                match drift {
+                    "owner" => {
+                        sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{owner,owner_node}', to_jsonb('replacement'::text)) WHERE session_key = $1")
+                            .bind(&key).execute(&pool).await.unwrap();
+                    }
+                    "target" => {
+                        let text = std::fs::read_to_string(&path).unwrap();
+                        let mut next: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+                        next["seq"] = (next["seq"].as_u64().unwrap() + 1).into();
+                        append(&path, &[next]);
+                        events::forget_channel_for_tests(channel);
+                    }
+                    _ => {
+                        let clear = RecentContextBoundary {kind: RecentContextBoundaryKind::Cleared, previous_session: None};
+                        record_recent_context_boundary(Some(&pool), &channel.to_string(), &clear).await.unwrap();
+                    }
+                }
+            })
+            });
+        });
+        assert!(rig.turn().is_err(), "{drift}");
+        assert_eq!(rig.core(hc).world().sessions.len(), 1, "{drift}");
     }
 }
 
