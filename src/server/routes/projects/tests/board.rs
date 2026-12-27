@@ -11,7 +11,7 @@ use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
-const CARD: [&str; 16] = [
+const CARD: [&str; 17] = [
     "agent",
     "board_stage",
     "id",
@@ -20,6 +20,7 @@ const CARD: [&str; 16] = [
     "pending",
     "phases",
     "pinned_pipeline_revision",
+    "priority",
     "project_id",
     "pull_request",
     "revision",
@@ -1125,6 +1126,8 @@ async fn board_lists_parallel_review_and_ci_once_after_implementation_pg() {
     );
     let cards = site.pages("board_stage=review").await;
     assert_eq!(cards.len(), 1);
+    assert_eq!(item["priority"], "1");
+    assert_eq!(cards[0]["priority"], item["priority"]);
     assert_eq!(cards[0]["phases"], item["phases"]);
     assert_eq!(cards[0]["stage_entered_at"], item["stage_entered_at"]);
     assert!(site.pages("board_stage=make").await.is_empty());
