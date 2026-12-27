@@ -1,6 +1,7 @@
 use super::super::*;
 use super::*;
 use crate::config::session_hosts::force_config_for_test;
+use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::lifecycle_tests::{alive, eventually, pid_file};
 use crate::services::agy_acp::relay::{
@@ -10,8 +11,12 @@ use crate::services::agy_acp::relay::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::claude_command::ClaudeBinary;
+use crate::services::hosted_launch::retire;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::registry::session_core_rig_tests::{World, boot_config};
+use crate::services::session_host::registry::{
+    self,
+    session_core_rig_tests::{World, boot_config},
+};
 use crate::services::session_host::terminal_choice::{Mode, end_switch};
 use crate::services::session_host::thread_host::begin_move;
 use crate::services::tui_o::store::agy_delivery::survey;
@@ -235,6 +240,11 @@ impl Rig {
             assert!(self.finish(plan).await);
         }
         (log, plan)
+    }
+
+    async fn recover(&self) {
+        let place = (self.root.as_path(), &self.pool, &self.owner);
+        Box::pin(recover_channel(place, &self.transition, &self.wire)).await;
     }
 
     async fn posted(&self, text: &str) {
@@ -704,7 +714,13 @@ fn official_resume_keeps_selector_until_absence_pg() {
         let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, row).await else {
             panic!("missing channel row");
         };
-        assert!(row.set_resume_fence_pg(&rig.pool, None).await.unwrap());
+        let retired = registry::retire(&rig.pool, &row, retire::Scope::Ended).await;
+        assert!(retired.is_ok(), "{retired:?}");
+        let HostedRecord::Known(ended) = &row.record else {
+            panic!("unreadable channel row");
+        };
+        let cleared = clear_after_retirement_pg(&rig.pool, row.session_id(), ended).await;
+        assert!(cleared.unwrap());
         assert_eq!(rig.selector().await, None);
         rig.send("four", rig.channel + 13).await.1.unwrap();
         let third = rig.selector().await;
@@ -738,10 +754,21 @@ fn recorded_write_uncertainty_never_resends_pg() {
 
         std::fs::write(&fault, "torn").unwrap();
         let message = rig.channel + 12;
-        let (_, unknown) = rig.send(&"three ".repeat(40_000), message).await;
-        let footer = &unknown.unwrap().footer.payload;
-        assert!(footer.contains("전달됐는지 확인하지 못했어요."), "{footer}");
-        assert!(unfinished(&rig.root, rig.channel).unwrap().is_empty());
+        let (relay, unknown) = rig.send(&"three ".repeat(40_000), message).await;
+        assert!(
+            matches!(unknown, Ok(_) | Err(ProduceFailure::Held(_))),
+            "{unknown:?}"
+        );
+        let relay = relay.unwrap();
+        relay.stopped().await;
+        rig.end(&relay).await;
+        while !unfinished(&rig.root, rig.channel).unwrap().is_empty() {
+            rig.recover().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let posts = contents(&rig.wire).into_iter();
+        let notices = posts.filter(|post| post.contains("전달됐는지 확인하지 못했어요."));
+        assert_eq!(notices.count(), 1);
         let settled = settled_input(&rig.root, rig.channel, id(message)).unwrap();
         assert!(matches!(settled, Some(SettledInput::Reported)));
         assert_eq!(rig.received(), ["one", "two"]);
@@ -762,17 +789,10 @@ fn official_recovery_preserves_receipts_and_terminal_state_pg() {
         }
         rig.gate.lost();
         rig.gate.acquired();
-        let recover = || {
-            recover_channel(
-                (&rig.root, &rig.pool, &rig.owner),
-                &rig.transition,
-                &rig.wire,
-            )
-        };
         let open = || unfinished(&rig.root, rig.channel).unwrap().len();
         let ended = || recorded_state(rig.channel).unwrap().terminal.is_some();
         {
-            let mut recovering = std::pin::pin!(recover());
+            let mut recovering = std::pin::pin!(rig.recover());
             tokio::select! {
                 () = &mut recovering => panic!("a silent turn was closed"),
                 () = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -782,7 +802,7 @@ fn official_recovery_preserves_receipts_and_terminal_state_pg() {
             recovering.await;
         }
         while open() != 0 {
-            recover().await;
+            rig.recover().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(ended());
