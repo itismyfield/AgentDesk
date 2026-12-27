@@ -909,3 +909,60 @@ fn read_reply(
 
 #[cfg(all(test, unix))]
 mod observed_input_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+mod coldstop_input_tests {
+    use super::*;
+    use crate::services::provider::hosted_before_start::InputPhase;
+
+    #[test]
+    fn coldstop_actual_typed_outcomes_keep_indeterminate_unsubmitted_held() {
+        let owner = HostedOwner {
+            provider: "codex".into(),
+            discord_token_hash: "hash".into(),
+            channel_id: "909".into(),
+            logical_key: "AgentDesk-codex-coldtyped".into(),
+            owner_node: "node".into(),
+            runtime_root: "root".into(),
+        };
+        for (run, untouched) in [
+            (
+                InputRun::Refused(crate::services::codex_tui::host_input::InputRefusal::Unknown),
+                true,
+            ),
+            (InputRun::Cancelled { confirmed: 0 }, true),
+            (
+                InputRun::Indeterminate {
+                    confirmed: 0,
+                    cause: crate::services::claude_tui::host_input::StopCause::Send(
+                        "unclear paste".into(),
+                    ),
+                },
+                false,
+            ),
+        ] {
+            let token = CancelToken::new();
+            let state = token.prepare_hosted_interrupt(ProviderKind::Codex, &owner);
+            let _ = observed_input(
+                Some(&token),
+                "nonce",
+                || None,
+                || PlanRun {
+                    run,
+                    composer_mutated: false,
+                    enter_attempted: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                state.submission.lock().unwrap().phase(),
+                if untouched {
+                    InputPhase::FinishedUntouched
+                } else {
+                    InputPhase::MayHaveWritten
+                }
+            );
+        }
+    }
+}
