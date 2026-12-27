@@ -641,7 +641,7 @@ host_parity:
     herdr: '같은 표시 계약. #8114 실제 Herdr 시험에서 📬→➕ 관측'
     verdict: 다름
     owner: '#8113의 host/source 조합별 잔여, #8120 반응 이력'
-    evidence: '`src/services/discord/router/intake_queue_transaction.rs:331,339`, `src/services/discord/router/intake_gate/busy_inject.rs`.
+    evidence: '`src/services/discord/router/intake_queue_transaction.rs,339`, `src/services/discord/router/intake_gate/busy_inject.rs`.
       [#8114 종료 댓글](https://github.com/itismyfield/AgentDesk/issues/8114)과 #8113 참조'
     coverage_tuples:
     - host: herdr
