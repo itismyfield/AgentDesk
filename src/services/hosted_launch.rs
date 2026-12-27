@@ -618,7 +618,7 @@ pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
         .flatten()
 }
 
-pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
+pub fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
     let owner = &record.owner;
     RelayLaunch::inactive(
         &owner.runtime_root,

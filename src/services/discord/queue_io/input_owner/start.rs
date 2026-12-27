@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use std::sync::Arc;
 
 use super::admission::{Admission, AdmissionTicket, admit_with_context};

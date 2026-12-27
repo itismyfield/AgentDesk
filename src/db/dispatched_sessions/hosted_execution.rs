@@ -130,7 +130,7 @@ impl HostedObservation {
 
     pub async fn turn_nonce(&self, pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT active_turn_nonce FROM sessions WHERE id = $1 AND hosted_execution = $2",
+            "SELECT active_turn_nonce FROM sessions WHERE id = $1 AND hosted_execution IS NOT DISTINCT FROM $2",
         )
         .bind(self.session_id)
         .bind(&self.raw)

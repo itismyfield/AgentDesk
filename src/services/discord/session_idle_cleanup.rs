@@ -392,7 +392,7 @@ async fn retire_idle_agy(
     Ok(())
 }
 
-pub(super) async fn agy_custody_settled(
+pub async fn agy_custody_settled(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
 ) -> bool {

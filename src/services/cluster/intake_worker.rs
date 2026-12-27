@@ -75,20 +75,12 @@ async fn classify_mark_done_miss(pool: &PgPool, row_id: i64, channel_id: &str, u
     }
 }
 
+#[derive(Default)]
 pub struct IntakeWorkerLifecycle {
+    pub reconciled: tokio::sync::Notify,
     admission_fenced: AtomicBool,
     active_ticks: std::sync::atomic::AtomicUsize,
     drained: tokio::sync::Notify,
-}
-
-impl Default for IntakeWorkerLifecycle {
-    fn default() -> Self {
-        Self {
-            admission_fenced: AtomicBool::new(false),
-            active_ticks: std::sync::atomic::AtomicUsize::new(0),
-            drained: tokio::sync::Notify::new(),
-        }
-    }
 }
 
 impl IntakeWorkerLifecycle {

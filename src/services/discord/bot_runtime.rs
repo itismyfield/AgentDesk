@@ -124,10 +124,9 @@ pub fn mark_reconcile_complete(shared: &SharedData) {
         std::sync::atomic::Ordering::AcqRel,
         std::sync::atomic::Ordering::Relaxed,
     );
-    shared
-        .restart
-        .reconcile_done
-        .store(true, std::sync::atomic::Ordering::Release);
+    let restart = &shared.restart;
+    restart.reconcile_done.store(true, Ordering::Release);
+    restart.intake_worker_lifecycle.reconciled.notify_waiters();
 }
 
 #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
