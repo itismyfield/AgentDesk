@@ -307,13 +307,7 @@ fn recorded_hosted_source(
 ) -> Option<binding_events::SourceId> {
     use binding_events::BindingTarget;
 
-    let event = binding_events::binding_events_since(channel, 0)
-        .ok()?
-        .into_iter()
-        .rev()
-        .find(|event| {
-            event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
-        })?;
+    let event = binding_events::latest_logged_read(channel, logical).ok()??;
     let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = event.new else {
         return None;
     };

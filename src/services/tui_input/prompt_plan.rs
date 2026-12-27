@@ -9,7 +9,9 @@ pub enum TuiInputAction {
 
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
-    validate_prompt_not_empty(prompt)?;
+    if prompt.trim().is_empty() {
+        return Err("prompt must contain non-whitespace text".to_string());
+    }
     let mut actions = if prompt.contains(['\n', '\r']) {
         vec![TuiInputAction::PasteBuffer(prompt.to_string())]
     } else {
@@ -28,13 +30,6 @@ pub(crate) fn validate_prompt_text(input: &str) -> Result<(), String> {
         .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
     {
         return Err("prompt contains unsupported terminal control characters".to_string());
-    }
-    Ok(())
-}
-
-fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
-    if input.trim().is_empty() {
-        return Err("prompt must contain non-whitespace text".to_string());
     }
     Ok(())
 }

@@ -16,6 +16,7 @@
 # Python relay_e2e::* | removed | #11789 전달·재시작 22개 — 끝난 푸터 이전과 실행 경로·지연 로그만 대조.
 # Python source_audits::* | removed | #11789 정적 분석 395개 — 내부 토큰·수치 기준·서식·검사기 입력 변형 반복.
 # Python writer_guards::* | removed | #11789 저장·쓰기 247개 — 호출 횟수·위치와 내부 스캐너 반복, 폐기한 전송·부팅 경로.
+# Rust adk-runtime services::tui_prompt_dedupe::* | removed | Refs #9307 #11789 호출이 사라진 launch_failures와 실패 주입, 중복 프레임 도우미와 패닉 문구 비교만 제거했다. 등록 시험과 스레드별 잠금 검증은 유지한다.
 # Vitest dashboard/mock-internals::* | removed | #11789 모의 부품 속성, 참조 동일성, 타이머와 조회 호출 횟수를 고정했다.
 # Vitest dashboard/model-helpers::* | removed | #11789 검색·정렬·통계 도우미에서 값만 바꿔 같은 계산과 표시 형식을 반복했다.
 # Vitest dashboard/src/api/client.test.ts::* | removed | #11789 임시 소스로 응답 검사기 자체를 시험했다. 실제 요청의 응답 계약 검사는 유지한다.
