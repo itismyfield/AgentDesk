@@ -10,6 +10,7 @@ use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
 pub enum HostedNotSent {
     Idle,
     Unobserved,
+    AwaitingAnswer,
     Pending,
     Generation,
     Identity,
@@ -27,6 +28,7 @@ impl HostedNotSent {
         match self {
             Idle => "idle",
             Unobserved => "unobserved",
+            AwaitingAnswer => "awaiting_answer",
             Pending => "pending",
             Generation => "generation",
             Identity => "identity",
@@ -163,7 +165,8 @@ impl CodexStopTurnIdentity {
     pub(super) fn unasked(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
         match awaits_answer(pane, nonce, &self.path) {
             Ok(false) => Ok(()),
-            Ok(true) | Err(_) => Err(HostedNotSent::Unobserved),
+            Ok(true) => Err(HostedNotSent::AwaitingAnswer),
+            Err(_) => Err(HostedNotSent::Unobserved),
         }
     }
 
@@ -258,7 +261,12 @@ impl HostedStop {
                 }
             }
             Idle => "실행 중임을 확인하지 못해 키를 보내지 않았어요. 종료 여부는 계속 확인해요.",
-            Unobserved => "작업 상태를 읽지 못해 중지 키를 보내지 않았어요.",
+            Unobserved => {
+                "작업 상태를 읽지 못해 중지 키를 보내지 않았어요. 터미널 창에서 상태를 확인해 주세요."
+            }
+            AwaitingAnswer => {
+                "응답을 기다리는 창이 있어 중지 키를 보내지 않았어요. 터미널 창에서 물음을 직접 취소해 주세요."
+            }
             Generation => "요청한 턴의 세대가 바뀌어 중지 키를 보내지 않았어요.",
             Identity => "요청한 턴·출력 파일의 식별이 맞지 않아 중지 키를 보내지 않았어요.",
             Holder => "이 노드가 현재 채널 holder가 아니어서 중지 키를 보내지 않았어요.",

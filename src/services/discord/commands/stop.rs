@@ -171,6 +171,12 @@ fn holder_reply(answer: &serde_json::Value) -> String {
         ("herdr", "indeterminate") => {
             "holder 노드가 중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요."
         }
+        ("herdr", "not_sent") if field("reason") == "awaiting_answer" => {
+            "응답을 기다리는 창이 있어 중지 키를 보내지 않았어요. 터미널 창에서 물음을 직접 취소해 주세요."
+        }
+        ("herdr", "not_sent") if field("reason") == "unobserved" => {
+            "작업 상태를 읽지 못해 중지 키를 보내지 않았어요. 터미널 창에서 상태를 확인해 주세요."
+        }
         ("herdr", "not_sent") => {
             return format!(
                 "holder 노드가 중지 키를 보내지 않았어요 ({}).",
