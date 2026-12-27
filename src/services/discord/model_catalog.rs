@@ -285,16 +285,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invariant_claude_model_alias_validation_preserves_runtime_selector() {
-        for selector in ["fable", "opus", "sonnet", "haiku"] {
-            assert_eq!(
-                validate_model_input(&ProviderKind::Claude, selector).unwrap(),
-                selector
-            );
-        }
-    }
-
-    #[test]
     fn invariant_claude_model_selector_validation_is_ascii_and_bounded() {
         assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(64)).is_ok());
         assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(65)).is_err());

@@ -216,11 +216,7 @@ def canonical_owners(sources: dict[Path, str]) -> set[str]:
             raise ValueError("routine executor fixtures must use the test-support gate")
     support = sources[SUPPORT_SOURCE]
     wrapper = block(support, r"\bimpl\s+SharedEnvLock\b")
-    checks += [
-        (function(wrapper, "lock"), "crate::config::shared_test_env_lock().lock()"),
-        (compact(support), "staticTEST_ENV_LOCK:SharedEnvLock=SharedEnvLock;"),
-        (function(support, "lock_test_env"), "TEST_ENV_LOCK.lock().unwrap_or_else("),
-    ]
+    checks.append((compact(support), "staticTEST_ENV_LOCK:SharedEnvLock=SharedEnvLock;"))
     if function(wrapper, "lock") != "crate::config::shared_test_env_lock().lock()":
         raise ValueError("SharedEnvLock must forward to the canonical mutex")
     if not re.fullmatch(r"TEST_ENV_LOCK\.lock\(\)\.unwrap_or_else\(\|(\w+)\|\1\.into_inner\(\)\)", function(support, "lock_test_env")):

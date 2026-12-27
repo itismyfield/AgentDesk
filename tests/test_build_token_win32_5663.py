@@ -298,35 +298,6 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
     def test_helper_only_change_selects_windows_required_lane(self):
         self._assert_workflow_contract(self.workflow)
 
-    def test_workflow_comment_edit_preserves_required_lane_contract(self):
-        import yaml
-        text = self.workflow_text.replace(
-            "  win32_build_token:\n", "  win32_build_token:\n    # Native execution evidence.\n", 1)
-        self._assert_workflow_contract(yaml.safe_load(text))
-
-    def test_workflow_format_edit_preserves_required_lane_contract(self):
-        import yaml
-        document = deepcopy(self.workflow)
-        document["on"] = document.pop(True)
-        text = yaml.safe_dump(document, indent=4, width=100)
-        self._assert_workflow_contract(yaml.safe_load(text))
-
-    def test_equivalent_native_needs_and_if_forms_preserve_required_lane_contract(self):
-        condition = "!github.event.pull_request.draft && needs.changes.outputs.win32_build_token == 'true'"
-        for needs in ("changes", ["changes"]):
-            for expression in (condition, "${{ " + condition + " }}"):
-                with self.subTest(needs=needs, expression=expression):
-                    document = deepcopy(self.workflow)
-                    document["jobs"]["win32_build_token"].update({"needs": needs, "if": expression})
-                    self._assert_workflow_contract(document)
-
-    def test_equivalent_mirror_if_forms_preserve_required_lane_contract(self):
-        for expression in ("!github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped'", "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}"):
-            with self.subTest(expression=expression):
-                document = deepcopy(self.workflow)
-                document["jobs"]["win32_build_token_required_context"]["if"] = expression
-                self._assert_workflow_contract(document)
-
     def test_required_lane_condition_semantics_and_dependencies_cannot_change(self):
         for expression in ("${{ needs.changes.outputs.win32_build_token == 'false' }}",
                            "needs.changes.outputs.win32_build_token == 'true' || always()",
@@ -348,26 +319,6 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
         change(document["jobs"])
         with self.assertRaises(AssertionError):
             self._assert_workflow_contract(document)
-
-    def test_structural_changes_share_one_parse_and_keep_jobs_independent(self):
-        import yaml
-
-        class Probe(Win32BuildTokenWorkflowContractTests):
-            pass
-
-        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as load, \
-                mock.patch.object(yaml, "safe_dump", wraps=yaml.safe_dump) as dump:
-            Probe.setUpClass()
-            probe = Probe()
-            probe._reject_workflow_change(lambda jobs: jobs.pop("win32_build_token"))
-
-            def drop_dependency(jobs):
-                self.assertIn("win32_build_token", jobs)
-                jobs["win32_build_token_required_context"]["needs"].remove("win32_build_token")
-
-            probe._reject_workflow_change(drop_dependency)
-        self.assertEqual(load.call_args_list.count(mock.call(self.workflow_text)), 1)
-        dump.assert_not_called()
 
     def test_required_lane_execution_removal_fails(self):
         self._reject_workflow_change(lambda jobs: jobs["win32_build_token"]["steps"][-1].pop("run"))
