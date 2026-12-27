@@ -361,39 +361,8 @@ pub(crate) async fn cmd_discord_category_create(
     name: &str,
     guild_id_override: Option<&str>,
 ) -> Result<(), String> {
-    use poise::serenity_prelude as serenity;
     let state = build_app_state(true).await?;
-    let http = command_http_for_cli(&state).await?;
-    let guild_id = resolve_guild_id(&state, guild_id_override)?;
-
-    let existing = guild_id
-        .channels(&*http)
-        .await
-        .map_err(|err| format!("list channels for guild {guild_id}: {err}"))?;
-    for (id, channel) in existing.iter() {
-        if channel.kind == serenity::ChannelType::Category && channel.name == name {
-            print_json(&json!({
-                "id": id.get().to_string(),
-                "name": channel.name,
-                "kind": "category",
-                "created": false,
-            }));
-            return Ok(());
-        }
-    }
-
-    let builder = serenity::builder::CreateChannel::new(name).kind(serenity::ChannelType::Category);
-    let channel = guild_id
-        .create_channel(&*http, builder)
-        .await
-        .map_err(|err| format!("create category {name:?}: {err}"))?;
-    print_json(&json!({
-        "id": channel.id.get().to_string(),
-        "name": channel.name,
-        "kind": "category",
-        "created": true,
-    }));
-    Ok(())
+    create_discord_channel(&state, name, None, None, None, guild_id_override).await
 }
 
 pub(crate) async fn cmd_discord_channel_create(
@@ -403,13 +372,32 @@ pub(crate) async fn cmd_discord_channel_create(
     topic: Option<&str>,
     guild_id_override: Option<&str>,
 ) -> Result<(), String> {
-    use poise::serenity_prelude as serenity;
     let state = build_app_state(true).await?;
-    let http = command_http_for_cli(&state).await?;
-    let guild_id = resolve_guild_id(&state, guild_id_override)?;
-    if kind == super::discord_channel_create::ChannelKind::Forum {
+    create_discord_channel(
+        &state,
+        name,
+        Some(kind),
+        category_id,
+        topic,
+        guild_id_override,
+    )
+    .await
+}
+
+async fn create_discord_channel(
+    state: &AppState,
+    name: &str,
+    kind: Option<super::discord_channel_create::ChannelKind>,
+    category_id: Option<&str>,
+    topic: Option<&str>,
+    guild_id_override: Option<&str>,
+) -> Result<(), String> {
+    use poise::serenity_prelude as serenity;
+    let http = command_http_for_cli(state).await?;
+    let guild_id = resolve_guild_id(state, guild_id_override)?;
+    if kind == Some(super::discord_channel_create::ChannelKind::Forum) {
         let forum = super::discord_channel_create::create_forum(
-            &state,
+            state,
             &http,
             guild_id,
             name,
@@ -427,45 +415,46 @@ pub(crate) async fn cmd_discord_channel_create(
                 .map_err(|err| format!("invalid category id {raw:?}: {err}"))
         })
         .transpose()?;
-
+    let (channel_kind, kind_name, create_name) = if kind.is_none() {
+        (serenity::ChannelType::Category, "category", "category")
+    } else {
+        (serenity::ChannelType::Text, "text", "channel")
+    };
     let existing = guild_id
         .channels(&*http)
         .await
         .map_err(|err| format!("list channels for guild {guild_id}: {err}"))?;
-    for (id, channel) in existing.iter() {
-        if channel.kind == serenity::ChannelType::Text
-            && channel.name == name
-            && channel.parent_id == category
-        {
-            print_json(&json!({
-                "id": id.get().to_string(),
-                "name": channel.name,
-                "kind": "text",
-                "category_id": category.map(|c| c.get().to_string()),
-                "created": false,
-            }));
-            return Ok(());
+    let (id, channel, created) = if let Some((id, channel)) =
+        existing.into_iter().find(|(_, channel)| {
+            channel.kind == channel_kind
+                && channel.name == name
+                && (kind.is_none() || channel.parent_id == category)
+        }) {
+        (id, channel, false)
+    } else {
+        let mut builder = serenity::builder::CreateChannel::new(name).kind(channel_kind);
+        if let Some(category) = category {
+            builder = builder.category(category);
         }
-    }
-
-    let mut builder = serenity::builder::CreateChannel::new(name).kind(serenity::ChannelType::Text);
-    if let Some(category) = category {
-        builder = builder.category(category);
-    }
-    if let Some(topic) = topic {
-        builder = builder.topic(topic);
-    }
-    let channel = guild_id
-        .create_channel(&*http, builder)
-        .await
-        .map_err(|err| format!("create channel {name:?}: {err}"))?;
-    print_json(&json!({
-        "id": channel.id.get().to_string(),
+        if let Some(topic) = topic {
+            builder = builder.topic(topic);
+        }
+        let channel = guild_id
+            .create_channel(&*http, builder)
+            .await
+            .map_err(|err| format!("create {create_name} {name:?}: {err}"))?;
+        (channel.id, channel, true)
+    };
+    let mut result = json!({
+        "id": id.get().to_string(),
         "name": channel.name,
-        "kind": "text",
-        "category_id": category.map(|c| c.get().to_string()),
-        "created": true,
-    }));
+        "kind": kind_name,
+    });
+    if kind.is_some() {
+        result["category_id"] = json!(category.map(|c| c.get().to_string()));
+    }
+    result["created"] = json!(created);
+    print_json(&result);
     Ok(())
 }
 
