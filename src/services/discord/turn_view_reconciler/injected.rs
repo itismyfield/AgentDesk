@@ -155,11 +155,7 @@ impl TurnViewReconciler {
         target: TurnViewTarget,
         identity: TurnViewIdentity,
     ) -> TurnViewDelivery {
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, "busy_inject_reaction"));
+        let current = self.current_view(shared, target, "busy_inject_reaction");
         let tracked = current.is_some();
         let owner = current.map(|entry| entry.owner).unwrap_or_else(|| {
             turn_view_owner_for_message(

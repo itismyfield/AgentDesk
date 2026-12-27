@@ -678,7 +678,13 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
     world.add("code", "fix", "초안").await;
     let turn = world.turn().await;
     let doc = format!("sha256:{}", "ab".repeat(32));
-    let made = json!({"status": "ok", "candidates": [{"outputs": {"doc": doc}}]});
+    let draft = json!({"outputs": {"doc": doc}});
+    let other = format!("sha256:abababab{}", "cd".repeat(28));
+    let ambiguous = json!({"status": "ok", "candidates": [draft, {"outputs": {"doc": other}}]});
+    let (status, refused) = world.submit(&turn, &ambiguous).await;
+    assert_eq!(status, 422);
+    assert_eq!(refused["context"]["reason"], "candidates_mismatch");
+    let made = json!({"status": "ok", "candidates": [draft]});
     world.report(&turn, made).await;
 
     let given = world.called("check-fix", 1).await[0]["runs"][0].take();

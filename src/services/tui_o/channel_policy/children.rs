@@ -415,15 +415,6 @@ impl BootChannels {
         self.children.record(self, init, Adoption::Committed, None);
     }
 
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn child_fixture_held(&self, channel: u64) -> Option<bool> {
-        self.children
-            .lock()
-            .get(&channel)
-            .and_then(|entry| entry.candidate.as_ref())
-            .map(|candidate| candidate.peek() == Adoption::Held)
-    }
-
     pub fn refresh_child_records(&self) {
         if self.children.lock().is_empty() {
             return;

@@ -243,8 +243,8 @@ fn conditional_router(state: AppState) -> Router {
 }
 
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
@@ -292,7 +292,7 @@ impl RoutineBotHttpPort for PromptInputProbe {
         &'a self,
         _: &'a RoutineInputTarget,
         channel: u64,
-        _: String,
+        _: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async move {
             let mut notices = self.notices.lock().unwrap();

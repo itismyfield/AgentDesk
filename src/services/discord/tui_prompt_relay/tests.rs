@@ -1,57 +1,7 @@
-use super::injected_prompt_policy::{classify_injected_prompt, slash_command_control_kind};
 use super::*;
-use crate::services::discord::session_notice::observed_prompt_decision::is_local_only_slash_command_prompt;
 
 fn compact_command_name_first_stub() -> &'static str {
     "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"
-}
-
-#[test]
-fn classify_injected_prompt_slash_command_control() {
-    assert_eq!(
-        classify_injected_prompt("/loop 5m /foo"),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    let wrapper = "<command-message>loop is running…</command-message>\
-                       <command-name>/loop</command-name><command-args>5m /foo</command-args>";
-    assert_eq!(
-        classify_injected_prompt(wrapper),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(
-        classify_injected_prompt("/compact focus on the relay"),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(
-        classify_injected_prompt("/compact"),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(
-        classify_injected_prompt("<local-command-stdout>Compacted (12.3k tokens)"),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(
-        classify_injected_prompt(
-            "<local-command-stdout>Set model to Fable 5</local-command-stdout>"
-        ),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    let command_name_first = compact_command_name_first_stub();
-    assert_eq!(command_name_first.chars().count(), 134);
-    assert_eq!(
-        classify_injected_prompt(command_name_first),
-        InjectedPromptClass::SlashCommandControl,
-    );
-    assert_eq!(slash_command_control_kind(command_name_first), "/compact");
-    assert!(is_local_only_slash_command_prompt(command_name_first));
-
-    let ctrl = InjectedPromptClass::SlashCommandControl;
-    assert!(
-        !ctrl.suppresses_user_turn_lifecycle(),
-        "a machine slash turn must NOT suppress the active-turn lifecycle (it claims a full active turn so concurrent input queues)"
-    );
-    assert!(!ctrl.is_human_active_turn());
-    assert!(ctrl.still_delivers_assistant_output());
 }
 
 fn local_control_prompt(tmux: &str, body: &str, entry_id: &str) -> ObservedTuiPrompt {

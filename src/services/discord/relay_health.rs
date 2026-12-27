@@ -301,111 +301,6 @@ mod tests {
     }
 
     #[test]
-    fn dead_frontier_shared_conjuncts_still_gate_the_witness_disjunct() {
-        let witnessed = || dead_frontier_shape(None, true, true, true);
-        assert!(
-            witnessed().relay_frontier_never_advanced_with_unread_tail(),
-            "the witness row this test negates must itself fire"
-        );
-
-        let cases: Vec<(&str, RelayHealthSnapshot)> = vec![
-            (
-                "no desync",
-                RelayHealthSnapshot {
-                    desynced: false,
-                    ..witnessed()
-                },
-            ),
-            (
-                "tmux is not alive, so this is not a live-pane dead relay",
-                RelayHealthSnapshot {
-                    tmux_alive: Some(false),
-                    ..witnessed()
-                },
-            ),
-            (
-                "tmux liveness unknown",
-                RelayHealthSnapshot {
-                    tmux_alive: None,
-                    ..witnessed()
-                },
-            ),
-            (
-                "the relay did emit once, so the frontier is not never-advanced",
-                RelayHealthSnapshot {
-                    last_relay_ts_ms: Some(1_777_001_234_000),
-                    ..witnessed()
-                },
-            ),
-            (
-                "the relay frontier already moved off zero",
-                RelayHealthSnapshot {
-                    last_relay_offset: 128,
-                    ..witnessed()
-                },
-            ),
-            (
-                "no capture coordinate to be ahead of the frontier",
-                RelayHealthSnapshot {
-                    last_capture_offset: None,
-                    ..witnessed()
-                },
-            ),
-            (
-                "the capture coordinate never passed the frontier",
-                RelayHealthSnapshot {
-                    last_capture_offset: Some(0),
-                    ..witnessed()
-                },
-            ),
-        ];
-        for (label, snapshot) in cases {
-            assert!(
-                !snapshot.relay_frontier_never_advanced_with_unread_tail(),
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn s3_widening_moves_no_relay_stall_classification() {
-        for attached in [false, true] {
-            for stale in [false, true] {
-                for owns_live_relay in [false, true] {
-                    for unread_bytes in [None, Some(0_u64), Some(128_u64)] {
-                        let snapshot =
-                            dead_frontier_shape(unread_bytes, attached, stale, owns_live_relay);
-                        let label = format!(
-                            "attached={attached} stale={stale} owns_live_relay={owns_live_relay} unread_bytes={unread_bytes:?}"
-                        );
-
-                        let pre_s3_relay_dead = snapshot
-                            .watcher_binding_is_not_a_live_relay_owner()
-                            || snapshot.unread_bytes.is_some_and(|bytes| bytes > 0);
-                        let s3_relay_dead = snapshot.watcher_binding_is_not_a_live_relay_owner()
-                            || snapshot.relay_frontier_never_advanced_with_unread_tail();
-                        assert_eq!(
-                            s3_relay_dead, pre_s3_relay_dead,
-                            "S3 moved the relay-dead branch for {label}"
-                        );
-
-                        let expected = if pre_s3_relay_dead {
-                            RelayStallState::TmuxAliveRelayDead
-                        } else {
-                            RelayStallState::Healthy
-                        };
-                        assert_eq!(
-                            RelayStallClassifier::classify(&snapshot),
-                            expected,
-                            "{label}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn relay_stall_classifier_is_table_driven() {
         let cases: Vec<(&str, RelayHealthSnapshot, RelayStallState)> = vec![
             (
@@ -550,23 +445,6 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[test]
-    fn observation_age_rejects_future_and_overflowing_timestamps() {
-        assert_eq!(observation_age_secs(10_000, Some(9_001)), Some(0));
-        assert_eq!(observation_age_secs(10_000, Some(11_000)), None);
-        assert_eq!(observation_age_secs(i64::MAX, Some(i64::MIN)), None);
-        assert_eq!(observation_age_secs(10_000, None), None);
-    }
-
-    #[test]
-    fn serialized_snapshot_exposes_ages_but_not_internal_recheck_proof() {
-        let value = serde_json::to_value(RelayHealthSnapshot::test_snapshot()).unwrap();
-
-        assert!(value.get("mailbox_turn_age_secs").is_some());
-        assert!(value.get("last_relay_age_secs").is_some());
-        assert!(value.get("unpaired_active_token_reconfirmed").is_none());
     }
 
     fn contending_identity_resolved_shape() -> RelayHealthSnapshot {

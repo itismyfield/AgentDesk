@@ -163,10 +163,8 @@ export function HomeUsageCard({
   const internalUsage = useLiveRead(loadHomeUsage, TURN_TOPICS, usageState === undefined);
   const usage = usageState ?? internalUsage;
   const [showUnused, setShowUnused] = useState(false);
-  const [byReset, setByReset] = useState(false);
-  const now = useNow(60_000, byReset);
-  const everyRow = buildUsageRows(usage.data ?? [], isKo, byReset ? now : undefined);
-  const accounts = new Set(everyRow.filter((row) => !row.displayOnly && row.group).map((row) => row.group));
+  const now = useNow(60_000);
+  const everyRow = buildUsageRows(usage.data ?? [], isKo, now);
   const unused = everyRow.filter((row, index) => row.pct === 0
     && everyRow.some((other, at) => other !== row && other.group === row.group && (other.pct !== 0 || at < index)));
   const rows = everyRow.filter((row) => showUnused || !unused.includes(row));
@@ -228,12 +226,6 @@ export function HomeUsageCard({
         </>
       ) : (
         <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none! [&_.aui-usage-meter-card]:rounded-none! [&_.aui-usage-meter-card]:bg-transparent! [&_.aui-usage-meter-card]:shadow-none! [&_.aui-usage-meter-content]:p-0!" style={USAGE_METER_STYLE}>
-          {accounts.size > 1 ? (
-            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 self-start text-sm">
-              <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={byReset} onChange={(event) => setByReset(event.currentTarget.checked)} />
-              {tr("주간 초기화순", "Weekly reset order")}
-            </label>
-          ) : null}
           <Suspense fallback={<CardSkeleton label={tr("사용량 불러오는 중", "Loading usage")} />}>
             {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
               <UsageMeter

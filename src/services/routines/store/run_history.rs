@@ -16,7 +16,7 @@ macro_rules! run_search_columns {
         concat!(
             "rr.id, rr.routine_id, r.agent_id, r.script_ref, ",
             display_name!(),
-            ", rr.status, rr.action,
+            " AS name, rr.status, rr.action,
          rr.result_json, rr.error, rr.started_at, rr.finished_at, rr.created_at, rr.updated_at"
         )
     };
