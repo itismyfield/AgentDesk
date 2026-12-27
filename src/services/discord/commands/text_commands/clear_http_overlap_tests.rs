@@ -209,16 +209,15 @@ fn overlap(path: &str, orders: &[&str]) {
     if !hosted::in_child(path, CHANNEL) {
         return;
     }
-    let rig = hosted::P11TerminationRig::boot(CHANNEL);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let mut rows = 0;
-        for &order in orders {
+    for &order in orders {
+        let rig = hosted::P11TerminationRig::boot(CHANNEL);
+        rig.thread_installer()();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(rig.thread_installer())
+            .build()
+            .unwrap();
+        runtime.block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let idle = order == "clear-first";
             let close = |(method, _): &(String, String)| method == hosted::SINGLE_PANE_TERMINATION;
@@ -344,10 +343,8 @@ fn overlap(path: &str, orders: &[&str]) {
                 );
             }
             node.finish().await;
-            rows += 1;
-        }
-        assert_eq!(rows, orders.len());
-    });
+        });
+    }
 }
 
 async fn hosted_key(node: &Overlap) -> String {
