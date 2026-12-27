@@ -430,15 +430,17 @@ pub(super) async fn end_agy_relay(
     }
     let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
         let relay = end_relay(record, true).await;
-        while matches!(relay, Ok(IdleRelay::Sealed)) {
-            let observed = record.clone();
-            let ended = tokio::task::spawn_blocking(move || {
-                crate::services::session_host::registry::agy_process_ended(&observed)
-            });
-            if ended.await.unwrap_or(false) {
-                break;
+        if matches!(relay, Ok(IdleRelay::Sealed)) {
+            loop {
+                let observed = record.clone();
+                let ended = tokio::task::spawn_blocking(move || {
+                    crate::services::session_host::registry::agy_process_ended(&observed)
+                });
+                if ended.await.unwrap_or(false) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
         relay.map_err(|error| error.to_string())
     })
