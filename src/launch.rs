@@ -69,6 +69,7 @@ where
     let _config_hot_reload_guard = crate::config_live_reload::start(
         crate::config::resolved_config_path(),
         config.config_hot_reload,
+        crate::services::tui_o::channel_policy::writer_boot,
     );
     serve().await
 }

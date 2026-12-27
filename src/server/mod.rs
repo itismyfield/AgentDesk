@@ -212,7 +212,12 @@ pub(crate) async fn run(
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .into_future();
-    crate::logging::pg_census::sampling_pool_while(runtime_pool, server).await?;
+    crate::logging::pg_census::sampling_pool_while(
+        runtime_pool,
+        crate::db::postgres::pressure_snapshot,
+        server,
+    )
+    .await?;
     Ok(())
 }
 

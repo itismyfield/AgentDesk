@@ -96,12 +96,21 @@ pub fn codex_hook_config_overrides(config: &HookBundleConfig) -> Vec<String> {
 }
 
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
-    LoginRelay::Claude.command(config, event, &config.session_id, shell_quote)
+    LoginRelay::Claude.command(
+        &config.agentdesk_exe,
+        &config.endpoint,
+        &config.provider,
+        event,
+        &config.session_id,
+        shell_quote,
+    )
 }
 
 fn codex_hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
     LoginRelay::Codex.command(
-        config,
+        &config.agentdesk_exe,
+        &config.endpoint,
+        &config.provider,
         event,
         codex_hook_command_session_id(config),
         shell_quote,
