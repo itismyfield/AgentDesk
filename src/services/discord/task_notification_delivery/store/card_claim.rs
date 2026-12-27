@@ -43,7 +43,7 @@ async fn pause_new_terminal_claim_for_race(scope: &TaskCardScope) {
     }
 }
 
-pub(super) async fn claim_card_pg(
+pub(in crate::services::discord::task_notification_delivery) async fn claim_card_pg(
     pool: &PgPool,
     scope: &TaskCardScope,
     preferred_bot_key: &str,

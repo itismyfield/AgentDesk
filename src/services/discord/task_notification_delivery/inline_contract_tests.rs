@@ -60,8 +60,8 @@ async fn legacy_ambiguous_post_releases_only_the_claim_pg() {
     let (database, pool) = database("legacy POST without a receipt").await;
     let event = monitor(Some("legacy-post"), 1);
     let content = "original legacy card\nsecond line";
-    let CardClaim::Owned(claimed) = store::claim_card(
-        Some(&pool),
+    let CardClaim::Owned(claimed) = store::claim_card_pg(
+        &pool,
         &event.scope,
         "notify",
         content,
@@ -71,11 +71,10 @@ async fn legacy_ambiguous_post_releases_only_the_claim_pg() {
     .unwrap() else {
         panic!("expected to own the initial POST lease");
     };
-    let attempt = store::begin_card_post(Some(&pool), &claimed).await.unwrap();
+    let attempt = store::begin_card_post(&pool, &claimed).await.unwrap();
     let transport = Transport::default();
     let result =
-        inline_delivery::reconcile_legacy(Some(&pool), &clients("claude"), &transport, &claimed)
-            .await;
+        inline_delivery::reconcile_legacy(&pool, &clients("claude"), &transport, &claimed).await;
     assert!(
         matches!(result, Err(CardEnsureError::Ambiguous(_))),
         "{result:?}"
