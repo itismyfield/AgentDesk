@@ -35,7 +35,7 @@ pub(in crate::services::discord) async fn cmd_tuimode(
             TuiMode::On => native::Mode::Tui,
             TuiMode::Off => native::Mode::Stream,
         });
-        if wanted.is_some() && !is_e2e_cell(ctx.channel_id().get()) {
+        if matches!(mode, Some(TuiMode::Off)) && !is_e2e_cell(ctx.channel_id().get()) {
             return say(NOT_READY.into()).await;
         }
         native::answer(data, at, &id, wanted, say).await

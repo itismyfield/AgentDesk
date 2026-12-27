@@ -19,10 +19,10 @@ pub(in crate::services::discord) mod boot_hold;
 mod channel_clear;
 mod consumer_ports;
 mod e2e_cells;
-#[cfg(unix)]
-pub(in crate::services::discord) use e2e_cells::is_e2e_cell;
 pub(super) use consumer_ports::registry_for;
 pub(crate) use consumer_ports::resume_ports;
+#[cfg(unix)]
+pub(in crate::services::discord) use e2e_cells::is_e2e_cell;
 mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
