@@ -105,7 +105,10 @@ fn normalized_repo_ids(repo_ids: &[String]) -> Vec<String> {
 #[path = "startup_tests.rs"]
 mod tests;
 
-use crate::config::session_hosts::{ChannelEndpoint, migration::{MigrationRow, RowSource}};
+use crate::config::session_hosts::{
+    ChannelEndpoint,
+    migration::{MigrationRow, RowSource},
+};
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 
 pub struct PgRows<'a>(pub Option<&'a PgPool>);

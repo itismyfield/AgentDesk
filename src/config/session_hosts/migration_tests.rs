@@ -382,7 +382,10 @@ fn known(loaded: Loaded) -> (BootSessionHosts, Option<&'static str>) {
 fn migration_file_store_round_trips_core_and_recognizes_newer_schema() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = tempfile::tempdir().unwrap();
-    let store = FileApprovalStore(Some(temp.path().to_owned()), crate::services::discord::runtime_store::atomic_write);
+    let store = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
     let candidate = fixture();
     let path = temp.path().join("current.json");
     let mut old: serde_json::Value = serde_json::from_slice(&snapshot(1, &candidate)).unwrap();
@@ -407,7 +410,10 @@ fn migration_file_store_round_trips_core_and_recognizes_newer_schema() {
 async fn migration_refuses_unknown_engine_in_snapshot() {
     let user = fixture();
     let temp = tempfile::tempdir().unwrap();
-    let file = FileApprovalStore(Some(temp.path().to_owned()), crate::services::discord::runtime_store::atomic_write);
+    let file = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
     let path = temp.path().join("current.json");
     let mut persisted: serde_json::Value = serde_json::from_slice(&snapshot(1, &user)).unwrap();
     persisted["projection"]["hosts"]["unknown"] = serde_json::json!({});
@@ -427,7 +433,10 @@ async fn migration_refuses_unknown_engine_in_snapshot() {
 async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_generation() {
     for cleanup in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let store = FileApprovalStore(Some(temp.path().to_owned()), crate::services::discord::runtime_store::atomic_write);
+        let store = FileApprovalStore(
+            Some(temp.path().to_owned()),
+            crate::services::discord::runtime_store::atomic_write,
+        );
         let old = fixture();
         store.save(&old).unwrap();
         let candidate = remap(old.clone(), "/fixture/new.sock");
@@ -470,7 +479,10 @@ async fn migration_failed_publication_keeps_server_and_read_only_cli_on_old_gene
 async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
     for (retry_changed, live) in [(true, false), (false, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
-        let store = FileApprovalStore(Some(temp.path().to_owned()), crate::services::discord::runtime_store::atomic_write);
+        let store = FileApprovalStore(
+            Some(temp.path().to_owned()),
+            crate::services::discord::runtime_store::atomic_write,
+        );
         let old = fixture();
         store.save(&old).unwrap();
         let proposed = remap(old.clone(), "/fixture/new.sock");
@@ -530,7 +542,10 @@ async fn migration_interrupted_update_retries_commit_and_keeps_live_guard() {
 #[tokio::test]
 async fn migration_unavailable_pending_marker_requires_snapshot_and_marker_repair() {
     let temp = tempfile::tempdir().unwrap();
-    let store = FileApprovalStore(Some(temp.path().to_owned()), crate::services::discord::runtime_store::atomic_write);
+    let store = FileApprovalStore(
+        Some(temp.path().to_owned()),
+        crate::services::discord::runtime_store::atomic_write,
+    );
     let candidate = fixture();
     std::fs::write(temp.path().join("current.json"), snapshot(1, &candidate)).unwrap();
     std::fs::write(
