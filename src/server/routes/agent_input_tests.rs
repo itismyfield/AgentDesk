@@ -1912,7 +1912,7 @@ mod dashboard_response_types {
         bindings.response::<handlers::RoutineListResponse>();
         bindings.response::<handlers::RoutineMetricsResponse>();
         bindings.response::<handlers::RoutineRunsResponse>();
-        bindings.response::<handlers::RoutineRunArchive>();
+        bindings.response::<crate::services::routines::RoutineRunArchive>();
         bindings.response::<handlers::RoutineLifecycleResult>();
         bindings.response::<release_notes::ReleaseNoteList>();
         bindings.response::<release_notes::ReleaseNote>();
@@ -1994,7 +1994,8 @@ mod dashboard_response_types {
         bindings.response::<super::super::my_tasks::MyTaskResponse>();
         bindings.response::<super::super::users::UserListResponse>();
         bindings.response::<super::super::users::UserResponse>();
-        bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();
+        bindings
+            .optional_flatten::<crate::services::routines::RoutineListItem, ExecutionProjection>();
         let docs = regex::Regex::new(r"(?s)\n/\*\*.*?\*/\s*").unwrap();
         let mut generated: String = bindings
             .types

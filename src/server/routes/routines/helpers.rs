@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -7,9 +6,12 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::discord::health::routine_ports::{
     RoutineTarget, build_routine_discord_logger, routine_bot_http_port, routine_target,
 };
+use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::routines::runtime::RoutineRunOutcome;
+use crate::services::routines::store::RunPlacement;
 use crate::services::routines::{
-    RoutineDiscordLogger, RoutineScriptLoader, RoutineStore, validate_routine_runtime_config,
+    RoutineDiscordLogger, RoutineRequestError, Routines, validate_routine_runtime_config,
 };
 use crate::utils::api::clamp_api_limit;
 
@@ -35,22 +37,7 @@ pub(super) fn ensure_routine_runtime_runnable(
     Ok(())
 }
 
-pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineScriptLoader> {
-    let dirs = dirs.to_vec();
-    tokio::task::spawn_blocking(move || {
-        let loader = RoutineScriptLoader::new_shared(&dirs)?;
-        loader.load_dirs(&dirs)?;
-        Ok::<_, anyhow::Error>(loader)
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("routine loader task failed: {error}")))?
-    .map_err(|error| {
-        AppError::internal(format!("routine script registry load failed: {error}"))
-            .with_code(ErrorCode::Config)
-    })
-}
-
-fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
+pub(super) fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
     state.pg_pool.clone().map(Arc::new).ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -60,21 +47,30 @@ fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
     })
 }
 
-pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
-    Ok(crate::services::routines::store_from_config(
+pub(super) fn routines(state: &AppState) -> AppResult<Routines<'_>> {
+    Ok(Routines::new(
         routine_pool(state)?,
         &state.config.routines,
+        routine_bot_http(state),
+        state.cluster_instance_id.as_deref(),
     ))
+}
+
+#[cfg(test)]
+pub(super) fn routine_store(
+    state: &AppState,
+) -> AppResult<crate::services::routines::RoutineStore> {
+    Ok(routines(state)?.store().clone())
 }
 
 pub(super) async fn run_target(
     state: &AppState,
-    store: &RoutineStore,
-    placement: &crate::services::routines::store::RunPlacement,
+    pool: &sqlx::PgPool,
+    placement: &RunPlacement,
     local: &str,
 ) -> anyhow::Result<Result<String, &'static str>> {
     let target = routine_target(
-        store.pool(),
+        pool,
         state.health_registry.as_deref(),
         placement.agent_id.as_deref(),
         placement.execution_mode.as_deref(),
@@ -98,6 +94,38 @@ pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDisco
         routine_pool(state)?,
         state.health_registry.clone(),
     ))
+}
+
+pub(super) async fn log_run(
+    state: &AppState,
+    routines: &Routines<'_>,
+    outcome: &RoutineRunOutcome,
+) -> AppResult<RoutineDiscordLogStatus> {
+    let logger = routine_discord_logger(state)?;
+    let discord_log = logger.log_run_outcome(routines.store(), outcome).await;
+    let threshold = state.config.routines.max_consecutive_failures;
+    logger
+        .alert_consecutive_failures(routines.store(), outcome, threshold)
+        .await;
+    Ok(discord_log)
+}
+
+pub(super) fn request_error(error: RoutineRequestError) -> AppError {
+    match error {
+        RoutineRequestError::Invalid(message) => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            message,
+        ),
+        RoutineRequestError::BadRequest(message) => AppError::bad_request(message),
+        RoutineRequestError::Conflict(message) => AppError::conflict(message),
+        RoutineRequestError::Database(message) => AppError::database(message),
+        RoutineRequestError::Missing(message) => AppError::not_found(message),
+        RoutineRequestError::LoaderTask(message) => AppError::internal(message),
+        RoutineRequestError::ScriptRegistry(message) => {
+            AppError::internal(message).with_code(ErrorCode::Config)
+        }
+    }
 }
 
 pub(super) fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {

@@ -36,8 +36,6 @@ mod hook;
 pub(super) use hook::routine_hook;
 #[path = "routines/helpers.rs"]
 mod helpers;
-#[path = "routines/responses.rs"]
-mod responses;
 
 pub use self::handlers::{
     attach_routine, detach_routine, list_routine_runs, list_routines, patch_routine, pause_routine,
