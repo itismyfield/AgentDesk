@@ -150,7 +150,7 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
     let channel = 92_992;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let mut event = bound(1, channel, None, &source);
-    event.tmux_session = format!("cold-herdr-{channel}");
+    event.tmux_session = format!("cold-hosted-{channel}");
     event.execution_nonce = nonce.clone();
     let BindingRecord::Bound { cause, .. } = &mut event.record else {
         panic!("expected a bound source");

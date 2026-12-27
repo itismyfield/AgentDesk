@@ -3,7 +3,7 @@ use crate::services::channel_roles;
 use crate::services::discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
 use crate::services::discord::shared_state::ChannelOwners;
 use crate::services::session_host::{
-    herdr::external_probe,
+    hosted::external_probe,
     thread_host::{self, PolicyHost},
 };
 
@@ -259,7 +259,7 @@ async fn finish(
         fence.detach();
     }
     if let HostedRecord::Known(record) = record {
-        withhold_herdr_execution(&record.owner.logical_key, Some(&record.execution_nonce));
+        withhold_hosted_execution(&record.owner.logical_key, Some(&record.execution_nonce));
     }
     thread_host::end_switch(id, false);
     thread_host::note_live(id, None);

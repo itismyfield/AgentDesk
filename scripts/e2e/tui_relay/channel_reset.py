@@ -37,12 +37,12 @@ def configured_channel(channel_id, configured_channels):
             or any(not isinstance(value, str) or not value.isascii() or not value.isdecimal()
                    or int(value) <= 0 or str(int(value)) != value
                    for value in configured_channels)):
-        raise ValueError("Herdr channels mapping unreadable; reset refused")
+        raise ValueError("the session host channels mapping unreadable; reset refused")
     return target in configured_channels
 
 
-def preserve_herdr_session(*, channel_id, configured_channels, log):
+def preserve_hosted_session(*, channel_id, configured_channels, log):
     if configured_channel(channel_id, configured_channels):
-        log("skipped: configured channel is owned by Herdr")
+        log("skipped: configured channel is owned by the session host")
         return True
     return False

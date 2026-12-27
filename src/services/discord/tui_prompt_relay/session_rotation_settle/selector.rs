@@ -127,12 +127,12 @@ async fn channel_runtime(
     }
 }
 
-pub(super) async fn follow_herdr_rotation_selector(
+pub(super) async fn follow_hosted_rotation_selector(
     shared: &Arc<SharedData>,
     rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
 ) {
     let tmux = rotation.tmux_session_name.as_str();
-    let dedupe = crate::services::tui_prompt_dedupe::herdr_listing;
+    let dedupe = crate::services::tui_prompt_dedupe::hosted_listing;
     let (false, Some((nonce, true))) = (rotation.selector_followed, dedupe(tmux)) else {
         return;
     };

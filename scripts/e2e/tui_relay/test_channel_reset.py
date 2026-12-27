@@ -17,10 +17,10 @@ import run_tui_relay as driver
 
 
 class ResetServer:
-    def __init__(self, channel="900000000008476233", *, herdr=False, provider="claude"):
-        self.channel, self.herdr = channel, herdr
+    def __init__(self, channel="900000000008476233", *, hc=False, provider="claude"):
+        self.channel, self.hc = channel, hc
         self.cancel_status, self.cancel = 200, {"ok": True, "queued_remaining": 0}
-        self.depth, self.relay_depth, self.channels, self.calls = 0, 0, [channel] if herdr else [], []
+        self.depth, self.relay_depth, self.channels, self.calls = 0, 0, [channel] if hc else [], []
         self.other_mailboxes = []
         fixture = self
 
@@ -30,13 +30,12 @@ class ResetServer:
                 mailbox = {"provider": provider, "channel_id": fixture.channel,
                            "agent_turn_status": "idle", "relay_stall_state": "healthy",
                            "queue_depth": fixture.depth, "relay_health": {"queue_depth": fixture.relay_depth}}
-                # Like the real server: only the detail endpoint carries the Herdr block.
                 route = self.path.split("?")[0]
                 if route not in ("/api/health", "/api/health/detail"):
                     return self.reply(404, {"error": "not found"})
                 payload = {"mailboxes": [mailbox, *fixture.other_mailboxes]}
                 if route == "/api/health/detail":
-                    payload["herdr"] = {"configured_channels": fixture.channels}
+                    payload["session_hosts"] = {"configured_channels": fixture.channels}
                 self.reply(200, payload)
 
             def do_POST(self):
@@ -80,8 +79,8 @@ class ChannelResetTests(unittest.TestCase):
         return dict(zip(paths, payloads))
 
     def test_reset_preserves_server_owned_metadata_bytes(self):
-        for herdr in (False, True):
-            with self.subTest(herdr=herdr), tempfile.TemporaryDirectory() as tmp, ResetServer(herdr=herdr) as api:
+        for hc in (False, True):
+            with self.subTest(hc=hc), tempfile.TemporaryDirectory() as tmp, ResetServer(hc=hc) as api:
                 self.assertTrue(api.channel == "900000000008476233", "default channel is not the synthetic fixture id")
                 root = Path(tmp)
                 before = self.seed(root, api.channel)
@@ -89,7 +88,7 @@ class ChannelResetTests(unittest.TestCase):
                                                     runtime_root=root, provider="claude")
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
                 self.assertEqual(result["status"], "ready")
-                self.assertEqual(sum(method == "POST" for method, _ in api.calls), 0 if herdr else 1)
+                self.assertEqual(sum(method == "POST" for method, _ in api.calls), 0 if hc else 1)
 
     def test_unconfirmed_reset_never_records_success_or_sends_first_prompt(self):
         cases = {"409": (409, {"ok": False}, 0, []), "exception": (200, {}, 0, []),
@@ -100,7 +99,7 @@ class ChannelResetTests(unittest.TestCase):
                  "remaining": (200, {"ok": True, "queued_remaining": 1}, 0, []),
                  "unmeasured-health": (200, {"ok": True, "queued_remaining": 0}, None, []),
                  "unmeasured-relay": (200, {"ok": True, "queued_remaining": 0}, 0, []),
-                 "herdr-residue": (200, {"ok": True}, 1, ["42"]),
+                 "hc-residue": (200, {"ok": True}, 1, ["42"]),
                  "noncanonical-channel": (200, {"ok": True, "queued_remaining": 0}, 0, ["42"]),
                  "unknown-host": (200, {"ok": True, "queued_remaining": 0}, 0, None),
                  "malformed-host": (200, {"ok": True, "queued_remaining": 0}, 0, [None])}
@@ -131,7 +130,7 @@ class ChannelResetTests(unittest.TestCase):
                 self.assertTrue(all(reset["status"] == "fail" for reset in result["resets"]))
                 self.assertNotIn("cleared", json.dumps(result["resets"]))
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
-                if name in {"unknown-host", "malformed-host", "herdr-residue", "noncanonical-channel"}:
+                if name in {"unknown-host", "malformed-host", "hc-residue", "noncanonical-channel"}:
                     self.assertFalse(any(method == "POST" for method, _ in api.calls))
 
 
@@ -147,12 +146,12 @@ class MatrixResetTeardownTests(unittest.TestCase):
              patch.object(driver.discord.DiscordClient, "send_prompt",
                           side_effect=send_error or OSError("unexpected hold input")) as send_prompt:
             result = matrix.run_foreign_active_restart_guard_scenario(
-                scenario, args=args, run_id="matrix-reset", channel_ids={"claude-herdr": target, "codex-herdr": "222"},
-                selected_cells=["claude-herdr", "codex-herdr"], pass_index=1)
+                scenario, args=args, run_id="matrix-reset", channel_ids={"claude-hc": target, "codex-hc": "222"},
+                selected_cells=["claude-hc", "codex-hc"], pass_index=1)
         return result, send_prompt
 
     def test_reset_refusal_never_cancels_a_hold_this_run_did_not_attempt(self):
-        cases = [("herdr-residue", ["111"], 1, "111", 200, 0, "queue depths"),
+        cases = [("hc-residue", ["111"], 1, "111", 200, 0, "queue depths"),
                  ("unknown-host", None, 0, "111", 200, 0, "mapping unreadable"),
                  ("noncanonical-channel", ["111"], 0, "0111", 200, 0, "channel is unreadable"),
                  ("legacy-409", [], 0, "111", 409, 1, "HTTP 409")]
@@ -170,7 +169,7 @@ class MatrixResetTeardownTests(unittest.TestCase):
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     def test_lost_hold_response_still_cancels_after_the_submission_attempt(self):
-        with tempfile.TemporaryDirectory() as tmp, ResetServer("111", herdr=True) as api:
+        with tempfile.TemporaryDirectory() as tmp, ResetServer("111", hc=True) as api:
             api.other_mailboxes = [{"provider": "codex", "channel_id": "222", "queue_depth": 0,
                                     "relay_health": {"queue_depth": 0}}]
             result, send_prompt = self.run_matrix(api, Path(tmp), send_error=OSError("hold response lost"))

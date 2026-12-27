@@ -36,7 +36,7 @@ async fn native_8148_b1_invalid_primary_is_not_sent_and_boot_keeps_the_original(
         frame: "original".into(),
         sources: vec![id.to_string()],
         attempt: json!({"nonce":"invalid-primary", "provider":"claude",
-            "target":{"host":"herdr", "owner":"invalid-primary", "root":"/fixture", "execution_nonce":"birth"},
+            "target":{"host":"herdr_core", "owner":"invalid-primary", "root":"/fixture", "execution_nonce":"birth"},
             "source":{"kind":"pre_source", "expected_session_id":null, "expected_transcript":null, "binding_watermark":null}}),
     };
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();

@@ -20,13 +20,13 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::TerminationFence;
-use crate::services::session_host::herdr::external_probe::ProbeRefusal;
-use crate::services::session_host::herdr_gate::{HerdrGateRefusal, close_execution_fence};
+use crate::services::session_host::herdr_gate::{HostedGateRefusal, close_execution_fence};
+use crate::services::session_host::hosted::external_probe::ProbeRefusal;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::store::thread_children::ChildStore;
 use crate::services::tui_o::writer::host::{ChildStores, drained, process_readiness};
 use crate::services::tui_o::{cutover, store};
-use crate::services::tui_prompt_dedupe::{binding_events, withhold_herdr_execution};
+use crate::services::tui_prompt_dedupe::{binding_events, withhold_hosted_execution};
 
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DRAIN_WAIT: Duration = Duration::from_secs(20);
@@ -284,7 +284,7 @@ async fn close_input(record: &HostedExecution) -> Result<ClosingInput, Refusal> 
     loop {
         match close_execution_fence(record) {
             Ok(fence) => return Ok(ClosingInput(Some(fence))),
-            Err(HerdrGateRefusal::MutationBusy) if tokio::time::Instant::now() < deadline => {
+            Err(HostedGateRefusal::MutationBusy) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(refusal) => {

@@ -41,7 +41,7 @@ Turn == /\ phase = "installed"
                      [] installed = "nonterminal" -> "outside_tui"
                      [] installed = "remote" -> "refused_remote"
                      [] installed = "unconfigured" -> "refused_unconfigured"
-                     [] OTHER -> "start_herdr"
+                     [] OTHER -> "start_session"
         /\ UNCHANGED <<policy, occupied, installed>>
 
 Done == /\ phase \notin {"read", "installed"}
@@ -56,11 +56,11 @@ AuditRequiresCoverage == phase \in {"audit_refused", "audit_ok"}
 OccupiedChannelKeepsApproval == occupied /\ installed # "none"
                                 => installed = "pinned" /\ phase \in {"installed", "kept"}
 EmptyChannelUsesRequestedHost == ~occupied /\ installed # "none" => installed = Requested
-StartUsesLocalSelection == /\ (phase = "start_herdr" => policy.tui /\ installed \in {"local", "pinned"})
+StartUsesLocalSelection == /\ (phase = "start_session" => policy.tui /\ installed \in {"local", "pinned"})
                            /\ (installed = "nonterminal" => ~policy.tui /\ phase \in {"installed", "outside_tui"})
                            /\ (installed = "unconfigured" => phase \in {"installed", "refused_unconfigured"})
                            /\ (installed = "remote" => phase \in {"installed", "refused_remote"})
-MirrorEndpoint == <<"execution-node", "default", "/herdr.sock", "agentdesk">>
+MirrorEndpoint == <<"execution-node", "default", "/hc.sock", "agentdesk">>
 MirrorExecution == [owner |-> "owner-1", pane |-> "pane-1", session |-> "session-1"]
 MirrorCases == {"matching", "local execution", "changed local node", "unknown local node",
                 "wrong node", "wrong key", "wrong socket", "wrong session", "unknown location",

@@ -261,7 +261,12 @@ fn write_transcript(path: &Path, session: &str) {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::for_host(crate::config::TestRuntimeRootGuard::new(), None, "herdr").await
+        Self::for_host(
+            crate::config::TestRuntimeRootGuard::new(),
+            None,
+            "herdr_core",
+        )
+        .await
     }
 
     async fn for_host(
@@ -282,13 +287,19 @@ impl Fixture {
         };
         let target =
             json!({"host": host, "owner": logical, "root": target_root, "execution_nonce": nonce});
-        if host == "herdr"
+        if host == "herdr_core"
             && let Some(pool) = shared.pg_pool.as_ref()
         {
             use crate::db::dispatched_sessions::hosted_execution::test_support;
             let provider = shared.provider.as_str();
-            test_support::insert_herdr_target(pool, provider, &shared.token_hash, channel, &target)
-                .await;
+            test_support::insert_hosted_target(
+                pool,
+                provider,
+                &shared.token_hash,
+                channel,
+                &target,
+            )
+            .await;
         }
         let (mailbox, key, original) = reserve(&shared, channel, target, &session, &path).await;
         let owner = shared
@@ -870,7 +881,7 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
     let (mailbox, key, original) = reserve(
         &shared,
         channel,
-        json!({"host":"herdr","owner":"old-cold","root":"test-socket","execution_nonce":"old-execution"}),
+        json!({"host":"herdr_core","owner":"old-cold","root":"test-socket","execution_nonce":"old-execution"}),
         "old-session",
         &path,
     )
@@ -1012,7 +1023,7 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let f = Fixture::for_host(root, Some(pool.clone()), "herdr").await;
+    let f = Fixture::for_host(root, Some(pool.clone()), "herdr_core").await;
     let channel = f.ticket.channel_id;
     f.pin().await;
     key_witness::start_primary(&f).await;
@@ -1182,7 +1193,7 @@ mod activation {
         let (mailbox, key, _) = reserve(
             shared,
             channel,
-            json!({"host":"herdr","owner":logical,"root":"test-socket","execution_nonce":nonce}),
+            json!({"host":"herdr_core","owner":logical,"root":"test-socket","execution_nonce":nonce}),
             &session,
             &path,
         )
