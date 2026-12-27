@@ -55,30 +55,26 @@ impl TaskCardEvent {
         source_event_id: Option<&str>,
     ) -> Self {
         let note = card::parse_task_notification(raw_prompt);
-        let task_id = note.task_id.clone().and_then(clean_owned);
-        let tool_use_id = note.tool_use_id.clone().and_then(clean_owned);
+        let task_id = clean_optional(note.task_id.as_deref());
+        let tool_use_id = clean_optional(note.tool_use_id.as_deref());
         let normalized_payload = normalized_task_payload_fingerprint(
             task_id.as_deref(),
             tool_use_id.as_deref(),
             note.status.as_deref().unwrap_or(""),
             note.summary.as_deref().unwrap_or(""),
         );
-        let terminal_delivery_fingerprint = source_event_id
-            .map(str::trim)
-            .filter(|source_event_id| !source_event_id.is_empty())
-            .map(|source_event_id| terminal_source_fingerprint(provider, source_event_id));
         let event_key = semantic_event_key(
             task_id.as_deref(),
             tool_use_id.as_deref(),
             &normalized_payload,
         );
         Self {
-            scope: source_bound_scope(
+            scope: TaskCardScope::new(
                 channel_id,
                 provider,
                 session_key,
                 event_key,
-                terminal_delivery_fingerprint,
+                source_event_id,
             ),
             task_id,
             tool_use_id,
@@ -122,22 +118,18 @@ impl TaskCardEvent {
                 ]),
             }
         });
-        let terminal_delivery_fingerprint = source_event_id
-            .map(str::trim)
-            .filter(|source_event_id| !source_event_id.is_empty())
-            .map(|source_event_id| terminal_source_fingerprint(provider, source_event_id));
         let event_key = semantic_event_key(
             semantic.task_id.as_deref(),
             semantic.tool_use_id.as_deref(),
             &semantic.payload_fingerprint,
         );
         Self {
-            scope: source_bound_scope(
+            scope: TaskCardScope::new(
                 channel_id,
                 provider,
                 session_key,
                 event_key,
-                terminal_delivery_fingerprint,
+                source_event_id,
             ),
             task_id: semantic.task_id,
             tool_use_id: semantic.tool_use_id,
@@ -151,24 +143,25 @@ impl TaskCardEvent {
     }
 }
 
-fn source_bound_scope(
-    channel_id: u64,
-    provider: &str,
-    session_key: &str,
-    event_key: String,
-    terminal_delivery_fingerprint: Option<String>,
-) -> TaskCardScope {
-    match terminal_delivery_fingerprint {
-        Some(fingerprint) => TaskCardScope::new(channel_id, provider, session_key, event_key)
-            .with_terminal_delivery_fingerprint(fingerprint),
-        None => TaskCardScope::new(channel_id, provider, session_key, event_key),
+impl TaskCardScope {
+    fn new(
+        channel_id: u64,
+        provider: &str,
+        session_key: &str,
+        event_key: String,
+        source_event_id: Option<&str>,
+    ) -> Self {
+        let provider = provider.trim().to_ascii_lowercase();
+        let terminal_delivery_fingerprint = source_event_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| full_fingerprint(&["task-terminal-source-v1", &provider, id]));
+        Self {
+            channel_id,
+            provider,
+            session_key: session_key.to_owned(),
+            event_key,
+            terminal_delivery_fingerprint,
+        }
     }
-}
-
-fn terminal_source_fingerprint(provider: &str, source_event_id: &str) -> String {
-    full_fingerprint(&[
-        "task-terminal-source-v1",
-        &provider.trim().to_ascii_lowercase(),
-        source_event_id,
-    ])
 }
