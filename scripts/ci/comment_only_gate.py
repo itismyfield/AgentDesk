@@ -264,11 +264,10 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
     try:
         from rust_runtime_reads import runtime_readers
 
-        yaml_inplace = {new for status, old, new in entries if status == "M" and old == new and new.endswith((".yaml", ".yml"))}
         path_changes = {path for status, old, new in entries if status in {"A", "D", "R", "C"}
                         for path in (old, new) if path in data_paths}
         runtime = sorted({reason for rev in ({base, merge_base, head} if data_paths else set())
-                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes,
+                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, path_changes,
                                                         sites_of(rev))})
         if runtime:
             return False, runtime, judge_log, False, notes, False

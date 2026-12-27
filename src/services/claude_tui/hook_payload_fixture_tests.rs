@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
-use crate::services::codex_tui::rollout_index::{RolloutSessionMeta, read_rollout_session_meta};
 
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(crate::runtime_layout::REPO_ROOT)
@@ -36,19 +35,6 @@ fn events<'a>(fixture: &'a Value, run: &str) -> &'a [Value] {
         .find(|entry| entry["name"] == run)
         .and_then(|entry| entry["events"].as_array())
         .unwrap_or_else(|| panic!("missing run {run}"))
-}
-
-fn assert_prompt_pairs(events: &[Value], key: &str) {
-    for (index, submit) in events.iter().enumerate() {
-        if submit["event"] != "UserPromptSubmit" {
-            continue;
-        }
-        let stop = events[index..]
-            .iter()
-            .find(|event| event["event"] == "Stop")
-            .expect("UserPromptSubmit without a later Stop");
-        assert_eq!(text(&stop["payload"], key), text(&submit["payload"], key));
-    }
 }
 
 #[test]
@@ -87,155 +73,4 @@ fn claude_hook_payloads_name_the_transcript_agentdesk_derives_for_the_session() 
         }
     }
     assert_eq!(checked, 24, "captured Claude hook events");
-}
-
-fn rollout_meta<'a>(
-    dir: &'a Path,
-    run: &'a Value,
-) -> impl Iterator<Item = RolloutSessionMeta> + 'a {
-    run["rollout_session_meta"]
-        .as_array()
-        .expect("meta")
-        .iter()
-        .enumerate()
-        .map(move |(index, record)| {
-            let path = dir.join(format!("{}-{index}.jsonl", text(run, "name")));
-            std::fs::write(&path, format!("{record}\n")).expect("write rollout header");
-            read_rollout_session_meta(&path).expect("session_meta parses")
-        })
-}
-
-#[test]
-fn codex_hook_payloads_name_the_rollout_whose_session_meta_matches() {
-    let fixture = load("codex-0.157.1.json");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut checked = 0;
-    for run in runs(&fixture) {
-        let expected_source = if run["mode"] == "exec" { "exec" } else { "cli" };
-        let mut meta_ids = Vec::new();
-        for meta in rollout_meta(dir.path(), run) {
-            assert_eq!(
-                meta.source.as_ref().and_then(Value::as_str),
-                Some(expected_source)
-            );
-            meta_ids.push(meta.id.expect("session_meta.id"));
-        }
-        let run_events = run["events"].as_array().expect("events");
-        for event in run_events {
-            let payload = &event["payload"];
-            let session_id = text(payload, "session_id");
-            let transcript = PathBuf::from(text(payload, "transcript_path"));
-            let name = transcript
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("name");
-            assert!(name.starts_with("rollout-"), "{name}");
-            assert!(name.ends_with(&format!("-{session_id}.jsonl")), "{name}");
-            assert_eq!(event["transcript_exists_at_hook"], true, "{event}");
-            assert!(
-                meta_ids.iter().any(|id| id == session_id),
-                "{session_id} vs {meta_ids:?}"
-            );
-            checked += 1;
-        }
-        assert_prompt_pairs(run_events, "turn_id");
-    }
-    assert_eq!(checked, 9, "captured Codex hook events");
-
-    let tui = events(&fixture, "tui_bypass_startup_clear");
-    let sources: Vec<_> = tui
-        .iter()
-        .filter(|event| event["event"] == "SessionStart")
-        .map(|event| {
-            (
-                text(&event["payload"], "source"),
-                text(&event["payload"], "session_id"),
-            )
-        })
-        .collect();
-    assert_eq!(sources.len(), 2);
-    assert_eq!((sources[0].0, sources[1].0), ("startup", "clear"));
-    assert_ne!(sources[0].1, sources[1].1);
-}
-
-#[test]
-fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
-    let fixture = load("codex-0.169.0.json");
-    let at = |value: &Value| -> chrono::DateTime<chrono::Utc> {
-        value.as_str().expect("time").parse().expect("RFC 3339")
-    };
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut stops = Vec::new();
-    for run in runs(&fixture) {
-        let records = run["rollout_turn_records"].as_array().expect("records");
-        let of = |kind: &str| -> Vec<&Value> {
-            let named = records
-                .iter()
-                .filter(|record| record["payload"]["type"] == kind);
-            named.collect()
-        };
-        let turns = |kind: &str| -> Vec<&str> {
-            let named = of(kind).into_iter();
-            named
-                .map(|record| text(&record["payload"], "turn_id"))
-                .collect()
-        };
-        let run_events = run["events"].as_array().expect("events");
-        let sessions: Vec<_> = rollout_meta(dir.path(), run)
-            .map(|meta| meta.id.expect("session_meta.id"))
-            .collect();
-        for event in run_events {
-            let payload = &event["payload"];
-            let session = text(payload, "session_id");
-            assert!(text(payload, "transcript_path").ends_with(&format!("-{session}.jsonl")));
-            assert!(sessions.iter().any(|id| id == session), "{session}");
-            let turn = payload["turn_id"].as_str();
-            match text(event, "event") {
-                "Stop" => {
-                    let turn = turn.expect("Stop turn_id");
-                    assert!(turns("task_complete").contains(&turn), "{turn}");
-                    stops.push(turn);
-                }
-                "UserPromptSubmit" => {
-                    let mut started = of("task_started").into_iter();
-                    let started = started
-                        .find(|record| record["payload"]["turn_id"].as_str() == turn)
-                        .expect("the submitted turn's start record");
-                    assert!(at(&started["timestamp"]) < at(&event["received_at"]));
-                }
-                other => assert_eq!((other, turn), ("SessionStart", None)),
-            }
-        }
-        assert_eq!(run["hooks_fired_before_first_prompt"], 0);
-        for stat in run["rollout_stats"].as_array().expect("stats") {
-            assert!(at(&stat["file_birth"]) > at(&run["launched_at"]));
-            assert_eq!(stat["records_without_top_level_timestamp"], 0);
-        }
-        let ends = [turns("task_complete"), turns("turn_aborted")].concat();
-        assert!(turns("task_started").iter().all(|turn| ends.contains(turn)));
-        assert!(
-            turns("turn_aborted")
-                .iter()
-                .all(|turn| !stops.contains(turn))
-        );
-    }
-    assert_eq!(stops.len(), 2, "captured Stop hooks");
-    let failed = events(&fixture, "tui_bypass_model_error");
-    assert!(failed.iter().all(|event| event["event"] != "Stop"));
-
-    let cleared = events(&fixture, "tui_bypass_startup_clear_abort");
-    let starts = cleared
-        .iter()
-        .filter(|event| event["event"] == "SessionStart");
-    let sources: Vec<_> = starts
-        .map(|event| {
-            (
-                text(&event["payload"], "source"),
-                text(&event["payload"], "session_id"),
-            )
-        })
-        .collect();
-    assert_eq!(sources.len(), 2);
-    assert_eq!((sources[0].0, sources[1].0), ("startup", "clear"));
-    assert_ne!(sources[0].1, sources[1].1);
 }

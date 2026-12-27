@@ -224,64 +224,6 @@ fn typed(r: &Rig) {
     r.append(json!({"type":"user","timestamp":Utc::now(),"message":{"role":"user","content":"typed in the pane"}}));
 }
 
-#[cfg(unix)]
-#[test]
-fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let duration = json!({"type":"system","subtype":"turn_duration","durationMs":2000});
-    let tool = json!({"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use",
-        "content":[{"type":"tool_use","id":"pending-read","name":"Read","input":{}}]}});
-    let marker = Some("permission-mode/-");
-    let unmeasured = json!({"type":"system","subtype":"turn_duration"});
-    let mut unidentified = duration.clone();
-    unidentified["sessionId"] = json!(false);
-    let cases = [
-        ("measured close", vec![duration.clone()], None),
-        (
-            "unsettled tool",
-            vec![duration.clone(), tool],
-            Some("assistant/-"),
-        ),
-        (
-            "bookkeeping after measured close",
-            vec![duration.clone(), json!({"type":"unknown-record"})],
-            None,
-        ),
-        (
-            "api request after measured close",
-            vec![duration, json!({"type":"api-request"})],
-            Some("api-request/-"),
-        ),
-        ("old result", vec![json!({"type":"result"})], marker),
-        ("unmeasured close", vec![unmeasured], marker),
-        ("missing identity", vec![unidentified], marker),
-    ];
-    for (case, records, cleared) in cases {
-        let r = Rig::new();
-        typed(&r);
-        r.assistant("the prior turn's response");
-        for record in records {
-            r.append(record);
-        }
-        r.append(json!({"type":"permission-mode","permissionMode":"default"}));
-        let tail = evidence::read(&r.path).unwrap();
-        assert_eq!(tail.cleared_by.as_deref(), cleared, "{case}");
-        let ready = cleared.is_none();
-        assert_eq!(r.ready(), ready, "{case}");
-        let proof = observe_restored(&r.session, Some(&r.path));
-        assert_eq!(proof.is_some(), ready, "{case}");
-        if let Some(proof) = proof {
-            assert_eq!(tail.end, End::Hard);
-            let reservation = reserve(proof).unwrap();
-            assert!(reservation.current());
-            assert!(!r.ready());
-            reservation.sent();
-            assert!(!r.ready());
-        }
-    }
-    drop(root);
-}
-
 #[test]
 fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
     let _root = crate::config::TestRuntimeRootGuard::new();

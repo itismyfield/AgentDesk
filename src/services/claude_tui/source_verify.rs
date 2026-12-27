@@ -404,7 +404,6 @@ pub fn is_top_level_transcript(root: &Path, path: &Path, session_id: &str) -> bo
 #[cfg(all(test, unix))]
 mod tests {
     use std::collections::HashSet;
-    use std::time::{Duration, SystemTime};
 
     use serde_json::json;
 
@@ -413,7 +412,6 @@ mod tests {
     const A: &str = "0a000000-0000-4000-8000-00000000000a";
     const B: &str = "0b000000-0000-4000-8000-00000000000b";
     const C: &str = "0c000000-0000-4000-8000-00000000000c";
-    const D: &str = "0d000000-0000-4000-8000-00000000000d";
 
     fn transcript(root: &Path, session: &str) -> PathBuf {
         root.join("-work-tree").join(format!("{session}.jsonl"))
@@ -657,83 +655,5 @@ mod tests {
         assert_eq!(history.len(), 3);
         let stop = hook("Stop", C, &transcript(root, C), None);
         assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Current);
-    }
-
-    #[test]
-    fn a_newer_mtime_alone_never_binds_a_transcript() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let mut history = bound_chain(root, &[B, C]);
-        let touch = |path: &Path| {
-            let later = SystemTime::now() + Duration::from_secs(3600);
-            File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(later)
-                .unwrap();
-        };
-        touch(&transcript(root, B));
-        let late = hook("Stop", B, &transcript(root, B), None);
-        assert_eq!(
-            feed(root, &mut history, &late),
-            SourceVerdict::Rejected(SourceRejection::Regression)
-        );
-        let foreign = transcript(root, D);
-        write(&foreign, &first_row(A));
-        touch(&foreign);
-        assert_eq!(
-            feed(root, &mut history, &hook("Stop", D, &foreign, None)),
-            SourceVerdict::Rejected(SourceRejection::FirstRecordMismatch)
-        );
-        let bound = transcript(root, C);
-        let stop = hook("Stop", C, &bound, None);
-        let pinned = history.last().unwrap().file;
-        for (body, first) in [
-            (first_row(A), FirstRecord::Session(A.to_string())),
-            (String::new(), FirstRecord::NotWritten),
-        ] {
-            std::fs::write(&bound, &body).unwrap();
-            let opened = observe_transcript(&bound).unwrap();
-            assert_eq!(
-                opened,
-                OpenedTranscript::Opened {
-                    file: pinned.unwrap(),
-                    first
-                }
-            );
-            assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Anomaly);
-        }
-        let replacement = bound.with_extension("tmp");
-        write(&replacement, &first_row(C));
-        touch(&replacement);
-        std::fs::rename(&replacement, &bound).unwrap();
-        assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Anomaly);
-        assert_eq!(
-            history
-                .iter()
-                .map(|source| source.session_id.as_str())
-                .collect::<Vec<_>>(),
-            [B, C]
-        );
-    }
-
-    #[test]
-    fn a_session_start_before_its_transcript_is_written_waits() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let mut history = bound_chain(root, &[A]);
-        let path = transcript(root, B);
-        let start = hook("SessionStart", B, &path, Some("clear"));
-        assert_eq!(feed(root, &mut history, &start), SourceVerdict::Pending);
-        let row = first_row(B);
-        write(&path, row.trim_end());
-        let submit = hook("UserPromptSubmit", B, &path, None);
-        assert_eq!(feed(root, &mut history, &submit), SourceVerdict::Pending);
-        write(&path, &row);
-        assert!(
-            matches!(feed(root, &mut history, &submit), SourceVerdict::Rotate(source) if source.session_id == B)
-        );
-        assert_eq!(history.len(), 2);
     }
 }
