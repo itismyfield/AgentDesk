@@ -272,7 +272,9 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                 }));
             } else {
                 drop(store);
-                settle_if_answered(shared, &owner, &id).await;
+                NativeEffectPorts::new(shared)
+                    .settle_if_answered(&owner, &id)
+                    .await;
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
                     for message in originals {
@@ -525,21 +527,23 @@ pub async fn settle_ended(
         .await
 }
 
-pub async fn settle_if_answered(shared: &Arc<SharedData>, owner: &ChannelOwner, id: &AttemptId) {
-    let (ticket, seq) = {
-        let store = owner.lock().await;
-        let bound = store.settlement().attempt(id);
-        let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
-        (store.native_ticket(id), seq)
-    };
-    let (Some(ticket), Some(seq)) = (ticket, seq) else {
-        return;
-    };
-    let channel_id = ticket.channel_id;
-    if let Some(port) = logged_port(shared.clone(), channel_id)
-        && let Err(detail) = port.settle_answered(owner, ticket, seq).await
-    {
-        tracing::debug!(channel_id, %detail, "ended input has no answer");
+impl NativeEffectPorts<'_> {
+    pub async fn settle_if_answered(&self, owner: &ChannelOwner, id: &AttemptId) {
+        let (ticket, seq) = {
+            let store = owner.lock().await;
+            let bound = store.settlement().attempt(id);
+            let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
+            (store.native_ticket(id), seq)
+        };
+        let (Some(ticket), Some(seq)) = (ticket, seq) else {
+            return;
+        };
+        let channel_id = ticket.channel_id;
+        if let Some(port) = logged_port(self.shared.clone(), channel_id)
+            && let Err(detail) = port.settle_answered(owner, ticket, seq).await
+        {
+            tracing::debug!(channel_id, %detail, "ended input has no answer");
+        }
     }
 }
 

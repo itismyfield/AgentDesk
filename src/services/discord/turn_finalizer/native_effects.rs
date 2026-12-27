@@ -299,7 +299,7 @@ impl crate::services::discord::shared_state::ChannelOwners {
 }
 
 pub struct NativeEffectPorts<'a> {
-    shared: &'a Arc<SharedData>,
+    pub(super) shared: &'a Arc<SharedData>,
 }
 
 impl<'a> NativeEffectPorts<'a> {
