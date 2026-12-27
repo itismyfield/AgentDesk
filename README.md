@@ -79,10 +79,9 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Has
 }
 ```
 
-1. Extract only the verified archive. Keep its `dashboard/dist` and bundled runtime files together; use the extracted directory as `AGENTDESK_ROOT_DIR` or install its contents under the chosen runtime root.
-2. Run `agentdesk onboarding` using the extracted binary (`agentdesk.exe onboarding` on Windows). The default root is `~/.adk/release` or `%USERPROFILE%\.adk\release` unless `AGENTDESK_ROOT_DIR` is set.
-3. Follow `agentdesk guide onboarding` for [private JSON input](docs/onboarding.md), optional service registration and the first reply check. Run `agentdesk dcserver` directly for a foreground server.
-4. Verify the host runtime with `agentdesk doctor`. To let doctor restart the service, use `agentdesk doctor --fix --allow-restart`.
+1. Extract only the verified archive. Keep the bundled files together. In each shell, change to the directory containing the executable and `dashboard/dist`, then run `export AGENTDESK_ROOT_DIR="$PWD"` on Linux or `$env:AGENTDESK_ROOT_DIR = $PWD.Path` in PowerShell.
+2. Start every AgentDesk command below and in the guide with `./agentdesk` on Linux or `.\agentdesk.exe` in PowerShell. Run `guide onboarding` to open the guide and `onboarding` to check status. Follow the guide to validate and apply [private JSON input](docs/onboarding.md) and choose a memory option.
+3. Register and start the service as directed or run `dcserver` in the foreground in a second shell set up as in step 1. Once ready, rerun `onboarding`, verify the first reply as directed, and run `doctor` to check the host runtime. To allow a service restart, use `doctor --fix --allow-restart`.
 
 Installing the native binary does not configure an interactive session host. For a managed Claude or Codex terminal on Unix, see [Hosted Terminal Sessions](#hosted-terminal-sessions). A turn that requires a managed terminal does not switch to a headless provider CLI when its host is unavailable.
 
