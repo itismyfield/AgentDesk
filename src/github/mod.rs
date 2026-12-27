@@ -29,28 +29,9 @@ pub trait GitHubAdapter: Send + Sync {
     ) -> GitHubFuture<'a, Result<String, String>>;
 }
 
-#[derive(Debug, Default)]
 struct GhCliAdapter;
 
-#[cfg(windows)]
-fn is_powershell_script(path: &str) -> bool {
-    PathBuf::from(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("ps1"))
-        .unwrap_or(false)
-}
-
-#[cfg(not(windows))]
-fn is_powershell_script(_path: &str) -> bool {
-    false
-}
-
-fn gh_path() -> Option<String> {
-    gh_path_with(std::env::var_os(GH_PATH_OVERRIDE_ENV), || {
-        resolve_binary_with_login_shell("gh")
-    })
-}
+static GH: GhCliAdapter = GhCliAdapter;
 
 fn gh_path_with(
     override_path: Option<std::ffi::OsString>,
@@ -63,8 +44,14 @@ fn gh_path_with(
 }
 
 pub(crate) fn gh_command() -> Result<std::process::Command, String> {
-    let gh = gh_path().ok_or_else(|| "gh CLI is not available".to_string())?;
-    let powershell = cfg!(windows) && is_powershell_script(&gh);
+    let gh = gh_path_with(std::env::var_os(GH_PATH_OVERRIDE_ENV), || {
+        resolve_binary_with_login_shell("gh")
+    })
+    .ok_or_else(|| "gh CLI is not available".to_string())?;
+    let powershell = cfg!(windows)
+        && std::path::Path::new(&gh)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"));
     let mut command = runtime_command(if powershell { "pwsh" } else { gh.as_str() })
         .map_err(|e| format!("gh CLI is not available: {e}"))?;
     if powershell {
@@ -73,8 +60,17 @@ pub(crate) fn gh_command() -> Result<std::process::Command, String> {
     Ok(command)
 }
 
-fn tokio_gh_command() -> Result<tokio::process::Command, String> {
-    gh_command().map(tokio::process::Command::from)
+fn gh_output(output: std::process::Output) -> Result<String, String> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "gh exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+
+    String::from_utf8(output.stdout).map_err(|e| format!("invalid utf8 from gh: {e}"))
 }
 
 impl GitHubAdapter for GhCliAdapter {
@@ -97,16 +93,7 @@ impl GitHubAdapter for GhCliAdapter {
             .output()
             .map_err(|e| format!("gh command failed to execute: {e}"))?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "gh exited with {}: {}",
-                output.status,
-                stderr.trim()
-            ));
-        }
-
-        String::from_utf8(output.stdout).map_err(|e| format!("invalid utf8 from gh: {e}"))
+        gh_output(output)
     }
 
     fn run_async<'a>(
@@ -116,7 +103,7 @@ impl GitHubAdapter for GhCliAdapter {
         timeout_context: String,
     ) -> GitHubFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            let mut command = tokio_gh_command()?;
+            let mut command = tokio::process::Command::from(gh_command()?);
             command.kill_on_drop(true);
             command.args(&args);
             let output = tokio::time::timeout(timeout, command.output())
@@ -124,23 +111,9 @@ impl GitHubAdapter for GhCliAdapter {
                 .map_err(|_| timeout_context)?
                 .map_err(|err| format!("gh exec: {err}"))?;
 
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!(
-                    "gh exited with {}: {}",
-                    output.status,
-                    stderr.trim()
-                ));
-            }
-
-            String::from_utf8(output.stdout).map_err(|e| format!("invalid utf8 from gh: {e}"))
+            gh_output(output)
         })
     }
-}
-
-fn adapter() -> &'static dyn GitHubAdapter {
-    static ADAPTER: GhCliAdapter = GhCliAdapter;
-    &ADAPTER
 }
 
 pub fn run_async(
@@ -148,28 +121,23 @@ pub fn run_async(
     timeout: Duration,
     timeout_context: String,
 ) -> GitHubFuture<'static, Result<String, String>> {
-    adapter().run_async(args, timeout, timeout_context)
+    GH.run_async(args, timeout, timeout_context)
 }
 
-fn issue_state_with(
-    adapter: &dyn GitHubAdapter,
-    repo: &str,
-    issue_number: i64,
-) -> Result<String, String> {
+pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
     let issue_number = issue_number.to_string();
-    adapter
-        .run(&[
-            "issue",
-            "view",
-            &issue_number,
-            "--repo",
-            repo,
-            "--json",
-            "state",
-            "--jq",
-            ".state",
-        ])
-        .map(|value| value.trim().to_string())
+    GH.run(&[
+        "issue",
+        "view",
+        &issue_number,
+        "--repo",
+        repo,
+        "--json",
+        "state",
+        "--jq",
+        ".state",
+    ])
+    .map(|value| value.trim().to_string())
 }
 
 pub(crate) async fn create_issue(
@@ -197,7 +165,7 @@ pub(crate) async fn create_issue(
         args.push(label.to_string());
     }
 
-    let url = adapter()
+    let url = GH
         .run_async(
             args,
             Duration::from_secs(10),
@@ -239,17 +207,13 @@ fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
 }
 
 pub fn gh_available() -> bool {
-    adapter().is_available()
+    GH.is_available()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedIssue {
     pub number: i64,
     pub url: String,
-}
-
-pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
-    issue_state_with(adapter(), repo, issue_number)
 }
 
 fn parse_issue_number_from_url(url: &str) -> Option<i64> {
@@ -275,19 +239,13 @@ pub async fn list_repos_pg(pool: &PgPool) -> Result<Vec<RepoRow>, String> {
         .into_iter()
         .map(|row| RepoRow {
             id: row.try_get::<String, _>("id").unwrap_or_default(),
-            display_name: row
-                .try_get::<Option<String>, _>("display_name")
-                .ok()
-                .flatten(),
+            display_name: row.try_get("display_name").unwrap_or_default(),
             sync_enabled: row
                 .try_get::<Option<bool>, _>("sync_enabled")
                 .ok()
                 .flatten()
                 .unwrap_or(true),
-            last_synced_at: row
-                .try_get::<Option<String>, _>("last_synced_at")
-                .ok()
-                .flatten(),
+            last_synced_at: row.try_get("last_synced_at").unwrap_or_default(),
         })
         .collect())
 }

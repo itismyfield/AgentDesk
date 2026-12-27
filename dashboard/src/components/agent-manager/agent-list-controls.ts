@@ -50,14 +50,10 @@ export function compareAgents(
   };
 }
 
-export function sortAgents(entries: HomeAgent[], sortMode: AgentSortMode): HomeAgent[] {
-  return [...entries].sort(compareAgents(sortMode));
-}
-
 export function filterAndSortAgents(
   entries: HomeAgent[],
   filter: AgentListFilter,
   sortMode: AgentSortMode,
 ): HomeAgent[] {
-  return sortAgents(filterAgents(entries, filter), sortMode);
+  return filterAgents(entries, filter).sort(compareAgents(sortMode));
 }
