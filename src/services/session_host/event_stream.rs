@@ -90,9 +90,9 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
                     Ok(OscConnection::Open(status, connection)) => {
                         self.connection = Some(connection);
                         if let Some(status) = status
-                            && !status.older_than(self.reported.and_then(|last| last.turn))
+                            && !status.older_than(self.reported.as_ref().and_then(|last| last.turn))
                         {
-                            self.reported = Some(status);
+                            self.reported = Some(status.clone());
                             return Ok(Some(HostOscEvent::Status7501(status)));
                         }
                     }
@@ -105,11 +105,11 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
                 Ok(Some(HostOscEvent::Exited { exit_code })) => return self.exit(exit_code),
                 Ok(Some(HostOscEvent::Status7501(status))) => {
                     self.failures = 0;
-                    if !status.older_than(self.reported.and_then(|last| last.turn))
+                    if !status.older_than(self.reported.as_ref().and_then(|last| last.turn))
                         && self
                             .reported
-                            .replace(status)
-                            .is_none_or(|last| !last.same_report(status))
+                            .replace(status.clone())
+                            .is_none_or(|last| !last.same_report(&status))
                     {
                         return Ok(Some(HostOscEvent::Status7501(status)));
                     }
@@ -203,14 +203,16 @@ impl FirstInput<'_> {
                 HostMutation::Confirmed => break (ack, None),
             }
         };
-        let busy = before.is_some_and(|before| before.state == Osc7501State::Working);
+        let busy = before
+            .as_ref()
+            .is_some_and(|before| before.state == Osc7501State::Working);
         if (ack.started == Some(true) && !busy) || started() {
             return FirstSubmitOutcome::Started;
         }
         let turn = before.and_then(|before| before.turn).or(ack.turn);
         let turn = turn.map(|turn| turn + u64::from(busy));
         let mut rested = !busy;
-        let began = |now: Osc7501Record| {
+        let began = |now: &Osc7501Record| {
             rested |= now.rests();
             (rested && now.state == Osc7501State::Working)
                 || matches!((turn, now.turn), (Some(old), Some(new)) if new > old)
@@ -240,7 +242,7 @@ impl FirstInput<'_> {
         &self,
         stream: &mut Option<Box<dyn HostOscEventStream>>,
         limit: Duration,
-        mut wanted: impl FnMut(Osc7501Record) -> bool,
+        mut wanted: impl FnMut(&Osc7501Record) -> bool,
         settled: &dyn Fn() -> bool,
     ) -> Waited {
         let deadline = Instant::now() + limit;
@@ -261,7 +263,7 @@ impl FirstInput<'_> {
                 continue;
             };
             match events.next_event(until) {
-                Ok(Some(HostOscEvent::Status7501(status))) if wanted(status) => {
+                Ok(Some(HostOscEvent::Status7501(status))) if wanted(&status) => {
                     return Waited::Reported(Some(status));
                 }
                 Ok(Some(HostOscEvent::Status7501(_))) | Err(HostError::Timeout) => {}

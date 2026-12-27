@@ -57,6 +57,8 @@ pub(crate) fn read(
     session: String,
     cause: Cause,
 ) -> CauseRead {
+    use crate::services::session_host::hosted_run;
+    let mut waiting = false;
     Box::new(move || {
         let Some(nonce) = cause.nonce() else {
             return Screen::Gone;
@@ -81,7 +83,15 @@ pub(crate) fn read(
             Cause::PendingUnproven { .. } => other || ended || record.expected.is_some(),
             _ => {
                 let logical = owner.logical_key.as_str();
-                other || ended || start_logged(channel, logical, nonce, &session)
+                if !other
+                    && !ended
+                    && hosted_run::of(&record)
+                        .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true))
+                {
+                    waiting = true;
+                    return Screen::Blocked;
+                }
+                waiting || other || ended || start_logged(channel, logical, nonce, &session)
             }
         };
         if cleared {

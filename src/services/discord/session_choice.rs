@@ -104,7 +104,7 @@ fn collapsed(text: &str) -> String {
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
-    let record = window.record;
+    let record = &window.record;
     match asked {
         ChoiceRequest::Permission(tool, target) => {
             let label = if tool == "Edit" { "Update" } else { tool };
@@ -433,7 +433,7 @@ fn send(
     else {
         return Sent::Changed;
     };
-    let waiting = HostStatusObservation::Reported(window.record);
+    let waiting = HostStatusObservation::Reported(window.record.clone());
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
         let execution = owner().ok_or(Sent::Unread)?;
         if execution.execution_nonce != window.nonce || execution.owner != window.owner {
@@ -455,7 +455,7 @@ fn send(
                     .map(|(seq, id, ..)| (seq, id))
                     == card.prompt.request
         };
-        match core.press_in(window.record, key, current) {
+        match core.press_in(window.record.clone(), key, current) {
             None => Err(Sent::Changed),
             Some(Ok(HostMutation::Refused(_))) => Err(Sent::Refused),
             Some(sent) => Ok((core, sent == Ok(HostMutation::Confirmed))),

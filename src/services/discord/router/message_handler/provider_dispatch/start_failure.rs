@@ -368,7 +368,7 @@ impl Failure {
             && !stopped
             && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, cause, Some(read));
+            self.wait_for_retry(turn.channel_id, cause, read);
         }
         if stopped || unsent {
             let cleanup =
@@ -419,22 +419,26 @@ impl Failure {
             .is_ok()
     }
 
-    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: Option<CauseRead>) {
+    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, mut read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let blocked = read() == Screen::Blocked;
+        let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.enter_retry_wait_claimed((&front, number), cause, now)
-        });
-        match tokio::runtime::Handle::current().block_on(entered) {
-            Ok(Some(wait_seq)) => {
-                if let Some(read) = read {
-                    let (mailbox, message) = (self.mailbox.clone(), self.front.1.message_id);
-                    held_watch::arm(channel, released(mailbox, message, wait_seq, read));
-                }
+            if blocked && owner.owns_claim(&front, number) {
+                owner.end_episode_for_turn(&front)?;
+                owner.hold_front(&front)?;
+                held_watch::arm(channel, read);
+            } else if let Some(seq) =
+                owner.enter_retry_wait_claimed((&front, number), cause, now)?
+            {
+                held_watch::arm(channel, released(mailbox, front.1.message_id, seq, read));
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(channel_id = channel, %error, "retry wait not recorded"),
+            Ok(())
+        });
+        if let Err(error) = tokio::runtime::Handle::current().block_on(entered) {
+            tracing::warn!(channel_id = channel, %error, "retry wait not recorded");
         }
     }
 }

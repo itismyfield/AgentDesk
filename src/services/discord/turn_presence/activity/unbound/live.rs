@@ -503,14 +503,8 @@ impl Snapshot {
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(route) = session_host::thread_host::reattach_route(self.channel.get())
-            && hosted_bound::admitted_at(
-                &shared,
-                &self.provider,
-                self.channel,
-                row,
-                &route.endpoint,
-            )
-            .is_some()
+            && hosted_bound::view_at(&shared, &self.provider, self.channel, row, &route.endpoint)
+                .is_some()
         {
             return false;
         }
@@ -668,13 +662,13 @@ struct QuietStamp {
 }
 
 impl Quiet {
-    pub(in crate::services::discord::turn_presence::activity) async fn admitted_hosted(
+    pub(in crate::services::discord::turn_presence::activity) async fn hosted_view(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         now: Instant,
-    ) -> Option<hosted_bound::Admitted> {
+    ) -> Option<hosted_bound::View> {
         let id = channel.get();
         let pool = shared.pg_pool.as_ref()?;
         let old = lock(&self.hosted).remove(&id);
@@ -689,9 +683,9 @@ impl Quiet {
             };
             if let Some((at, generation)) = sample
                 && let Some(record) =
-                    hosted_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
+                    hosted_bound::view_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
-                let admitted = hosted_bound::Admitted {
+                let admitted = hosted_bound::View {
                     record: Box::new(record.clone()),
                     route: stamp.route.clone(),
                 };
@@ -701,7 +695,7 @@ impl Quiet {
             }
         }
         let generation = self.generation();
-        let (admitted, found) = hosted_bound::read_admitted(shared, provider, channel).await?;
+        let (admitted, found) = hosted_bound::read_view(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
