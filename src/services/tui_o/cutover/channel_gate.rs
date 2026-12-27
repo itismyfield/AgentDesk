@@ -31,7 +31,7 @@ pub fn peek_o_owns_tui_output_for_channel(
     channel_id: u64,
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
-    super::test_override::with_channels(|snapshot| {
+    super::with_boot_channels(|snapshot| {
         let result = decide_with_snapshot(snapshot, channel_id, kind);
         let error = result.as_ref().err().copied();
         let pending = error == Some(IdentityError::ChildHeld);

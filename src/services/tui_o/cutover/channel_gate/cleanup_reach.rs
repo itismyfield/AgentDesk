@@ -11,7 +11,7 @@ pub fn cleanup_reach(channel: u64) -> CleanupReach {
     if crate::services::tui_o::turn_mode::confirmed(channel) {
         return CleanupReach::O;
     }
-    super::super::test_override::with_channels(|snapshot| {
+    super::super::with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return CleanupReach::Legacy;
         };

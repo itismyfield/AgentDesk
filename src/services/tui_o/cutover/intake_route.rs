@@ -37,7 +37,7 @@ pub(super) enum PlacementHold {
 }
 
 pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
-    super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
+    super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
@@ -255,7 +255,7 @@ fn held_with(
     };
     let mut channels: std::collections::BTreeSet<_> = owned.iter().filter_map(held).collect();
     channels.extend(super::held_children());
-    super::test_override::with_channels(|snapshot| {
+    super::with_boot_channels(|snapshot| {
         if let Some(snapshot) = snapshot {
             channels.extend(
                 snapshot
@@ -294,7 +294,7 @@ fn route_parsed_with(
             {
                 writer_unready(channel)
             }
-            None if super::test_override::with_channels(|snapshot| {
+            None if super::with_boot_channels(|snapshot| {
                 snapshot
                     .is_some_and(|s| s.channels().contains(&channel) && s.kind(channel).is_none())
             }) =>
@@ -361,7 +361,7 @@ pub async fn wait_initial_child_writer(provider: &str, channel: u64) {
 }
 
 pub fn prelaunch_reserved(channel: u64) -> bool {
-    super::test_override::with_channels(|s| s.is_some_and(|s| prelaunch_in(s, channel)))
+    super::with_boot_channels(|s| s.is_some_and(|s| prelaunch_in(s, channel)))
 }
 
 fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {

@@ -15,7 +15,13 @@ pub use channel_gate::{IdentityError, peek_o_owns_tui_output_for_channel};
 mod channel_lookup_tests;
 
 pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
-    test_override::with_channels(evaluate)
+    fn actual<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
+        evaluate(channel_policy::boot())
+    }
+    let access = actual;
+    #[cfg(any(test, feature = "test-support"))]
+    let access = |evaluate| test_override::with_channels_override(evaluate, access);
+    access(evaluate)
 }
 
 pub fn requires_fresh_session(channel: Option<&str>, previous: Option<&str>) -> bool {
@@ -46,11 +52,11 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
         };
         snapshot.output_channels().into_iter().map(judged).collect()
     };
-    test_override::with_channels(evaluate)
+    with_boot_channels(evaluate)
 }
 
 fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return Vec::new();
         };
@@ -73,7 +79,7 @@ pub(crate) fn manages_output(channel: u64) -> bool {
 }
 
 fn managed_kind(channel: u64) -> Option<RuntimeHandoffKind> {
-    test_override::with_channels(|snapshot| owned_in(snapshot?, channel))
+    with_boot_channels(|snapshot| owned_in(snapshot?, channel))
 }
 
 fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind> {
@@ -91,17 +97,17 @@ fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind>
 }
 
 fn child_held(channel: u64) -> bool {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         snapshot.is_some_and(|snapshot| matches!(snapshot.child(channel), Some(Err(_))))
     })
 }
 
 pub fn child_dormant(channel: u64) -> bool {
-    test_override::with_channels(|snapshot| snapshot.is_some_and(|s| s.child_dormant(channel)))
+    with_boot_channels(|snapshot| snapshot.is_some_and(|s| s.child_dormant(channel)))
 }
 
 pub(crate) fn thread_child(channel: u64) -> bool {
-    test_override::with_channels(|snapshot| snapshot.is_some_and(|s| s.child(channel).is_some()))
+    with_boot_channels(|snapshot| snapshot.is_some_and(|s| s.child(channel).is_some()))
 }
 
 pub(crate) type ChannelLookup = std::sync::Arc<
@@ -114,14 +120,24 @@ type ChannelLookups = std::collections::BTreeMap<String, ChannelLookup>;
 static CHANNEL_LOOKUPS: std::sync::LazyLock<std::sync::Mutex<ChannelLookups>> =
     std::sync::LazyLock::new(Default::default);
 
+fn with_lookups<R>(evaluate: impl FnOnce(&mut ChannelLookups) -> R) -> R {
+    fn actual<R>(evaluate: impl FnOnce(&mut ChannelLookups) -> R) -> R {
+        evaluate(&mut CHANNEL_LOOKUPS.lock().unwrap_or_else(|error| error.into_inner()))
+    }
+    let access = actual;
+    #[cfg(any(test, feature = "test-support"))]
+    let access = |evaluate| test_override::with_lookups_override(evaluate, access);
+    access(evaluate)
+}
+
 pub fn install_channel_lookup(provider: &str, lookup: ChannelLookup) {
-    test_override::with_lookups(|lookups| {
+    with_lookups(|lookups| {
         lookups.insert(provider.to_owned(), lookup);
     });
 }
 
 pub(super) fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
-    test_override::with_lookups(|lookups| lookups.get(provider).cloned())
+    with_lookups(|lookups| lookups.get(provider).cloned())
 }
 
 pub(crate) async fn resolve_reserved_child(provider: &str, channel: u64) -> Result<(), String> {
@@ -151,7 +167,7 @@ async fn resolve_reserved_with(channel: u64, lookup: Option<ChannelLookup>) -> R
 }
 
 pub fn record_thread_child(channel: &GuildChannel, fresh: bool) -> bool {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         record_read(snapshot, channel.id.get(), Ok(Some(channel)), fresh).unwrap_or(false)
     })
 }
@@ -168,14 +184,14 @@ pub fn record_discord_channel_read(
             read.id()
         )),
     });
-    test_override::with_channels(|snapshot| record_read(snapshot, channel, read, false))
+    with_boot_channels(|snapshot| record_read(snapshot, channel, read, false))
 }
 
 pub(crate) async fn record_thread_child_by_id(
     channel: u64,
     hinted_parent: u64,
 ) -> Result<bool, String> {
-    let provider = test_override::with_channels(|snapshot| {
+    let provider = with_boot_channels(|snapshot| {
         let snapshot = snapshot?;
         if snapshot.agy_selected(hinted_parent) {
             return Some("antigravity");
@@ -196,7 +212,7 @@ pub(crate) async fn record_thread_child_by_id(
         Some(lookup) => lookup(channel).await,
         None => Err("no checked channel read installed".into()),
     };
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         record_read(
             snapshot,
             channel,
@@ -254,23 +270,23 @@ fn record_read(
 }
 
 pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::RetirementTicket> {
-    test_override::with_channels(|snapshot| snapshot?.child_retirement_ticket(channel))
+    with_boot_channels(|snapshot| snapshot?.child_retirement_ticket(channel))
 }
 
 pub(crate) fn unused_child_tickets() -> Vec<channel_policy::RetirementTicket> {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         snapshot.map_or_else(Vec::new, BootChannels::unused_child_tickets)
     })
 }
 
 pub fn claimed_child_input(channel: u64) -> Result<(), String> {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         snapshot.map_or(Ok(()), |snapshot| snapshot.child_input_arrived(channel))
     })
 }
 
 fn held_children() -> Vec<u64> {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return Vec::new();
         };
@@ -284,20 +300,20 @@ fn held_children() -> Vec<u64> {
 }
 
 pub fn writer_policy_channel(channel: u64) -> u64 {
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         snapshot.map_or(channel, |s| s.writer_policy_channel(channel))
     })
 }
 
 pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_policy::Relation {
     use crate::services::session_host::surface_policy::Relation;
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         snapshot.map_or(Relation::NotChild, |snapshot| snapshot.relation(channel))
     })
 }
 
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
-    test_override::with_channels(|boot| {
+    with_boot_channels(|boot| {
         let boot = boot.filter(|b| b.kind(channel) == Some(RuntimeHandoffKind::CodexTui))?;
         Some(boot.output_candidate(channel)?.pause_first())
     })
@@ -308,7 +324,7 @@ fn claim_for_placement(
     channel: Option<u64>,
 ) -> Result<(), intake_route::PlacementHold> {
     use intake_route::PlacementHold;
-    test_override::with_channels(|snapshot| {
+    with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot.filter(|s| !s.channels().is_empty()) else {
             return Ok(());
         };
@@ -351,27 +367,11 @@ fn claim_for_placement(
     })
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-mod test_override {
-    use super::channel_policy::{self, BootChannels};
-
-    pub(super) fn with_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
-        evaluate(channel_policy::boot())
-    }
-
-    pub(super) fn with_lookups<R>(evaluate: impl FnOnce(&mut super::ChannelLookups) -> R) -> R {
-        evaluate(
-            &mut super::CHANNEL_LOOKUPS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        )
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels};
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    pub use super::with_boot_channels as with_channels;
     use std::cell::RefCell;
 
     type Lookups = super::ChannelLookups;
@@ -391,16 +391,14 @@ pub mod test_override {
         }
     }
 
-    pub(super) fn with_lookups<R>(read: impl FnOnce(&mut Lookups) -> R) -> R {
+    pub(super) fn with_lookups_override<R, F: FnOnce(&mut Lookups) -> R>(
+        read: F, fallback: impl FnOnce(F) -> R,
+    ) -> R {
         LOOKUPS.with(|cell| {
             if let Some(lookups) = cell.borrow_mut().as_mut() {
                 read(lookups)
             } else {
-                read(
-                    &mut super::CHANNEL_LOOKUPS
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()),
-                )
+                fallback(read)
             }
         })
     }
@@ -489,7 +487,9 @@ pub mod test_override {
         }
     }
 
-    pub fn with_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
+    pub(super) fn with_channels_override<R, F: FnOnce(Option<&BootChannels>) -> R>(
+        evaluate: F, fallback: impl FnOnce(F) -> R,
+    ) -> R {
         CHANNELS.with(|cell| {
             let value = cell.borrow();
             if let Some(snapshot) = value.as_ref() {
@@ -500,7 +500,7 @@ pub mod test_override {
                 let entries = serde_json::from_str::<Vec<(u64, RuntimeHandoffKind)>>(&raw).unwrap();
                 return evaluate(Some(&snapshot(&entries)));
             }
-            evaluate(channel_policy::boot())
+            fallback(evaluate)
         })
     }
 
