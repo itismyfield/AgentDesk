@@ -264,7 +264,6 @@ mod tests {
     #[derive(Debug)]
     enum ProbeAction {
         Alive,
-        Gone,
         PublishPersistedAndGone(std::path::PathBuf, String),
     }
 
@@ -303,7 +302,6 @@ mod tests {
         fn process_alive(&self, _pid: u32) -> bool {
             match std::mem::replace(&mut *self.probe_action.borrow_mut(), ProbeAction::Alive) {
                 ProbeAction::Alive => true,
-                ProbeAction::Gone => false,
                 ProbeAction::PublishPersistedAndGone(root, nonce) => {
                     write_terminal(&root, "restart_persisted", &nonce);
                     false
