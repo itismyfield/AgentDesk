@@ -33,13 +33,10 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let result =
         crate::utils::secret_file::write_secret_file_preserving_parent_mode(&temp_path, bytes)
             .and_then(|()| fs::rename(&temp_path, path));
-    match result {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = fs::remove_file(&temp_path);
-            Err(err)
-        }
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
     }
+    result
 }
 
 fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Result<()> {
@@ -329,6 +326,10 @@ fn save_runtime_bot_settings_checked(
 }
 
 fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
+    static ONE_BOT_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _saving = ONE_BOT_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let yaml_path = super::config_path_for_write();
     let yaml_snapshot = yaml_path
         .as_ref()
