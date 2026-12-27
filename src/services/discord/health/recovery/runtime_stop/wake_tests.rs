@@ -13,7 +13,6 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[test]
 fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let cases = [(7_753_110, 1usize), (7_753_120, 2), (7_753_130, 0)];
     for (id, case) in cases {
         run(async move {
