@@ -15,34 +15,36 @@ impl RoutineStore {
         last_result: Option<&str>,
         next_due_at: Option<DateTime<Utc>>,
     ) -> Result<bool> {
-        self.close_run(
+        self.finish_script_run(
             run_id,
-            CloseRun {
-                run_status: "succeeded",
-                action: Some("complete"),
-                result_json,
-                checkpoint,
-                last_result,
-                next_due_at: next_due_at.map(Some),
-                ..Default::default()
-            },
+            result_json,
+            checkpoint,
+            last_result,
+            next_due_at,
+            false,
         )
         .await
     }
 
-    pub async fn skip_run(
+    pub(in crate::services::routines) async fn finish_script_run(
         &self,
         run_id: &str,
         result_json: Option<Value>,
         checkpoint: Option<Value>,
         last_result: Option<&str>,
         next_due_at: Option<DateTime<Utc>>,
+        skipped: bool,
     ) -> Result<bool> {
+        let (run_status, action) = if skipped {
+            ("skipped", "skip")
+        } else {
+            ("succeeded", "complete")
+        };
         self.close_run(
             run_id,
             CloseRun {
-                run_status: "skipped",
-                action: Some("skip"),
+                run_status,
+                action: Some(action),
                 result_json,
                 checkpoint,
                 last_result,
