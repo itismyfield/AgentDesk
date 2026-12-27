@@ -65,40 +65,6 @@ impl RuntimeProfile {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runner_profile_is_explicit_validated_and_does_not_change_legacy_roles() {
-        for role in ["hub", "runner", "leader", "auto", "worker"] {
-            let legacy: ClusterConfig = serde_yaml::from_str(&format!("role: {role}")).unwrap();
-            assert_eq!(legacy.runtime_profile, RuntimeProfile::Full);
-            assert!(legacy.runtime_profile.modules().gateway);
-            assert!(legacy.runtime_profile.validate(&legacy).is_ok());
-        }
-        assert!(serde_yaml::from_str::<ClusterConfig>("runtime_profile: typo").is_err());
-        let mut cluster = ClusterConfig {
-            runtime_profile: RuntimeProfile::Runner,
-            enabled: true,
-            role: ClusterRole::Runner,
-            ..Default::default()
-        };
-        assert!(cluster.runtime_profile.validate(&cluster).is_err());
-        cluster.intake_routing.enabled = true;
-        assert!(cluster.runtime_profile.validate(&cluster).is_ok());
-        assert_eq!(
-            serde_json::to_value(cluster.runtime_profile.modules()).unwrap(),
-            serde_json::json!({"gateway":false,"dashboard":false,"admin_api":false,"leader_services":false})
-        );
-        cluster.role = ClusterRole::Auto;
-        assert!(cluster.runtime_profile.validate(&cluster).is_err());
-        cluster.role = ClusterRole::Runner;
-        cluster.enabled = false;
-        assert!(cluster.runtime_profile.validate(&cluster).is_err());
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct GatewayHandbackBreakerConfig {

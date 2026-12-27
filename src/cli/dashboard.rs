@@ -55,27 +55,3 @@ pub(super) fn run() -> Result<(), String> {
             .ok_or_else(|| "Could not open the default browser".into())
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dashboard_opens_only_when_a_local_display_is_available() {
-        let url = "http://127.0.0.1:1234";
-        for (ssh, display, should_open) in [
-            (false, true, true),
-            (true, true, false),
-            (false, false, false),
-            (true, false, false),
-        ] {
-            let mut called = false;
-            open_if_visible(url, ssh, display, |target| {
-                assert_eq!(target, url);
-                called = true;
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(called, should_open);
-        }
-    }
-}

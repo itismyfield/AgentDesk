@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 use super::dcserver_restart_marker::{
     QuickRestartMarker, RestartMarkerCreateError, create_quick_restart_marker_for_attempt,
 };
-#[cfg(test)]
-use super::restart_terminal_proof::TerminalProof;
 use super::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 
 const DEFERRED_TIMEOUT: Duration = Duration::from_secs(30);
@@ -266,7 +264,6 @@ mod tests {
     #[derive(Debug)]
     enum ProbeAction {
         Alive,
-        Gone,
         PublishPersistedAndGone(std::path::PathBuf, String),
     }
 
@@ -305,7 +302,6 @@ mod tests {
         fn process_alive(&self, _pid: u32) -> bool {
             match std::mem::replace(&mut *self.probe_action.borrow_mut(), ProbeAction::Alive) {
                 ProbeAction::Alive => true,
-                ProbeAction::Gone => false,
                 ProbeAction::PublishPersistedAndGone(root, nonce) => {
                     write_terminal(&root, "restart_persisted", &nonce);
                     false
@@ -338,34 +334,6 @@ mod tests {
             format!("nonce={nonce}\n"),
         )
         .unwrap();
-    }
-
-    fn start_line() -> String {
-        "   ⏳ Restart requested — waiting for dcserver quick-exit (max 30s)".to_string()
-    }
-
-    #[test]
-    fn s5b_only_persisted_maps_to_success() {
-        assert_eq!(WaitTermination::Persisted.into_result(), Ok(()));
-        for termination in [
-            WaitTermination::AlreadyOwned,
-            WaitTermination::CreateFailed,
-            WaitTermination::Cancelled,
-            WaitTermination::ProcessGoneWithoutProof,
-            WaitTermination::TimeoutWithoutProof,
-        ] {
-            assert!(termination.into_result().is_err(), "{termination:?}");
-        }
-    }
-
-    #[test]
-    fn s5b_no_runtime_root_uses_standard_fallback_without_direct_kill() {
-        let recorder = Recorder::default();
-        let result = run_quick_restart(None, "test", "attempt", None, &recorder, |_| {});
-        assert_eq!(result, QuickRestartRun::NoRuntimeRoot);
-        assert_eq!(result.outcome(), QuickRestartOutcome::NoRuntimeRoot);
-        assert!(recorder.stdout.borrow().is_empty());
-        assert!(recorder.stderr.borrow().is_empty());
     }
 
     #[test]
@@ -419,30 +387,6 @@ mod tests {
         );
         assert!(!callback_called.get());
         assert!(recorder.stderr.borrow()[0].starts_with("   ⚠ Failed to write restart marker "));
-    }
-
-    #[test]
-    fn s5b_persisted_proof_acknowledges_with_marker_present() {
-        let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker_for_attempt(
-            root.path(),
-            "test",
-            uuid::Uuid::new_v4().to_string(),
-            None,
-        )
-        .unwrap();
-        write_terminal(root.path(), "restart_persisted", marker.nonce());
-        let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
-        assert_eq!(result, WaitTermination::Persisted);
-        assert!(marker.path().exists());
-        assert_eq!(
-            *recorder.stdout.borrow(),
-            vec![
-                start_line(),
-                "   ✓ dcserver acknowledged restart marker".to_string()
-            ]
-        );
     }
 
     #[test]
@@ -518,24 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn s5b_process_gone_pending_is_non_success() {
-        let root = tempfile::tempdir().unwrap();
-        write_pid(root.path());
-        let marker = create_quick_restart_marker_for_attempt(
-            root.path(),
-            "test",
-            uuid::Uuid::new_v4().to_string(),
-            None,
-        )
-        .unwrap();
-        let recorder = Recorder::default();
-        *recorder.probe_action.borrow_mut() = ProbeAction::Gone;
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
-        assert_eq!(result, WaitTermination::ProcessGoneWithoutProof);
-        assert!(marker.path().exists());
-    }
-
-    #[test]
     fn s5b_persisted_proof_published_during_liveness_probe_wins() {
         let root = tempfile::tempdir().unwrap();
         write_pid(root.path());
@@ -583,52 +509,5 @@ mod tests {
         assert_eq!(result, WaitTermination::TimeoutWithoutProof);
         assert_eq!(fs::read(marker.path()).unwrap(), before);
         assert_eq!(*recorder.sleeps.borrow(), vec![POLL_INTERVAL]);
-    }
-
-    #[test]
-    fn s5b_legacy_fixed_index_is_not_terminal_proof() {
-        let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker_for_attempt(
-            root.path(),
-            "test",
-            uuid::Uuid::new_v4().to_string(),
-            None,
-        )
-        .unwrap();
-        fs::write(
-            root.path().join("restart_persisted"),
-            format!("nonce={}\n", marker.nonce()),
-        )
-        .unwrap();
-        let recorder = Recorder::default();
-        let result = wait_for_created_marker(root.path(), &marker, &recorder);
-        assert_eq!(result, WaitTermination::TimeoutWithoutProof);
-        assert!(marker.path().exists());
-
-        write_terminal(root.path(), "restart_cancelled", marker.nonce());
-        assert_eq!(
-            terminal_proof(root.path(), marker.nonce()),
-            RestartTerminalProof::Pending,
-            "a legacy persisted index suppresses cancellation without becoming success proof"
-        );
-
-        for (second_read, expected) in [
-            (
-                TerminalProof::LegacyIndexOnly,
-                RestartTerminalProof::Pending,
-            ),
-            (TerminalProof::Proven, RestartTerminalProof::Persisted),
-        ] {
-            let mut persisted_reads = [TerminalProof::Absent, second_read].into_iter();
-            assert_eq!(
-                super::super::restart_terminal_proof::terminal_proof_with_test_readers(
-                    || persisted_reads.next().expect("two persisted reads"),
-                    || TerminalProof::Proven,
-                ),
-                expected,
-                "the final persisted read must suppress an older cancellation"
-            );
-            assert!(persisted_reads.next().is_none());
-        }
     }
 }

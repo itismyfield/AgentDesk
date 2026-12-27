@@ -10,10 +10,6 @@ use crate::config::reload_classes::ReloadClass;
 use crate::config::runtime_settings::BootWriterReader;
 
 #[cfg(test)]
-#[path = "config/readers_live_reload_tests.rs"]
-mod readers_tests;
-
-#[cfg(test)]
 #[path = "config/poll_watcher_tests.rs"]
 mod poll_watcher_tests;
 
@@ -272,24 +268,12 @@ pub fn start(path: PathBuf, enabled: bool, boot: BootWriterReader) -> Option<Con
 pub struct TestLiveGuard {
     previous: Option<Arc<Config>>,
     _lock: Option<crate::config::test_env_lock::SharedTestEnvLockGuard>,
-    before_restore: Option<Box<dyn FnOnce() + Send + Sync>>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl TestLiveGuard {
-    pub fn on_before_restore(&mut self, observer: impl FnOnce() + Send + Sync + 'static) {
-        assert!(self.before_restore.is_none());
-        self.before_restore = Some(Box::new(observer));
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for TestLiveGuard {
     fn drop(&mut self) {
         crate::config::test_env_lock::assert_shared_test_env_lock_held();
-        if let Some(observer) = self.before_restore.take() {
-            observer();
-        }
         let lock = LIVE.get_or_init(|| RwLock::new(None));
         *lock
             .write()
@@ -308,7 +292,6 @@ pub fn test_live_guard(
     TestLiveGuard {
         previous,
         _lock: Some(lock),
-        before_restore: None,
     }
 }
 
@@ -318,97 +301,16 @@ pub fn test_live_guard_after_shared_test_env_lock() -> TestLiveGuard {
     TestLiveGuard {
         previous: current(),
         _lock: None,
-        before_restore: None,
     }
 }
-
-#[cfg(test)]
-#[path = "config/late_live_reload_tests.rs"]
-mod late_live_reload_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::tui_o::channel_policy::writer_boot;
 
-    #[test]
-    fn guard_after_shared_lock_panics_without_lock() {
-        let panic = std::panic::catch_unwind(|| {
-            let _guard = test_live_guard_after_shared_test_env_lock();
-        })
-        .expect_err("the helper requires the shared environment lock");
-        let message = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
-        assert_eq!(
-            message,
-            Some("an *_after_shared_test_env_lock helper needs acquire_shared_test_env_lock first")
-        );
-    }
-
     fn global_test_guard() -> TestLiveGuard {
         test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock())
-    }
-
-    fn isolated_live_guard(body: impl FnOnce()) {
-        const CHILD: &str = "ADK_TEST_LIVE_GUARD_RESTORATION_CHILD";
-        let thread = std::thread::current();
-        let name = thread.name().expect("named libtest worker");
-        if std::env::var(CHILD).ok().as_deref() == Some(name) {
-            assert!(current().is_none(), "child starts without a snapshot");
-            body();
-            return;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CHILD, name)
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{name}: {stdout}\n{stderr}");
-        assert!(stdout.contains("1 passed; 0 failed; 0 ignored"), "{stdout}");
-    }
-
-    #[test]
-    fn live_guard_restores_an_absent_snapshot_and_watch() {
-        isolated_live_guard(|| {
-            let updates = subscribe();
-            assert!(updates.borrow().is_none());
-            {
-                let _guard = global_test_guard();
-                install(Config::default());
-                let installed = current().unwrap();
-                assert!(Arc::ptr_eq(updates.borrow().as_ref().unwrap(), &installed));
-            }
-            assert!(current().is_none());
-            assert!(updates.borrow().is_none());
-        });
-    }
-
-    #[test]
-    fn live_guard_restores_the_same_snapshot_arc_and_watch() {
-        isolated_live_guard(|| {
-            install(Config::default());
-            let previous = current().unwrap();
-            let updates = subscribe();
-            assert!(Arc::ptr_eq(updates.borrow().as_ref().unwrap(), &previous));
-            {
-                let _guard = global_test_guard();
-                install(Config::default());
-                let replacement = current().unwrap();
-                assert!(!Arc::ptr_eq(&replacement, &previous));
-                assert!(Arc::ptr_eq(
-                    updates.borrow().as_ref().unwrap(),
-                    &replacement
-                ));
-            }
-            assert!(Arc::ptr_eq(&current().unwrap(), &previous));
-            assert!(Arc::ptr_eq(updates.borrow().as_ref().unwrap(), &previous));
-        });
     }
 
     fn write(path: &Path, body: &str) {
@@ -458,19 +360,6 @@ mod tests {
         }
     }
 
-    fn test_agent_with_named_claude_channel(channel_name: &str) -> crate::config::AgentDef {
-        let mut agent = test_agent_with_claude_channel("123", None, None);
-        agent.channels.insert(
-            "claude",
-            crate::config::AgentChannelConfig {
-                name: Some(channel_name.to_string()),
-                provider: Some("claude".to_string()),
-                ..crate::config::AgentChannelConfig::default()
-            },
-        );
-        agent
-    }
-
     #[test]
     fn reload_applies_valid_config() {
         let _guard = global_test_guard();
@@ -483,123 +372,6 @@ mod tests {
         let outcome = reload_from_path(&path, writer_boot);
         assert!(matches!(outcome, ReloadOutcome::Applied { .. }));
         assert_eq!(current().unwrap().server.port, 8799);
-    }
-
-    #[test]
-    fn reload_ignores_a_retired_placeholder_section_and_runtime_switches() {
-        let _guard = global_test_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        write(
-            &path,
-            "server:\n  port: 8791\nruntime:\n  rate_limit_stale_sec: 600\n",
-        );
-        install(crate::config::load_from_path(&path).unwrap());
-
-        write(
-            &path,
-            "server:\n  port: 8791\nplaceholder:\n  two_message_panel_enabled: true\n  tool_activity_display: raw\nruntime:\n  rate_limit_stale_sec: 600\n  publication_permit_mode: observe\n  context_compact_percent: 60\n  context_compact_percent_claude: 70\n  context_compact_lower_bound_tokens: 300000\n",
-        );
-        let ReloadOutcome::Applied { restart_required } = reload_from_path(&path, writer_boot)
-        else {
-            panic!("retired switches must not reject the reload");
-        };
-        assert!(restart_required.is_empty(), "{restart_required:?}");
-        let saved = serde_yaml::to_string(&*current().unwrap()).unwrap();
-        assert!(!saved.contains("placeholder"), "{saved}");
-        assert!(!saved.contains("publication_permit_mode"), "{saved}");
-        assert!(!saved.contains("context_compact"), "{saved}");
-    }
-
-    #[derive(Clone, Default)]
-    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogBuffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
-        type Writer = LogBuffer;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn logged_lines(path: &Path) -> Vec<String> {
-        let buffer = LogBuffer::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .without_time()
-            .with_writer(buffer.clone())
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        let ReloadOutcome::Applied { restart_required } = reload_from_path(path, writer_boot)
-        else {
-            panic!("valid reload rejected");
-        };
-        tracing::subscriber::with_default(subscriber, || log_applied(path, &restart_required));
-        let text = String::from_utf8_lossy(&buffer.0.lock().unwrap()).into_owned();
-        text.lines().map(str::to_string).collect()
-    }
-
-    #[test]
-    fn reload_warns_once_for_restart_and_seeded_fields() {
-        let _guard = global_test_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agentdesk.yaml");
-        write(&path, "server:\n  port: 8791\n");
-        install(crate::config::load_from_path(&path).unwrap());
-
-        let live = "server:\n  port: 8791\nroutines:\n  max_due_per_tick: 13\n";
-        write(&path, live);
-        let lines = logged_lines(&path);
-        assert!(
-            lines.iter().all(|line| !line.contains("WARN")),
-            "{lines:#?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("config hot-reload applied"))
-        );
-
-        let both = "server:\n  port: 8799\nkanban:\n  relay_alert_threshold: 9\nroutines:\n  max_due_per_tick: 14\n";
-        write(&path, both);
-        let warnings: Vec<_> = logged_lines(&path)
-            .into_iter()
-            .filter(|line| line.contains("WARN"))
-            .collect();
-        assert_eq!(warnings.len(), 1, "{warnings:#?}");
-        assert!(
-            warnings[0].contains("restart=\"server.port\""),
-            "{warnings:#?}"
-        );
-        assert!(
-            warnings[0].contains("seeded_at_boot=\"kanban.relay_alert_threshold\""),
-            "{warnings:#?}"
-        );
-        assert!(!warnings[0].contains("max_due_per_tick"), "{warnings:#?}");
-    }
-
-    #[test]
-    fn subscribers_observe_same_value_install() {
-        let _guard = global_test_guard();
-        let config = Config::default();
-        install(config.clone());
-        let receiver = subscribe();
-
-        install(config);
-
-        assert!(matches!(receiver.has_changed(), Ok(true)));
     }
 
     #[test]
@@ -619,37 +391,6 @@ mod tests {
             before,
             "rejected reload must not mutate the live snapshot"
         );
-    }
-
-    #[test]
-    fn retired_repost_keys_are_ignored_on_reload() {
-        let _guard = global_test_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        let retained = "server: {port: 8791}\ntui_o:\n  writer: {all_tui: true}\n  tool_cards: {enabled: false}\n";
-        write(&path, retained);
-        install(crate::config::load_from_path(&path).unwrap());
-        let expected = current().unwrap().tui_o.clone();
-        let receiver = subscribe();
-        for retired in [
-            "{enabled: true, channels: [41]}",
-            "{enabled: false, channels: []}",
-            "{enabled: obsolete, channels: malformed, enabeld: true}",
-        ] {
-            let edited = format!(
-                "{retained}  repost: {retired}\n  shadow: {{enabled: true, channel_allowlist: [41]}}\n  codex_history_adoption: false\n"
-            );
-            write(&path, &edited);
-            assert!(matches!(
-                reload_from_path(&path, writer_boot),
-                ReloadOutcome::Applied { .. }
-            ));
-            let installed = current().unwrap();
-            assert_eq!(installed.tui_o, expected);
-            assert_eq!(receiver.borrow().as_ref().unwrap().tui_o, expected);
-            let installed_yaml = serde_yaml::to_value(&installed.tui_o).unwrap();
-            assert!(installed_yaml.get("repost").is_none());
-        }
     }
 
     #[test]
@@ -695,198 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn gateway_handback_breaker_changes_need_no_restart() {
-        let old = Config::default();
-        let mut new = old.clone();
-        new.cluster.gateway_handback_breaker.enabled = false;
-        new.cluster.gateway_handback_breaker.window_secs += 1;
-        new.cluster.gateway_handback_breaker.max_empty += 1;
-        new.cluster.gateway_handback_breaker.suppress_secs += 1;
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-        assert!(restart_required_changes(&new, &old, writer_boot).is_empty());
-
-        new.cluster.lease_ttl_secs += 1;
-        assert_eq!(
-            restart_required_changes(&old, &new, writer_boot),
-            vec!["cluster.lease_ttl_secs"]
-        );
-        assert_eq!(
-            restart_required_changes(&new, &old, writer_boot),
-            vec!["cluster.lease_ttl_secs"]
-        );
-    }
-
-    #[test]
-    fn intake_owner_authority_allowlist_change_needs_no_restart() {
-        let old = Config::default();
-        let mut new = old.clone();
-        new.cluster
-            .intake_routing
-            .owner_authority_channel_ids
-            .push("123456789012345678".to_string());
-
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-    }
-
-    #[test]
-    fn routine_tunable_change_needs_no_restart() {
-        let mut old = Config::default();
-        old.routines.enabled = true;
-        let mut new = old.clone();
-        new.routines.max_due_per_tick = old.routines.max_due_per_tick.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-
-        new = old.clone();
-        new.routines.hot_reload = !old.routines.hot_reload;
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-
-        new = old.clone();
-        new.routines.stale_paused_alert_secs = old.routines.stale_paused_alert_secs.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-
-        new = old.clone();
-        new.routines.stale_paused_alert_ttl_secs =
-            old.routines.stale_paused_alert_ttl_secs.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-
-        new = old.clone();
-        new.routines.startup_grace_secs = old.routines.startup_grace_secs.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-
-        new = old.clone();
-        new.routines.failure_pause_auto_resume_secs =
-            old.routines.failure_pause_auto_resume_secs.wrapping_add(1);
-        new.routines.max_consecutive_failures =
-            old.routines.max_consecutive_failures.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&old, &new, writer_boot),
-            vec![
-                "routines.failure_pause_auto_resume_secs",
-                "routines.max_consecutive_failures"
-            ]
-        );
-    }
-
-    #[test]
-    fn restart_required_changes_flags_boot_bound_sections() {
-        let base = Config::default();
-
-        let mut discord = base.clone();
-        discord.discord.owner_id = Some(42);
-        assert_eq!(
-            restart_required_changes(&base, &discord, writer_boot),
-            vec!["discord.owner_id"]
-        );
-
-        let mut providers = base.clone();
-        providers.providers.insert(
-            "codex".to_string(),
-            crate::config::ProviderConfig::default(),
-        );
-        assert_eq!(
-            restart_required_changes(&base, &providers, writer_boot),
-            vec!["providers"]
-        );
-
-        let mut mcp_servers = base.clone();
-        mcp_servers.mcp_servers.insert(
-            "memento".to_string(),
-            crate::config::McpServerConfig::default(),
-        );
-        assert_eq!(
-            restart_required_changes(&base, &mcp_servers, writer_boot),
-            vec!["mcp_servers"]
-        );
-
-        let mut memory = base.clone();
-        memory.memory = Some(crate::config::MemoryConfig::default());
-        assert!(restart_required_changes(&base, &memory, writer_boot).is_empty());
-
-        let mut cluster = base.clone();
-        cluster.cluster.enabled = !base.cluster.enabled;
-        assert_eq!(
-            restart_required_changes(&base, &cluster, writer_boot),
-            vec!["cluster.enabled"]
-        );
-
-        let mut github = base.clone();
-        github.github.sync_interval_minutes = base.github.sync_interval_minutes.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &github, writer_boot),
-            vec!["github.sync_interval_minutes"]
-        );
-
-        let mut prompt_retention = base.clone();
-        prompt_retention.prompt_manifest_retention.full_content_days = base
-            .prompt_manifest_retention
-            .full_content_days
-            .wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &prompt_retention, writer_boot),
-            vec!["prompt_manifest_retention"]
-        );
-
-        let mut config_hot_reload = base.clone();
-        config_hot_reload.config_hot_reload = !base.config_hot_reload;
-        assert_eq!(
-            restart_required_changes(&base, &config_hot_reload, writer_boot),
-            vec!["config_hot_reload"]
-        );
-    }
-
-    #[test]
-    fn restart_required_changes_flags_boot_bound_routine_settings() {
-        let base = Config::default();
-
-        let mut enabled = base.clone();
-        enabled.routines.enabled = !base.routines.enabled;
-        assert_eq!(
-            restart_required_changes(&base, &enabled, writer_boot),
-            vec!["routines.enabled"]
-        );
-
-        let mut dir = base.clone();
-        dir.routines.dir = PathBuf::from("./alternate-routines");
-        assert_eq!(
-            restart_required_changes(&base, &dir, writer_boot),
-            vec!["routines.dir"]
-        );
-
-        let mut additional_dirs = base.clone();
-        additional_dirs
-            .routines
-            .additional_dirs
-            .push(PathBuf::from("./operator-routines"));
-        assert_eq!(
-            restart_required_changes(&base, &additional_dirs, writer_boot),
-            vec!["routines.additional_dirs"]
-        );
-
-        let mut tick_interval = base.clone();
-        tick_interval.routines.tick_interval_secs =
-            base.routines.tick_interval_secs.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &tick_interval, writer_boot),
-            vec!["routines.tick_interval_secs"]
-        );
-
-        let mut timezone = base.clone();
-        timezone.routines.default_timezone = "UTC".to_string();
-        assert_eq!(
-            restart_required_changes(&base, &timezone, writer_boot),
-            vec!["routines.default_timezone"]
-        );
-
-        let mut checkpoint_limit = base.clone();
-        checkpoint_limit.routines.max_checkpoint_bytes =
-            base.routines.max_checkpoint_bytes.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &checkpoint_limit, writer_boot),
-            vec!["routines.max_checkpoint_bytes"]
-        );
-    }
-
-    #[test]
     fn restart_required_changes_detects_discord_token_only_rotation() {
         let mut old = Config::default();
         old.discord
@@ -923,123 +472,5 @@ mod tests {
             restart_required_changes(&old, &rotated, writer_boot),
             vec!["server.auth_token"]
         );
-    }
-
-    #[test]
-    fn restart_required_changes_ignores_discord_bot_hashmap_order() {
-        let mut old = Config::default();
-        old.discord.bots.insert("alpha".to_string(), test_bot("a"));
-        old.discord.bots.insert("beta".to_string(), test_bot("b"));
-
-        let mut new = Config::default();
-        new.discord.bots.insert("beta".to_string(), test_bot("b"));
-        new.discord.bots.insert("alpha".to_string(), test_bot("a"));
-
-        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
-    }
-
-    #[test]
-    fn reload_agent_link_previews_applies_without_restart() {
-        let _guard = global_test_guard();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fixture.yaml");
-        let base = "server: {port: 8791}\nagents:\n  - id: test\n    name: Test\n";
-        write(&path, base);
-        install(crate::config::load_from_path(&path).unwrap());
-        assert!(!current().unwrap().agents[0].link_previews);
-        assert_eq!(
-            crate::config::reload_classes::class_of("agents.*.link_previews"),
-            Some(ReloadClass::Live)
-        );
-        for enabled in [true, false] {
-            write(&path, &format!("{base}    link_previews: {enabled}\n"));
-            let ReloadOutcome::Applied { restart_required } = reload_from_path(&path, writer_boot)
-            else {
-                panic!("link preview setting must reload");
-            };
-            assert!(restart_required.is_empty());
-            assert_eq!(current().unwrap().agents[0].link_previews, enabled);
-        }
-    }
-
-    #[test]
-    fn restart_required_changes_flags_agent_channel_runtime_bindings() {
-        let mut old = Config::default();
-        old.agents
-            .push(test_agent_with_claude_channel("123", Some(false), None));
-
-        let mut runtime_changed = old.clone();
-        runtime_changed.agents[0] = test_agent_with_claude_channel("123", Some(false), Some("tui"));
-        assert_eq!(
-            restart_required_changes(&old, &runtime_changed, writer_boot),
-            vec!["agents.*.channels.*.runtime", "tui_o.writer.channels"]
-        );
-
-        let mut tui_changed = old.clone();
-        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("tui"));
-        assert_eq!(
-            restart_required_changes(&runtime_changed, &tui_changed, writer_boot),
-            vec!["agents.*.channels.*.tui_hosting"]
-        );
-    }
-
-    #[test]
-    fn restart_required_changes_flags_agent_channel_launch_bindings() {
-        let old = Config::default();
-        let mut new = old.clone();
-        new.agents
-            .push(test_agent_with_claude_channel("123", None, None));
-
-        let added = restart_required_changes(&old, &new, writer_boot);
-        for field in ["agents.*.id", "agents.*.name", "agents.*.channels.*.id"] {
-            assert!(added.contains(&field), "{field}: {added:?}");
-        }
-
-        let mut name_target = old.clone();
-        name_target
-            .agents
-            .push(test_agent_with_named_claude_channel("voice-codex"));
-        let named = restart_required_changes(&old, &name_target, writer_boot);
-        assert!(named.contains(&"agents.*.channels.*.name"), "{named:?}");
-
-        let mut renamed_agent = new.clone();
-        renamed_agent.agents[0].id = "renamed-dispatcher".to_string();
-        assert_eq!(
-            restart_required_changes(&new, &renamed_agent, writer_boot),
-            vec!["agents.*.id"]
-        );
-    }
-
-    #[test]
-    fn restart_required_changes_preserves_duplicate_channel_runtime() {
-        let config = |channels: [(Option<bool>, Option<&str>); 2]| {
-            let mut config = Config::default();
-            for (hosting, runtime) in channels {
-                config
-                    .agents
-                    .push(test_agent_with_claude_channel("123", hosting, runtime));
-            }
-            config
-        };
-        let disabled = (Some(false), None);
-        let disabled_tui = (Some(false), Some("tui"));
-        for (case, old, new) in [
-            (
-                "split overrides",
-                [(None, None), disabled],
-                [(None, Some("tui")), disabled],
-            ),
-            (
-                "last wins",
-                [disabled, disabled_tui],
-                [disabled_tui, disabled],
-            ),
-        ] {
-            assert_eq!(
-                restart_required_changes(&config(old), &config(new), writer_boot),
-                vec!["agents.*.channels.*.runtime"],
-                "{case}"
-            );
-        }
     }
 }

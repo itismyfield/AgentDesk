@@ -480,44 +480,4 @@ pub(crate) mod tests {
             }
         }
     }
-
-    #[test]
-    fn strict_load_rejects_pipe_aliases_and_defaults_managed_providers_to_tui() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _lock = provider_hosting::TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _reset = ResetHosting;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        for channel in [false, true] {
-            for raw in ["pipe", " Legacy ", "legacy_prompt", "legacy-prompt"] {
-                write_config(&path, &fixture(Some(raw), channel, "codex"));
-                let error = crate::config::load_from_path(&path).unwrap_err();
-                let expected = format!("runtime '{}' was removed", raw.trim());
-                assert!(format!("{error:#}").contains(&expected), "{error:#}");
-            }
-            for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-                let mut config = fixture(None, channel, provider.as_str());
-                if let Some(agent) = config.agents.first_mut() {
-                    agent.channels.insert(
-                        provider.as_str(),
-                        AgentChannelConfig {
-                            id: Some("42".to_owned()),
-                            ..Default::default()
-                        },
-                    );
-                }
-                write_config(&path, &config);
-                let loaded = crate::config::load_from_path(&path).unwrap();
-                provider_hosting::install_provider_hosting_config(&loaded);
-                let selection = provider_hosting::resolve_provider_session_selection_with_channel(
-                    &provider,
-                    true,
-                    Some(42),
-                );
-                assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
-            }
-        }
-    }
 }

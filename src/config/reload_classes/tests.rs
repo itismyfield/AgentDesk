@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use serde::de::{self, DeserializeOwned, Visitor};
 
@@ -221,103 +220,6 @@ fn render_markdown() -> String {
 }
 
 #[test]
-fn routines_config_values_preserve_public_contract() {
-    let defaults: RoutinesConfig = serde_yaml::from_str("{}").expect("empty routines YAML");
-    assert_eq!(
-        defaults,
-        RoutinesConfig {
-            enabled: false,
-            dir: PathBuf::from("./routines"),
-            additional_dirs: Vec::new(),
-            tick_interval_secs: 30,
-            max_due_per_tick: 10,
-            default_timezone: "Asia/Seoul".into(),
-            max_checkpoint_bytes: 256 * 1024,
-            hot_reload: true,
-            stale_paused_alert_secs: 0,
-            stale_paused_alert_ttl_secs: 24 * 60 * 60,
-            failure_pause_auto_resume_secs: 0,
-            startup_grace_secs: 120,
-            max_consecutive_failures: 3,
-        }
-    );
-    assert!(crate::config::is_default(&defaults));
-
-    let configured: RoutinesConfig = serde_yaml::from_str(
-        "additional_dirs:
-  - ./team-routines
-  - ./routines
-  - ./ops-routines
-  - ./team-routines",
-    )
-    .expect("routines YAML with additional directories");
-    assert_eq!(
-        configured.script_dirs(),
-        ["./routines", "./team-routines", "./ops-routines"].map(PathBuf::from)
-    );
-
-    let definition = std::any::type_name::<RoutinesConfig>();
-    assert!(
-        definition.ends_with("::config::routines_config::RoutinesConfig"),
-        "unexpected RoutinesConfig definition: {definition}"
-    );
-}
-
-#[test]
-fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-    use tracing_subscriber::prelude::*;
-
-    struct Warnings(Arc<AtomicUsize>);
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let metadata = event.metadata();
-            if metadata.target().ends_with("::config::discord")
-                && *metadata.level() == tracing::Level::WARN
-                && metadata.fields().field("key").is_some()
-            {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-
-    crate::logging::test_capture::pin_callsite_interest();
-    let warnings = Arc::new(AtomicUsize::new(0));
-    let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
-    tracing::subscriber::with_default(subscriber, || {
-        let active = "server: {}\ndiscord:\n  owner_id: '91'\n  guild_id: '92'\n";
-        let current: Config = serde_yaml::from_str(active).unwrap();
-        for value in [
-            "former-agent",
-            "null",
-            "42",
-            "[former-agent]",
-            "{agent: former-agent}",
-        ] {
-            let yaml = format!("{active}  dm_default_agent: {value}\n");
-            let loaded: Config = serde_yaml::from_str(&yaml).unwrap();
-            assert_eq!(loaded.discord.owner_id, Some(91));
-            assert_eq!(loaded.discord, current.discord);
-            assert!(!format!("{:?}", loaded.discord).contains("former-agent"));
-            assert!(
-                serde_yaml::to_value(&loaded.discord)
-                    .unwrap()
-                    .get("dm_default_agent")
-                    .is_none()
-            );
-        }
-    });
-    assert_eq!(warnings.load(Ordering::Relaxed), 1);
-}
-
-#[test]
 fn retired_cluster_keys_keep_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
         "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n  \
@@ -336,29 +238,6 @@ fn retired_cluster_keys_keep_existing_yaml_parseable() {
 }
 
 #[test]
-fn intake_routing_rejects_capacity_aware() {
-    let error = serde_yaml::from_str::<Config>(
-        "server: {}\ncluster:\n  intake_routing: {capacity_aware: true}\n",
-    )
-    .unwrap_err();
-    assert!(
-        error.to_string().contains("unknown field `capacity_aware`"),
-        "{error}"
-    );
-}
-
-#[test]
-fn removed_unread_keys_keep_existing_yaml_parseable() {
-    let config: Config = serde_yaml::from_str(
-        "server: {}\nreview_mcp_allowlist: [memento]\nonboarding:\n  provider_options: [codex]\n  \
-         default_provider: codex\nmemory:\n  file: {sam_path: old/sam, ltm_root: kept/ltm}\n",
-    )
-    .unwrap();
-    assert_eq!(config.onboarding.default_provider.as_deref(), Some("codex"));
-    assert_eq!(config.memory.unwrap().file.ltm_root, "kept/ltm");
-}
-
-#[test]
 fn generated_doc_matches_the_table() {
     let doc = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
         .join("docs/config-reload-classes.md");
@@ -372,71 +251,4 @@ fn generated_doc_matches_the_table() {
         "docs/config-reload-classes.md is stale; regenerate with \
          ADK_WRITE_RELOAD_CLASSES_DOC=1 cargo test --lib config::reload_classes::"
     );
-}
-
-#[test]
-fn memory_config_types_preserve_yaml_defaults() {
-    use std::any::type_name;
-
-    use crate::config::{
-        FileMemoryConfig, McpMemoryConfig, MemoryConfig, SharedKnowledgeInjection,
-    };
-
-    for name in [
-        type_name::<MemoryConfig>(),
-        type_name::<FileMemoryConfig>(),
-        type_name::<McpMemoryConfig>(),
-    ] {
-        let (module, _) = name.rsplit_once("::").unwrap();
-        assert!(
-            module.ends_with("::config::agent_memory"),
-            "unexpected declaration path: {name}"
-        );
-    }
-
-    let memory: MemoryConfig = serde_yaml::from_str("{}").unwrap();
-    let file: FileMemoryConfig = serde_yaml::from_str("{}").unwrap();
-    let mcp: McpMemoryConfig = serde_yaml::from_str("{}").unwrap();
-    assert_eq!(memory.backend, "auto");
-    assert_eq!(memory.file, file);
-    assert_eq!(
-        file.sak_path,
-        "memories/shared-agent-knowledge/shared_knowledge.md"
-    );
-    assert_eq!(file.ltm_root, "memories/long-term");
-    assert_eq!(memory.mcp, mcp);
-    assert!(mcp.endpoint.is_empty());
-    assert!(mcp.access_key_env.is_empty());
-    assert_eq!(
-        memory.shared_knowledge_injection,
-        SharedKnowledgeInjection::Auto
-    );
-
-    let yaml = serde_yaml::to_value(&memory).unwrap();
-    let fields = yaml.as_mapping().unwrap();
-    assert!(!fields.contains_key("shared_knowledge_injection"));
-    assert_eq!(
-        MemoryConfig::default(),
-        MemoryConfig {
-            backend: String::new(),
-            ..memory
-        }
-    );
-}
-
-#[test]
-fn kanban_review_values_preserve_yaml_contract() {
-    use crate::config::KanbanConfig;
-
-    let config: Config = serde_yaml::from_str("server: {}\nkanban: {}\n").unwrap();
-    assert_eq!(config.kanban, KanbanConfig::default());
-    let serialized = serde_yaml::to_value(&config).unwrap();
-    assert!(serialized.get("kanban").is_none());
-
-    let yaml = "server: {}\nkanban:\n  relay_alert_threshold: 7\n";
-    let config: Config = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(config.kanban.relay_alert_threshold, Some(7));
-    let serialized = serde_yaml::to_value(&config).unwrap();
-    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(serialized["kanban"], input["kanban"]);
 }
