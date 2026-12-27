@@ -64,7 +64,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   let deciding: Promise<unknown> = speech
   const talk: Said[] = []
   let composing: { asked: Said[]; cut(): void } | undefined
-  const timed = db.prepare('INSERT OR IGNORE INTO voice_timing(ref,first_text_ms,first_clip_ms) VALUES(?,?,?)')
+  const timed = db.prepare('INSERT OR IGNORE INTO voice_timing(ref,first_text_ms,first_clip_ms,requests,rejected) VALUES(?,?,?,?,?)')
   function hear(text = '(말하다가 끊김)') {
     const last = talk.at(-1)
     if (last?.role === 'assistant') last.text += ' ' + text
@@ -96,18 +96,19 @@ export function connectVoice(input: Binding, ports: Ports) {
     const pcm = readClip.get(text, clipSettings)?.pcm as Uint8Array | undefined
     return pcm && { text, pcm16: Buffer.from(pcm), stream: 'end' }
   }
-  async function speak(text: string, fixed: boolean, canRetry: () => boolean, play?: (clip: SpokenClip) => void): Promise<Synthesis> {
+  async function speak(text: string, fixed: boolean, play?: (clip: SpokenClip) => void): Promise<Synthesis> {
     const saved = fixed ? savedClip(text) : undefined
     if (saved) { play?.(saved); return { clip: saved } }
-    const result = await synthesize(scope, speaker, config, text, io, undefined, play, canRetry)
+    const result = await synthesize(scope, speaker, config, text, io, undefined, play)
     if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings, result.clip.pcm16)
     return result
   }
-  async function unheard(text: string | undefined) {
+  async function unheard(text: string, posted = false) {
     failed()
-    const sent = !!text && await send('notify', text).then(() => true, () => false)
-    const play = player.stream(generation, ownerId)
-    if (valid()) await speak(sent ? written : unanswered, true, valid, play).finally(play.close)
+    const sent = posted || !!text && await send('notify', text).then(() => true, () => false)
+    const play = player.stream(generation, ownerId), saved = savedClip(sent ? written : unanswered)
+    if (saved && valid()) play(saved)
+    play.close()
     if (!text && valid()) await send('notify', unanswered)
   }
   function say(text: string, fixed = true, talked = !fixed) {
@@ -115,10 +116,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     speech = speech.then(async () => {
       if (!valid() || play.signal.aborted) return
       try {
-        const result = await speak(text, fixed, () => valid() && !play.signal.aborted, clip => { if (valid()) play(clip) })
+        const result = await speak(text, fixed, clip => { if (valid()) play(clip) })
         if ('clip' in result && valid()) {
           if (text === notice) noticeAudio = result.clip.pcm16
-        } else if ('error' in result && valid() && !play.signal.aborted) await unheard(text)
+        } else if ('error' in result && valid() && !play.signal.aborted) await unheard(text, !fixed)
       } finally { if (valid()) play.close() }
     }).catch(failed)
   }
@@ -177,9 +178,9 @@ export function connectVoice(input: Binding, ports: Ports) {
       const result = await answer(scope, { ...u, text: asked.map(x => x.text).join('\n') }, config, io, clip => {
         if (composing === mine) composing = undefined
         if (valid()) play(clip)
-      }, ports.split, play.signal, { conversation: talk.filter(x => !asked.includes(x)), waiting_decision: pending?.content }, valid)
-      timed.run(reference(u), result.firstTextMs ?? null, result.firstClipMs ?? null)
-      if (valid() && !play.signal.aborted && result.audio !== 'ready') await unheard(result.unspoken)
+      }, ports.split, play.signal, { conversation: talk.filter(x => !asked.includes(x)), waiting_decision: pending?.content })
+      timed.run(reference(u), result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, Number(result.audio === 'rate-limit'))
+      if (valid() && !play.signal.aborted && result.audio !== 'ready') await unheard(result.completed ? result.text : '')
     } finally {
       if (composing === mine) composing = undefined
       play.close()
@@ -288,7 +289,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       say(notice)
-      void speech.then(async () => { for (const text of [written, unanswered]) if (valid()) await speak(text, true, valid) }).catch(failed)
+      void speech.then(async () => { for (const text of [written, unanswered]) if (valid()) await speak(text, true) }).catch(failed)
       timer = setInterval(poll, 3000).unref()
       const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=?")
       for (const { ref } of debts.all(ownerId, channelId))

@@ -21,11 +21,11 @@ async function room(t: TestContext) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   t.after(() => dir.remove())
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
-  const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = [], ttsCalls: string[][] = []
+  const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: '', pending: false, approvals: 0,
-    dailyLimited: [] as string[], voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejectTtsCount: 0, decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), decisionFailure: false, changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing = 0
   async function api(path: string, init: RequestInit) {
@@ -84,15 +84,11 @@ async function room(t: TestContext) {
       async *interaction(path, body, signal) {
         const failure = body.response_format.type === 'text' ? state.answerStatus : state.ttsStatus
         if (failure) return yield* voiceTransport(async () => new Response(null, { status: failure })).interaction(path, body, signal)
-        if (body.response_format.type === 'text') yield { type: 'text', text: '테스트 대답.' }
+        if (body.response_format.type === 'text') yield { type: 'text', text: state.reply }
         else {
           spoken.push(body.input)
-          ttsCalls.push([body.input, body.model])
-          if (state.dailyLimited.includes(body.model)) return yield* voiceTransport(async () => new Response(
-            JSON.stringify({ error: { message: `Rate limit exceeded for model ${body.model} (limit: 100 requests per day on Tier 1).`, code: 'too_many_requests' } }),
-            { status: 429, headers: { 'retry-after': '600' } })).interaction(path, body, signal)
-          if (body.input === state.rejectTtsFor && state.rejectTtsCount > 0) {
-            state.rejectTtsCount--
+          if (body.input === state.rejectTtsFor) {
+            await state.rejection
             yield { type: 'error', status: 429, rejected: true }
             return
           }
@@ -118,7 +114,7 @@ async function room(t: TestContext) {
   }
   let session = await start()
   return {
-    db, state, posts, cancels, closed, classified, spoken, played, ttsCalls, commands: () => posts.filter(x => x.bot === 'command'),
+    db, state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
     async say(text: string, userId = owner, interrupt = false) {
       while (playing && !interrupt) { await this.progress(playing); await this.finishClip() }
       state.text = text
@@ -445,55 +441,64 @@ test('voice_uncertain_stop_still_silences_the_reply', async t => {
   assert.equal(f.db.prepare("SELECT count(*) AS count FROM voice_log WHERE speaker='assistant' AND transcript='테스트 대답.'").get()!.count, 0)
 })
 
-test('voice confirms two rejected synthesis attempts and notifies only the active room', async t => {
-  for (const intent of ['status', 'chat']) {
-    await t.test(intent, async child => {
-      const f = await room(child)
-      f.state.answer = intent
-      f.state.active = message
-      const text = intent === 'status' ? '지금 작업이 돌고 있어.' : '테스트 대답.'
-      f.state.rejectTtsFor = text
-      f.state.rejectTtsCount = 2
-      await f.say('새 질문')
-      assert.equal(f.spoken.filter(x => x === text).length, 1)
-      assert.deepEqual(f.posts, [])
-      child.mock.timers.tick(1000)
-      await setImmediate()
-      assert.equal(f.spoken.filter(x => x === text).length, 2)
-      assert.deepEqual(f.posts, [{ bot: 'notify', channel_id: channel, content: text }])
-      assert.equal(f.commands().length, 0)
-      assert.equal(f.db.prepare('SELECT sum(micros) AS cost FROM voice_usage WHERE limited=1').get()!.cost, 0)
-    })
-  }
+test('voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_never_requested_again', async t => {
+  const first = '첫 문장이야. ', rest = '둘째 문장이야. 셋째 문장이야.', reply = first + rest, running = '지금 작업이 돌고 있어.'
+  const noted = '지금은 소리로 읽을 수 없어서 글로 남겼어.', unanswered = '지금은 답을 못 했어.'
+  for (const [name, setup, requested, heard, posted] of [
+    ['the first piece', { rejectTtsFor: first }, [first], [noted], [reply]],
+    ['the later piece', { rejectTtsFor: rest }, [first, rest], [first, noted], [reply]],
+    ['the later piece and the note', { rejectTtsFor: rest, failedSend: 'notify' }, [first, rest], [first, unanswered], [reply]],
+    ['a status reply', { rejectTtsFor: running, answer: 'status', active: message }, [running], [noted], [running]],
+  ] as const) await t.test(name, async child => {
+    const f = await room(child)
+    Object.assign(f.state, { answer: 'chat', reply }, setup)
+    const before = f.spoken.length
+    await f.say('새 질문')
+    f.played.length = 0
+    f.state.active = ''
+    for (let i = 0; i < 2; i++) { child.mock.timers.tick(1000); await setImmediate() }
+    assert.deepEqual(f.spoken.slice(before), requested)
+    assert.deepEqual(f.posts, posted.map(content => ({ bot: 'notify', channel_id: channel, content })))
+    if (setup.rejectTtsFor !== running)
+      assert.deepEqual(f.db.prepare('SELECT requests, rejected FROM voice_timing').all().map(row => ({ ...row })), [{ requests: requested.length, rejected: 1 }])
+    assert.equal(f.db.prepare('SELECT sum(micros) AS cost FROM voice_usage WHERE limited=1').get()!.cost, 0)
+  })
 })
 
-test('voice_daily_limit_switches_model_until_reset_and_never_ends_silent', async t => {
-  const f = await room(t), lite = 'gemini-3.8-flash-lite-tts', flash = 'gemini-3.8-flash-tts', reply = '테스트 대답.'
+test('voice_rejected_result_that_is_already_in_the_room_is_not_posted_again', async t => {
+  const f = await room(t)
+  await f.say('보고서 찾아줘')
+  const before = f.posts.length
+  f.state.rejectTtsFor = '조회 완료.'
+  f.result(message, '조회 완료.')
+  for (let i = 0; i < 2; i++) { await f.poll(); t.mock.timers.tick(1000); await setImmediate() }
+  assert.equal(f.spoken.filter(x => x === '조회 완료.').length, 1)
+  assert.equal(f.posts.length, before)
+})
+
+test('voice_answer_is_read_in_one_piece_when_short_or_when_one_synthesis_is_left_this_minute', async t => {
+  const f = await room(t), long = '하나야. 둘이야. 셋이야.'
   f.state.answer = 'chat'
-  async function models(text: string) {
-    f.ttsCalls.length = f.played.length = 0
-    await f.say(text)
-    return f.ttsCalls.filter(([input]) => input === reply).map(([, model]) => model)
+  async function pieces(reply: string) {
+    const before = f.spoken.length
+    f.state.reply = reply
+    await f.say('이야기해 줘')
+    return f.spoken.slice(before)
   }
-  f.state.dailyLimited = [lite]
-  for (const expected of [[lite, flash], [flash]]) {
-    assert.deepEqual(await models('안녕'), expected)
-    assert.deepEqual(f.played, [reply])
-  }
-  t.mock.timers.tick(600_000)
-  assert.deepEqual(await models('안녕'), [lite, flash])
-  assert.deepEqual(f.posts, [])
-  f.state.dailyLimited = [lite, flash]
-  await models('안녕')
-  assert.deepEqual(f.played, ['지금은 소리로 읽을 수 없어서 글로 남겼어.'])
-  assert.deepEqual(f.posts, [{ bot: 'notify', channel_id: channel, content: reply }])
+  assert.deepEqual(await pieces('하나야. 둘이야.'), ['하나야. 둘이야.'])
+  for (let i = 0; i < 2; i++) assert.deepEqual(await pieces(long), ['하나야. ', '둘이야. 셋이야.'])
+  await pieces('하나야.')
+  assert.equal(f.spoken.length, 9)
+  assert.deepEqual(await pieces(long), [long])
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(await pieces(long), ['하나야. ', '둘이야. 셋이야.'])
 })
 
 test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', async t => {
   const reply = '테스트 대답.', noted = '지금은 소리로 읽을 수 없어서 글로 남겼어.', unanswered = '지금은 답을 못 했어.'
   for (const [name, broken, heard, posted] of [
     ['answer model fails', { answerStatus: 503 }, unanswered, unanswered],
-    ['synthesis is rejected twice', { ttsStatus: 429 }, noted, reply],
+    ['synthesis is rejected', { ttsStatus: 429 }, noted, reply],
     ['synthesis server fails', { ttsStatus: 502 }, noted, reply],
     ['the note is not sent either', { ttsStatus: 502, failedSend: 'notify' }, unanswered, reply],
   ] as const) await t.test(name, async child => {
@@ -501,8 +506,6 @@ test('voice_failed_turn_is_told_aloud_and_claims_a_note_only_after_it_is_sent', 
     Object.assign(f.state, { answer: 'chat' }, broken)
     f.played.length = 0
     await f.say('안녕')
-    child.mock.timers.tick(1000)
-    await setImmediate()
     assert.deepEqual(f.played, [heard])
     assert.deepEqual(f.posts.map(x => x.content), [posted])
   })
@@ -521,16 +524,14 @@ test('voice_fixed_phrases_are_synthesized_once_per_voice', async t => {
   assert.deepEqual([count(f.spoken), count(f.played)], [2, 3])
 })
 
-test('voice rejected synthesis cannot retry or notify after departure', async t => {
-  const f = await room(t)
-  f.state.answer = 'chat'
-  f.state.rejectTtsFor = '테스트 대답.'
-  f.state.rejectTtsCount = 2
+test('voice rejection that arrives after departure posts nothing', async t => {
+  const f = await room(t), rejection = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', rejectTtsFor: '테스트 대답.', rejection: rejection.promise })
   await f.say('새 질문')
+  assert.equal(f.spoken.at(-1), '테스트 대답.')
   await f.leave()
-  t.mock.timers.tick(1000)
+  rejection.resolve()
   await setImmediate()
-  assert.equal(f.spoken.filter(x => x === '테스트 대답.').length, 1)
   assert.deepEqual(f.posts, [])
 })
 
