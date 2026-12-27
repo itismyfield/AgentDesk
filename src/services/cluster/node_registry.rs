@@ -640,6 +640,80 @@ mod tests {
         pool.close().await;
         fixture.drop().await;
     }
+
+    #[tokio::test]
+    async fn heartbeat_brings_a_node_online_after_its_first_registration_failed_pg() {
+        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+        const CHILD: &str = "ADK_TEST_FAILED_REGISTRATION_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let test = concat!(
+                "services::cluster::node_registry::tests::",
+                "heartbeat_brings_a_node_online_after_its_first_registration_failed_pg",
+            );
+            let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output();
+            let output = await_within(child, WAIT_CAP * 2).await.unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        sqlx::query("INSERT INTO worker_nodes (instance_id, process_id, status, capabilities, last_heartbeat_at, started_at) VALUES ('boot-row', 1, 'offline', $1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 day')")
+            .bind(json!({"running_build": {"boot_id": "old"}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut config = Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("boot-row".into());
+        config.cluster.role = ClusterRole::Runner;
+        config.cluster.heartbeat_interval_secs = 1;
+        sqlx::query("ALTER TABLE worker_nodes RENAME TO worker_nodes_unavailable")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::bootstrap(&config, Some(pool.clone())).await;
+        sqlx::query("ALTER TABLE worker_nodes_unavailable RENAME TO worker_nodes")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let boot = crate::services::process_boot::initialize();
+        poll_within(
+            async || {
+                let (status, boot_id): (String, Option<String>) = sqlx::query_as(
+                    "SELECT status, capabilities #>> '{running_build,boot_id}' FROM worker_nodes WHERE instance_id='boot-row'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if status == "online" && boot_id.as_deref() == Some(boot.id.as_str()) {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Err(format!("node is {status} under boot {boot_id:?}"))
+            },
+            WAIT_CAP,
+            "node registration",
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+        fixture.drop().await;
+    }
+
     fn cluster_events(event_type: &str, instance_id: &str) -> Vec<serde_json::Value> {
         crate::services::observability::events::recent(usize::MAX)
             .into_iter()
