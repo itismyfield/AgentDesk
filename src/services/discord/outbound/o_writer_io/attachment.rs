@@ -11,28 +11,21 @@ pub(super) async fn post(
     bytes: Vec<u8>,
     filename: String,
 ) -> PostOutcome {
-    let multipart = match multipart(caption, bytes, filename) {
-        Ok(multipart) => multipart,
-        Err(error) => return PostOutcome::Withheld(format!("attachment payload: {error}")),
-    };
-    transport.send_message(channel, multipart).await
-}
-
-fn multipart(
-    caption: String,
-    bytes: Vec<u8>,
-    filename: String,
-) -> Result<Multipart, serde_json::Error> {
     let metadata = serenity::CreateAttachment::bytes(Vec::new(), filename.clone());
     let message = crate::services::discord::http::text_message(None)
         .content(caption)
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
         .add_file(metadata);
-    Ok(Multipart {
+    let payload = match serde_json::to_string(&message) {
+        Ok(payload) => payload,
+        Err(error) => return PostOutcome::Withheld(format!("attachment payload: {error}")),
+    };
+    let multipart = Multipart {
         upload: MultipartUpload::Attachments(vec![serenity::CreateAttachment::bytes(
             bytes, filename,
         )]),
         fields: Vec::new(),
-        payload_json: Some(serde_json::to_string(&message)?),
-    })
+        payload_json: Some(payload),
+    };
+    transport.send_message(channel, multipart).await
 }

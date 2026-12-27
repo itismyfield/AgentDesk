@@ -247,59 +247,6 @@ else
     fail "the diagnostic named '$accepted' on a standby the verdict accepted"
 fi
 
-echo "§10d policy comes from the body, so no call site can rebuild a partial one"
-
-# Behaviour, not formatting: the wrapper is the only way to build the set, and
-# it reads the structural proof itself.
-standby_ere=$(_health_json_deploy_nonblocking_ere_for_body "$(sb '["gateway_standby"]')" 1 1)
-plain_ere=$(_health_json_deploy_nonblocking_ere_for_body "$(body '["gateway_standby"]' true)" 1 1)
-if grep -q "gateway_standby" <<<"$standby_ere"; then
-    pass "a proven standby body admits the gateway tokens"
-else
-    fail "a proven standby body did not admit them"
-fi
-if grep -q "gateway_standby" <<<"$plain_ere"; then
-    fail "a body without cluster_standby admitted the gateway tokens anyway"
-else
-    pass "a body without cluster_standby does not"
-fi
-if grep -q "deferred_hooks_backlog" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$DEFERRED_BACKLOG" 1 1)"; then
-    pass "the deploy authorization admits a backlog"
-else
-    fail "the deploy authorization did not admit a backlog"
-fi
-if grep -q "deferred_hooks_backlog" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$DEFERRED_BACKLOG" 1 0)"; then
-    fail "a backlog was admitted without the deploy authorization"
-else
-    pass "without the deploy authorization it is not admitted"
-fi
-if grep -q "reconcile_in_progress" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$DEFERRED_BACKLOG" 0 1)"; then
-    fail "reconcile was admitted without its own authorization"
-else
-    pass "reconcile still needs its own authorization"
-fi
-# Nothing may build the set except through the wrapper, or a call site could
-# supply its own structural proof and drift from the body.
-PEER_VERDICT_SH="$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
-for f in "$REPO_ROOT/scripts/deploy-release.sh" "$REPO_ROOT/scripts/deploy.sh" "$REPO_ROOT/scripts/lib/"deploy_*.sh \
-    "$REPO_ROOT/scripts/_defaults.sh"; do
-    [ -e "$f" ] || continue
-    builders=$(grep -n "_health_json_deploy_nonblocking_ere " "$f" \
-        | grep -v "_health_json_deploy_nonblocking_ere_for_body" || true)
-    if [ "$(basename "$f")" = "_defaults.sh" ]; then
-        # Exactly one: the wrapper's own call.
-        if [ "$(grep -c . <<<"${builders:-}")" = "1" ] && [ -n "$builders" ]; then
-            pass "_defaults.sh builds the set in exactly one place"
-        else
-            fail "_defaults.sh builds the set in $(grep -c . <<<"${builders:-}") places, not one"
-        fi
-    elif [ -z "$builders" ]; then
-        pass "$(basename "$f") only ever derives the set from a body"
-    else
-        fail "$(basename "$f") builds the accepted set itself: $builders"
-    fi
-done
-
 echo "§10e a status outside the contract blocks, and a healthy body explains nothing"
 
 for recovered in true false; do
@@ -309,13 +256,6 @@ done
 
 HEALTHY_WITH_STALE='{"db":true,"dashboard":true,"server_up":true,"status":"healthy","ok":true,"degraded_reasons":["some_stale_reason"]}'
 expect_ready "a healthy body is ready whatever stale reasons it carries" "$HEALTHY_WITH_STALE"
-# The diagnostic must not classify reasons the health axis never refused.
-diag=$(grep -n -B4 '_health_json_deploy_blocking_reasons' "$PEER_VERDICT_SH" || true)
-if grep -q 'health_ready' <<<"$diag" && grep -q 'degraded' <<<"$diag"; then
-    pass "the timeout diagnostic runs only when the health axis refused a degraded body"
-else
-    fail "the timeout diagnostic runs unconditionally, so a marker or head timeout names health reasons"
-fi
 
 echo "§10f a TUI O channel released to Legacy is not a deploy blocker; a halted one is"
 

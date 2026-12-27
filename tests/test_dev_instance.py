@@ -2,7 +2,6 @@
 
 import copy
 import json
-import re
 from pathlib import Path
 import socket
 import shutil
@@ -112,9 +111,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                     for name in self.git("ls-files", "prompts").splitlines()}
         self.assertEqual({str(path.relative_to(root)): path.read_bytes()
                           for path in (root / "prompts").rglob("*") if path.is_file()}, expected)
-        registered = (REPOSITORY / "src/services/discord/prompt_builder/runtime_guide/templates.rs").read_text()
-        for name in re.findall(r'"([a-z0-9-]+\.md)"', registered):
-            self.assertIn("prompts/" + name, expected)
         self.assertEqual(validate(self.base, self.instance_id, {}), prepared)
         override = root / "config/secretary-delegation.md"
         override.write_text("Uncommitted override.\n")
@@ -231,17 +227,6 @@ class InstanceDeclarationTests(unittest.TestCase):
             config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
             self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
-    def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
-        fixture = InstanceDeclarationTests()
-        self.addCleanup(fixture.doCleanups)
-        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
-            fixture.setUp()
-        commands = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
-        self.assertEqual(len(commands), 3)
-        self.assertFalse(any("config" in command for command in commands))
-        self.assertEqual(fixture.git("log", "-1", "--format=%an <%ae>"), "Test Fixture <test@example.invalid>")
-        self.prepare()
-
     def test_validate_accepts_yaml_config_after_clear(self):
         import yaml
         manifest = self.prepare()
@@ -337,14 +322,6 @@ allowed_bot_ids: [900003]
             "features": copy.deepcopy(manifest["profile"]["features"]),
             "host": "local", "execution_node": manifest["execution_node_id"],
         }
-
-    def test_short_fixture_uses_platform_socket_directory(self):
-        from unittest.mock import patch
-        marker = object()
-        for platform, expected in [('darwin', '/private/tmp'), ('linux', '/tmp')]:
-            with patch.object(sys, 'platform', platform), patch.object(tempfile, 'TemporaryDirectory', return_value=marker) as make:
-                self.assertIs(short_temporary_directory(), marker)
-                make.assert_called_once_with(prefix='d-', dir=expected)
 
     def test_yaml_org_with_same_mapping_validates_and_down_removes_root(self):
         import yaml

@@ -1,6 +1,7 @@
 import type { RoutineRecord, RoutineRunRecord, RoutineStatus } from "../../api";
 import { ApiRequestError } from "../../api/httpClient";
-import type { TFunction } from "./model";
+import type { DotTone } from "../common/KitPrimitives";
+import type { Locale, TFunction } from "./model";
 
 export type RoutineFilter = "all" | RoutineStatus;
 
@@ -45,13 +46,9 @@ function pad2(value: number): string {
 
 function parseNumberList(value: string, min: number, max: number): number[] | null {
   const numbers = value.split(",").map((part) => Number(part));
-  if (
-    numbers.length === 0 ||
-    numbers.some((number) => !Number.isInteger(number) || number < min || number > max)
-  ) {
-    return null;
-  }
-  return numbers;
+  return numbers.every((number) => Number.isInteger(number) && number >= min && number <= max)
+    ? numbers
+    : null;
 }
 
 function parseNumberRange(value: string, min: number, max: number): [number, number] | null {
@@ -59,16 +56,7 @@ function parseNumberRange(value: string, min: number, max: number): [number, num
   if (!match) return null;
   const start = Number(match[1]);
   const end = Number(match[2]);
-  if (
-    !Number.isInteger(start) ||
-    !Number.isInteger(end) ||
-    start < min ||
-    end > max ||
-    start > end
-  ) {
-    return null;
-  }
-  return [start, end];
+  return min <= start && start <= end && end <= max ? [start, end] : null;
 }
 
 function weekdayLabel(
@@ -100,30 +88,22 @@ export function describeRoutineSchedule(
   }
 
   const parts = trimmed.split(/\s+/);
-  if (parts.length === 5) {
-    const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+  if (parts.length === 5 && dayOfMonth === "*" && month === "*") {
     const hourNum = Number(hour);
     const minuteNum = Number(minute);
-    if (hour === "*" && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
+    const validMinute = Number.isInteger(minuteNum) && minuteNum >= 0 && minuteNum < 60;
+    const daily = dayOfWeek === "*";
+    if (daily && hour === "*") {
       const step = Number(minute.match(/^\*\/(\d+)$/)?.[1]);
       if (step > 0 && 60 % step === 0) return language === "ko" ? `${step}분마다` : `Every ${step}m`;
       if (minute === "*") return language === "ko" ? "매분" : "Every minute";
-      if (Number.isInteger(minuteNum) && minuteNum >= 0 && minuteNum < 60) {
+      if (validMinute) {
         return language === "ko" ? (minuteNum ? `매시 ${minuteNum}분` : "매시 정각") : `Hourly at :${pad2(minuteNum)}`;
       }
     }
     const hourStep = hour.match(/^\*\/(\d+)$/);
-    const minuteList = parseNumberList(minute, 0, 59);
-    const hourRange = parseNumberRange(hour, 0, 23);
-    if (
-      hourStep &&
-      Number.isInteger(minuteNum) &&
-      minuteNum >= 0 &&
-      minuteNum <= 59 &&
-      dayOfMonth === "*" &&
-      month === "*" &&
-      dayOfWeek === "*"
-    ) {
+    if (daily && hourStep && validMinute) {
       const value = Number(hourStep[1]);
       if (Number.isInteger(value) && value > 0 && value <= 23 && 24 % value === 0) {
         if (minuteNum === 0) {
@@ -145,14 +125,9 @@ export function describeRoutineSchedule(
               : `Every ${value}h at :${minuteLabel}`;
       }
     }
-    if (
-      minuteList &&
-      minuteList.length > 1 &&
-      hourRange &&
-      dayOfMonth === "*" &&
-      month === "*" &&
-      dayOfWeek === "*"
-    ) {
+    const minuteList = parseNumberList(minute, 0, 59);
+    const hourRange = parseNumberRange(hour, 0, 23);
+    if (daily && minuteList && minuteList.length > 1 && hourRange) {
       const [startHour, endHour] = hourRange;
       const sortedMinutes = [...minuteList].sort((left, right) => left - right);
       const interval =
@@ -180,18 +155,9 @@ export function describeRoutineSchedule(
       }
       if (language !== "ko") return rangeLabel;
     }
-    if (
-      Number.isInteger(hourNum) &&
-      Number.isInteger(minuteNum) &&
-      hourNum >= 0 &&
-      hourNum <= 23 &&
-      minuteNum >= 0 &&
-      minuteNum <= 59 &&
-      dayOfMonth === "*" &&
-      month === "*"
-    ) {
+    if (validMinute && Number.isInteger(hourNum) && hourNum >= 0 && hourNum <= 23) {
       const clock = `${pad2(hourNum)}:${pad2(minuteNum)}`;
-      if (dayOfWeek === "*") {
+      if (daily) {
         return language === "ko" ? `매일 ${clock}` : `Daily ${clock}`;
       }
       if (dayOfWeek === "1-5") {
@@ -225,7 +191,10 @@ export function routineSchedule(routine: RoutineRecord, language: "ko" | "en" | 
   return describeRoutineSchedule(routine.schedule, language);
 }
 
-export function statusTone(routine: RoutineRecord): "info" | "success" | "warn" | "neutral" | "danger" {
+export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
+export const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
+
+export function statusTone(routine: RoutineRecord): RoutineTone {
   if (isRoutineRunning(routine)) return "info";
   if (routine.status === "enabled") return "success";
   if (routine.status === "paused" || routine.status === "detached") return "neutral";
@@ -257,7 +226,7 @@ export function statusLabel(routine: RoutineRecord, t: TFunction): string {
   return t({ko:"상태 확인 중", en:routine.status, ja:routine.status, zh:routine.status});
 }
 
-export function runStatusTone(status: string | null | undefined): "info" | "success" | "warn" | "neutral" | "danger" {
+export function runStatusTone(status: string | null | undefined): RoutineTone {
   if (status === "succeeded" || status === "completed") return "success";
   if (status === "running") return "info";
   if (status === "failed" || status === "error" || status === "interrupted") return "danger";
@@ -471,6 +440,47 @@ function formatDurationMs(value: unknown): string | null {
   return `${(value / 1_000).toFixed(value < 10_000 ? 1 : 0)}s`;
 }
 
+const RESULT_FACTS: Record<string, {
+  fields?: string[];
+  maxChars?: number;
+  label: Record<Locale, string>;
+}> = {
+  status: { label: { ko: "상태", en: "Status", ja: "状態", zh: "状态" } },
+  agent: { fields: ["agent_id"], label: { ko: "agent", en: "Agent", ja: "agent", zh: "agent" } },
+  failed_agent: { fields: ["failed_agent_id"], label: { ko: "실패 agent", en: "Failed agent", ja: "失敗agent", zh: "失败 agent" } },
+  attempt: { fields: ["attempt_kind"], label: { ko: "시도", en: "Attempt", ja: "試行", zh: "尝试" } },
+  retry_count: { maxChars: 40, label: { ko: "재시도", en: "Retries", ja: "リトライ", zh: "重试" } },
+  next_retry: { fields: ["next_retry_at"], label: { ko: "다음 재시도", en: "Next retry", ja: "次回リトライ", zh: "下次重试" } },
+  provider: { label: { ko: "provider", en: "Provider", ja: "provider", zh: "provider" } },
+  turn: { fields: ["turn_id"], label: { ko: "turn", en: "Turn", ja: "turn", zh: "turn" } },
+  duration: { label: { ko: "소요", en: "Duration", ja: "所要時間", zh: "耗时" } },
+  evidence: { fields: ["completion_evidence"], label: { ko: "완료 근거", en: "Evidence", ja: "完了根拠", zh: "完成依据" } },
+  terminal: { fields: ["turn_terminal_status"], label: { ko: "종료 상태", en: "Terminal", ja: "終了状態", zh: "终止状态" } },
+  mode: { label: { ko: "모드", en: "Mode", ja: "モード", zh: "模式" } },
+  agent_status: { fields: ["agentStatus", "agent_status"], label: { ko: "agent 상태", en: "Agent status", ja: "agent状態", zh: "agent 状态" } },
+  idle: { fields: ["isIdle", "is_idle"], maxChars: 40, label: { ko: "idle", en: "Idle", ja: "idle", zh: "idle" } },
+  heartbeat: { fields: ["heartbeatCount", "heartbeat_count"], maxChars: 40, label: { ko: "heartbeat", en: "Heartbeat", ja: "heartbeat", zh: "heartbeat" } },
+  checked: { fields: ["checkedAt", "checked_at"], label: { ko: "확인 시각", en: "Checked", ja: "確認時刻", zh: "检查时间" } },
+  reviews: { fields: ["review_count"], maxChars: 40, label: { ko: "검토", en: "Reviews", ja: "レビュー", zh: "审查" } },
+  approved: { fields: ["approved_count"], maxChars: 40, label: { ko: "승인", en: "Approved", ja: "承認", zh: "批准" } },
+  skipped: { maxChars: 40, label: { ko: "스킵", en: "Skipped", ja: "スキップ", zh: "跳过" } },
+  skipped_approved: { maxChars: 40, label: { ko: "이미 승인", en: "Already approved", ja: "承認済み", zh: "已批准" } },
+  skipped_quality: { fields: ["skipped_quality_gate"], maxChars: 40, label: { ko: "품질 게이트", en: "Quality gate", ja: "品質ゲート", zh: "质量门" } },
+  observations: { fields: ["observation_count"], maxChars: 40, label: { ko: "관찰", en: "Observations", ja: "観察", zh: "观测" } },
+  active_candidates: { fields: ["active_candidate_count"], maxChars: 40, label: { ko: "활성 후보", en: "Active candidates", ja: "有効候補", zh: "活跃候选" } },
+  recommendations_today: { maxChars: 40, label: { ko: "오늘 추천", en: "Recommendations today", ja: "今日の推薦", zh: "今日推荐" } },
+  reopt: { fields: ["reopt_count"], maxChars: 40, label: { ko: "재최적화", en: "Reopt", ja: "再最適化", zh: "重新优化" } },
+  target: { fields: ["targetKey", "target_key"], label: { ko: "대상", en: "Target", ja: "対象", zh: "目标" } },
+  summary_count: { fields: ["summaryCount", "summary_count"], maxChars: 40, label: { ko: "요약 횟수", en: "Summary count", ja: "要約回数", zh: "摘要次数" } },
+};
+
+const RESULT_NOTES: Record<string, { field: string; label: Record<Locale, string> }> = {
+  decision: { field: "decision_summary", label: { ko: "판단", en: "Decision", ja: "判断", zh: "判断" } },
+  evidence: { field: "top_evidence_summary", label: { ko: "근거", en: "Evidence", ja: "根拠", zh: "依据" } },
+  suppression: { field: "suppression_summary", label: { ko: "억제", en: "Suppression", ja: "抑制", zh: "抑制" } },
+  scoring: { field: "scoring_summary", label: { ko: "스코어링", en: "Scoring", ja: "スコアリング", zh: "评分" } },
+};
+
 export function summarizeRoutineRunResult(
   result: unknown,
 ): RoutineRunResultSummary {
@@ -486,15 +496,6 @@ export function summarizeRoutineRunResult(
     };
   }
 
-  const facts: RoutineRunResultFact[] = [];
-  const notes: RoutineRunResultNote[] = [];
-  const addFact = (key: string, value: string | null, mono = false) => {
-    if (value) facts.push({ key, value, mono });
-  };
-  const addNote = (key: string, value: string | null) => {
-    if (value) notes.push({ key, value });
-  };
-
   const summary = firstResultString(
     result,
     ["outcome_summary", "summary", "reason", "error"],
@@ -506,38 +507,19 @@ export function summarizeRoutineRunResult(
     420,
   );
 
-  addFact("status", firstResultString(result, ["status"], 80));
-  addFact("agent", firstResultString(result, ["agent_id"], 80));
-  addFact("failed_agent", firstResultString(result, ["failed_agent_id"], 80));
-  addFact("attempt", firstResultString(result, ["attempt_kind"], 80));
-  addFact("retry_count", firstResultString(result, ["retry_count"], 40));
-  addFact("next_retry", firstResultString(result, ["next_retry_at"], 80));
-  addFact("provider", firstResultString(result, ["provider"], 80));
-  addFact("turn", firstResultString(result, ["turn_id"], 80), true);
-  addFact("duration", formatDurationMs(result.duration_ms));
-  addFact("evidence", firstResultString(result, ["completion_evidence"], 80));
-  addFact("terminal", firstResultString(result, ["turn_terminal_status"], 80));
-  addFact("mode", firstResultString(result, ["mode"], 80));
-  addFact("agent_status", firstResultString(result, ["agentStatus", "agent_status"], 80));
-  addFact("idle", firstResultString(result, ["isIdle", "is_idle"], 40));
-  addFact("heartbeat", firstResultString(result, ["heartbeatCount", "heartbeat_count"], 40));
-  addFact("checked", firstResultString(result, ["checkedAt", "checked_at"], 80));
-  addFact("reviews", firstResultString(result, ["review_count"], 40));
-  addFact("approved", firstResultString(result, ["approved_count"], 40));
-  addFact("skipped", firstResultString(result, ["skipped"], 40));
-  addFact("skipped_approved", firstResultString(result, ["skipped_approved"], 40));
-  addFact("skipped_quality", firstResultString(result, ["skipped_quality_gate"], 40));
-  addFact("observations", firstResultString(result, ["observation_count"], 40));
-  addFact("active_candidates", firstResultString(result, ["active_candidate_count"], 40));
-  addFact("recommendations_today", firstResultString(result, ["recommendations_today"], 40));
-  addFact("reopt", firstResultString(result, ["reopt_count"], 40));
-  addFact("target", firstResultString(result, ["targetKey", "target_key"], 80));
-  addFact("summary_count", firstResultString(result, ["summaryCount", "summary_count"], 40));
+  const facts: RoutineRunResultFact[] = [];
+  for (const [key, { fields, maxChars = 80 }] of Object.entries(RESULT_FACTS)) {
+    const value = key === "duration"
+      ? formatDurationMs(result.duration_ms)
+      : firstResultString(result, fields ?? [key], maxChars);
+    if (value) facts.push({ key, value, mono: key === "turn" });
+  }
 
-  addNote("decision", firstResultString(result, ["decision_summary"], 260));
-  addNote("evidence", firstResultString(result, ["top_evidence_summary"], 260));
-  addNote("suppression", firstResultString(result, ["suppression_summary"], 260));
-  addNote("scoring", firstResultString(result, ["scoring_summary"], 260));
+  const notes: RoutineRunResultNote[] = [];
+  for (const [key, { field }] of Object.entries(RESULT_NOTES)) {
+    const value = resultString(result[field], 260);
+    if (value) notes.push({ key, value });
+  }
 
   const structured = Boolean(summary || assistantPreview || facts.length || notes.length);
   return {
@@ -551,82 +533,12 @@ export function summarizeRoutineRunResult(
 }
 
 export function runResultFactLabel(key: string, t: TFunction): string {
-  switch (key) {
-    case "status":
-      return t({ ko: "상태", en: "Status", ja: "状態", zh: "状态" });
-    case "agent":
-      return t({ ko: "agent", en: "Agent", ja: "agent", zh: "agent" });
-    case "failed_agent":
-      return t({ ko: "실패 agent", en: "Failed agent", ja: "失敗agent", zh: "失败 agent" });
-    case "attempt":
-      return t({ ko: "시도", en: "Attempt", ja: "試行", zh: "尝试" });
-    case "retry_count":
-      return t({ ko: "재시도", en: "Retries", ja: "リトライ", zh: "重试" });
-    case "next_retry":
-      return t({ ko: "다음 재시도", en: "Next retry", ja: "次回リトライ", zh: "下次重试" });
-    case "provider":
-      return t({ ko: "provider", en: "Provider", ja: "provider", zh: "provider" });
-    case "turn":
-      return t({ ko: "turn", en: "Turn", ja: "turn", zh: "turn" });
-    case "duration":
-      return t({ ko: "소요", en: "Duration", ja: "所要時間", zh: "耗时" });
-    case "evidence":
-      return t({ ko: "완료 근거", en: "Evidence", ja: "完了根拠", zh: "完成依据" });
-    case "terminal":
-      return t({ ko: "종료 상태", en: "Terminal", ja: "終了状態", zh: "终止状态" });
-    case "mode":
-      return t({ ko: "모드", en: "Mode", ja: "モード", zh: "模式" });
-    case "agent_status":
-      return t({ ko: "agent 상태", en: "Agent status", ja: "agent状態", zh: "agent 状态" });
-    case "idle":
-      return t({ ko: "idle", en: "Idle", ja: "idle", zh: "idle" });
-    case "heartbeat":
-      return t({ ko: "heartbeat", en: "Heartbeat", ja: "heartbeat", zh: "heartbeat" });
-    case "checked":
-      return t({ ko: "확인 시각", en: "Checked", ja: "確認時刻", zh: "检查时间" });
-    case "reviews":
-      return t({ ko: "검토", en: "Reviews", ja: "レビュー", zh: "审查" });
-    case "approved":
-      return t({ ko: "승인", en: "Approved", ja: "承認", zh: "批准" });
-    case "skipped":
-      return t({ ko: "스킵", en: "Skipped", ja: "スキップ", zh: "跳过" });
-    case "skipped_approved":
-      return t({ ko: "이미 승인", en: "Already approved", ja: "承認済み", zh: "已批准" });
-    case "skipped_quality":
-      return t({ ko: "품질 게이트", en: "Quality gate", ja: "品質ゲート", zh: "质量门" });
-    case "observations":
-      return t({ ko: "관찰", en: "Observations", ja: "観察", zh: "观测" });
-    case "active_candidates":
-      return t({ ko: "활성 후보", en: "Active candidates", ja: "有効候補", zh: "活跃候选" });
-    case "recommendations_today":
-      return t({ ko: "오늘 추천", en: "Recommendations today", ja: "今日の推薦", zh: "今日推荐" });
-    case "reopt":
-      return t({ ko: "재최적화", en: "Reopt", ja: "再最適化", zh: "重新优化" });
-    case "target":
-      return t({ ko: "대상", en: "Target", ja: "対象", zh: "目标" });
-    case "summary_count":
-      return t({ ko: "요약 횟수", en: "Summary count", ja: "要約回数", zh: "摘要次数" });
-    default:
-      return key;
-  }
+  return Object.hasOwn(RESULT_FACTS, key) ? t(RESULT_FACTS[key].label) : key;
 }
 
 export function runResultNoteLabel(key: string, t: TFunction): string {
-  switch (key) {
-    case "decision":
-      return t({ ko: "판단", en: "Decision", ja: "判断", zh: "判断" });
-    case "evidence":
-      return t({ ko: "근거", en: "Evidence", ja: "根拠", zh: "依据" });
-    case "suppression":
-      return t({ ko: "억제", en: "Suppression", ja: "抑制", zh: "抑制" });
-    case "scoring":
-      return t({ ko: "스코어링", en: "Scoring", ja: "スコアリング", zh: "评分" });
-    default:
-      return key;
-  }
+  return Object.hasOwn(RESULT_NOTES, key) ? t(RESULT_NOTES[key].label) : key;
 }
-
-export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
 
 export function isRoutineRunning(routine: RoutineRecord): boolean {
   if (routine.status === "paused" && (routine.pause_reason === "screen" || routine.pause_reason === "decision")) return false;

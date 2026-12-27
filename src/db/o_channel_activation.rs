@@ -8,8 +8,7 @@ pub struct IntakeFence {
 }
 
 impl IntakeFence {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn empty_for_test() -> Self {
+    pub fn unheld() -> Self {
         Self { _transaction: None }
     }
 
@@ -215,7 +214,7 @@ mod postgres_tests {
         .await?;
 
         assert!(
-            IntakeFence::empty_for_test()
+            IntakeFence::unheld()
                 .has_saved_provider_session("claude", "19")
                 .await
                 .is_err()

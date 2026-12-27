@@ -9,38 +9,19 @@ pub const LEGACY_WORKING: &str = "working";
 
 pub fn normalize_session_status(raw_status: Option<&str>, active_children: i32) -> &'static str {
     match raw_status
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(IDLE)
+        .unwrap_or_default()
+        .trim()
         .to_ascii_lowercase()
         .as_str()
     {
         TURN_ACTIVE => TURN_ACTIVE,
         AWAITING_BG => AWAITING_BG,
         AWAITING_USER => AWAITING_USER,
-        IDLE => {
-            if active_children > 0 {
-                AWAITING_BG
-            } else {
-                IDLE
-            }
-        }
         DISCONNECTED => DISCONNECTED,
         ABORTED => ABORTED,
-        LEGACY_WORKING => {
-            if active_children > 0 {
-                AWAITING_BG
-            } else {
-                TURN_ACTIVE
-            }
-        }
-        _ => {
-            if active_children > 0 {
-                AWAITING_BG
-            } else {
-                IDLE
-            }
-        }
+        _ if active_children > 0 => AWAITING_BG,
+        LEGACY_WORKING => TURN_ACTIVE,
+        _ => IDLE,
     }
 }
 

@@ -1,41 +1,23 @@
 use sha2::{Digest, Sha256};
 
 use crate::db::normalized_opt;
+use crate::utils::format::safe_prefix;
 
 const USER_DERIVED_PREVIEW_CHARS: usize = 240;
 
 const TRUNCATION_MARKER: &str = "...[truncated by retention policy]";
 
-pub(super) fn apply_byte_cap(body: String, cap: Option<usize>) -> (String, bool) {
-    let Some(cap) = cap else {
-        return (body, false);
+pub(super) fn apply_byte_cap(body: &mut Option<String>, cap: usize) -> bool {
+    let Some(body) = body.as_mut().filter(|text| text.len() > cap) else {
+        return false;
     };
-    if body.len() <= cap {
-        return (body, false);
-    }
-    let marker = TRUNCATION_MARKER;
-    if cap <= marker.len() {
-        return (marker.to_string(), true);
-    }
-    let budget = cap - marker.len();
-    let mut end = budget;
-    while end > 0 && !body.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = String::with_capacity(end + marker.len());
-    out.push_str(&body[..end]);
-    out.push_str(marker);
-    (out, true)
-}
-
-pub(super) fn estimate_tokens_from_chars_i64(chars: i64) -> i64 {
-    if chars <= 0 { 0 } else { chars / 4 }
+    let prefix = safe_prefix(body, cap.saturating_sub(TRUNCATION_MARKER.len()));
+    *body = format!("{prefix}{TRUNCATION_MARKER}");
+    true
 }
 
 pub(super) fn sha256_hex(content: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    hex::encode(hasher.finalize())
+    hex::encode(Sha256::digest(content.as_bytes()))
 }
 
 pub(super) fn redacted_preview(content: &str) -> Option<String> {
@@ -43,18 +25,10 @@ pub(super) fn redacted_preview(content: &str) -> Option<String> {
     if content.is_empty() {
         return None;
     }
-    Some(truncate_chars(content, USER_DERIVED_PREVIEW_CHARS))
-}
-
-pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
-    let mut output = String::new();
-    for ch in value.chars().take(max_chars) {
-        output.push(ch);
+    match content.char_indices().nth(USER_DERIVED_PREVIEW_CHARS) {
+        Some((end, _)) => Some(format!("{}...", &content[..end])),
+        None => Some(content.to_owned()),
     }
-    if value.chars().count() > max_chars {
-        output.push_str("...");
-    }
-    output
 }
 
 pub(super) fn normalized_opt_owned(value: Option<String>) -> Option<String> {
