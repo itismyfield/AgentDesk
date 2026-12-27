@@ -415,7 +415,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
         self.assertEqual(prev_cache["with"], {
             "path": "${{ runner.temp }}/fake-e2e-bin/previous/agentdesk",
-            "key": "fake-e2e-prev-ubuntu-24.04-rust-1.94.1-11eee16de60b26f2100b36f52ef38bcfd3ab492f",
+            "key": "fake-e2e-prev-ubuntu-24.04-rust-1.94.1-176a04a469edcd7f8d823194aab6613ed3d66384",
         })
         prev_checkout = next(step for step in steps if step.get("with", {}).get("path") == "previous")
         prev_build = next(step for step in steps if step.get("working-directory") == "previous")
