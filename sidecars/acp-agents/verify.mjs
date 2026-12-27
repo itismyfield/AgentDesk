@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, promises, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -33,24 +33,23 @@ function initialize(directory, entry, name, scratch) {
     const agent = scratch
       ? spawn(process.execPath, [join(directory, "node_modules", name, "dist/index.js")], { env, stdio, cwd: scratch })
       : spawn(join(directory, "node_modules/.bin", entry), [], { env, stdio });
-    const timer = setTimeout(() => {
-      if (scratch) reject(new Error(`${entry} initialize timed out`));
+    const stopTree = (settle) => {
+      agent.removeAllListeners("exit");
+      agent.once("close", settle);
+      spawnSync(join(process.env.SystemRoot, "System32/taskkill.exe"), ["/PID", String(agent.pid), "/T", "/F"], { stdio: "ignore" });
       agent.kill("SIGKILL");
-    }, scratch ? 15_000 : 30_000);
+    };
+    const timedOut = () => scratch ? stopTree(() => reject(new Error(`${entry} initialize timed out`))) : agent.kill("SIGKILL");
+    const timer = setTimeout(timedOut, scratch ? 15_000 : 30_000);
     agent.on("error", (error) => { clearTimeout(timer); reject(error); });
     agent.on("exit", (code, signal) => { clearTimeout(timer); reject(new Error(`${entry} ended: ${code ?? signal}`)); });
     createInterface({ input: agent.stdout }).on("line", (line) => {
       const reply = JSON.parse(line);
       if (reply.id !== 1) return;
-      if (scratch) {
-        agent.removeAllListeners("exit");
-        agent.once("close", () => { clearTimeout(timer); resolve(reply); });
-        agent.kill();
-      } else {
-        clearTimeout(timer);
-        agent.kill();
-        resolve(reply);
-      }
+      clearTimeout(timer);
+      if (scratch) return stopTree(() => resolve(reply));
+      agent.kill();
+      resolve(reply);
     });
     const params = { protocolVersion: 1, clientCapabilities: {} };
     agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params })}\n`);
@@ -78,6 +77,6 @@ if (process.argv[2] === "app-server") {
       console.log(`${name} ${agentInfo.version}`);
     }
   } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    if (scratch) await promises.rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
