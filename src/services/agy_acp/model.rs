@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
-const EFFORT_CONFIG: &str = "thought_level";
+pub(super) const EFFORT_CONFIG: &str = "thought_level";
 
 #[derive(Default)]
 pub struct ModelOptions {
@@ -51,23 +51,24 @@ impl ModelOptions {
         Ok(Some(config_write(session, MODEL_CONFIG, model)))
     }
 
-    pub(super) fn effort_selection(
+    pub(super) fn setting(
         &self,
         session: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
+        config: &str,
+        wanted: Option<&str>,
     ) -> Option<Value> {
-        let level = effort
-            .or_else(|| effort_suffix(explicit(model)?))
-            .or_else(|| current(&self.opened, EFFORT_CONFIG))?;
-        if !self.choices(EFFORT_CONFIG).any(|o| o["value"] == level) {
-            if effort.is_some() {
-                tracing::warn!(%level, model = self.current(), "agy session does not offer the channel effort");
-            }
+        let value = wanted.or_else(|| current(&self.opened, config))?;
+        if !self.choices(config).any(|o| o["value"] == value) {
+            tracing::debug!(
+                config,
+                value,
+                model = self.current(),
+                "session does not offer the setting"
+            );
             return None;
         }
-        (current(&self.advertised, EFFORT_CONFIG) != Some(level))
-            .then(|| config_write(session, EFFORT_CONFIG, level))
+        (current(&self.advertised, config) != Some(value))
+            .then(|| config_write(session, config, value))
     }
 
     pub(super) fn applied(&self, model: &str) -> bool {
@@ -75,8 +76,8 @@ impl ModelOptions {
             .is_some_and(|current| current == model || self.resolve(model) == Some(current))
     }
 
-    pub(super) fn runs_effort(&self, level: &Value) -> bool {
-        current(&self.advertised, EFFORT_CONFIG).is_some_and(|current| level == current)
+    pub(super) fn runs(&self, config: &str, value: &Value) -> bool {
+        current(&self.advertised, config).is_some_and(|current| value == current)
     }
 
     fn current(&self) -> Option<&str> {
@@ -170,6 +171,13 @@ fn current<'a>(options: &'a [Value], id: &str) -> Option<&'a str> {
 
 fn config_write(session: &str, id: &str, value: &str) -> Value {
     json!({"sessionId": session, "configId": id, "value": value})
+}
+
+pub(super) fn requested_effort<'a>(
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+) -> Option<&'a str> {
+    effort.or_else(|| effort_suffix(explicit(model)?))
 }
 
 pub fn effort_suffix(model: &str) -> Option<&str> {

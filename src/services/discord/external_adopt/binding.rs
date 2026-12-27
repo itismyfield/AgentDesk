@@ -102,6 +102,7 @@ pub(super) async fn bind(
     let moved = TerminalMove {
         host: host.as_str().into(),
         resume: Some(intent),
+        mode: None,
     };
     begin_terminal_move(&mut *tx, thread, &moved)
         .await

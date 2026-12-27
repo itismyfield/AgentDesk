@@ -15,6 +15,8 @@ use crate::services::hosted_launch::{HostedLaunchEndpoint, o_bootstrap_base, o_w
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
+use crate::services::session_host::surface_policy::{self, mode};
+use crate::services::session_host::terminal_choice::Mode;
 use crate::services::session_host::thread_host;
 pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
@@ -519,6 +521,14 @@ async fn configured_plan(
         let node = endpoint.execution_node;
         return Err(HostedRefusal::EndpointNotLocal { node });
     }
+    if execution {
+        let provider = provider.as_str().to_owned();
+        match mode(channel_id) {
+            Ok(Mode::Tui) => {}
+            Ok(Mode::Stream) => return Err(HostedRefusal::ProviderUnsupported { provider }),
+            Err(_) => return Err(HostedRefusal::OWriterNotReady),
+        }
+    }
     let row = read_planned_row(pool, session_key, observed).await?;
     let bootstrap = if execution {
         hosted_admission::check().map_err(|cause| HostedRefusal::AdmissionStopped { cause })?;
@@ -558,7 +568,7 @@ async fn recorded_plan(
 ) -> Result<HostedTurnPlan, HostedRefusal> {
     let held = |detail| Err(HostedRefusal::RecordedPlanHeld { detail });
     let endpoint = thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel)
-        .filter(|_| *provider == ProviderKind::Antigravity)
+        .filter(|_| surface_policy::uses_relay(provider, channel_id))
         .ok_or(HostedRefusal::RecordedPlanHeld { detail: "endpoint" })?;
     if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str()) {
         let node = endpoint.execution_node;
