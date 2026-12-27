@@ -1,4 +1,3 @@
-use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::health::turn_deliver::inject_codex_tests::QueuedCodex;
 use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
@@ -6,7 +5,6 @@ use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() {
-    let _root = TestRuntimeRootGuard::new();
     let f = QueuedCodex::new(7_272_415).await;
     let mailbox = f
         .shared
@@ -78,7 +76,6 @@ async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_autho
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let _root = TestRuntimeRootGuard::new();
     let fixture = QueuedCodex::new(7_272_425).await;
     let mailbox = fixture
         .shared

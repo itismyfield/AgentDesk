@@ -680,7 +680,6 @@ mod legacy_busy_tests {
 
     #[tokio::test]
     async fn legacy_busy_counts_input_the_v2_owner_holds() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let gateway = GatewayHost {
             shared: Arc::clone(&shared),

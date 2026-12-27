@@ -6,7 +6,6 @@ use super::{
     HardStopRuntimeResult, stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
-use crate::config::TestEnvVarGuard;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::hard_stop_completion_event_tests::capture_warns_async;
 use crate::services::discord::test_fixtures::v2_attempted_front;
@@ -14,8 +13,6 @@ use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]
 async fn hard_stop_lookup_counts_the_v2_owner_waiting_input() {
-    let tempdir = tempfile::tempdir().expect("runtime root tempdir");
-    let _env = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", tempdir.path());
     let provider = ProviderKind::Claude;
     for (channel, waiting) in [(4_800_901, true), (4_800_902, false)] {
         let channel = ChannelId::new(channel);
