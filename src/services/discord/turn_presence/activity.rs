@@ -599,6 +599,7 @@ struct HostReading {
     owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     status: Option<Osc7501Record>,
     unread: bool,
+    ended: bool,
 }
 
 #[cfg(unix)]
@@ -613,16 +614,18 @@ impl HostReading {
     }
 
     fn read(unbound::hosted_bound::View { record, route }: unbound::hosted_bound::View) -> Self {
-        let mut unread = false;
+        let (mut unread, mut ended) = (false, false);
         let status = CoreExecution::of(&record).and_then(|core| {
             match core.host().observe_status(core.session()) {
                 HostStatusObservation::Reported(status) => {
                     let live = core.liveness();
                     unread = live == HostLiveness::ProbeError;
+                    ended = live == HostLiveness::DeadOrAbsent;
                     (live == HostLiveness::Live).then_some(status)
                 }
                 seen => {
                     unread = matches!(seen, HostStatusObservation::Unavailable(_));
+                    ended = seen == HostStatusObservation::Exited;
                     None
                 }
             }
@@ -634,6 +637,7 @@ impl HostReading {
             owner: record.owner,
             status,
             unread,
+            ended,
         }
     }
 
@@ -681,6 +685,13 @@ impl HostReading {
                 (Done, _) => observed(Activity::Idle, "osc_done"),
                 (Error, _) => observed(Activity::Idle, "osc_error"),
             };
+            stamp.notice.reason = answer.0.reason;
+        }
+        if matches!(answer.0.reason, "closed" | "osc_idle" | "osc_done")
+            && !next.ended
+            && guard.facts().is_some_and(|facts| facts.question_pending)
+        {
+            answer.0.reason = "osc_question";
             stamp.notice.reason = answer.0.reason;
         }
         answer

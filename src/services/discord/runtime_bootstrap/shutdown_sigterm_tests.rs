@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(unix)]
-use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
+use crate::services::discord::router::test_fixture::queued_intervention as item;
 
 #[cfg(unix)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
