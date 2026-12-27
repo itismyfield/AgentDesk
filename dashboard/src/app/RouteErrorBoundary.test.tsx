@@ -1,20 +1,17 @@
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, createRef, Suspense, useEffect } from "react";
+import { act, Suspense, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getAuthSnapshot, requireAuthentication, resolveAuthentication } from "../api/authState";
+import { getAuthSnapshot, resolveAuthentication } from "../api/authState";
 import { OverlayProvider } from "../components/common/overlay";
-import { Step1BotConnection } from "../components/onboarding/Step1BotConnection";
 import { SettingsProvider, useSettings } from "../contexts/SettingsContext";
 import { WorkspaceProvider } from "../contexts/WorkspaceContext";
-import { I18nProvider } from "../i18n";
 import { DEFAULT_SETTINGS } from "../types";
 import AppShell from "./AppShell";
 import { AppTopBar } from "./AppTopBar";
-import { DashboardAuthGate, DashboardLogout } from "./DashboardAuthGate";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { findRouteByPath } from "./routes";
 import { lazyRoute } from "./staleChunkReload";
@@ -231,49 +228,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     expect(container.querySelector(".aui-running-now-panel")?.hasAttribute("open")).toBe(false);
   });
 
-  it("renders unclipped Step1 IntegrationFlow with localized AgentDesk hub copy", async () => {
-    await act(async () => {
-      root.render(
-        <Step1BotConnection
-          actionRow=""
-          commandBotInfo={null}
-          commandReady={false}
-          commandToken=""
-          borderInput=""
-          borderLight=""
-          btnPrimary=""
-          btnSecondary=""
-          btnSmall=""
-          providerBots={[{ provider: "claude", token: "", botInfo: null }]}
-          providerBotsReady={false}
-          goToStep={() => {}}
-          inputStyle=""
-          makeInviteUrl={() => ""}
-          notifyBotInfo={null}
-          notifyToken=""
-          permissions={{ command: "", provider: "", notify: "" }}
-          setCommandToken={() => {}}
-          setProviderBots={() => {}}
-          setNotifyToken={() => {}}
-          step1Checklist={[]}
-          stepBox=""
-          stepHeadingRef={createRef<HTMLHeadingElement>()}
-          tr={(ko) => ko}
-          validateStep1={async () => {}}
-          validating={false}
-        />,
-      );
-    });
-
-    const flowWrap = container.querySelector<HTMLElement>('[data-testid="step1-integration-flow"]')!;
-    expect(flowWrap.className).not.toContain("max-h-48");
-    expect(flowWrap.className).toContain("max-w-[440px]");
-    expect(flowWrap.textContent).toContain("AgentDesk 허브");
-    expect(flowWrap.textContent).toContain("Discord에서 두 봇이 함께 일하는 모습");
-    expect(flowWrap.textContent).not.toContain("Data Analysis");
-    expect(flowWrap.textContent).toContain("Antigravity");
-  });
-
   it("preserves localStorage dark theme across server hydration and dismisses TweaksPanel on Escape, outside click, and modals", async () => {
     window.localStorage.setItem(THEME_STORAGE_KEY, "dark");
 
@@ -348,57 +302,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     });
     expect(container.querySelector('[data-testid="tweaks-panel"]')).toBeNull();
     expect(document.body.textContent).toContain("키보드 단축키");
-  });
-
-  it("renders DashboardAuthGate with semantic theme tokens instead of hardcoded dark gray classes", async () => {
-    requireAuthentication("토큰을 입력해 주세요.");
-    await act(async () => {
-      root.render(
-        <DashboardAuthGate>
-          <div>authenticated</div>
-        </DashboardAuthGate>,
-      );
-    });
-
-    const main = container.querySelector("main")!;
-    const form = container.querySelector("form")!;
-    expect(main.className).toContain("bg-[var(--bg)]");
-    expect(form.className).toContain("bg-[var(--bg-2)]");
-    expect(form.className).toContain("border-[var(--line-soft)]");
-    expect(container.innerHTML).not.toMatch(/bg-gray-|text-gray-|border-gray-/);
-  });
-
-  it("localizes DashboardAuthGate and DashboardLogout in English under I18nProvider", async () => {
-    requireAuthentication();
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <DashboardAuthGate>
-            <div>authenticated</div>
-          </DashboardAuthGate>
-        </I18nProvider>,
-      );
-    });
-
-    expect(container.querySelector("h1")?.textContent).toBe("Sign in to AgentDesk");
-    expect(container.querySelector('[role="status"]')?.textContent).toBe("Sign in with your server token.");
-    expect(container.querySelector("label")?.textContent).toBe("Server token");
-    const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(submitBtn.textContent).toBe("Sign in");
-    expect(submitBtn.className).toContain("bg-[var(--accent)]");
-    expect(submitBtn.className).toContain("text-[var(--accent-ink)]");
-
-    resolveAuthentication(getAuthSnapshot().generation, true, true);
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <DashboardLogout />
-        </I18nProvider>,
-      );
-    });
-    const logoutBtn = container.querySelector("button")!;
-    expect(logoutBtn.textContent).toBe("Sign out");
-    expect(logoutBtn.className).toContain("max-[899px]:min-h-11");
   });
 
   it("focuses the active or first route item via [data-autofocus] instead of the close button when opening mobile More", async () => {

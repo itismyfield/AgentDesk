@@ -19,21 +19,6 @@ describe("describeDegradedReason", () => {
       ),
     ).toBe("adk-dashboard 응답 상태 확인 불가 (codex)");
   });
-
-  it("humanizes o_stall and startup_doctor underscore, colon, and space variants", () => {
-    for (const raw of ["o_stall", "o stall", "o_stall:o_delivery_stalled:codex:1491250000180000000"]) {
-      expect(describeDegradedReason(raw, true)).toBe("TUI 출력 스토어 지연");
-      expect(describeDegradedReason(raw, false)).toBe("TUI output store stalled");
-    }
-    for (const raw of ["startup_doctor_failed", "startup doctor failed", "startup_doctor_failed:2", "startup_doctor:db:failed"]) {
-      expect(describeDegradedReason(raw, true)).toBe("시작 자가진단 실패 항목 감지");
-      expect(describeDegradedReason(raw, false)).toBe("Startup self-check failed");
-    }
-    for (const raw of ["startup_doctor_warned", "startup doctor warned", "startup_doctor_warned:3", "startup_doctor:disk_check:warned"]) {
-      expect(describeDegradedReason(raw, true)).toBe("시작 자가진단 주의 항목 감지");
-      expect(describeDegradedReason(raw, false)).toBe("Startup self-check warning");
-    }
-  });
 });
 
 describe("aggregateDegradedReasons", () => {

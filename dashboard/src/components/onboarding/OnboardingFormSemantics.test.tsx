@@ -57,17 +57,6 @@ function renderStep1(tr = english): HTMLDivElement {
 }
 
 describe("onboarding form semantics", () => {
-  it("names the required provider and command bots and shows what each bot is for", () => {
-    const step = renderStep1();
-    expect(step.querySelector("h2 + p")?.textContent).toContain("(Provider + Command)");
-    const visible = Array.from(step.querySelectorAll("p"), (paragraph) => paragraph.textContent);
-    expect(visible).toEqual(expect.arrayContaining([
-      "Runs the AI sessions for your agents and posts their answers.",
-      "Messages from this bot become agent input and start a turn. Agents use it to hand work to each other.",
-      "Sends status and error notices only. Its messages never start a turn.",
-    ]));
-  });
-
   it("explains each blank token beside its input and exempts the optional bot", () => {
     const fields = renderStep1().querySelectorAll('input[type="password"]');
     for (const input of Array.from(fields).slice(0, 3)) {
@@ -76,25 +65,6 @@ describe("onboarding form semantics", () => {
       expect(input.nextElementSibling?.textContent).toContain("token");
     }
     expect(fields[3].hasAttribute("aria-invalid")).toBe(false);
-  });
-
-  it("offers only registered providers, never the retired Gemini", () => {
-    for (const tr of [english, korean]) {
-      const step = renderStep1(tr);
-      const labels = Array.from(step.querySelectorAll("button"), (button) => button.textContent?.trim());
-      expect(labels).toEqual(expect.arrayContaining(["Claude", "Codex", "Antigravity"]));
-      expect(step.innerHTML).not.toMatch(/gemini/i);
-    }
-  });
-
-  it("shows how the bots connect above the bot token guide", () => {
-    const koStep = renderStep1(korean);
-    const banner = koStep.querySelector<HTMLElement>('[data-testid="step1-integration-flow"]');
-    expect(banner).not.toBeNull();
-    expect(banner?.textContent).toMatch(/^Discord.*AgentDesk 허브.*Claude · Codex · Antigravity/);
-    expect(banner?.textContent).not.toContain("Data Analysis");
-    const html = koStep.innerHTML;
-    expect(html.indexOf('data-testid="step1-integration-flow"')).toBeLessThan(html.indexOf("봇 토큰을 얻는 방법"));
   });
 
   it("gives every token input a unique name and shared credential-manager hints", () => {

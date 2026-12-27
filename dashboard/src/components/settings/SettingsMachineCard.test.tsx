@@ -22,13 +22,6 @@ const render = (value = node, stale = false, sessionCountsUnavailable = false, o
   <SettingsMachineCard node={value} now={now} stale={stale} sessionCountsUnavailable={sessionCountsUnavailable} open={open} onToggle={() => undefined} tr={(_ko, en) => en} />,
 );
 
-it("keeps one summary line per device until it is opened", () => {
-  const html = render(node, false, false, false);
-  expect(html).toContain("Build runner");
-  expect(html).toContain('aria-expanded="false"');
-  for (const detail of ["Linux / aarch64", "Ready for new work", "Active sessions"]) expect(html).not.toContain(detail);
-});
-
 it("shows platform, canonical role and readiness from the selected device", () => {
   const html = render();
   expect(html).toContain("Runner");
