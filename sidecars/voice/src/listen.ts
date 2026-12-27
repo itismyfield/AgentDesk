@@ -72,6 +72,8 @@ function echo(text: string, history: string[], playing: string) {
   return row.some(distance => distance <= a.length * 0.2)
 }
 
+const pauseMs = 1000
+
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
   timer?: NodeJS.Timeout
@@ -192,13 +194,13 @@ export function listen<T>(owner: string, hooks: {
     active.set(userId, s)
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
     if (voiced && (!s.bytes || s.utterance)) s.resolveSpeech = hooks.speech(userId) || undefined
-    if (!voiced && s.chunks.length - s.voiced >= 10) return
+    if (!voiced && (s.chunks.length - s.voiced) * 32 >= pauseMs) return
     s.bytes += pcm16.length
     if (s.bytes <= 960_000) s.chunks.push(pcm16)
     if (!voiced) return
     s.voiced = s.chunks.length
     s.utterance = 0
     clearTimeout(s.timer)
-    s.timer = setTimeout(pause, Math.max(0, at + 300 - Date.now()), userId, s, local)
+    s.timer = setTimeout(pause, Math.max(0, at + pauseMs - Date.now()), userId, s, local)
   }
 }

@@ -99,7 +99,7 @@ async function room(t: TestContext) {
     async say(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
-      t.mock.timers.tick(310)
+      t.mock.timers.tick(1000)
       await setImmediate()
     },
     async poll() { await session.poll(); await setImmediate() },
@@ -310,7 +310,7 @@ test('voice_transcript_expires', async t => {
   await f.say('보고서 확인해 줘')
   await f.leave()
   const read = (table: string) => f.db.prepare('SELECT * FROM ' + table).all()
-  const expiry = Date.UTC(2027, 0, 9)
+  const expiry = Date.now() + 30 * 86_400_000
   t.mock.timers.setTime(expiry - 1000)
   assert.deepEqual(read('recent_voice_log').map(r => r.transcript), ['보고서 확인해 줘'])
   assert.equal(read('recent_voice_requests').length, 1)

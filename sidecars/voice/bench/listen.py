@@ -79,11 +79,12 @@ def measure(recognize):
         pcm, mid, gaps = parts
         if args.queue and len(pcm) > 160000:
             continue
-        pauses.extend(complete(pcm[:end]) for end, gap in gaps if gap >= 300)
+        pauses.extend(complete(pcm[:end]) for end, gap in gaps if gap >= 1000)
         early += complete(pcm[:mid])
         start = perf_counter()
-        missed += not complete(pcm)
-        turn.append(300 + (perf_counter() - start) * 1000)
+        incomplete = not complete(pcm)
+        missed += incomplete
+        turn.append(1000 + (perf_counter() - start) * 1000 + 2000 * incomplete)
         start = perf_counter()
         text = recognize(pcm)["text"]
         asr.append((perf_counter() - start) * 1000)

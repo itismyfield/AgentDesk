@@ -37,7 +37,7 @@ async function room(t: TestContext, overrides: {
     async say(userId = 'owner', pcm16 = Buffer.alloc(640, 12)) {
       await receive({ type: 'frame', generation: 1, userId, pcm16 })
       await receive({ type: 'speechEnd', generation: 1, userId })
-      t.mock.timers.tick(350)
+      t.mock.timers.tick(1000)
       await setImmediate()
     },
   }
@@ -116,13 +116,23 @@ test('voice_silero_keeps_quiet_speech_and_rejects_loud_noise', async t => {
   assert.deepEqual(f.output, ['작업 42 확인/작업'])
 })
 
+test('voice_pause_under_one_second_keeps_the_sentence_together', async t => {
+  const f = await room(t, { transcribe: async pcm => draft(pcm.length === 1280 ? '작업 42 확인' : '일부분') })
+  await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) })
+  t.mock.timers.tick(999)
+  await setImmediate()
+  assert.deepEqual(f.external, [])
+  await f.say()
+  assert.deepEqual(f.output, ['작업 42 확인/작업'])
+})
+
 test('voice_silero_tail_keeps_last_packet_deadline', async t => {
   const tail = Buffer.alloc(640, 2)
   const f = await room(t, { detect: async pcm => pcm.length ? [] : [[0.8, tail]] })
   await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: tail })
   t.mock.timers.tick(100)
   await f.receive({ type: 'speechEnd', generation: 1, userId: 'owner' })
-  t.mock.timers.tick(199)
+  t.mock.timers.tick(899)
   await setImmediate()
   assert.deepEqual(f.output, [])
   t.mock.timers.tick(1)
