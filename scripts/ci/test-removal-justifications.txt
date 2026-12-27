@@ -46,6 +46,7 @@ adk-engine services::maintenance::jobs::worktree_orphan_sweep::git_pointer_fallb
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::onboarding::role_map_retirement_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime config::disk_write::tests::an_unchanged_injected_mcp_server_is_not_written | removed | Refs #9307 주입 서버 제거 도우미를 없애고, 자동 주입·명시·편집 값 보존은 실제 파일 저장 시험에서 확인한다.
 adk-runtime config::runtime_settings::herdr_terminate_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime config::session_hosts::migration::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-runtime config::session_hosts::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
