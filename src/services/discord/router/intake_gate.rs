@@ -1,9 +1,8 @@
 use super::super::queue_reactions;
 use super::super::*;
 use super::intake_queue_transaction::{
-    IntakeQueueCommitOptions, IntakeQueueCommitOutcome, IntakeQueueCommitSource,
-    IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
-    commit_soft_intervention_transaction,
+    IntakeQueueCommitOutcome, IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy,
+    SoftInterventionCommitRequest, commit_soft_intervention_transaction,
 };
 use crate::logging::intake_stage::{self, Span};
 
@@ -169,7 +168,10 @@ pub(in crate::services::discord) async fn handle_event(
                 {
                     return Ok(());
                 }
-                if super::message_handler::handle_refusal_choice(ctx, component, data).await?
+                let refused = super::super::safety_refusal::component(ctx, component, data, async || {
+                    commands::clear_from_component(ctx, component, data).await
+                });
+                if refused.await?
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
                 {
                     return Ok(());
@@ -463,7 +465,6 @@ pub(in crate::services::discord) async fn handle_event(
             } else {
                 IntakePromptOrigin::from_discord_message(new_message)
             };
-            let preserve_on_cancel = false;
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
             }
@@ -476,13 +477,10 @@ pub(in crate::services::discord) async fn handle_event(
                 token: &data.token,
             };
             let attachments = super::message_handler::describe_attachments(new_message);
-            let mut attachment_local_permit = None;
-            let mut admitted_attachment_submission = None;
-            if !attachments.is_empty() {
-                let has_reply_boundary = new_message.message_reference.is_some();
-                let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
-                let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
-                let submission = super::IntakeSubmission {
+            let has_reply_boundary = new_message.message_reference.is_some();
+            let merge_consecutive = false;
+            let new_submission = |origin, text: &str, reply_context, attachments, preloaded_uploads| {
+                super::IntakeSubmission {
                     provider: data.provider.clone(),
                     request: super::IntakeRequest {
                         intake_outbox_id: None,
@@ -495,20 +493,32 @@ pub(in crate::services::discord) async fn handle_event(
                         reply_to_user_message: false,
                         defer_watcher_resume: false,
                         wait_for_completion: false,
-                        merge_consecutive: false,
-                        reply_context: reply_context.clone(),
+                        merge_consecutive,
+                        reply_context,
                         has_reply_boundary,
                         dm_hint: Some(false),
-                        turn_kind,
+                        turn_kind: super::TurnKind::Foreground,
                         prompt_origin,
-                        preserve_on_cancel,
+                        preserve_on_cancel: false,
                     },
-                    origin: super::IntakeOrigin::RawAttachment,
+                    origin,
                     has_nonportable_uploads: false,
-                    attachments: attachments.clone(),
-                    preloaded_uploads: Vec::new(),
+                    attachments,
+                    preloaded_uploads,
                     owner: None,
-                };
+                }
+            };
+            let mut attachment_local_permit = None;
+            let mut admitted_attachment_submission = None;
+            if !attachments.is_empty() {
+                let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
+                let submission = new_submission(
+                    super::IntakeOrigin::RawAttachment,
+                    text,
+                    reply_context,
+                    attachments,
+                    Vec::new(),
+                );
                 let attachments = Span::start(message, "attachments_route");
                 let admission = super::admit_text_intake(&deps, &submission).await;
                 let placement = super::resolve_attachment_admission(admission);
@@ -605,7 +615,7 @@ pub(in crate::services::discord) async fn handle_event(
                 .await;
                 upload_records_appended_to_session =
                     append_pending_uploads(&data.shared, channel_id, &upload_records).await;
-                let command = super::message_handler::handle_text_command(
+                let command = commands::handle_text_command(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
                 let handled = scope_intake_reads(false, command).await?;
@@ -619,18 +629,10 @@ pub(in crate::services::discord) async fn handle_event(
 
             restore.finish("checked");
 
-            let (has_reply_boundary, reply_context) =
-                if let Some(admitted) = admitted_attachment_submission.as_ref() {
-                    (
-                        admitted.request.has_reply_boundary,
-                        admitted.request.reply_context.clone(),
-                    )
-                } else {
-                    let has_reply_boundary = new_message.message_reference.is_some();
-                    let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
-                    (has_reply_boundary, reply_context)
-                };
-            let merge_consecutive = false;
+            let reply_context = match admitted_attachment_submission {
+                Some(admitted) => admitted.request.reply_context,
+                None => build_reply_context(&ctx.http, channel_id, new_message).await,
+            };
             let live = busy_inject::LiveText {
                 channel_id,
                 message: new_message,
@@ -663,12 +665,9 @@ pub(in crate::services::discord) async fn handle_event(
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::ReconcileGate,
                         intervention: busy_queue::spec(&live),
-                        options: IntakeQueueCommitOptions {
-                            pending_reaction: IntakeQueuePendingReactionPolicy::Static(
-                                queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-                            ),
-                            ..IntakeQueueCommitOptions::default()
-                        },
+                        pending_reaction: IntakeQueuePendingReactionPolicy::Static(
+                            queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
+                        ),
                     },
                 )
                 .await;
@@ -695,7 +694,7 @@ pub(in crate::services::discord) async fn handle_event(
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::DrainMode,
                         intervention: busy_queue::spec(&live),
-                        options: IntakeQueueCommitOptions::default(),
+                        pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
                     },
                 )
                 .await;
@@ -741,55 +740,21 @@ pub(in crate::services::discord) async fn handle_event(
                     new_message.id,
                 );
             };
-            let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
-
             let preloaded_uploads = if upload_records_appended_to_session {
                 Vec::new()
             } else {
                 upload_records.clone()
             };
-            let submission = if let Some(mut admitted) = admitted_attachment_submission {
-                admitted.request.user_text = text.to_string();
-                admitted.request.merge_consecutive = merge_consecutive;
-                admitted.request.reply_context = reply_context;
-                admitted.request.has_reply_boundary = has_reply_boundary;
-                admitted.request.turn_kind = turn_kind;
-                admitted.origin = super::IntakeOrigin::LiveMessage;
-                admitted.attachments.clear();
-                admitted.preloaded_uploads = preloaded_uploads;
-                admitted
-            } else {
-                super::IntakeSubmission {
-                    provider: data.provider.clone(),
-                    request: super::IntakeRequest {
-                        intake_outbox_id: None,
-                        channel_id,
-                        user_msg_id: new_message.id,
-                        source_message_ids: Vec::new(),
-                        request_owner: user_id,
-                        request_owner_name: user_name.to_string(),
-                        user_text: text.to_string(),
-                        reply_to_user_message: false,
-                        defer_watcher_resume: false,
-                        wait_for_completion: false,
-                        merge_consecutive,
-                        reply_context,
-                        has_reply_boundary,
-                        dm_hint: Some(false),
-                        turn_kind,
-                        prompt_origin,
-                        preserve_on_cancel,
-                    },
-                    origin: super::IntakeOrigin::LiveMessage,
-                    has_nonportable_uploads: false,
-                    attachments: Vec::new(),
-                    preloaded_uploads,
-                    owner: None,
-                }
-            };
+            let submission = new_submission(
+                super::IntakeOrigin::LiveMessage,
+                text,
+                reply_context,
+                Vec::new(),
+                preloaded_uploads,
+            );
             use tracing::Instrument as _;
             if let Some(permit) = attachment_local_permit {
-                super::finish_admitted_text_intake(&deps, permit, submission)
+                super::intake_dispatch::finish_admitted_local(&deps, permit, submission)
                     .instrument(trace)
                     .await?;
                 checkpoint();

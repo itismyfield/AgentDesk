@@ -27,8 +27,8 @@ pub(super) use intake_dispatch::prepare_catch_up_uploads;
 pub(in crate::services::discord) use intake_dispatch::replay_admission;
 pub(crate) use intake_dispatch::{
     IntakeOrigin, IntakeSubmission, SourceDisposition, admit_text_intake,
-    dispatch_live_text_intake, dispatch_skill_intake, finish_admitted_text_intake,
-    finish_nonlocal_attachment_admission, resolve_attachment_admission, start_owner_front,
+    dispatch_live_text_intake, dispatch_skill_intake, finish_nonlocal_attachment_admission,
+    resolve_attachment_admission, start_owner_front,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
@@ -40,7 +40,7 @@ pub(super) use intake_gate::{
 pub(super) use message_handler::set_hosted_tui_promote_busy_for_tests;
 pub(super) use message_handler::{
     IntakeDeps, hosted_tui_promote_readiness_blocked, start_headless_turn,
-    start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
+    start_reserved_headless_turn_with_owner,
 };
 pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core};
 pub(in crate::services::discord) use ports::ROUTER_PORTS;
