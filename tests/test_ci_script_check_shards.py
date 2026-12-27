@@ -25,6 +25,7 @@ from tests import test_ci_script_checks_registry as registry
 
 
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
+MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 JUDGE_JOB = "required_contexts"
 
 
