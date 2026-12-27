@@ -645,15 +645,15 @@ impl HostReading {
             .filter(|prior| prior.turn == next.turn)
             .and_then(|prior| prior.working_from)
             .filter(|(generation, _)| *generation == guard.generation);
-        next.working_from = match next.status.as_ref().map(|s| s.state) {
+        let known = answer.0.activity != Activity::Unknown;
+        next.working_from = match next.status.as_ref() {
             None => baseline,
-            Some(Working) if baseline.is_some() => baseline,
-            _ if answer.0.activity == Activity::Unknown => None,
-            Some(Working) => guard.facts().map(|facts| {
+            Some(status) if status.rests() => known.then_some((guard.generation, guard.through)),
+            Some(_) if baseline.is_some() || !known => baseline,
+            Some(_) => guard.facts().map(|facts| {
                 let from = facts.last_closed_range().map_or(0, |(_, end)| end);
                 (guard.generation, from)
             }),
-            _ => Some((guard.generation, guard.through)),
         };
         let next = Arc::new(next);
         let status = next.status.as_ref();
@@ -670,14 +670,13 @@ impl HostReading {
             stamp.revision = guard.revision;
         }
         if let Some(status) = status {
-            if status.state == Working
-                && let Some((_, from)) = next.working_from
-                && let Some(((open, _), _)) = stamp.closed.as_ref().ok().and_then(|end| end.range)
-                && open >= from
-            {
-                return answer;
-            }
+            let closed = stamp.closed.as_ref().ok().and_then(|end| end.range);
+            let finished = matches!(
+                (next.working_from, closed),
+                (Some((_, from)), Some(((open, _), _))) if open >= from
+            );
             answer.0 = match (status.state, status.kind) {
+                (Working, _) if finished => answer.0,
                 (Working, _) => observed(Activity::Busy, "osc_working"),
                 (Blocked, Some(BlockedKind::Permission)) => {
                     observed(Activity::Busy, "osc_permission")

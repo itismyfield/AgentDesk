@@ -1097,6 +1097,37 @@ fn osc7501_thread_background_shell_stops_typing_until_the_notification_turn_pg()
 }
 
 #[test]
+fn osc7501_permission_does_not_keep_a_finished_background_turn_busy_pg() {
+    use crate::services::discord::turn_presence::activity::{
+        Reading,
+        tests::{end, write},
+    };
+    let id = 71_341_840;
+    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
+    presence_runtime(id).block_on(async {
+        let rig = Rig::new(id, true, false).await;
+        let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
+        let read = || Reading::supervised_for_tests(&rig.shared, rig.channel);
+        core.world().sessions[1].report("working");
+        assert_eq!(read().await.observed.activity, Activity::Busy);
+        let shell = serde_json::json!({
+            "type":"assistant", "uuid":"b", "apiBlockIndex":0,
+            "message":{"id":"b", "role":"assistant", "stop_reason":"tool_use",
+                "content":[{"type":"tool_use", "id":"shell", "name":"Bash",
+                    "input":{"command":"sleep 45", "run_in_background":true}}]}
+        });
+        write(&path, &[shell]);
+        core.world().sessions[1].ask("permission", "Allow Bash?");
+        assert_eq!(read().await.observed.reason, "osc_permission");
+        core.world().sessions[1].report("working");
+        assert_eq!(read().await.observed.reason, "osc_working");
+        write(&path, &[end()]);
+        assert_eq!(read().await.observed.activity, Activity::Idle);
+        rig.close().await;
+    });
+}
+
+#[test]
 fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
     use crate::services::discord::health::{HealthRegistry, runtime_registry};
     use crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_BUSY_FOR_TESTS;
