@@ -79,6 +79,8 @@ adk-runtime services::codex_tui::rollout_tail::tests::task_complete_waits_for_pe
 adk-runtime services::codex_tui::rollout_tail::tests::terminal_drain_holds_final_line_without_newline | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::tool_search_pause_does_not_emit_premature_done | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 adk-runtime services::codex_tui::rollout_tail::tests::two_segments_with_long_pause_emits_full_response | removed | [platform=windows] #9307: Codex 롤아웃 읽기가 unix 전용인 Herdr 정산 상태를 요구해 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
+adk-runtime services::observability::relay_signal_alert::tests::* | removed | #9307 #11789 안내 문구와 상태 목록, 사라진 다중 신호의 가상 기본값만 대조한다. 실제 경고 횟수와 이벤트, 이전 자료 집계는 남긴다.
+adk-runtime services::observability::turn_lifecycle::tests::* | removed | #9307 #11789 내부 표기 정규화 예시만 반복한다. 생명주기 저장과 조회는 남긴다.
 adk-runtime services::provider::cancel_token_cleanup::executor::tests::* | removed | #11789 대상 없는 취소의 내부 카운터만 확인한다. 권한 거부와 실패 후 재시도는 남긴다.
 adk-runtime services::provider::channel_rules::tests::* | removed | #11789 설정 오타별 경고 문구와 기본값을 반복한다. 이전 바인딩과 실제 라우팅은 남긴다.
 adk-runtime services::provider::provider_conformance_invariant_tests::* | removed | #11789 이미 등록 정보에서 확인한 agy 실행 파일 이름만 다시 대조한다.
@@ -132,3 +134,4 @@ agentdesk services::discord::dl_turn_finalizer_tests::idle_queue_backlog_tests::
 agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::* | removed | #11789 관측 사유 표와 모의 바인딩 순서, 읽기 횟수와 내부 탐침 실행 여부를 고정한다.
 agentdesk services::discord::router::intake_dispatch::queued::decision_tests::held_input_wakes_when_its_blocked_route_changes_pg | removed | [platform=windows] #9307: TEST_WHY held_input_wakes_when_its_blocked_route_changes_pg keep: 막힌 입력을 주인이 다시 시작하는 경로는 unix에만 있고, V1 대기열은 지워졌다. unix 시험은 그대로 둔다.
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
+agentdesk services::discord::stall_recovery::ke_queue_tests::hang_forensics::* | removed | #9307 #11789 진단 문자열과 내부 시간 변환, 판정표 및 경계 시험의 개별 사례를 반복한다. 실제 연결 실패와 응답, 런타임 정지 판정표와 시간 경계는 남긴다.
