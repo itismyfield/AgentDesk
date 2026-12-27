@@ -11,6 +11,8 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
+use crate::services::channel_roles::config_projection::{known_thread_parent, remember_thread_parent};
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
 pub struct SharedData {
@@ -88,10 +90,7 @@ impl SharedData {
     pub async fn return_intake_input(
         &self,
         channel_id: ChannelId,
-        (uploads, was_cleared): (
-            crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-            Option<bool>,
-        ),
+        (uploads, was_cleared): (PendingUploads, Option<bool>),
     ) -> bool {
         let mut data = self.core.lock().await;
         let Some(session) = data.sessions.get_mut(&channel_id) else {
@@ -116,7 +115,7 @@ impl SharedData {
             .channel_fast_modes
             .get(&channel_id.get().to_string())
             .or_else(|| {
-                crate::services::channel_roles::config_projection::known_thread_parent(channel_id)
+                known_thread_parent(channel_id)
                     .map(ChannelId::new)
                     .and_then(|parent| settings.channel_fast_modes.get(&parent.get().to_string()))
             })
