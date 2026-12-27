@@ -64,40 +64,10 @@ pub(crate) enum RelayReceiptBegin {
     Respond(RelayReceiptResponse),
 }
 
-#[derive(Clone, Debug)]
-enum RelayReceiptEntry {
-    InFlight {
-        pin: RelayReceiptPin,
-        updated_at: DateTime<Utc>,
-    },
-    Accepted {
-        pin: RelayReceiptPin,
-        response: RelayReceiptResponse,
-        updated_at: DateTime<Utc>,
-    },
-    Failed {
-        pin: RelayReceiptPin,
-        response: RelayReceiptResponse,
-        updated_at: DateTime<Utc>,
-    },
-}
-
-impl RelayReceiptEntry {
-    fn pin(&self) -> &RelayReceiptPin {
-        match self {
-            Self::InFlight { pin, .. } | Self::Accepted { pin, .. } | Self::Failed { pin, .. } => {
-                pin
-            }
-        }
-    }
-
-    fn updated_at(&self) -> DateTime<Utc> {
-        match self {
-            Self::InFlight { updated_at, .. }
-            | Self::Accepted { updated_at, .. }
-            | Self::Failed { updated_at, .. } => *updated_at,
-        }
-    }
+struct RelayReceiptEntry {
+    pin: RelayReceiptPin,
+    response: Option<RelayReceiptResponse>,
+    updated_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Default)]
@@ -137,23 +107,17 @@ impl RelayReceiptLedger {
             .unwrap_or_else(|error| error.into_inner());
         prune_entries(&mut entries, now);
         if let Some(existing) = entries.get(&request_id) {
-            if existing.pin() != &pin {
+            if existing.pin != pin {
                 return RelayReceiptBegin::Respond(error_response(
                     StatusCode::CONFLICT,
                     "relay request id was reused with different routing inputs or payload",
                 ));
             }
-            return match existing {
-                RelayReceiptEntry::Accepted { response, .. }
-                | RelayReceiptEntry::Failed { response, .. } => {
-                    RelayReceiptBegin::Respond(response.clone())
-                }
-                RelayReceiptEntry::InFlight { .. } => RelayReceiptBegin::Respond(
-                    validate_freshness(headers, now).err().unwrap_or_else(|| {
-                        error_response(StatusCode::TOO_EARLY, "relay request is already in flight")
-                    }),
-                ),
-            };
+            return RelayReceiptBegin::Respond(existing.response.clone().unwrap_or_else(|| {
+                validate_freshness(headers, now).err().unwrap_or_else(|| {
+                    error_response(StatusCode::TOO_EARLY, "relay request is already in flight")
+                })
+            }));
         }
 
         if !freshness_headers_present(headers) {
@@ -168,8 +132,9 @@ impl RelayReceiptLedger {
 
         entries.insert(
             request_id.clone(),
-            RelayReceiptEntry::InFlight {
+            RelayReceiptEntry {
                 pin: pin.clone(),
+                response: None,
                 updated_at: now,
             },
         );
@@ -183,7 +148,7 @@ impl RelayReceiptLedger {
         status: StatusCode,
         body: Value,
     ) {
-        self.finish(ticket, status, body, true);
+        self.finish(ticket, status, body);
     }
 
     pub(crate) fn finish_failed(
@@ -192,32 +157,24 @@ impl RelayReceiptLedger {
         status: StatusCode,
         body: Value,
     ) {
-        self.finish(ticket, status, body, false);
+        self.finish(ticket, status, body);
     }
 
     pub(crate) fn abandon(&self, ticket: RelayReceiptTicket) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(RelayReceiptEntry::InFlight { pin, .. }) = entries.get(&ticket.request_id)
-            && pin == &ticket.pin
+        if let Some(entry) = entries.get(&ticket.request_id)
+            && entry.response.is_none()
+            && entry.pin == ticket.pin
         {
             entries.remove(&ticket.request_id);
         }
     }
 
-    fn finish(&self, ticket: RelayReceiptTicket, status: StatusCode, body: Value, accepted: bool) {
-        let response = RelayReceiptResponse { status, body };
-        let entry = if accepted {
-            RelayReceiptEntry::Accepted {
-                pin: ticket.pin,
-                response,
-                updated_at: Utc::now(),
-            }
-        } else {
-            RelayReceiptEntry::Failed {
-                pin: ticket.pin,
-                response,
-                updated_at: Utc::now(),
-            }
+    fn finish(&self, ticket: RelayReceiptTicket, status: StatusCode, body: Value) {
+        let entry = RelayReceiptEntry {
+            pin: ticket.pin,
+            response: Some(RelayReceiptResponse { status, body }),
+            updated_at: Utc::now(),
         };
         self.entries
             .lock()
@@ -292,7 +249,7 @@ pub(crate) fn reply_window_closed(headers: &HeaderMap, now: DateTime<Utc>) -> bo
 
 fn prune_entries(entries: &mut BTreeMap<String, RelayReceiptEntry>, now: DateTime<Utc>) {
     let retention = chrono::Duration::from_std(LEDGER_RETENTION).expect("retention fits chrono");
-    entries.retain(|_, entry| now - entry.updated_at() <= retention);
+    entries.retain(|_, entry| now - entry.updated_at <= retention);
 }
 
 fn error_response(status: StatusCode, error: &str) -> RelayReceiptResponse {
