@@ -15,7 +15,6 @@ pub use provider_session_selector::{ProviderSessionIds, load_provider_session_id
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
 pub mod recorded_turn;
-#[cfg(unix)]
 #[path = "dispatched_sessions/rotation_selector.rs"]
 pub mod rotation_selector;
 pub mod termination;

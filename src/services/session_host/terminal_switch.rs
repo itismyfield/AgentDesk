@@ -25,7 +25,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, end_terminal_move, surfaces, terminal_moves, terminals,
+    TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
 };
 use crate::services::provider::ProviderKind;
 
@@ -51,14 +51,7 @@ pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
 async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
     loop {
         let seen = changes();
-        let mut saved = Restored::default();
-        for (channel, read) in surfaces(pool).await? {
-            let mode = read.map(|surface| {
-                saved.ranges.insert(channel, surface.ranges);
-                surface.mode
-            });
-            saved.modes.insert(channel, mode);
-        }
+        let mut saved = super::surface_policy::saved_surfaces(pool).await?;
         let mut moves = HashMap::new();
         for (channel, moved) in terminal_moves(pool).await? {
             match moved {

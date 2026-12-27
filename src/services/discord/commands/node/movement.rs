@@ -5,7 +5,8 @@ use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
-use adk_discord::services::discord::native_owners::IdleResult;
+use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
+type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
 use adk_discord::services::discord::shared_state::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
@@ -218,6 +219,7 @@ pub(super) async fn apply(
     runtime: IdleClear<'_>,
     pick: &NodePickerPending,
     next: Option<&str>,
+    direct: bool,
     cleared: &mut bool,
 ) -> Result<WriteOutcome> {
     let shared = runtime.1;
@@ -225,7 +227,18 @@ pub(super) async fn apply(
     let _gate = shared.dispatch.admission_gate(parent).try_write_owned()?;
     let pool = shared.pg_pool.as_ref().context("PG unavailable")?;
     let provider = &pick.provider;
-    ensure!(provider == shared.provider.as_str() && shared.provider != ProviderKind::Antigravity);
+    ensure!(provider == shared.provider.as_str());
+    if shared.provider == ProviderKind::Antigravity {
+        ensure!(
+            cutover::with_boot_channels(
+                |boot| boot.is_some_and(|b| b.agy_channels().contains(&parent))
+            ),
+            Blocked {
+                channel: parent,
+                reason: "agy 채널의 ACP 등록을 확인해 주세요."
+            }
+        );
+    }
     let mut tx = pool.begin().await?;
     let channels = family(&mut tx, runtime, parent).await?;
     for channel in &channels {
@@ -244,6 +257,40 @@ pub(super) async fn apply(
         .map(|o| o.owner_instance_id.as_str())
         .or_else(|| home.as_ref()?.home_instance_id.as_deref())
         .unwrap_or(&default);
+    if direct && shared.provider != ProviderKind::Antigravity {
+        use crate::services::discord::runtime_store::channel_prefs::{surfaces, terminal_moves};
+        use crate::services::session_host::terminal_choice::Mode;
+        ensure!(
+            cutover::intake_route::configured_home(provider, parent).is_some(),
+            Blocked {
+                channel: parent,
+                reason: "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요."
+            }
+        );
+        let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
+        let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
+        let mut inherited = None;
+        for &channel in &channels {
+            ensure!(
+                !moves.iter().any(|(id, _)| *id == channel),
+                Blocked {
+                    channel,
+                    reason: SWITCHING
+                }
+            );
+            let mode = saved
+                .get(&channel)
+                .map_or(Ok(None), |r| r.as_ref().map(|surface| surface.mode));
+            ensure!(
+                matches!(mode, Ok(value) if value.or(inherited) == Some(Mode::Stream)),
+                Blocked {
+                    channel,
+                    reason: STREAM_REQUIRED
+                }
+            );
+            inherited = Some(Mode::Stream);
+        }
+    }
     let targets = idle_targets(&mut tx, runtime, &channels, old).await?;
     let proofs = clear(runtime, old, &targets, pick.owner)
         .await

@@ -251,7 +251,7 @@ impl CommandBot {
 
     async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
         let gateway = self.gateway(data).await?;
-        if name == "allowall" && self.cluster.is_clustered() {
+        if matches!(name, "allowall" | "node") && self.cluster.is_clustered() {
             return Ok(gateway.ok_or(())? == self.cluster.instance_id());
         }
         let (shared, provider) = (&data.shared, &data.provider);

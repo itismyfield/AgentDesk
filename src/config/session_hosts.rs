@@ -139,7 +139,7 @@ pub fn audit_tui_hosts(config: &Config) -> Result<()> {
     if let Some(error) = assignments.held.values().next() {
         anyhow::bail!("{error}");
     }
-    if assignments.default.is_none() {
+    if !cfg!(windows) && assignments.default.is_none() {
         let unassigned = assignments.unassigned_tui_channels(config);
         ensure!(
             unassigned.is_empty(),

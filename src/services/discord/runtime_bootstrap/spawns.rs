@@ -237,7 +237,11 @@ fn periodic_catch_up_interval() -> std::time::Duration {
 pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
     use crate::services::agy_acp::dialect::Dialect;
     use crate::services::discord::outbound::o_writer_io::agy::recovery;
-    let streams = Dialect::named(shared.provider.as_str()).is_some_and(Dialect::streams);
+    let streams = Dialect::named(shared.provider.as_str()).is_some_and(|d| {
+        d.streams()
+            || crate::services::tui_o::cutover::boot_snapshot()
+                .is_some_and(|boot| boot.agy_acp_enabled())
+    });
     let Some(http) = shared.serenity_http_or_token_fallback().filter(|_| streams) else {
         return;
     };

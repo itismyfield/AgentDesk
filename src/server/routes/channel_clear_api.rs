@@ -7,7 +7,6 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::AppState;
-#[cfg(unix)]
 use super::auth::tailnet_peer::from_registered_node;
 use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
@@ -20,7 +19,6 @@ use poise::serenity_prelude::ChannelId;
 pub struct ChannelClearBody {
     pub reason: String,
     pub provider: Option<String>,
-    #[cfg(unix)]
     pub idle_family: Option<Vec<u64>>,
 }
 
@@ -28,8 +26,8 @@ pub async fn clear_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     principal: Option<Extension<RequestPrincipal>>,
-    #[cfg(unix)] headers: axum::http::HeaderMap,
-    #[cfg(unix)] peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    headers: axum::http::HeaderMap,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Reply {
     let (channel_id, body) = match channel_request(&channel_id, body) {
@@ -47,7 +45,6 @@ pub async fn clear_channel(
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
     let actor = format!("api:{caller}");
-    #[cfg(unix)]
     if let Some(ids) = body.idle_family {
         use crate::services::{
             discord::commands::node::movement::verify_family, session_forwarding,

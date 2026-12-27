@@ -521,3 +521,27 @@ pub(crate) async fn cmd_discord_read(
     print_json(&value);
     Ok(())
 }
+
+#[cfg(windows)]
+pub(crate) async fn relay_ready(provider: &str) -> bool {
+    use crate::services::agy_acp::dialect::Dialect;
+    use crate::services::onboarding::{dependencies, require_provider};
+    let Some(dialect) = Dialect::named(provider) else {
+        return false;
+    };
+    if require_provider(dialect.id()).await.is_err() {
+        return false;
+    }
+    if !dialect.streams() {
+        return true;
+    }
+    static ADAPTERS: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    *ADAPTERS
+        .get_or_init(|| async {
+            dependencies::windows_programs()
+                .await
+                .iter()
+                .all(|row| row.state == dependencies::ProgramState::Ready)
+        })
+        .await
+}

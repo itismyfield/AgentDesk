@@ -211,7 +211,7 @@ where
         return settled;
     };
     let streams = *provider != ProviderKind::Antigravity;
-    if !streams && !snapshot.agy_home() {
+    if !streams && !snapshot.agy_acp_enabled() {
         return settled;
     }
     let node = crate::config::session_hosts::local_node();
@@ -243,12 +243,12 @@ where
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
             continue;
         };
-        let Some((gate, epoch)) = fence(&snapshot, provider, channel) else {
-            continue;
-        };
         if !streams && !selected_destination(&snapshot, channel).await {
             continue;
         }
+        let Some((gate, epoch)) = fence(&snapshot, provider, channel) else {
+            continue;
+        };
         let scope_root = root.to_owned();
         let candidate = tokio::task::spawn_blocking(move || {
             let within = dir

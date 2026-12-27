@@ -250,17 +250,7 @@ fn sites(
         }
     };
     let mut sites = BTreeMap::new();
-    for (id, provider, channel, home) in agent_bindings(config) {
-        if home.is_some() && home != preferred {
-            let provider = channel.provider().unwrap_or_else(|| provider.to_owned());
-            ensure!(
-                !matches!(
-                    provider.trim().to_ascii_lowercase().as_str(),
-                    "antigravity" | "agy"
-                ),
-                "agy channel {id} does not support non-preferred o_home"
-            );
-        }
+    for (id, _, _, home) in agent_bindings(config) {
         if !selected.contains(&id) {
             continue;
         }

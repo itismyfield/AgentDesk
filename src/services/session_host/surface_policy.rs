@@ -25,6 +25,38 @@ pub fn mode(channel: u64) -> Result<Mode, String> {
     }
 }
 
+pub(super) async fn saved_surfaces(
+    pool: &sqlx::PgPool,
+) -> Result<super::terminal_choice::Restored, String> {
+    use super::terminal_choice::Restored;
+    use crate::services::discord::runtime_store::channel_prefs::surfaces;
+    let mut saved = Restored::default();
+    for (channel, read) in surfaces(pool).await? {
+        let mode = read.map(|surface| {
+            saved.ranges.insert(channel, surface.ranges);
+            surface.mode
+        });
+        saved.modes.insert(channel, mode);
+    }
+    Ok(saved)
+}
+
+#[cfg(windows)]
+pub async fn restore_mode(pool: &sqlx::PgPool, channel: u64) -> Result<(), String> {
+    use crate::services::discord::runtime_store::channel_prefs::terminal_moves;
+    let seen = super::terminal_choice::changes();
+    let mut saved = saved_surfaces(pool).await?;
+    for (id, _) in terminal_moves(pool).await? {
+        saved
+            .modes
+            .insert(id, Err("channel mode change pending".into()));
+    }
+    if !saved.install(seen) || !relayed(channel) {
+        return Err("Windows requires a saved stream mode".into());
+    }
+    Ok(())
+}
+
 pub fn relayed(channel: u64) -> bool {
     mode(channel) == Ok(Mode::Stream)
 }

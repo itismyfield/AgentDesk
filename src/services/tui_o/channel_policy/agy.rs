@@ -68,7 +68,10 @@ impl BootChannels {
     }
 
     pub fn agy_home(&self) -> bool {
-        self.fallback_site == Site::Home && !self.agy.channels.is_empty()
+        self.agy.channels.iter().any(|&id| {
+            self.site(id) == &Site::Home
+                || self.execution(id).is_some_and(|view| view.permit.is_ok())
+        })
     }
 
     pub fn agy_channels(&self) -> &BTreeSet<u64> {
@@ -80,7 +83,7 @@ impl BootChannels {
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
-        if !self.agy_home() || self.provider_conflict(destination) {
+        if self.provider_conflict(destination) {
             return None;
         }
         let logical_channel = if self.agy_selected(destination) {
@@ -104,6 +107,20 @@ impl BootChannels {
         })
     }
 
+    pub fn agy_destinations(&self) -> Vec<u64> {
+        let children = self
+            .agy
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.agy
+            .channels
+            .iter()
+            .copied()
+            .chain(children.iter().filter_map(|(&id, child)| child.map(|_| id)))
+            .collect()
+    }
+
     fn agy_thread(&self, destination: u64) -> Option<AgyThread> {
         self.agy
             .children
@@ -121,15 +138,13 @@ impl BootChannels {
 
     pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
         let destination = channel.id.get();
-        if !self.agy_home()
-            || self.configured_binding(destination)
-            || self.child(destination).is_some()
-        {
+        if self.configured_binding(destination) || self.child(destination).is_some() {
             return false;
         }
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
         if let Some(parent) = parent {
+            self.resolve_child(destination, parent, None, false);
             remember_thread_parent(channel.id, ChannelId::new(parent));
         }
         let created = channel

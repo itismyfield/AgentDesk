@@ -715,6 +715,10 @@ pub(super) fn spawn_execution(
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
 ) {
+    if *provider == ProviderKind::Antigravity {
+        install_thread_lookup(shared, provider);
+        return;
+    }
     let Some(shadow) = ShadowProvider::parse(provider.as_str()) else {
         return;
     };

@@ -7,6 +7,14 @@ use sqlx::PgPool;
 static ACTIVE_INTAKE_WORKER_PROVIDERS: LazyLock<RwLock<BTreeSet<String>>> =
     LazyLock::new(|| RwLock::new(BTreeSet::new()));
 
+const DIRECT_RELAY: &str = "direct_relay_v1";
+
+pub fn direct_relay(node: &Value) -> bool {
+    node["capabilities"]["intake_worker"]["features"]
+        .as_array()
+        .is_some_and(|features| features.iter().any(|feature| feature == DIRECT_RELAY))
+}
+
 const PRESERVE_ON_CANCEL_V1: &str = "preserve_on_cancel_v1";
 
 static ROUTING_OWNER: LazyLock<RwLock<[BTreeSet<String>; 2]>> =
@@ -221,12 +229,30 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     drop(candidates);
     super::machine_resources::publish(&mut capabilities);
     let providers = active_intake_worker_providers();
+    let features = vec![
+        PRESERVE_ON_CANCEL_V1,
+        "execution_requirements_v1",
+        super::attachment_transfer::CAPABILITY,
+    ];
+    #[cfg(windows)]
+    let (providers, features) = {
+        let mut features = features;
+        features.push(DIRECT_RELAY);
+        let mut providers = providers;
+        let node = json!({"status":"online", "capabilities":capabilities});
+        let now = chrono::Utc::now().timestamp_millis();
+        let owner = ROUTING_OWNER.read().unwrap_or_else(|e| e.into_inner());
+        providers.retain(|p| {
+            owner[1].contains(p) && super::readiness::evaluate(&node, p, None, now).eligible
+        });
+        (providers, features)
+    };
     capabilities.insert(
         "intake_worker".to_string(),
         json!({
             "enabled": !providers.is_empty(),
             "providers": providers,
-            "features": [PRESERVE_ON_CANCEL_V1, "execution_requirements_v1", super::attachment_transfer::CAPABILITY],
+            "features": features,
         }),
     );
     let owner = ROUTING_OWNER.read().unwrap_or_else(|e| e.into_inner());
@@ -293,6 +319,9 @@ pub fn node_supports_intake_request(
 fn node_intake_worker<'a>(node: &'a Value, provider: &str) -> Option<&'a Value> {
     let provider = provider.trim().to_ascii_lowercase();
     if provider.is_empty() {
+        return None;
+    }
+    if node["capabilities"]["execution_readiness"]["os"] == "windows" && !direct_relay(node) {
         return None;
     }
     let intake_worker = node.get("capabilities")?.get("intake_worker")?;

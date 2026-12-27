@@ -70,7 +70,6 @@ pub(super) struct Choices {
     changes: u64,
 }
 
-#[cfg(unix)]
 #[derive(Default)]
 pub(super) struct Restored {
     pub(super) modes: HashMap<u64, SavedMode>,
@@ -80,7 +79,6 @@ pub(super) struct Restored {
     pub(super) resting: Option<u64>,
 }
 
-#[cfg(unix)]
 impl Restored {
     pub(super) fn install(self, seen: u64) -> bool {
         let mut choices = choices();
@@ -98,7 +96,6 @@ impl Restored {
     }
 }
 
-#[cfg(unix)]
 pub(super) fn changes() -> u64 {
     choices().changes
 }

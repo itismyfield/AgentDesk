@@ -4,6 +4,19 @@ use crate::services::discord::{
     health::resolve_intake_worker_runtime, router::execute_intake_turn_core,
 };
 
+#[cfg(windows)]
+async fn relay_ready(provider: &str) -> bool {
+    use crate::services::tui_o::{cutover, writer::agy_delivery::idle_scan_complete};
+    use adk_discord::services::discord::shared_state::WINDOWS_RELAY;
+    let (Some(relay), Some(boot)) = (WINDOWS_RELAY.get(), cutover::boot_snapshot()) else {
+        return false;
+    };
+    boot.configured_id().is_some()
+        && (provider != "antigravity" || boot.agy_acp_enabled())
+        && crate::config::runtime_root().is_some_and(|root| idle_scan_complete(&root))
+        && (relay.ready)(provider).await
+}
+
 pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     super::owner_cleanup::spawn(shared, provider);
     let intake_routing =
@@ -12,12 +25,30 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
         || crate::services::tui_o::cutover::intake_route::worker_required(provider.as_str())
     {
         if let Some(pool_for_intake_worker) = shared.pg_pool.clone() {
+            #[cfg(unix)]
             crate::services::cluster::node_registry::register_intake_worker_provider(
                 provider.as_str(),
             );
             let intake_worker_shared = shared.clone();
             let intake_worker_provider = provider.as_str().to_string();
             tokio::spawn(async move {
+                #[cfg(windows)]
+                if intake_worker_shared
+                    .restart
+                    .reconcile_done
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && relay_ready(&intake_worker_provider).await
+                {
+                    crate::services::cluster::node_registry::register_intake_worker_provider(
+                        &intake_worker_provider,
+                    );
+                } else {
+                    tracing::warn!(
+                        provider = intake_worker_provider,
+                        "Windows relay unavailable"
+                    );
+                    return;
+                }
                 let resolved_target_id =
                     crate::services::cluster::node_registry::wait_for_self_instance_id(
                         std::time::Duration::from_secs(30),

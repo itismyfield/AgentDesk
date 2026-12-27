@@ -652,9 +652,7 @@ fn discard_native_cleared(
     );
 }
 
-#[cfg(unix)]
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-#[cfg(unix)]
 use adk_discord::services::discord::shared_state::IdleClear;
 #[cfg(unix)]
 async fn clear_idle(
@@ -672,7 +670,7 @@ async fn clear_idle(
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
     let provider = &shared.provider;
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if crate::services::agy_acp::dialect::Dialect::named(provider.as_str()).is_none() {
         return Err(false);
     }
     let mut family = Vec::new();
@@ -748,4 +746,171 @@ async fn clear_idle(
         ended.push(host);
     }
     Ok(ended)
+}
+
+#[cfg(windows)]
+pub(crate) async fn clear_idle(
+    IdleClear(http, shared): IdleClear<'_>,
+    channels: &[u64],
+    actor: &str,
+) -> Result<Vec<Option<ClearHostTarget>>, bool> {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, HostedRecord, HostedState, retire_pg,
+    };
+    use crate::db::dispatched_sessions::rotation_selector::{
+        SelectorClear, capture_selector_pg, clear_absent_selector_pg, clear_selector_pg,
+    };
+    use crate::services::discord::session_idle_cleanup::{agy_delivery_idle, end_agy_relay};
+    use crate::services::{
+        agy_acp::{IdleRelay, dialect::Dialect},
+        hosted_launch,
+        session_host::registry,
+    };
+    use clear_audit::ClearAudit;
+    use serenity::ChannelId;
+    let pool = shared.pg_pool.as_ref().ok_or(false)?;
+    let provider = shared.provider.as_str();
+    let hash = &shared.token_hash;
+    let node = crate::config::session_hosts::local_node().ok_or(false)?;
+    let root = crate::config::runtime_root().ok_or(false)?;
+    Dialect::named(provider).ok_or(false)?;
+    let mut results = Vec::new();
+    for &id in channels {
+        let partial = !results.is_empty();
+        let channel = ChannelId::new(id);
+        let epoch = hosted_launch::clear_epoch::begin_clear(provider, hash, id);
+        let _transition = shared
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+            .map_err(|_| partial)?;
+        if epoch.overlapped_startup()
+            || !agy_delivery_idle(shared, channel)
+            || shared.has_active_recorded_mailbox(id).await.unwrap_or(true)
+        {
+            return Err(partial);
+        }
+        let mut audit = ClearAudit::new(pool, channel, actor, "/node");
+        let lookup = crate::services::discord::previous_provider_session::canonical_lookup(
+            pool,
+            hash,
+            &shared.provider,
+            channel,
+        )
+        .await;
+        let request = uuid::Uuid::new_v4();
+        let proof = match lookup {
+            HostedLookup::Missing => {
+                audit.checkpoint(None).await;
+                clear_teardown::close_agy_journal(shared, &shared.provider, id, None)
+                    .await
+                    .map_err(|_| partial)?;
+                if !clear_absent_selector_pg(pool, provider, hash, id, request)
+                    .await
+                    .map_err(|_| partial)?
+                {
+                    return Err(partial);
+                }
+                None
+            }
+            HostedLookup::Found(row) => {
+                let key = row.session_key().ok_or(partial)?;
+                let mut proof = None;
+                audit.checkpoint(Some(key)).await;
+                match &row.record {
+                    HostedRecord::Known(record)
+                        if record.direct
+                            && record.is_recorded()
+                            && record.owner.owner_node == node
+                            && record.owner.discord_token_hash == *hash
+                            && record.owner.channel_id == id.to_string()
+                            && record.owner.provider == provider
+                            && std::path::Path::new(&record.owner.runtime_root) == root =>
+                    {
+                        let nonce = &record.execution_nonce;
+                        if row.turn_nonce(pool).await.map_err(|_| partial)?.is_some() {
+                            return Err(partial);
+                        }
+                        match record.state {
+                            HostedState::Bound => {
+                                let ids = row
+                                    .provider_session_ids(pool)
+                                    .await
+                                    .map_err(|_| partial)?
+                                    .ok_or(partial)?;
+                                if end_agy_relay(record, ids.raw_provider_session_id.is_none())
+                                    .await
+                                    .map_err(|_| partial)?
+                                    != IdleRelay::Sealed
+                                    || !agy_delivery_idle(shared, channel)
+                                    || !matches!(
+                                        retire_pg(pool, &row, &record.owner, nonce).await,
+                                        Ok(HostedCasOutcome::Written)
+                                    )
+                                {
+                                    return Err(true);
+                                }
+                                hosted_launch::note_ended(&record.owner);
+                            }
+                            HostedState::Retired if registry::agy_process_ended(record) => {}
+                            _ => return Err(partial),
+                        }
+                        let mut execution = (**record).clone();
+                        execution.state = HostedState::Retired;
+                        proof = Some(ClearHostTarget {
+                            locator: key.into(),
+                            row: row.session_id(),
+                            execution,
+                        });
+                    }
+                    HostedRecord::Legacy => {}
+                    _ => return Err(partial),
+                }
+                let nonce = proof
+                    .as_ref()
+                    .map(|target| target.execution.execution_nonce.as_str());
+                clear_teardown::close_agy_journal(shared, &shared.provider, id, nonce)
+                    .await
+                    .map_err(|_| true)?;
+                let snapshot = capture_selector_pg(
+                    pool,
+                    row.session_id(),
+                    provider,
+                    hash,
+                    &id.to_string(),
+                    nonce.map(|n| (n, None)),
+                )
+                .await
+                .map_err(|_| true)?
+                .ok_or(true)?;
+                if clear_selector_pg(pool, &snapshot, request)
+                    .await
+                    .map_err(|_| true)?
+                    != SelectorClear::Cleared
+                {
+                    return Err(true);
+                }
+                proof
+            }
+            _ => return Err(partial),
+        };
+        native::clear_session_memory(shared, channel)
+            .await
+            .map_err(|_| true)?;
+        let report = ClearReport {
+            channel_id: id,
+            conversation_reset: true,
+            discarded: Some(Default::default()),
+            ..Default::default()
+        };
+        let report = clear_teardown::finish(http, shared, &shared.provider, channel, report)
+            .await
+            .map_err(|_| true)?;
+        audit.finish(&report).await;
+        if !report.confirmed() {
+            return Err(true);
+        }
+        results.push(proof);
+    }
+    Ok(results)
 }

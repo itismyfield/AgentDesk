@@ -413,7 +413,7 @@ pub(super) async fn agy_custody_settled(
     .unwrap_or(false)
 }
 
-pub(super) async fn end_agy_relay(
+pub async fn end_agy_relay(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
 ) -> Result<crate::services::agy_acp::IdleRelay, String> {

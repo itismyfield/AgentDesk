@@ -11,7 +11,6 @@ pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bo
     }
 }
 
-#[cfg(unix)]
 pub(in crate::server::routes) async fn from_registered_node(
     caller: crate::services::session_forwarding::ForwardCallerContext,
     peer: SocketAddr,

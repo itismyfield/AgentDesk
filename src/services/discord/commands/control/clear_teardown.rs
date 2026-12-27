@@ -210,7 +210,6 @@ pub(super) async fn settle_relay_before_clear(
         .map_err(|error| format!("{error:?}"))
 }
 
-#[cfg(unix)]
 pub(super) async fn close_agy_journal(
     shared: &SharedData,
     provider: &ProviderKind,

@@ -228,7 +228,7 @@ pub async fn clear_selector_pg(
         discord_token_hash: &snapshot.discord_token_hash,
         channel_id: &snapshot.channel_id,
     };
-    if request.is_nil() || !matches!(owner.provider, "claude" | "codex") {
+    if request.is_nil() || !matches!(owner.provider, "claude" | "codex" | "antigravity") {
         return Ok(Unconfirmed);
     }
     let Some(expected) = owner.hosted(&snapshot.row) else {
@@ -358,7 +358,7 @@ pub async fn clear_absent_selector_pg(
     request: uuid::Uuid,
 ) -> Result<bool, String> {
     if request.is_nil()
-        || !matches!(provider, "claude" | "codex")
+        || !matches!(provider, "claude" | "codex" | "antigravity")
         || token_hash.trim().is_empty()
         || channel_id == 0
     {

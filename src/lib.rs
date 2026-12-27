@@ -195,6 +195,18 @@ pub fn run_from_args() -> Result<()> {
     {
         return relay_result.map_err(anyhow::Error::msg);
     }
+    #[cfg(windows)]
+    {
+        use adk_discord::services::discord::shared_state::{WINDOWS_RELAY, WindowsRelay};
+        WINDOWS_RELAY.get_or_init(|| WindowsRelay {
+            ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
+            idle: |runtime, channels, actor| {
+                Box::pin(services::discord::commands::control::clear_idle(
+                    runtime, channels, actor,
+                ))
+            },
+        });
+    }
     match parse_args() {
         cli::args::ParseOutcome::Command { command, json } => cli::execute(
             command,
