@@ -51,7 +51,10 @@ fn card_channel_binding_tracks_validated_reload() {
         assert!(bound(43));
         assert!(!bound(44));
         let reload = || {
-            let outcome = crate::config_live_reload::reload_from_path(&fixture.path);
+            let outcome = crate::config_live_reload::reload_from_path(
+                &fixture.path,
+                crate::services::tui_o::channel_policy::writer_boot,
+            );
             assert!(
                 matches!(outcome, crate::config_live_reload::ReloadOutcome::Applied { restart_required } if restart_required.is_empty())
             );

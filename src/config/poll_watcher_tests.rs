@@ -98,7 +98,12 @@ fn poll_watcher_handles_in_place_rename_rejection_and_same_content() {
             .finish(),
     )
     .unwrap();
-    let _guard = start(path.clone(), true).expect("the fixture directory can be watched");
+    let _guard = start(
+        path.clone(),
+        true,
+        crate::services::tui_o::channel_policy::writer_boot,
+    )
+    .expect("the fixture directory can be watched");
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -162,6 +167,13 @@ fn poll_watcher_handles_in_place_rename_rejection_and_same_content() {
                 serde_json::to_value(&*after).unwrap(),
                 serde_json::to_value(&*before).unwrap()
             );
-            assert!(restart_required_changes(&before, &after).is_empty());
+            assert!(
+                restart_required_changes(
+                    &before,
+                    &after,
+                    crate::services::tui_o::channel_policy::writer_boot
+                )
+                .is_empty()
+            );
         });
 }

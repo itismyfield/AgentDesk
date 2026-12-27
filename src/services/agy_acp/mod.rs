@@ -28,26 +28,12 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-use serde::{Deserialize, Serialize};
-
 use crate::services::platform::BinaryResolution;
 mod request;
 use dialect::Dialect;
 pub use request::{ProviderTurnRequest, ToolPolicy, compose_envelope};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgyAcpConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_translate_endpoint: Option<String>,
-}
-
-impl AgyAcpConfig {
-    pub(crate) fn is_default(&self) -> bool {
-        !self.enabled && self.thinking_translate_endpoint.is_none()
-    }
-}
+pub use crate::config::runtime_settings::AgyAcpConfig;
 
 pub use boot_switch::ENABLED;
 

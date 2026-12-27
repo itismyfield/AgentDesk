@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use notify::{EventKind, PollWatcher, RecursiveMode, Watcher};
 
 use crate::config::Config;
-use crate::config::reload_classes::ReloadClass;
+use crate::config::reload_classes::{BootWriterReader, ReloadClass};
 
 #[cfg(test)]
 #[path = "config/readers_live_reload_tests.rs"]
@@ -87,8 +87,12 @@ fn store(config: Arc<Config>) {
         .send_replace(Some(config));
 }
 
-pub fn restart_required_changes(old: &Config, new: &Config) -> Vec<&'static str> {
-    crate::config::reload_classes::changed_non_live(old, new)
+pub fn restart_required_changes(
+    old: &Config,
+    new: &Config,
+    boot: BootWriterReader,
+) -> Vec<&'static str> {
+    crate::config::reload_classes::changed_non_live(old, new, boot)
         .into_iter()
         .map(|field| field.path)
         .collect()
@@ -115,11 +119,11 @@ fn log_applied(path: &Path, restart_required: &[&'static str]) {
     );
 }
 
-pub fn reload_from_path(path: &Path) -> ReloadOutcome {
+pub fn reload_from_path(path: &Path, boot: BootWriterReader) -> ReloadOutcome {
     match crate::config::load_from_path(path) {
         Ok(new_config) => {
             let restart_required = current()
-                .map(|old| restart_required_changes(&old, &new_config))
+                .map(|old| restart_required_changes(&old, &new_config, boot))
                 .unwrap_or_default();
             store(Arc::new(new_config));
             ReloadOutcome::Applied { restart_required }
@@ -145,7 +149,7 @@ impl Drop for ConfigHotReloadGuard {
     }
 }
 
-pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
+pub fn start(path: PathBuf, enabled: bool, boot: BootWriterReader) -> Option<ConfigHotReloadGuard> {
     if !enabled {
         return None;
     }
@@ -228,7 +232,7 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                         }
                         while rx.try_recv().is_ok() {}
                         last_reload = Some(Instant::now());
-                        match reload_from_path(&path) {
+                        match reload_from_path(&path, boot) {
                             ReloadOutcome::Applied { restart_required } => {
                                 log_applied(&path, &restart_required);
                             }
@@ -324,6 +328,7 @@ mod late_live_reload_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_o::channel_policy::writer_boot;
 
     #[test]
     fn guard_after_shared_lock_panics_without_lock() {
@@ -474,7 +479,7 @@ mod tests {
         install(crate::config::load_from_path(&path).unwrap());
 
         write(&path, "server:\n  port: 8799\n");
-        let outcome = reload_from_path(&path);
+        let outcome = reload_from_path(&path, writer_boot);
         assert!(matches!(outcome, ReloadOutcome::Applied { .. }));
         assert_eq!(current().unwrap().server.port, 8799);
     }
@@ -494,7 +499,8 @@ mod tests {
             &path,
             "server:\n  port: 8791\nplaceholder:\n  two_message_panel_enabled: true\n  tool_activity_display: raw\nruntime:\n  rate_limit_stale_sec: 600\n  publication_permit_mode: observe\n  context_compact_percent: 60\n  context_compact_percent_claude: 70\n  context_compact_lower_bound_tokens: 300000\n",
         );
-        let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
+        let ReloadOutcome::Applied { restart_required } = reload_from_path(&path, writer_boot)
+        else {
             panic!("retired switches must not reject the reload");
         };
         assert!(restart_required.is_empty(), "{restart_required:?}");
@@ -535,7 +541,8 @@ mod tests {
             .with_writer(buffer.clone())
             .finish();
         crate::logging::test_capture::pin_callsite_interest();
-        let ReloadOutcome::Applied { restart_required } = reload_from_path(path) else {
+        let ReloadOutcome::Applied { restart_required } = reload_from_path(path, writer_boot)
+        else {
             panic!("valid reload rejected");
         };
         tracing::subscriber::with_default(subscriber, || log_applied(path, &restart_required));
@@ -604,7 +611,7 @@ mod tests {
         let before = current().unwrap().server.port;
 
         write(&path, "server:\n  port: : not valid yaml :::\n");
-        let outcome = reload_from_path(&path);
+        let outcome = reload_from_path(&path, writer_boot);
         assert!(matches!(outcome, ReloadOutcome::Rejected { .. }));
         assert_eq!(
             current().unwrap().server.port,
@@ -633,7 +640,7 @@ mod tests {
             );
             write(&path, &edited);
             assert!(matches!(
-                reload_from_path(&path),
+                reload_from_path(&path, writer_boot),
                 ReloadOutcome::Applied { .. }
             ));
             let installed = current().unwrap();
@@ -670,14 +677,20 @@ mod tests {
         old.server.port = 8791;
         let mut new = old.clone();
 
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new.server.port = 9000;
-        assert_eq!(restart_required_changes(&old, &new), vec!["server.port"]);
+        assert_eq!(
+            restart_required_changes(&old, &new, writer_boot),
+            vec!["server.port"]
+        );
 
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
-        assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
+        assert_eq!(
+            restart_required_changes(&old, &new, writer_boot),
+            vec!["data.dir"]
+        );
     }
 
     #[test]
@@ -688,16 +701,16 @@ mod tests {
         new.cluster.gateway_handback_breaker.window_secs += 1;
         new.cluster.gateway_handback_breaker.max_empty += 1;
         new.cluster.gateway_handback_breaker.suppress_secs += 1;
-        assert!(restart_required_changes(&old, &new).is_empty());
-        assert!(restart_required_changes(&new, &old).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
+        assert!(restart_required_changes(&new, &old, writer_boot).is_empty());
 
         new.cluster.lease_ttl_secs += 1;
         assert_eq!(
-            restart_required_changes(&old, &new),
+            restart_required_changes(&old, &new, writer_boot),
             vec!["cluster.lease_ttl_secs"]
         );
         assert_eq!(
-            restart_required_changes(&new, &old),
+            restart_required_changes(&new, &old, writer_boot),
             vec!["cluster.lease_ttl_secs"]
         );
     }
@@ -711,7 +724,7 @@ mod tests {
             .owner_authority_channel_ids
             .push("123456789012345678".to_string());
 
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
     }
 
     #[test]
@@ -720,24 +733,24 @@ mod tests {
         old.routines.enabled = true;
         let mut new = old.clone();
         new.routines.max_due_per_tick = old.routines.max_due_per_tick.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new = old.clone();
         new.routines.hot_reload = !old.routines.hot_reload;
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new = old.clone();
         new.routines.stale_paused_alert_secs = old.routines.stale_paused_alert_secs.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new = old.clone();
         new.routines.stale_paused_alert_ttl_secs =
             old.routines.stale_paused_alert_ttl_secs.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new = old.clone();
         new.routines.startup_grace_secs = old.routines.startup_grace_secs.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new = old.clone();
         new.routines.failure_pause_auto_resume_secs =
@@ -745,7 +758,7 @@ mod tests {
         new.routines.max_consecutive_failures =
             old.routines.max_consecutive_failures.wrapping_add(1);
         assert_eq!(
-            restart_required_changes(&old, &new),
+            restart_required_changes(&old, &new, writer_boot),
             vec![
                 "routines.failure_pause_auto_resume_secs",
                 "routines.max_consecutive_failures"
@@ -760,7 +773,7 @@ mod tests {
         let mut discord = base.clone();
         discord.discord.owner_id = Some(42);
         assert_eq!(
-            restart_required_changes(&base, &discord),
+            restart_required_changes(&base, &discord, writer_boot),
             vec!["discord.owner_id"]
         );
 
@@ -770,7 +783,7 @@ mod tests {
             crate::config::ProviderConfig::default(),
         );
         assert_eq!(
-            restart_required_changes(&base, &providers),
+            restart_required_changes(&base, &providers, writer_boot),
             vec!["providers"]
         );
 
@@ -780,25 +793,25 @@ mod tests {
             crate::config::McpServerConfig::default(),
         );
         assert_eq!(
-            restart_required_changes(&base, &mcp_servers),
+            restart_required_changes(&base, &mcp_servers, writer_boot),
             vec!["mcp_servers"]
         );
 
         let mut memory = base.clone();
         memory.memory = Some(crate::config::MemoryConfig::default());
-        assert!(restart_required_changes(&base, &memory).is_empty());
+        assert!(restart_required_changes(&base, &memory, writer_boot).is_empty());
 
         let mut cluster = base.clone();
         cluster.cluster.enabled = !base.cluster.enabled;
         assert_eq!(
-            restart_required_changes(&base, &cluster),
+            restart_required_changes(&base, &cluster, writer_boot),
             vec!["cluster.enabled"]
         );
 
         let mut github = base.clone();
         github.github.sync_interval_minutes = base.github.sync_interval_minutes.wrapping_add(1);
         assert_eq!(
-            restart_required_changes(&base, &github),
+            restart_required_changes(&base, &github, writer_boot),
             vec!["github.sync_interval_minutes"]
         );
 
@@ -808,14 +821,14 @@ mod tests {
             .full_content_days
             .wrapping_add(1);
         assert_eq!(
-            restart_required_changes(&base, &prompt_retention),
+            restart_required_changes(&base, &prompt_retention, writer_boot),
             vec!["prompt_manifest_retention"]
         );
 
         let mut config_hot_reload = base.clone();
         config_hot_reload.config_hot_reload = !base.config_hot_reload;
         assert_eq!(
-            restart_required_changes(&base, &config_hot_reload),
+            restart_required_changes(&base, &config_hot_reload, writer_boot),
             vec!["config_hot_reload"]
         );
     }
@@ -827,13 +840,16 @@ mod tests {
         let mut enabled = base.clone();
         enabled.routines.enabled = !base.routines.enabled;
         assert_eq!(
-            restart_required_changes(&base, &enabled),
+            restart_required_changes(&base, &enabled, writer_boot),
             vec!["routines.enabled"]
         );
 
         let mut dir = base.clone();
         dir.routines.dir = PathBuf::from("./alternate-routines");
-        assert_eq!(restart_required_changes(&base, &dir), vec!["routines.dir"]);
+        assert_eq!(
+            restart_required_changes(&base, &dir, writer_boot),
+            vec!["routines.dir"]
+        );
 
         let mut additional_dirs = base.clone();
         additional_dirs
@@ -841,7 +857,7 @@ mod tests {
             .additional_dirs
             .push(PathBuf::from("./operator-routines"));
         assert_eq!(
-            restart_required_changes(&base, &additional_dirs),
+            restart_required_changes(&base, &additional_dirs, writer_boot),
             vec!["routines.additional_dirs"]
         );
 
@@ -849,14 +865,14 @@ mod tests {
         tick_interval.routines.tick_interval_secs =
             base.routines.tick_interval_secs.wrapping_add(1);
         assert_eq!(
-            restart_required_changes(&base, &tick_interval),
+            restart_required_changes(&base, &tick_interval, writer_boot),
             vec!["routines.tick_interval_secs"]
         );
 
         let mut timezone = base.clone();
         timezone.routines.default_timezone = "UTC".to_string();
         assert_eq!(
-            restart_required_changes(&base, &timezone),
+            restart_required_changes(&base, &timezone, writer_boot),
             vec!["routines.default_timezone"]
         );
 
@@ -864,7 +880,7 @@ mod tests {
         checkpoint_limit.routines.max_checkpoint_bytes =
             base.routines.max_checkpoint_bytes.wrapping_add(1);
         assert_eq!(
-            restart_required_changes(&base, &checkpoint_limit),
+            restart_required_changes(&base, &checkpoint_limit, writer_boot),
             vec!["routines.max_checkpoint_bytes"]
         );
     }
@@ -879,7 +895,7 @@ mod tests {
         new.discord.bots.get_mut("notify").unwrap().token = Some("new".to_string());
 
         assert_eq!(
-            restart_required_changes(&old, &new),
+            restart_required_changes(&old, &new, writer_boot),
             vec!["discord.bots.*.token"]
         );
     }
@@ -892,18 +908,18 @@ mod tests {
         new.server.auth_token = None;
 
         assert_eq!(
-            restart_required_changes(&old, &new),
+            restart_required_changes(&old, &new, writer_boot),
             vec!["server.auth_token"]
         );
         assert_eq!(
-            restart_required_changes(&new, &old),
+            restart_required_changes(&new, &old, writer_boot),
             vec!["server.auth_token"]
         );
 
         let mut rotated = old.clone();
         rotated.server.auth_token = Some("rotated-secret-token".to_string());
         assert_eq!(
-            restart_required_changes(&old, &rotated),
+            restart_required_changes(&old, &rotated, writer_boot),
             vec!["server.auth_token"]
         );
     }
@@ -918,7 +934,7 @@ mod tests {
         new.discord.bots.insert("beta".to_string(), test_bot("b"));
         new.discord.bots.insert("alpha".to_string(), test_bot("a"));
 
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
     }
 
     #[test]
@@ -936,7 +952,8 @@ mod tests {
         );
         for enabled in [true, false] {
             write(&path, &format!("{base}    link_previews: {enabled}\n"));
-            let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
+            let ReloadOutcome::Applied { restart_required } = reload_from_path(&path, writer_boot)
+            else {
                 panic!("link preview setting must reload");
             };
             assert!(restart_required.is_empty());
@@ -953,14 +970,14 @@ mod tests {
         let mut runtime_changed = old.clone();
         runtime_changed.agents[0] = test_agent_with_claude_channel("123", Some(false), Some("tui"));
         assert_eq!(
-            restart_required_changes(&old, &runtime_changed),
+            restart_required_changes(&old, &runtime_changed, writer_boot),
             vec!["agents.*.channels.*.runtime", "tui_o.writer.channels"]
         );
 
         let mut tui_changed = old.clone();
         tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("tui"));
         assert_eq!(
-            restart_required_changes(&runtime_changed, &tui_changed),
+            restart_required_changes(&runtime_changed, &tui_changed, writer_boot),
             vec!["agents.*.channels.*.tui_hosting"]
         );
     }
@@ -972,7 +989,7 @@ mod tests {
         new.agents
             .push(test_agent_with_claude_channel("123", None, None));
 
-        let added = restart_required_changes(&old, &new);
+        let added = restart_required_changes(&old, &new, writer_boot);
         for field in ["agents.*.id", "agents.*.name", "agents.*.channels.*.id"] {
             assert!(added.contains(&field), "{field}: {added:?}");
         }
@@ -981,13 +998,13 @@ mod tests {
         name_target
             .agents
             .push(test_agent_with_named_claude_channel("voice-codex"));
-        let named = restart_required_changes(&old, &name_target);
+        let named = restart_required_changes(&old, &name_target, writer_boot);
         assert!(named.contains(&"agents.*.channels.*.name"), "{named:?}");
 
         let mut renamed_agent = new.clone();
         renamed_agent.agents[0].id = "renamed-dispatcher".to_string();
         assert_eq!(
-            restart_required_changes(&new, &renamed_agent),
+            restart_required_changes(&new, &renamed_agent, writer_boot),
             vec!["agents.*.id"]
         );
     }
@@ -1018,7 +1035,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                restart_required_changes(&config(old), &config(new)),
+                restart_required_changes(&config(old), &config(new), writer_boot),
                 vec!["agents.*.channels.*.runtime"],
                 "{case}"
             );

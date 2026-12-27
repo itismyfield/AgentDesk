@@ -20,11 +20,11 @@ fn warn_retired() {
 
 pub mod decision_gate;
 pub mod decisions;
-mod runtime_settings;
+pub(crate) mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ProviderConfig, RuntimeMode, RuntimeSettingsConfig, channel_effective_tui_request,
-    default_provider_tui_hosting,
+    AgyAcpConfig, ProviderConfig, RuntimeMode, RuntimeSettingsConfig, ToolCardsConfig, TuiOConfig,
+    TurnConfig, WriterChannelsConfig, channel_effective_tui_request, default_provider_tui_hosting,
 };
 pub(crate) use runtime_settings::{
     channel_runtime_mode_explicit, effective_tui_request, tui_binding_ids,
@@ -166,7 +166,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "is_default")]
     pub prompt_manifest_retention: PromptManifestRetentionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
+    pub tui_o: Option<TuiOConfig>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub session_idle: SessionIdleConfig,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -176,11 +176,8 @@ pub struct Config {
         skip_serializing_if = "remote_agents::RemoteAgentsConfig::is_empty"
     )]
     pub remote_agents: remote_agents::RemoteAgentsConfig,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::services::agy_acp::AgyAcpConfig::is_default"
-    )]
-    pub agy_acp: crate::services::agy_acp::AgyAcpConfig,
+    #[serde(default, skip_serializing_if = "AgyAcpConfig::is_default")]
+    pub agy_acp: AgyAcpConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub projects: ProjectsConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -688,7 +685,7 @@ pub fn validate_config(config: &Config) -> Result<()> {
     test_instance::environment::validate_config(config).map_err(anyhow::Error::msg)?;
     runtime_validation::validate(config)?;
     config.decision_gate.validate()?;
-    let writer = crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    let writer = runtime_validation::validate_writer(config)?;
     writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;

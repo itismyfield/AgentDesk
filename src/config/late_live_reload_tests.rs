@@ -35,7 +35,9 @@ fn restart_warning_sticks_to_installed_boot_capability_across_reload() {
     let path = dir.path().join("fixture.yaml");
     for requested in [true, true, false, true] {
         std::fs::write(&path, serde_yaml::to_string(&config(requested)).unwrap()).unwrap();
-        let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
+        let ReloadOutcome::Applied { restart_required } =
+            reload_from_path(&path, crate::services::tui_o::channel_policy::writer_boot)
+        else {
             panic!("valid reload rejected");
         };
         assert_eq!(

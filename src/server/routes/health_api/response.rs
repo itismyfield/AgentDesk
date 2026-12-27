@@ -285,7 +285,11 @@ fn finalize_health_body(
     json["delivery_record_rollout"] = outbound::delivery_record_rollout_health_json();
     json["resident_loops"] = crate::services::resident_loops::health_json();
     if detailed {
-        json["pg_census"] = crate::logging::pg_census::health_json(state.pg_pool_ref());
+        json["pg_census"] = crate::logging::pg_census::health_json(
+            state.pg_pool_ref(),
+            crate::db::postgres::pressure_snapshot,
+            boot_incarnation,
+        );
     }
     json["release_source"] = crate::services::release_source::health_json(detailed);
     crate::services::running_binary::attach(&mut json, detailed);

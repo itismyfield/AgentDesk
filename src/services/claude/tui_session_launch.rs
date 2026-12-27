@@ -382,7 +382,7 @@ agents:
   - {{id: launch-off, name: Other, claude: {{code_mode: {other}}}, channels: {{claude: '75233'}}}}
 "#)).unwrap();
             assert!(matches!(
-                crate::config_live_reload::reload_from_path(&config),
+                crate::config_live_reload::reload_from_path(&config, crate::services::tui_o::channel_policy::writer_boot),
                 crate::config_live_reload::ReloadOutcome::Applied { restart_required }
                     if restart_required.is_empty()
             ));

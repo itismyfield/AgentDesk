@@ -106,3 +106,33 @@ pub fn one_line(body: &serde_json::Value) -> Option<String> {
     };
     Some(crate::utils::redact::redact_known_secrets(&line).replace(char::is_control, " "))
 }
+
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RuntimeHandoffKind {
+        LegacyTmuxWrapper => "legacy_tmux_wrapper",
+        ClaudeTui => "claude_tui",
+        CodexTui => "codex_tui",
+    }
+    pub fn as_str(self) -> &'static str
+);
+
+impl RuntimeHandoffKind {
+    pub fn from_label(value: &str) -> Option<Self> {
+        match value.trim() {
+            "legacy_tmux_wrapper" => Some(Self::LegacyTmuxWrapper),
+            "claude_tui" => Some(Self::ClaudeTui),
+            "codex_tui" => Some(Self::CodexTui),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LegacyTmuxWrapper => "legacy tmux wrapper",
+            Self::ClaudeTui => "Claude TUI",
+            Self::CodexTui => "Codex TUI",
+        }
+    }
+}
