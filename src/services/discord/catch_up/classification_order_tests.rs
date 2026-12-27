@@ -1522,6 +1522,83 @@ pub(in crate::services::discord) fn forwarded_inputs(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn catch_up_requires_direct_mention_in_channel_and_thread() {
+    use super::super::{channel_runs_turn, session_runtime::remember_thread_parent_for_tests};
+    let parent = ChannelId::new(9_307_001);
+    let thread = ChannelId::new(9_307_002);
+    remember_thread_parent_for_tests(thread, parent);
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        for (channel, phase2) in [
+            (parent, false),
+            (parent, true),
+            (thread, false),
+            (thread, true),
+        ] {
+            let root = scoped_runtime_root();
+            #[cfg(unix)]
+            let _ready = super::ready_for_recovery_tests(channel);
+            let mut shared = super::super::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            {
+                let mut settings = shared.settings.write().await;
+                settings.owner_user_id = Some(HUMAN_ID);
+                settings.require_mention_channel_ids.push(parent.get());
+            }
+            let id = |n| message_id_with_age(n, Duration::from_secs(30));
+            let anchor = discord_message(channel, id(1), CURRENT_BOT_ID, true, "이전 응답");
+            write_checkpoint(root.path(), &provider, channel, anchor.id.get());
+            let human = |n, text: &str| discord_message(channel, id(n), HUMAN_ID, false, text);
+            let plain = human(2, "사람끼리 대화");
+            let quoted = forwarded_inputs(human(3, "")).remove(0);
+            let direct = human(4, &format!("<@{CURRENT_BOT_ID}> 요청"));
+            let history = |mut messages: Vec<serenity::Message>| {
+                if phase2 {
+                    messages.push(anchor.clone());
+                    TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
+                } else {
+                    TestCatchUpApi::new(messages)
+                }
+            };
+            let api = history(vec![quoted, plain]);
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+            assert!(
+                queued_sources(&shared, channel).await.is_empty(),
+                "{provider:?} {channel} phase2={phase2}"
+            );
+            assert!(!channel_runs_turn(&shared, channel).await);
+
+            let mut pending = HashSet::new();
+            if !phase2 {
+                let mut unknown = history(vec![direct.clone()]);
+                unknown.current_user_id = None;
+                run_catch_up_sweep(CatchUpDeps::new(&unknown, &shared, &provider)).await;
+                assert!(queued_sources(&shared, channel).await.is_empty());
+                assert!(shared.catch_up_retry_pending.contains_key(&channel));
+                pending.insert(channel);
+            }
+            for _ in 0..2 {
+                let api = history(vec![direct.clone()]);
+                run_catch_up_sweep(
+                    CatchUpDeps::new(&api, &shared, &provider)
+                        .with_pending_retry_channels(&pending),
+                )
+                .await;
+                assert_eq!(
+                    queued_sources(&shared, channel).await,
+                    [direct.id],
+                    "{provider:?} {channel} phase2={phase2}"
+                );
+                pending.clear();
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn forwarded_inputs_recovered_once_pg() {
     let root = scoped_runtime_root();
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
