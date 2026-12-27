@@ -38,7 +38,30 @@ pub struct StageRequest<'a> {
     pub grace_seconds: i32,
 }
 
+pub(crate) async fn stage_with_plan(
+    pool: &PgPool,
+    payload: &InsertPendingPayload,
+    observed: &super::snapshot::Shared,
+) -> Result<(i64, Option<super::plan::Plan>), sqlx::Error> {
+    let request = StageRequest {
+        payload,
+        home_revision: observed.raw_revision,
+        wait_generation: observed.owner.as_ref().map(|o| o.generation),
+        grace_seconds: 0,
+    };
+    stage_inner(pool, request, Some(observed)).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx::Error> {
+    Ok(stage_inner(pool, request, None).await?.0)
+}
+
+async fn stage_inner(
+    pool: &PgPool,
+    request: StageRequest<'_>,
+    observed: Option<&super::snapshot::Shared>,
+) -> Result<(i64, Option<super::plan::Plan>), sqlx::Error> {
     let p = request.payload;
     let id = OwnerIdentity::new(&p.provider, &p.channel_id);
     if request.grace_seconds < 0 {
@@ -72,7 +95,7 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
             .await?
     {
         tx.commit().await?;
-        return Ok(row);
+        return Ok((row, None));
     }
     if receipt.disposition
         != crate::db::replay_disposition::receipt::Disposition::RegisteredNotStarted
@@ -105,10 +128,19 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
     else {
         return Err(invalid("input already has another admission"));
     };
-    sqlx::query("UPDATE intake_outbox SET routing_receipt_id=$2,routing_state='held',routing_home_revision=$3,routing_wait_owner_generation=$4,routing_not_before=NOW()+make_interval(secs=>$5::INT::DOUBLE PRECISION) WHERE id=$1")
-        .bind(outbox_id).bind(receipt.id).bind(revision).bind(request.wait_generation).bind(request.grace_seconds).execute(&mut *tx).await?;
+    let first: bool = sqlx::query_scalar("UPDATE intake_outbox d SET routing_receipt_id=$2,routing_state='held',routing_home_revision=$3,routing_wait_owner_generation=$4,routing_not_before=NOW()+make_interval(secs=>$5::INT::DOUBLE PRECISION) WHERE id=$1
+        RETURNING NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id)")
+        .bind(outbox_id).bind(receipt.id).bind(revision).bind(request.wait_generation).bind(request.grace_seconds).fetch_one(&mut *tx).await?;
+    let plan = if let Some(observed) = observed {
+        let saved = super::plan::save_on_tx(&mut tx, &id, outbox_id, observed)
+            .await?
+            .ok_or_else(|| invalid("input changed during staging"))?;
+        first.then_some(saved)
+    } else {
+        None
+    };
     tx.commit().await?;
-    Ok(outbox_id)
+    Ok((outbox_id, plan))
 }
 
 pub use crate::db::channel_custody_lock::lock;
@@ -175,7 +207,7 @@ pub async fn promote(
     }
     let prior_generation = owner.as_ref().map(|owner| owner.generation);
     if readiness != SwitchReadiness::Wait && owner.is_some() {
-        retire_open_on_tx(&mut tx, &id, target).await?;
+        retire_open_on_tx(&mut tx, &id, target, plan.as_ref()).await?;
     }
     let generation = match owner {
         Some(old)
@@ -272,6 +304,7 @@ async fn retire_open_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     target: &str,
+    plan: Option<&super::plan::Plan>,
 ) -> Result<(), sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct Retiring {
@@ -334,8 +367,8 @@ async fn retire_open_on_tx(
                 None => None,
             };
             if let Some(receipt) = receipt {
-                let changed=sqlx::query("UPDATE intake_outbox SET status='unknown',routing_state='held',routing_receipt_id=$2,routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$3 AND raw_channel_id=$4),0),routing_not_before=NOW(),owner_instance_id=NULL,owner_generation=NULL,claimed_at=NULL,target_instance_id=$5 WHERE id=$1 AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=$2 AND r.replay_disposition='registered_not_started')")
-                    .bind(old.id).bind(receipt).bind(id.provider()).bind(id.raw_channel_id()).bind(target).execute(&mut **tx).await?.rows_affected();
+                let changed=sqlx::query("UPDATE intake_outbox SET status='unknown',routing_state='held',routing_receipt_id=$2,routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$3 AND raw_channel_id=$4),0),routing_not_before=NOW(),owner_instance_id=NULL,owner_generation=NULL,claimed_at=NULL,target_instance_id=$5,routing_plan=$6 WHERE id=$1 AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=$2 AND r.replay_disposition='registered_not_started')")
+                    .bind(old.id).bind(receipt).bind(id.provider()).bind(id.raw_channel_id()).bind(target).bind(plan.map(sqlx::types::Json)).execute(&mut **tx).await?.rows_affected();
                 if changed == 1 {
                     continue;
                 }

@@ -32,9 +32,10 @@ git worktree add --detach "$work/src" "$base_sha" >/dev/null
 python3 scripts/ci/rust_test_sources.py removed --base-root "$work/src" --json-out "$work/source-removed.json"
 missing="$(python3 -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1])).get("base_missing_files", [])))' "$work/source-removed.json")"
 [ -z "$missing" ] || echo "nextest base sources at $base_sha lack module files ($missing); its tests are read from the files it has" >>"$summary"
+reasons=scripts/ci/test-removal-justifications.txt
 diff_args=(--plan "$plan" --head-sha "$GITHUB_SHA" --head-run-id "$GITHUB_RUN_ID" --comparison-base-sha "$base_sha"
-  --base-justifications "$work/src/scripts/ci/test-removal-justifications.txt"
-  --justifications scripts/ci/test-removal-justifications.txt --source-removed "$work/source-removed.json"
+  --base-justifications "$work/src/$reasons"
+  --justifications "$reasons" --source-removed "$work/source-removed.json"
   --json-out "$work/diff.json")
 if [ -f "$NEXTEST_DIR/universe.json" ]; then
   diff_args+=(--head-universe "$NEXTEST_DIR/universe.json")

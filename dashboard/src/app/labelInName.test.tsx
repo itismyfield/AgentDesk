@@ -12,9 +12,10 @@ import type { Agent } from "../types";
 import { AppMobileNavigation } from "./AppMobileNavigation";
 import { AppTopBar } from "./AppTopBar";
 import { APP_ROUTES, findRouteByPath } from "./routes";
+import { MOBILE_PRIMARY_ROUTE_IDS } from "./shellNavigationConfig";
 
-const primaryRoutes = APP_ROUTES.slice(0, 4);
-const moreRoutes = APP_ROUTES.slice(4);
+const primaryRoutes = APP_ROUTES.filter(route => MOBILE_PRIMARY_ROUTE_IDS.includes(route.id));
+const moreRoutes = APP_ROUTES.filter(route => !MOBILE_PRIMARY_ROUTE_IDS.includes(route.id));
 
 function accessibleTextContent(root: Element): string {
   const parts: string[] = [];
@@ -234,6 +235,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
       );
     });
 
+    expect(container.querySelector('[data-testid="app-mobile-tab-projects"]')?.textContent).toContain("Projects");
     for (const route of moreRoutes) {
       const btn = container.querySelector<HTMLButtonElement>(`[data-testid="app-mobile-more-${route.id}"]`)!;
       expect(btn.hasAttribute("aria-label")).toBe(false);

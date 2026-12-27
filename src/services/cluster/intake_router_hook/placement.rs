@@ -1,8 +1,20 @@
 use super::*;
-use crate::services::cluster::intake_routing::{
-    IntakeRouteTarget, LocalRouteReason, candidates_from_worker_nodes_json, pick_intake_target,
-};
-use crate::services::cluster::{attachment_transfer, intake_routing, readiness};
+use crate::services::cluster::intake_routing::pick_intake_target;
+use crate::services::cluster::{attachment_transfer, readiness};
+
+fn check_uploads(ctx: &Placement<'_>, target: &str) -> Result<(), IntakeRouterDecision> {
+    if ctx.has_nonportable_uploads {
+        return Err(apply_observe_mode(
+            ctx.mode,
+            IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
+                    target_instance_id: target.into(),
+                },
+            },
+        ));
+    }
+    Ok(())
+}
 
 fn preferred_label_dependency_fallback(detail: String) -> IntakeRouterDecision {
     IntakeRouterDecision::RanLocal {
@@ -16,11 +28,13 @@ pub(super) async fn route_by_preference(
     requirements: &ExecutionRequirements,
     preferred_node: Option<&str>,
 ) -> Resolution {
-    let (agent_id, _agent_provider, preferred_labels) = match ctx.agent(pool).await {
-        Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
+    let required = !requirements.is_empty();
+    let agent_default = preferred_node.is_some();
+    let (agent_id, _, preferred_labels) = match ctx.agent(pool).await {
+        Ok(Some(agent)) => agent,
         Ok(None) if ctx.command => Default::default(),
         Ok(None) => {
-            if !requirements.is_empty() || preferred_node.is_some() {
+            if required || agent_default {
                 return Err(required_block(
                     "agent disappeared while validating execution requirements".into(),
                 ));
@@ -33,7 +47,7 @@ pub(super) async fn route_by_preference(
             ));
         }
         Err(error) => {
-            if ctx.command || !requirements.is_empty() || preferred_node.is_some() {
+            if ctx.command || required || agent_default {
                 return Err(required_block(error.to_string()));
             }
             return Err(apply_observe_mode(
@@ -43,7 +57,7 @@ pub(super) async fn route_by_preference(
         }
     };
 
-    if preferred_labels.is_empty() && requirements.is_empty() && preferred_node.is_none() {
+    if preferred_labels.is_empty() && !required && !agent_default {
         return Err(apply_observe_mode(
             ctx.mode,
             IntakeRouterDecision::RanLocal {
@@ -54,17 +68,16 @@ pub(super) async fn route_by_preference(
 
     let auth_profile = readiness::expected_auth_profile(ctx.provider, ctx.channel_id, &agent_id);
     let mut waiting_for_first_evidence = false;
-    let candidates = match ctx.nodes(pool).await {
+    let (target, evidence) = match ctx.nodes(pool).await {
         Ok(mut nodes) => {
             nodes.retain(|node| {
-                preferred_node.is_none() || node["instance_id"].as_str() == preferred_node
-            });
-            nodes.retain(|node| {
-                if !crate::services::cluster::node_registry::node_supports_intake_request(
-                    node,
-                    ctx.provider,
-                    ctx.preserve_on_cancel,
-                ) || (ctx.attachments && !attachment_transfer::supports(node))
+                if (agent_default && node["instance_id"].as_str() != preferred_node)
+                    || !crate::services::cluster::node_registry::node_supports_intake_request(
+                        node,
+                        ctx.provider,
+                        ctx.preserve_on_cancel,
+                    )
+                    || (ctx.attachments && !attachment_transfer::supports(node))
                 {
                     return false;
                 }
@@ -72,21 +85,27 @@ pub(super) async fn route_by_preference(
                     node,
                     ctx.provider,
                     Some(&auth_profile),
-                    preferred_node.is_some(),
+                    agent_default,
                 )
                 .reasons;
                 reasons.extend(required_node_reasons(node, requirements));
-                if reasons.is_empty() || (ctx.command && preferred_node.is_some()) {
+                if reasons.is_empty() || (ctx.command && agent_default) {
                     return true;
                 }
                 waiting_for_first_evidence |=
                     readiness::awaiting_first_evidence(node, ctx.provider, &reasons);
                 false
             });
-            candidates_from_worker_nodes_json(&nodes)
+            pick_intake_target(
+                &nodes,
+                &preferred_labels,
+                agent_default,
+                required,
+                ctx.leader_instance_id,
+            )
         }
         Err(error) => {
-            if ctx.command || !requirements.is_empty() || preferred_node.is_some() {
+            if ctx.command || required || agent_default {
                 return Err(required_block(error));
             }
             return Err(apply_observe_mode(
@@ -96,75 +115,43 @@ pub(super) async fn route_by_preference(
         }
     };
 
-    let (selection, evidence) = if let Some(primary) = preferred_node {
-        intake_routing::pick_preferred_node_target(&candidates, primary, ctx.leader_instance_id)
-    } else if requirements.is_empty() {
-        pick_intake_target(&candidates, &preferred_labels, ctx.leader_instance_id)
-    } else {
-        intake_routing::pick_required_intake_target(
-            &candidates,
-            &preferred_labels,
-            ctx.leader_instance_id,
-        )
-    };
-    let selected = audit::Selection::placement(
-        &agent_id,
-        evidence,
-        &preferred_labels,
-        !requirements.is_empty(),
-    );
-    let target = match selection {
-        IntakeRouteTarget::Worker { instance_id } => instance_id,
-        IntakeRouteTarget::Local { reason } => {
-            if (!requirements.is_empty() || preferred_node.is_some())
-                && reason == LocalRouteReason::NoEligibleWorker
-            {
-                if ctx.command {
-                    return Err(IntakeRouterDecision::Blocked {
-                        reason: IntakeBlockedReason::OverrideUnavailable {
-                            target_instance_id: preferred_node.unwrap_or_default().into(),
-                        },
-                    });
-                }
-                if waiting_for_first_evidence {
-                    return Err(IntakeRouterDecision::Blocked {
-                        reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
-                    });
-                }
-                return Err(required_block(
-                    "no ready runner satisfies the execution requirements; retry when one is ready"
-                        .into(),
-                ));
-            }
-            let reason = match reason {
-                LocalRouteReason::NoEligibleWorker => RanLocalReason::NoEligibleWorker,
-                LocalRouteReason::LeaderIsOnlyEligible => RanLocalReason::LeaderIsOnlyEligible,
-                LocalRouteReason::PreferredNodeIsLeader => RanLocalReason::AgentDefaultIsLeader,
-                LocalRouteReason::NoPreference => unreachable!(
-                    "pick_intake_target cannot return no-preference after non-empty preference gate"
-                ),
+    let selected = audit::Selection::placement(&agent_id, evidence, &preferred_labels, required);
+    if target.is_none() && (required || agent_default) {
+        if ctx.command {
+            return Err(IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::OverrideUnavailable {
+                    target_instance_id: preferred_node.unwrap_or_default().into(),
+                },
+            });
+        }
+        if waiting_for_first_evidence {
+            return Err(IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
+            });
+        }
+        return Err(required_block(
+            "no ready runner satisfies the execution requirements; retry when one is ready".into(),
+        ));
+    }
+    let target = match target {
+        Some(id) if id != ctx.leader_instance_id => id,
+        local => {
+            let reason = match local {
+                None => RanLocalReason::NoEligibleWorker,
+                Some(_) if agent_default => RanLocalReason::AgentDefaultIsLeader,
+                Some(_) => RanLocalReason::LeaderIsOnlyEligible,
             };
             return Ok((selected, Destination::Local(reason)));
         }
     };
 
-    if ctx.has_nonportable_uploads {
-        return Err(apply_observe_mode(
-            ctx.mode,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
-                    target_instance_id: target,
-                },
-            },
-        ));
-    }
-
-    let labels = if requirements.is_empty() && preferred_node.is_none() {
+    check_uploads(ctx, &target)?;
+    let labels = if !required && !agent_default {
         preferred_labels
     } else {
         vec![]
     };
-    let kind = if preferred_node.is_some() {
+    let kind = if agent_default {
         ObserveTargetKind::AgentDefault
     } else {
         ObserveTargetKind::PreferredLabels
@@ -191,16 +178,7 @@ pub(super) async fn route_node_override_without_owner(
         ));
     }
 
-    if ctx.has_nonportable_uploads {
-        return Err(apply_observe_mode(
-            ctx.mode,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
-                    target_instance_id: target.to_string(),
-                },
-            },
-        ));
-    }
+    check_uploads(ctx, target)?;
 
     let unavailable = || {
         apply_observe_mode(

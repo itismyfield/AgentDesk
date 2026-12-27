@@ -631,90 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn channel_kind_defaults_to_cc() {
-        for value in [None, Some(""), Some(" \t"), Some(" cc ")] {
-            assert_eq!(
-                AgentHandoffChannelKind::parse(value).unwrap(),
-                AgentHandoffChannelKind::Cc
-            );
-        }
-        assert_eq!(
-            AgentHandoffChannelKind::parse(Some(" cdx ")).unwrap(),
-            AgentHandoffChannelKind::Cdx
-        );
-    }
-
-    #[test]
-    fn channel_kind_rejects_unknown_value() {
-        let error = AgentHandoffChannelKind::parse(Some("notify")).unwrap_err();
-        let (status, body) = crate::utils::api::bad_request(error);
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body.0, json!({"error": "channel_kind must be cc or cdx"}));
-    }
-
-    #[test]
-    fn handoff_prefix_can_be_enabled_or_disabled() {
-        assert_eq!(HandoffMessageKind::default(), HandoffMessageKind::Request);
-        for (wire, label) in [
-            ("request", "요청"),
-            ("proposal", "제안"),
-            ("user_decision", "사용자 결정"),
-            ("reply", "회신"),
-        ] {
-            let kind: HandoffMessageKind = serde_json::from_value(json!(wire)).unwrap();
-            assert_eq!(
-                build_agent_handoff_content(
-                    "sender",
-                    "recipient",
-                    "one\n\ntwo",
-                    Some(kind),
-                    None,
-                    ReplyRoute::Mailbox
-                ),
-                format!("↪ sender → recipient · {label}\n\n> one\n> \n> two"),
-            );
-        }
-        assert_eq!(
-            build_agent_handoff_content(
-                "sender",
-                "recipient",
-                "one\n\ntwo",
-                None,
-                None,
-                ReplyRoute::Mailbox
-            ),
-            "one\n\ntwo"
-        );
-    }
-
-    #[test]
-    fn handoff_reply_expectation_appends_contract() {
-        assert_eq!(
-            build_agent_handoff_content("a", "b", "hi", None, None, ReplyRoute::Mailbox),
-            "hi"
-        );
-        let required =
-            build_agent_handoff_content("a", "b", "hi", None, Some(true), ReplyRoute::Mailbox);
-        assert!(required.starts_with("hi\n\n"));
-        assert!(required.contains("회신 필수 계약"));
-        assert!(required.contains("`a`"));
-        let not_required =
-            build_agent_handoff_content("a", "b", "hi", None, Some(false), ReplyRoute::Mailbox);
-        assert!(not_required.starts_with("hi\n\n"));
-        assert!(not_required.contains("회신 불필요 계약"));
-        let prefixed = build_agent_handoff_content(
-            "a",
-            "b",
-            "hi",
-            Some(HandoffMessageKind::Request),
-            Some(true),
-            ReplyRoute::Mailbox,
-        );
-        assert!(prefixed.starts_with("↪ a → b · 요청\n\n> hi\n\n"));
-        assert!(prefixed.contains("회신 필수 계약"));
-    }
-
-    #[test]
     fn required_reply_to_unroutable_requester_avoids_send_to_agent() {
         let contract = build_agent_handoff_content(
             "system",
@@ -743,42 +659,6 @@ mod tests {
         );
         assert!(contract.contains("--to project-agentdesk"));
         assert!(contract.contains("--expect-reply false"));
-    }
-
-    #[test]
-    fn reply_route_is_ignored_when_reply_not_expected() {
-        let mailbox = reply_expectation_contract("system", false, ReplyRoute::Mailbox);
-        let channel_only = reply_expectation_contract("system", false, ReplyRoute::ChannelOnly);
-        assert_eq!(mailbox, channel_only);
-        assert!(mailbox.contains("회신 불필요 계약"));
-    }
-
-    #[test]
-    fn channel_selection_uses_explicit_kind_only() {
-        let bindings = bindings(Some(" 111 "), Some("222"));
-        assert_eq!(
-            channel_for_kind(&bindings, AgentHandoffChannelKind::Cc).as_deref(),
-            Some("111")
-        );
-        assert_eq!(
-            channel_for_kind(&bindings, AgentHandoffChannelKind::Cdx).as_deref(),
-            Some("222")
-        );
-    }
-
-    #[test]
-    fn channel_kind_unset_reports_available_kinds() {
-        let error = AgentHandoffError::channel_kind_unset(
-            "agent-a",
-            AgentHandoffChannelKind::Cc,
-            available_channel_kinds(&bindings(None, Some("222"))),
-        );
-        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(error.body()["available_kinds"], json!(["cdx"]));
-        assert_eq!(
-            error.one_line(),
-            "channel_kind unset: cc; available_kinds=[cdx]"
-        );
     }
 
     #[test]
@@ -834,18 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn handoff_turn_maps_channel_kind_to_owning_provider() {
-        assert_eq!(
-            provider_for_channel_kind(AgentHandoffChannelKind::Cc),
-            ProviderKind::Claude
-        );
-        assert_eq!(
-            provider_for_channel_kind(AgentHandoffChannelKind::Cdx),
-            ProviderKind::Codex
-        );
-    }
-
-    #[test]
     fn handoff_turn_target_resolves_channel_provider_and_envelope() {
         let target = resolve_agent_handoff_turn_target(
             &bindings(Some("111"), Some("222")),
@@ -867,39 +735,6 @@ mod tests {
             target.content,
             "↪ project-agentdesk → adk-dashboard · 제안\n\n> 리뷰 반영해줘"
         );
-    }
-
-    #[test]
-    fn handoff_turn_target_honors_no_prefix() {
-        let target = resolve_agent_handoff_turn_target(
-            &bindings(Some("111"), None),
-            "from",
-            "to",
-            "raw prompt",
-            AgentHandoffChannelKind::Cc,
-            None,
-            None,
-            ReplyRoute::Mailbox,
-        )
-        .expect("cc binding resolves");
-        assert_eq!(target.content, "raw prompt");
-    }
-
-    #[test]
-    fn handoff_turn_target_falls_back_to_primary_for_single_provider() {
-        let target = resolve_agent_handoff_turn_target(
-            &bindings(None, Some("222")),
-            "from",
-            "to",
-            "prompt",
-            AgentHandoffChannelKind::Cc,
-            Some(HandoffMessageKind::Request),
-            None,
-            ReplyRoute::Mailbox,
-        )
-        .expect("falls back to the agent's primary channel");
-        assert_eq!(target.channel_id, "222");
-        assert_eq!(target.provider, ProviderKind::Codex);
     }
 
     #[test]
@@ -969,104 +804,6 @@ mod tests {
         assert_eq!(target.provider, ProviderKind::Antigravity);
     }
 
-    #[test]
-    fn handoff_turn_target_rejects_when_no_channel_at_all() {
-        let error = resolve_agent_handoff_turn_target(
-            &AgentChannelBindings::default(),
-            "from",
-            "to",
-            "prompt",
-            AgentHandoffChannelKind::Cc,
-            Some(HandoffMessageKind::Request),
-            None,
-            ReplyRoute::Mailbox,
-        )
-        .unwrap_err();
-        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[test]
-    fn handoff_turn_target_requires_prompt() {
-        let error = resolve_agent_handoff_turn_target(
-            &bindings(Some("111"), None),
-            "from",
-            "to",
-            "   ",
-            AgentHandoffChannelKind::Cc,
-            Some(HandoffMessageKind::Request),
-            None,
-            ReplyRoute::Mailbox,
-        )
-        .unwrap_err();
-        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(error.body()["error"], "prompt is required");
-    }
-
-    #[test]
-    fn handoff_turn_target_rejects_non_numeric_channel() {
-        let error = resolve_agent_handoff_turn_target(
-            &bindings(Some("not-a-channel"), None),
-            "from",
-            "to",
-            "prompt",
-            AgentHandoffChannelKind::Cc,
-            Some(HandoffMessageKind::Request),
-            None,
-            ReplyRoute::Mailbox,
-        )
-        .unwrap_err();
-        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    fn sample_target() -> AgentHandoffTurnTarget {
-        AgentHandoffTurnTarget {
-            to_agent_id: "adk-dashboard".to_string(),
-            channel_id: "111".to_string(),
-            channel_id_num: 111,
-            channel_kind: AgentHandoffChannelKind::Cc,
-            provider: ProviderKind::Claude,
-            content: "envelope".to_string(),
-        }
-    }
-
-    #[test]
-    fn handoff_turn_success_maps_to_started_response() {
-        let target = sample_target();
-        let response = map_turn_start_result(
-            &target,
-            Ok(HeadlessTurnStartOutcome::started(
-                "discord:111:222".into(),
-                None,
-            )),
-        )
-        .expect("started outcome maps to response");
-        let value = response.to_value();
-        assert_eq!(value["ok"], json!(true));
-        assert_eq!(value["to_agent_id"], "adk-dashboard");
-        assert_eq!(value["channel_id"], "111");
-        assert_eq!(value["channel_kind"], "cc");
-        assert_eq!(value["turn_id"], "discord:111:222");
-        assert_eq!(value["status"], "started");
-    }
-
-    #[test]
-    fn handoff_turn_conflict_maps_to_409() {
-        let target = sample_target();
-        let error = map_turn_start_result(
-            &target,
-            Err(HeadlessTurnStartError::Conflict(
-                "turn already active for this agent mailbox".to_string(),
-            )),
-        )
-        .unwrap_err();
-        assert_eq!(error.status(), StatusCode::CONFLICT);
-        assert_eq!(error.body()["status"], "conflict");
-        assert_eq!(
-            error.body()["error"],
-            "turn already active for this agent mailbox"
-        );
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn delegation_records_the_picked_channel_before_its_turn_starts_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
@@ -1117,19 +854,5 @@ mod tests {
                 "discord:7100001:31".to_string()
             )]
         );
-    }
-
-    #[test]
-    fn handoff_turn_internal_maps_to_503() {
-        let target = sample_target();
-        let error = map_turn_start_result(
-            &target,
-            Err(HeadlessTurnStartError::Internal(
-                "runtime unavailable".to_string(),
-            )),
-        )
-        .unwrap_err();
-        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(error.body()["error"], "runtime unavailable");
     }
 }

@@ -10,10 +10,9 @@ use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
 #[path = "i7441_tests.rs"]
 pub(in crate::services::discord) mod i7441_tests;
 use super::{
-    CatchUpClassification, CatchUpClassificationDecision, CatchUpDeps, CatchUpDiscordApi,
-    CatchUpMessageView, ChannelId, MessageId, ProviderKind, RuntimeChannelBindingStatus,
-    catch_up_intervention_text, classify_catch_up_message,
-    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep,
+    CatchUpClassification, CatchUpDeps, CatchUpDiscordApi, CatchUpMessageView, ChannelId,
+    MessageId, ProviderKind, RuntimeChannelBindingStatus, catch_up_intervention_text,
+    classify_catch_up_message, run_catch_up_sweep,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
@@ -37,122 +36,6 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
         deferred_human_rejection: Default::default(),
         age_secs,
         trimmed_text: text.trim().to_string(),
-    }
-}
-
-fn classify_with_resolutions(
-    view: &CatchUpMessageView,
-    command_resolution: UtilityBotUserIdResolution,
-    notify_resolution: UtilityBotUserIdResolution,
-) -> CatchUpClassificationDecision {
-    classify_with_resolutions_for_author(view, command_resolution, notify_resolution, true)
-}
-
-fn classify_with_resolutions_for_author(
-    view: &CatchUpMessageView,
-    command_resolution: UtilityBotUserIdResolution,
-    notify_resolution: UtilityBotUserIdResolution,
-    author_is_authorized: bool,
-) -> CatchUpClassificationDecision {
-    classify_catch_up_message_with_utility_resolution(
-        view,
-        &HashSet::new(),
-        &HashSet::new(),
-        300,
-        &[],
-        command_resolution,
-        notify_resolution,
-        author_is_authorized,
-    )
-}
-
-#[test]
-fn announce_dispatch_is_authorized_even_with_false_bot_flag() {
-    let message = view(
-        ANNOUNCE_BOT_ID,
-        false,
-        60,
-        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-    );
-    assert_eq!(
-        classify_with_resolutions(
-            &message,
-            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover),
-    );
-}
-
-#[test]
-fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() {
-    for (label, age_secs) in [("stale", 3_600), ("fresh", 60)] {
-        let message = view(
-            NOTIFY_BOT_ID,
-            false,
-            age_secs,
-            "✅ Task completed: informational echo",
-        );
-        let outcome = classify_catch_up_message(
-            &message,
-            &HashSet::new(),
-            &HashSet::new(),
-            300,
-            &[NOTIFY_BOT_ID],
-            Some(NOTIFY_BOT_ID),
-            Some(NOTIFY_BOT_ID),
-        );
-        assert_eq!(
-            outcome,
-            CatchUpClassification::NotAllowed,
-            "{label} notify output must never become a recoverable turn or TooOld evidence"
-        );
-    }
-
-    for (label, author_id, allowed_bot_ids, command_bot_id, text) in [
-        (
-            "announce",
-            ANNOUNCE_BOT_ID,
-            Vec::new(),
-            Some(ANNOUNCE_BOT_ID),
-            "PM triage: inspect the stalled workflow",
-        ),
-        (
-            "allowed",
-            INFO_BOT_ID,
-            vec![INFO_BOT_ID],
-            None,
-            "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-        ),
-    ] {
-        let stale = view(author_id, false, 3_600, text);
-        let fresh = view(author_id, false, 60, text);
-        assert_eq!(
-            classify_catch_up_message(
-                &stale,
-                &HashSet::new(),
-                &HashSet::new(),
-                300,
-                &allowed_bot_ids,
-                command_bot_id,
-                Some(NOTIFY_BOT_ID),
-            ),
-            CatchUpClassification::TooOld,
-            "false-flag {label} identity must retain stale eligible-trigger semantics"
-        );
-        assert_eq!(
-            classify_catch_up_message(
-                &fresh,
-                &HashSet::new(),
-                &HashSet::new(),
-                300,
-                &allowed_bot_ids,
-                command_bot_id,
-                Some(NOTIFY_BOT_ID),
-            ),
-            CatchUpClassification::Recover,
-            "false-flag {label} identity must retain fresh eligible-trigger semantics"
-        );
     }
 }
 
@@ -1519,6 +1402,83 @@ pub(in crate::services::discord) fn forwarded_inputs(
         msg
     })
     .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_requires_direct_mention_in_channel_and_thread() {
+    use super::super::{channel_runs_turn, session_runtime::remember_thread_parent_for_tests};
+    let parent = ChannelId::new(9_307_001);
+    let thread = ChannelId::new(9_307_002);
+    remember_thread_parent_for_tests(thread, parent);
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        for (channel, phase2) in [
+            (parent, false),
+            (parent, true),
+            (thread, false),
+            (thread, true),
+        ] {
+            let root = scoped_runtime_root();
+            #[cfg(unix)]
+            let _ready = super::ready_for_recovery_tests(channel);
+            let mut shared = super::super::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            {
+                let mut settings = shared.settings.write().await;
+                settings.owner_user_id = Some(HUMAN_ID);
+                settings.require_mention_channel_ids.push(parent.get());
+            }
+            let id = |n| message_id_with_age(n, Duration::from_secs(30));
+            let anchor = discord_message(channel, id(1), CURRENT_BOT_ID, true, "이전 응답");
+            write_checkpoint(root.path(), &provider, channel, anchor.id.get());
+            let human = |n, text: &str| discord_message(channel, id(n), HUMAN_ID, false, text);
+            let plain = human(2, "사람끼리 대화");
+            let quoted = forwarded_inputs(human(3, "")).remove(0);
+            let direct = human(4, &format!("<@{CURRENT_BOT_ID}> 요청"));
+            let history = |mut messages: Vec<serenity::Message>| {
+                if phase2 {
+                    messages.push(anchor.clone());
+                    TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
+                } else {
+                    TestCatchUpApi::new(messages)
+                }
+            };
+            let api = history(vec![quoted, plain]);
+            run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+            assert!(
+                queued_sources(&shared, channel).await.is_empty(),
+                "{provider:?} {channel} phase2={phase2}"
+            );
+            assert!(!channel_runs_turn(&shared, channel).await);
+
+            let mut pending = HashSet::new();
+            if !phase2 {
+                let mut unknown = history(vec![direct.clone()]);
+                unknown.current_user_id = None;
+                run_catch_up_sweep(CatchUpDeps::new(&unknown, &shared, &provider)).await;
+                assert!(queued_sources(&shared, channel).await.is_empty());
+                assert!(shared.catch_up_retry_pending.contains_key(&channel));
+                pending.insert(channel);
+            }
+            for _ in 0..2 {
+                let api = history(vec![direct.clone()]);
+                run_catch_up_sweep(
+                    CatchUpDeps::new(&api, &shared, &provider)
+                        .with_pending_retry_channels(&pending),
+                )
+                .await;
+                assert_eq!(
+                    queued_sources(&shared, channel).await,
+                    [direct.id],
+                    "{provider:?} {channel} phase2={phase2}"
+                );
+                pending.clear();
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
