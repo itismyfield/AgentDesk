@@ -1723,6 +1723,7 @@ fn request_uri_is_webhook(url: &str) -> bool {
 
 #[cfg(unix)]
 mod cancel_queued_tests;
+mod tool_call_tests;
 
 fn bind_command_channel(channel: Value) {
     let mut config = crate::config::Config::default();

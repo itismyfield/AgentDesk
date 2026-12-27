@@ -1,4 +1,5 @@
 mod slash_clear;
+mod tool_call_tests;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
 use crate::services::discord::health::test_support::queued_for_process;
