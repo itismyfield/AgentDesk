@@ -1,12 +1,11 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { DatabaseSync } from 'node:sqlite'
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
-import { FileBudget, VoiceBudget } from '../src/budget.ts'
+import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
 import { connectVoice } from '../src/connect.ts'
 
 const snow = (n: number) => String((BigInt(Date.now() - 1420070400000 + 1000) << 22n) + BigInt(n))
@@ -15,7 +14,7 @@ const turn = (id: string) => `discord:${channel}:${id}`
 const origin = (id: string) => `dlg:${turn(id)}#delivered`
 
 async function room(t: TestContext) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   t.after(() => dir.remove())
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
@@ -70,12 +69,12 @@ async function room(t: TestContext) {
     }
     throw new Error('unexpected path')
   }
+  const db = openVoiceDb(dir.path)
+  t.after(() => db.close())
   async function start() {
-    const db = new DatabaseSync(join(dir.path, 'voice.sqlite'))
-    t.after(() => db.close())
     const session = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
-      api, db, budget: new VoiceBudget(new FileBudget(dir.path), {}, () => Date.UTC(2026, 11, 27)), authorized: () => state.allowed,
+      api, budget: new VoiceBudget(db), authorized: () => state.allowed,
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
       async *interaction(_path, body) {
@@ -91,7 +90,7 @@ async function room(t: TestContext) {
   }
   let session = await start()
   return {
-    state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
+    db, state, posts, cancels, closed, classified, spoken, played, commands: () => posts.filter(x => x.bot === 'command'),
     async say(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
@@ -101,6 +100,9 @@ async function room(t: TestContext) {
     async poll() { await session.poll(); await setImmediate() },
     async arrival() {
       await session.receive({ type: 'participant', generation: 1, userId: snow(10), present: true })
+    },
+    async progress(bytes: number) {
+      await session.receive({ type: 'playbackProgress', generation: 1, userId: owner, acceptedBytes: bytes })
     },
     async finishClip() {
       await session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'finished' })
@@ -251,6 +253,13 @@ test('voice_risky_word_keeps_classified_intent', async t => {
   f.state.active = message
   await f.say('배포 멈춰')
   assert.deepEqual(f.cancels, [{ expected_message_id: message }])
+  f.state.answer = 'status'
+  f.state.confidence = 0.99
+  await f.say('배포 상태 알려줘')
+  assert.equal(f.played.at(-1), '현재 작업이 실행 중이에요.')
+  assert.deepEqual(f.posts, [])
+  assert.equal(f.state.approvals, 0)
+  assert.equal(f.cancels.length, 1)
   f.state.answer = 'research'
   await f.say('어제 배포가 왜 실패했는지 조사해줘')
   assert.equal(f.commands().length, 1)
@@ -281,4 +290,40 @@ test('voice_uncertain_send_never_replays', async t => {
   await f.poll()
   assert.equal(f.commands().length, 1)
   assert.ok(f.posts.some(p => p.bot === 'notify' && p.content.includes('보냈는지')))
+})
+
+test('voice_transcript_expires', async t => {
+  const f = await room(t)
+  await f.say('보고서 확인해 줘')
+  await f.leave()
+  const read = (table: string) => f.db.prepare('SELECT * FROM ' + table).all()
+  const expiry = Date.UTC(2027, 0, 9)
+  t.mock.timers.setTime(expiry - 1000)
+  assert.deepEqual(read('recent_voice_log').map(r => r.transcript), ['보고서 확인해 줘'])
+  assert.equal(read('recent_voice_requests').length, 1)
+  t.mock.timers.setTime(expiry)
+  for (const table of ['voice_log', 'voice_requests']) {
+    assert.equal(read('recent_' + table).length, 0)
+    assert.equal(read(table).length, 1)
+  }
+  prune(f.db)
+  assert.equal(read('voice_log').length + read('voice_requests').length, 0)
+  assert.ok(read('voice_usage').length > 0)
+})
+
+test('voice_interrupted_reply_is_not_heard', async t => {
+  const f = await room(t)
+  f.state.answer = 'status'
+  f.state.active = message
+  await f.say('상태 알려줘')
+  const complete = f.played.at(-1)!
+  await f.progress(Buffer.byteLength(complete, 'utf16le'))
+  await f.finishClip()
+  f.state.active = ''
+  await f.say('다시 알려줘')
+  assert.equal(f.played.at(-1), '확인된 전경 작업이 없어요.')
+  await f.progress(2)
+  await f.leave()
+  const log = f.db.prepare("SELECT transcript FROM recent_voice_log WHERE speaker='assistant'")
+  assert.deepEqual(log.all().map(r => r.transcript), ['현재 작업이 실행 중이에요.'])
 })

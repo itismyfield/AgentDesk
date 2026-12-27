@@ -67,11 +67,12 @@ function echo(text: string, history: string[], playing: string) {
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
   timer?: NodeJS.Timeout
+  resolveSpeech?: (text?: string) => void
 }
 
 export function listen<T>(owner: string, hooks: {
   playing(): string
-  speech(userId: string): void
+  speech(userId: string): void | ((text?: string) => void)
   record(turn: Turn): void
   classify(text: string, turn: Turn): Promise<T>
   accept(turn: Turn, intent: T): void
@@ -118,7 +119,9 @@ export function listen<T>(owner: string, hooks: {
           return { turn, intent }
         }),
       ])
-      if (!current() || !result) return
+      if (!current()) return
+      s.resolveSpeech?.(result?.turn.text)
+      if (!result) return
       hooks.record(result.turn)
       if (!isOwner) return
       if (incomplete || !result.intent) return hooks.clarify(result.turn)
@@ -130,6 +133,7 @@ export function listen<T>(owner: string, hooks: {
       if (!current()) return
       if (active.get(userId) === s) active.delete(userId)
       s.utterance = 0
+      s.resolveSpeech?.()
       hooks.failed()
     }
   }
@@ -148,6 +152,7 @@ export function listen<T>(owner: string, hooks: {
         if (generation === event.generation && models === local) {
           reset()
           hooks.failed()
+          return false
         }
       }
       return
@@ -165,7 +170,7 @@ export function listen<T>(owner: string, hooks: {
     active.set(userId, s)
     const playing = hooks.playing()
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
-    if (voiced && (!s.bytes || s.utterance)) hooks.speech(userId)
+    if (voiced && (!s.bytes || s.utterance)) s.resolveSpeech = hooks.speech(userId) || undefined
     if (!voiced && s.chunks.length - s.voiced >= 15) return
     s.bytes += pcm16.length
     if (s.bytes <= 960_000) s.chunks.push(pcm16)

@@ -1,11 +1,11 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { modelConfig, price, type InteractionRequest } from '../src/model_config.ts'
 import { classify, turnRequest, VoiceScope } from '../src/classify.ts'
-import { FileBudget, VoiceBudget } from '../src/budget.ts'
+import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { voiceTransport } from '../src/transport.ts'
 import { answer } from '../src/answer.ts'
 
@@ -15,9 +15,10 @@ const usage = { total_input_tokens: 10, total_output_tokens: 20, total_thought_t
 function world(t: TestContext, opts = {}, externalConsent = true) {
   const dir = mkdtempSync(join(tmpdir(), 'voice-budget-'))
   t.after(() => rmSync(dir, { recursive: true }))
-  const ledger = new FileBudget(dir), budget = new VoiceBudget(ledger, opts, () => now)
+  const ledger = openVoiceDb(dir), budget = new VoiceBudget(ledger, opts, () => now)
+  t.after(() => ledger.close())
   return { ledger, budget, scope: new VoiceScope({ ownerId: 'owner', generation: 1, ownerVerified: true, externalConsent }, budget),
-    totals: () => JSON.parse(readFileSync(join(dir, 'budget.json'), 'utf8')) }
+    charged: () => Number(ledger.prepare("SELECT sum(micros) AS cost FROM voice_usage WHERE month='2026-12'").get()!.cost) }
 }
 const event = (event_type: string, extra: object) => ({ event_type, ...extra })
 const success = (data: object) => event('interaction.completed', { interaction: { status: 'completed', usage: data } })
@@ -68,7 +69,7 @@ test('voice_split_answer_contract', async t => {
   assert.equal(clips.join(''), result.text)
   assert.equal(result.completed, true)
   assert.equal(result.usage?.thoughtTokens, 100)
-  assert.equal(w.totals().months['2026-12'], 15 + 120 * 7.5 + 2 * (5 + 3 * 6))
+  assert.equal(w.charged(), 15 + 120 * 7.5 + 2 * (5 + 3 * 6))
 })
 
 test('voice_external_failure', async t => {
@@ -81,8 +82,12 @@ test('voice_external_failure', async t => {
   assert.equal(result.audio, 'rate-limit')
   assert.equal(result.text, spoken)
   assert.deepEqual(clips, [])
-  assert.equal(w.scope.synthesisRateLimits, 1)
-  assert.ok(w.totals().months['2026-12'] >= 915 + 16_384 * 6)
+  assert.ok(w.charged() >= 915 + 16_384 * 6)
+  const usage = w.budget.usage()
+  assert.equal(usage.find(r => r.model === 'gemini-helium')?.thought, 100)
+  const tts = usage.find(r => r.model === 'gemini-3.8-flash-lite-tts')!
+  assert.equal(tts.limited, 1)
+  assert.equal(tts.generated, 0)
 })
 
 test('voice_approval_once', async t => {
@@ -136,9 +141,9 @@ test('voice_budget_reserves_before_send_and_survives_restart', t => {
   const fresh = new VoiceBudget(w.ledger, { monthlyMicros: 1_700_000 }, () => now)
   assert.throws(() => fresh.reserve('gemini-helium', 1_000_000))
   settled({ inputTokens: 1, outputTokens: 2, thoughtTokens: 100 })
-  assert.equal(w.totals().months['2026-12'], Math.ceil(1.5 + 102 * 7.5))
+  assert.equal(w.charged(), Math.ceil(1.5 + 102 * 7.5))
   settled({ inputTokens: 0, outputTokens: 0, thoughtTokens: 0 })
-  assert.equal(w.totals().months['2026-12'], 767)
+  assert.equal(w.charged(), 767)
   const expired = new VoiceBudget(w.ledger, { callMs: 1 }, (() => { let n = now; return () => n++ })())
   assert.throws(() => expired.reserve('gemini-helium', 1))
   assert.equal(price('gemini-3.8-flash-lite-tts', Date.UTC(2027, 0, 1)).output, 12)
@@ -155,5 +160,25 @@ test('voice limit on second synthesis preserves the written answer without addin
   assert.equal(result.completed, true)
   assert.equal(result.audio, 'rate-limit')
   assert.deepEqual(clips, ['안녕하세요. '])
-  assert.equal(w.scope.synthesisRateLimits, 1)
+  assert.equal(w.budget.usage().find(r => r.model === modelConfig().tts)?.limited, 1)
+})
+
+test('voice_budget_shared', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'voice-shared-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  const options = { monthlyMicros: 90, experiment: { approved: true as const, previousMicros: 9_999_900 } }
+  const open = (date: number) => {
+    const db = openVoiceDb(dir)
+    t.after(() => { if (db.isOpen) db.close() })
+    return new VoiceBudget(db, options, () => date)
+  }
+  const first = open(now), second = open(now)
+  first.reserve('gemini-decision-2', 600)
+  assert.throws(() => second.reserve('gemini-decision-2', 310))
+  first.db.close()
+  second.db.close()
+  assert.throws(() => open(now).reserve('gemini-decision-2', 310))
+  const january = open(Date.UTC(2027, 0, 1))
+  january.reserve('gemini-decision-2', 400)
+  assert.throws(() => january.reserve('gemini-decision-2', 1))
 })
