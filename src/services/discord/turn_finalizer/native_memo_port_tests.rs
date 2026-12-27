@@ -153,10 +153,7 @@ async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::ChannelId;
 
-    let root = crate::config::runtime_root()
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    let root = crate::services::discord::turn_finalizer::test_support::process_root();
     let (singleton, shared) = activate(&root, None);
     let channel = ChannelId::new(73369830);
     let owner = shared
@@ -192,10 +189,7 @@ async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
 async fn a_cleanup_left_by_a_failed_submit_is_finished_by_the_kept_ports_retry_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let root = crate::config::runtime_root()
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    let root = crate::services::discord::turn_finalizer::test_support::process_root();
     let (_singleton, shared) = activate(&root, Some(pool.clone()));
     let channel = 83_850_022;
     let mut rig = Rig::new(&root, &shared, channel, true).await;
@@ -252,10 +246,7 @@ async fn a_cleanup_left_by_a_failed_submit_is_finished_by_the_kept_ports_retry_p
 async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let root = crate::config::runtime_root()
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    let root = crate::services::discord::turn_finalizer::test_support::process_root();
     let (_singleton, shared) = activate(&root, Some(pool.clone()));
     let channel = 83_850_021;
     let mut rig = Rig::new(&root, &shared, channel, false).await;
@@ -319,10 +310,7 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
 
 #[tokio::test]
 async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
-    let root = crate::config::runtime_root()
-        .unwrap()
-        .canonicalize()
-        .unwrap();
+    let root = crate::services::discord::turn_finalizer::test_support::process_root();
     let (_singleton, shared) = activate(&root, None);
     let channel = 83_850_061;
     let rig = Rig::new(&root, &shared, channel, false).await;
