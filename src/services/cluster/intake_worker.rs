@@ -537,11 +537,6 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
         "[intake_worker] poll loop started"
     );
     loop {
-        if cancelled() {
-            tracing::info!(target_instance_id, "[intake_worker] cancelled — exiting");
-            return;
-        }
-
         let tick = worker_tick(
             &pool,
             &shared,
@@ -573,8 +568,8 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
                 (config.busy_poll_interval, false)
             }
             Ok(TickOutcome::Cancelled) => {
-                tracing::info!(target_instance_id, "[intake_worker] cancelled — exiting");
-                return;
+                tokio::time::sleep(config.busy_poll_interval).await;
+                continue;
             }
             Err(error) => {
                 tracing::warn!("[intake_worker] tick error (pool/sqlx): {error} — backing off");

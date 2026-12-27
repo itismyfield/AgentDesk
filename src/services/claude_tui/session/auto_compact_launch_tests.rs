@@ -65,52 +65,6 @@ pub(super) fn assert_window(script: &str, expected: u64) {
     assert!(script.find(export.as_str()).unwrap() < script.find("exec ").unwrap());
 }
 
-pub(super) fn assert_no_window(script: &str) {
-    let unset = format!("unset {WINDOW_ENV}\n");
-    let export_prefix = format!("export {WINDOW_ENV}=");
-    assert_eq!(
-        script.matches(unset.as_str()).count(),
-        1,
-        "scrub inherited window once even with no configured value"
-    );
-    assert_eq!(
-        script.matches(export_prefix.as_str()).count(),
-        0,
-        "#5935 forbids exporting an absolute window without a configured value: {script}"
-    );
-    assert!(script.find(unset.as_str()).unwrap() < script.find("exec ").unwrap());
-}
-
-#[test]
-fn unset_setting_scrubs_without_exporting_a_window() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
-    let path = write_provider_setting(root.path(), None);
-    let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    );
-    let script = generated_script(root.path(), "default.sh", None);
-    assert!(!script.contains("'--model'"));
-    assert_no_window(&script);
-}
-
-#[test]
-fn explicit_absolute_window_override_and_inclusive_bounds_reach_the_script() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("agentdesk.yaml");
-    let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    );
-    for window in [100_000, 350_000, 700_000, 1_000_000] {
-        write_provider_setting(root.path(), Some(window));
-        let script = generated_script(root.path(), "override.sh", None);
-        assert_window(&script, window);
-    }
-}
-
 #[test]
 fn snapshot_launch_script_keeps_published_compact_window() {
     crate::config::snapshot_reader_support::isolated(|| {

@@ -1,5 +1,7 @@
 import type { HealthResponse } from "../api";
 
+export { describeDegradedReason } from "../lib/healthReasons";
+
 export type SignalSeverity = "normal" | "warning" | "danger";
 
 interface Threshold {
@@ -11,9 +13,8 @@ export interface SignalCard {
   key: "deferred_hooks" | "pending_queue" | "connected_providers" | "recovery_seconds";
   label: string;
   value: string;
-  rawValue: number;
-  severity: SignalSeverity;
-  note: string;
+  rawValue?: number;
+  note?: string;
 }
 
 export interface BottleneckRow {
@@ -27,10 +28,11 @@ export interface BottleneckRow {
 export const STALE_AFTER_MS = 75_000;
 export const LIVE_POLL_INTERVAL_MS = 5_000;
 
-export const SIGNAL_THRESHOLDS: Record<SignalCard["key"], Threshold> = {
+type MetricKey = Exclude<SignalCard["key"], "connected_providers">;
+
+const SIGNAL_THRESHOLDS: Record<MetricKey, Threshold> = {
   deferred_hooks: { warning: 1, danger: 3 },
   pending_queue: { warning: 1, danger: 3 },
-  connected_providers: { warning: 1, danger: 2 },
   recovery_seconds: { warning: 180, danger: 600 },
 };
 
@@ -38,17 +40,6 @@ export function resolveSeverity(value: number, threshold: Threshold): SignalSeve
   if (value >= threshold.danger) return "danger";
   if (value >= threshold.warning) return "warning";
   return "normal";
-}
-
-function severityRank(severity: SignalSeverity): number {
-  switch (severity) {
-    case "danger":
-      return 2;
-    case "warning":
-      return 1;
-    default:
-      return 0;
-  }
 }
 
 export function formatNumber(value: number): string {
@@ -83,33 +74,6 @@ export function formatDurationCompact(seconds: number, isKo = false): string {
   return isKo ? `${safe}초` : `${safe}s`;
 }
 
-export function describeDegradedReason(reason: string, isKo: boolean): string {
-  const tr = (ko: string, en: string) => (isKo ? ko : en);
-  const provider = reason.match(/^provider:([^:]+):(.+)$/);
-  if (provider) {
-    const name = provider[1];
-    const detail = provider[2];
-    if (detail === "disconnected") return tr(`${name} 연결 끊김`, `${name} disconnected`);
-    if (detail === "restart_pending") return tr(`${name} 재시작 대기`, `${name} restart pending`);
-    if (detail === "reconcile_in_progress") return tr(`${name} 상태 맞추는 중`, `${name} reconciling`);
-    const deferred = detail.match(/^deferred_hooks_backlog:(\d+)$/);
-    if (deferred) return tr(`${name} 후처리 대기 ${deferred[1]}건`, `${name} deferred hooks ${deferred[1]}`);
-    const queue = detail.match(/^pending_queue_depth:(\d+)$/);
-    if (queue) return tr(`${name} 처리 대기 ${queue[1]}건`, `${name} queue depth ${queue[1]}`);
-    const recovering = detail.match(/^recovering_channels:(\d+)$/);
-    if (recovering) return tr(`${name} 채널 ${recovering[1]}개 복구 중`, `${name} recovering ${recovering[1]} channels`);
-  }
-  if (reason === "db_unavailable") return tr("데이터베이스 연결 안 됨", "Database unavailable");
-  if (reason === "no_providers_registered") return tr("등록된 AI 서비스 없음", "No providers registered");
-  if (reason.startsWith("tui_o:boundary_pending")) return tr("TUI 출력 마무리 대기", "TUI output waiting to finish");
-  if (reason.startsWith("tui_o:unresolved")) return tr("TUI 출력 확인 필요", "TUI output unresolved");
-  if (reason.startsWith("tui_o:cleanup_retired")) return tr("끝난 TUI 출력 정리 대기", "Retired TUI output awaiting cleanup");
-  if (reason.startsWith("tui_o:")) return tr("TUI 출력 경보", "TUI output alarm");
-  const presence = reason.match(/^turn_presence_unknown:([^:]+):([^:]+)/);
-  if (presence) return tr(`${presence[2]} 응답 상태 확인 불가 (${presence[1]})`, `${presence[2]} turn state unknown (${presence[1]})`);
-  return reason.split(":")[0].replace(/_\d{6,}$/, "").replaceAll("_", " ");
-}
-
 export function publicOnlyHealthNote(health: HealthResponse | null | undefined, tr: (ko: string, en: string) => string): string | null {
   if (health?.publicOnly === "forbidden") return tr("자세한 지표는 서버가 도는 맥에서 열 때만 보여요.", "Detailed metrics show only on the Mac running the server.");
   if (health?.publicOnly === "failed") return tr("자세한 상태를 읽지 못해 요약만 보여요.", "Detailed health did not load; showing the summary.");
@@ -130,18 +94,11 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
       key: "deferred_hooks",
       label: isKo ? "후처리 대기" : "Deferred hooks",
       value: formatNumber(deferredHooks),
-      rawValue: deferredHooks,
-      severity: resolveSeverity(deferredHooks, SIGNAL_THRESHOLDS.deferred_hooks),
-      note: isKo
-        ? `후처리 대기 ${formatNumber(deferredHooks)}건`
-        : `${formatNumber(deferredHooks)} waiting for post-processing`,
     },
     {
       key: "pending_queue",
       label: isKo ? "처리 대기" : "Pending queue",
       value: formatNumber(pendingQueue),
-      rawValue: pendingQueue,
-      severity: resolveSeverity(pendingQueue, SIGNAL_THRESHOLDS.pending_queue),
       note: isKo
         ? `진행 중 ${formatNumber(data.global_active ?? 0)} · 마무리 중 ${formatNumber(data.global_finalizing ?? 0)}`
         : `active ${formatNumber(data.global_active ?? 0)} · finalizing ${formatNumber(data.global_finalizing ?? 0)}`,
@@ -151,7 +108,6 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
       label: isKo ? "연결된 AI 서비스" : "Connected providers",
       value: formatNumber(connectedProviderCount),
       rawValue: connectedProviderCount,
-      severity: resolveSeverity(providerCount - connectedProviderCount, SIGNAL_THRESHOLDS.connected_providers),
       note:
         providerCount === 0
           ? isKo
@@ -169,16 +125,9 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
       key: "recovery_seconds",
       label: isKo ? "복구 시간" : "Recovery",
       value: formatDurationCompact(recoverySeconds, isKo),
-      rawValue: recoverySeconds,
-      severity: resolveSeverity(recoverySeconds, SIGNAL_THRESHOLDS.recovery_seconds),
-      note: isKo
-        ? `가동 ${formatDurationCompact(data.uptime_secs ?? 0, true)}`
-        : `uptime ${formatDurationCompact(data.uptime_secs ?? 0)}`,
     },
   ];
 }
-
-const METRIC_REASON = /^provider:/;
 
 export function buildBottlenecks(data: HealthResponse, isKo: boolean): BottleneckRow[] {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
@@ -191,7 +140,7 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
   );
 
   const addMetricBottleneck = (
-    key: SignalCard["key"],
+    key: MetricKey,
     count: number,
     label: string,
     detail: string,
@@ -235,23 +184,7 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
     });
   }
 
-  const metricRowsFired = rows.length > 0;
-  for (const reason of data.degraded_reasons ?? []) {
-    if (metricRowsFired && METRIC_REASON.test(reason)) continue;
-    rows.push({
-      kind: reason,
-      label: describeDegradedReason(reason, isKo),
-      count: 1,
-      severity: data.status === "unhealthy" ? "danger" : "warning",
-      detail: tr("서버가 보고한 주의 신호예요. 원래 키는 제목에 마우스를 올리면 보여요.", "Reported by the server. Hover the title for the raw key."),
-    });
-  }
-
-  return rows.sort((left, right) => {
-    const severityDelta = severityRank(right.severity) - severityRank(left.severity);
-    if (severityDelta !== 0) return severityDelta;
-    return right.count - left.count || left.kind.localeCompare(right.kind);
-  });
+  return rows;
 }
 
 export function translateStatus(status: string, isKo: boolean): string {

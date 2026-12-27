@@ -110,7 +110,8 @@ fn sync_parent_directory(entry: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn remember_fingerprint(endpoint: &str, auth_identity: &str, args: &Value) -> String {
-    let mut canonical_args = canonical_value(args);
+    let mut canonical_args = args.clone();
+    canonical_args.sort_all_objects();
     if let Some(object) = canonical_args.as_object_mut() {
         object.remove("source");
         object.remove("importance");
@@ -195,22 +196,6 @@ pub fn invalidate_writer_receipts(directory: &Path, endpoint: &str) -> Result<()
     #[cfg(unix)]
     sync_parent_directory(&generation_path(directory, endpoint))?;
     Ok(())
-}
-
-fn canonical_value(value: &Value) -> Value {
-    match value {
-        Value::Object(object) => {
-            let mut keys = object.keys().collect::<Vec<_>>();
-            keys.sort_unstable();
-            Value::Object(
-                keys.into_iter()
-                    .map(|key| (key.clone(), canonical_value(&object[key])))
-                    .collect(),
-            )
-        }
-        Value::Array(values) => Value::Array(values.iter().map(canonical_value).collect()),
-        other => other.clone(),
-    }
 }
 
 #[cfg(test)]

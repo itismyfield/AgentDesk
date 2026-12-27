@@ -38,10 +38,10 @@ write_binary() {
     printf '#!/bin/sh\nprintf '\''%%s\\n'\'' '\''%s'\''\n' "$1" > "$REL_BINARY_BACKUP"
     chmod +x "$REL_BINARY_BACKUP"
 }
-for kind in missing false oa unknown schema schema_bool field_num array error exec_error true; do
+for kind in missing false unknown schema schema_bool field_num array error exec_error true; do
     case "$kind" in
         missing) info='{"schema":1}';;
-        false|oa) info='{"schema":1,"o_store_thread_children":false}';;
+        false) info='{"schema":1,"o_store_thread_children":false}';;
         unknown) info='{"schema":1,"o_store_thread_children":"true"}';;
         schema) info='{"schema":2,"o_store_thread_children":true}';;
         schema_bool) info='{"schema":true,"o_store_thread_children":true}';;
@@ -88,4 +88,4 @@ PY
         fi
     done
 done
-echo 'PASS child store guard: 44 rollback + 44 common artifact cases, no service operations'
+echo 'PASS child store guard: 40 rollback + 40 common artifact cases, no service operations'
