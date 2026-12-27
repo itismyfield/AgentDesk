@@ -187,13 +187,3 @@ pub fn note_live(channel: u64, live: Option<(HostKind, Mode)>) {
     };
     choices.changes += u64::from(before != live);
 }
-
-#[cfg(unix)]
-pub(super) fn withhold_modes(unread: Option<String>) {
-    choices().unread = unread;
-}
-
-#[cfg(unix)]
-pub(super) fn withheld() -> bool {
-    choices().unread.is_some()
-}

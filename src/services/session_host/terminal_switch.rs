@@ -10,9 +10,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::mode;
-use super::terminal_choice::{
-    Mode, Moving as Pending, Restored, switch_mode, withheld, withhold_modes,
-};
+use super::terminal_choice::{Mode, Moving as Pending, Restored, choices, switch_mode};
 use super::thread_host::{
     PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
     switch_resume, switching,
@@ -37,12 +35,13 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
         Some(node) => restore(pool, node).await,
         None => Ok(()),
     };
-    withhold_modes(restored.as_ref().err().cloned());
+    choices().unread = restored.as_ref().err().cloned();
     restored
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
-    match withheld() {
+    let withheld = choices().unread.is_some();
+    match withheld {
         true => restore_choices(pool).await?,
         false => reread(pool, local_node(), Some(channel)).await?,
     }
@@ -50,7 +49,7 @@ pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
 }
 
 async fn reread(pool: &PgPool, node: Option<String>, only: Option<u64>) -> Result<(), String> {
-    restore_surfaces(pool, async |saved| {
+    restore_surfaces(pool, async |saved: &mut Restored| {
         let mut moves = HashMap::new();
         for (channel, moved) in terminal_moves(pool).await? {
             match moved {
