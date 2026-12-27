@@ -122,7 +122,11 @@ static CHANNEL_LOOKUPS: std::sync::LazyLock<std::sync::Mutex<ChannelLookups>> =
 
 fn with_lookups<R>(evaluate: impl FnOnce(&mut ChannelLookups) -> R) -> R {
     fn actual<R>(evaluate: impl FnOnce(&mut ChannelLookups) -> R) -> R {
-        evaluate(&mut CHANNEL_LOOKUPS.lock().unwrap_or_else(|error| error.into_inner()))
+        evaluate(
+            &mut CHANNEL_LOOKUPS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
     }
     let access = actual;
     #[cfg(any(test, feature = "test-support"))]
@@ -300,9 +304,7 @@ fn held_children() -> Vec<u64> {
 }
 
 pub fn writer_policy_channel(channel: u64) -> u64 {
-    with_boot_channels(|snapshot| {
-        snapshot.map_or(channel, |s| s.writer_policy_channel(channel))
-    })
+    with_boot_channels(|snapshot| snapshot.map_or(channel, |s| s.writer_policy_channel(channel)))
 }
 
 pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_policy::Relation {
@@ -369,9 +371,9 @@ fn claim_for_placement(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
+    pub use super::with_boot_channels as with_channels;
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    pub use super::with_boot_channels as with_channels;
     use std::cell::RefCell;
 
     type Lookups = super::ChannelLookups;
@@ -392,7 +394,8 @@ pub mod test_override {
     }
 
     pub(super) fn with_lookups_override<R, F: FnOnce(&mut Lookups) -> R>(
-        read: F, fallback: impl FnOnce(F) -> R,
+        read: F,
+        fallback: impl FnOnce(F) -> R,
     ) -> R {
         LOOKUPS.with(|cell| {
             if let Some(lookups) = cell.borrow_mut().as_mut() {
@@ -488,7 +491,8 @@ pub mod test_override {
     }
 
     pub(super) fn with_channels_override<R, F: FnOnce(Option<&BootChannels>) -> R>(
-        evaluate: F, fallback: impl FnOnce(F) -> R,
+        evaluate: F,
+        fallback: impl FnOnce(F) -> R,
     ) -> R {
         CHANNELS.with(|cell| {
             let value = cell.borrow();
