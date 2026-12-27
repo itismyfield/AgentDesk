@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+use adk_runtime::services::discord_http::admitted;
+use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::response_chunks::{DiscordResponseChunkTransport, ResponseChunkHistoryError};
+use super::content_hash;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardPostReconcile {
@@ -46,14 +48,10 @@ impl CardDeliveryClients {
 
     pub(super) fn for_event(&self, event: &super::TaskCardEvent) -> Option<&CardBot> {
         if event.payload.is_completion_card() {
-            self.preferred()
+            self.bots.first()
         } else {
             self.by_key(&super::provider_bot_key(&event.scope.provider))
         }
-    }
-
-    pub(in crate::services::discord) fn preferred(&self) -> Option<&CardBot> {
-        self.bots.first()
     }
 
     pub fn by_key(&self, key: &str) -> Option<&CardBot> {
@@ -202,22 +200,17 @@ pub(crate) async fn reconcile_post(
 ) -> CardPostReconcile {
     const PAGE_SIZE: usize = 100;
     const MAX_PAGES: usize = 10;
-    let history = DiscordResponseChunkTransport::new(http);
-    let bot_user_id = match history.bot_user_id().await {
-        Ok(bot_user_id) => bot_user_id,
-        Err(error) => return CardPostReconcile::Transient(error),
+    let bot_user_id = match admitted(http.get_current_user()).await {
+        Ok(user) => user.id.get(),
+        Err(error) => {
+            return CardPostReconcile::Transient(format!("resolve response bot identity: {error}"));
+        }
     };
     let mut before = None;
-    let mut previous_oldest = None;
-    for page_index in 0..MAX_PAGES {
-        let page = match history.history_page(channel_id, before, PAGE_SIZE).await {
+    for _ in 0..MAX_PAGES {
+        let page = match history_page(http, channel_id, before, PAGE_SIZE).await {
             Ok(page) => page,
-            Err(ResponseChunkHistoryError::Transient(error)) => {
-                return CardPostReconcile::Transient(error);
-            }
-            Err(ResponseChunkHistoryError::Permanent(error)) => {
-                return CardPostReconcile::Permanent(error);
-            }
+            Err(error) => return error,
         };
         if page.is_empty() {
             return CardPostReconcile::Ambiguous(
@@ -231,7 +224,7 @@ pub(crate) async fn reconcile_post(
                 );
             }
         }
-        if let Some(previous_id) = previous_oldest
+        if let Some(previous_id) = before
             && page[0].message_id >= previous_id
         {
             return CardPostReconcile::Ambiguous(
@@ -252,9 +245,7 @@ pub(crate) async fn reconcile_post(
                     && message.nonce.is_none()
                     && message.content_hash == expected_content_hash)
             {
-                return if message.content_hash == expected_content_hash
-                    && message.referenced_message_id.is_none()
-                {
+                return if message.content_hash == expected_content_hash && !message.has_reference {
                     CardPostReconcile::Found(message.message_id)
                 } else {
                     CardPostReconcile::Ambiguous(
@@ -269,13 +260,69 @@ pub(crate) async fn reconcile_post(
                 "task-card history reached the attempt boundary without deletion proof".into(),
             );
         }
-        previous_oldest = Some(oldest.message_id);
         before = Some(oldest.message_id);
-        if page_index + 1 == MAX_PAGES {
-            return CardPostReconcile::Ambiguous(
-                "task-card history reconciliation hit its page cap".into(),
-            );
-        }
     }
-    CardPostReconcile::Ambiguous("task-card history reconciliation exhausted unexpectedly".into())
+    CardPostReconcile::Ambiguous("task-card history reconciliation hit its page cap".into())
+}
+
+struct ResponseChunkHistoryMessage {
+    channel_id: u64,
+    message_id: u64,
+    author_id: u64,
+    nonce: Option<String>,
+    content_hash: String,
+    has_reference: bool,
+    created_at: DateTime<Utc>,
+}
+
+async fn history_page(
+    http: &serenity::Http,
+    channel_id: u64,
+    before_message_id: Option<u64>,
+    limit: usize,
+) -> Result<Vec<ResponseChunkHistoryMessage>, CardPostReconcile> {
+    let mut builder = serenity::GetMessages::new().limit(limit.min(100) as u8);
+    if let Some(before) = before_message_id {
+        builder = builder.before(MessageId::new(before));
+    }
+    admitted(ChannelId::new(channel_id).messages(http, builder))
+        .await
+        .map_err(classify_serenity_history_error)?
+        .into_iter()
+        .map(|message| {
+            let created_at = DateTime::from_timestamp_millis(message.timestamp.timestamp_millis())
+                .ok_or_else(|| {
+                    CardPostReconcile::Permanent(
+                        "Discord history contained an invalid timestamp".to_string(),
+                    )
+                })?;
+            Ok(ResponseChunkHistoryMessage {
+                channel_id: message.channel_id.get(),
+                message_id: message.id.get(),
+                author_id: message.author.id.get(),
+                nonce: message.nonce.map(|nonce| match nonce {
+                    serenity::model::channel::Nonce::String(value) => value,
+                    serenity::model::channel::Nonce::Number(value) => value.to_string(),
+                }),
+                content_hash: content_hash(&message.content),
+                has_reference: message.message_reference.is_some(),
+                created_at,
+            })
+        })
+        .collect()
+}
+
+fn classify_serenity_history_error(error: serenity::Error) -> CardPostReconcile {
+    let transient = match &error {
+        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+            matches!(response.status_code.as_u16(), 408 | 429 | 500..)
+        }
+        _ => true,
+    };
+    let detail = format!("read Discord response history: {error}");
+    if transient {
+        CardPostReconcile::Transient(detail)
+    } else {
+        CardPostReconcile::Permanent(detail)
+    }
 }

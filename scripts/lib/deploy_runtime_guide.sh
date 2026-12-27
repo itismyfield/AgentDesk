@@ -99,12 +99,6 @@ print(actual)
 PY
 )
 
-_install_runtime_guide() {
-    local REPO="$1" ADK_REL="$2" revision="${3:-HEAD}" blobs
-    blobs="$(_runtime_guide_blobs "$revision")" || return 1
-    _install_runtime_guide_blobs "$blobs" >/dev/null
-}
-
 _runtime_guide_only_since_running_binary() {
     local target="$1" binary="$ADK_REL/bin/agentdesk" source changed
     [ -f "$binary.source.json" ] || return 1

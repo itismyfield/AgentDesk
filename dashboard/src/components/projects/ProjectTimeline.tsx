@@ -65,7 +65,7 @@ export function ProjectTimeline(props: Props) {
   const detail = item && itemTimeline(item, window, tr);
   const rows = workspace ? workspaceRows(props.projects, items, window, tr) : focus ? detail?.stages ?? []
     : projectRows(items.flatMap((it) => itemTimeline(it, window, tr) ?? []));
-  const summary = !workspace && !focus && query.data ? projectSummary(items, window) : null;
+  const summary = !workspace && !focus && query.data ? projectSummary(items, window, props.project.board) : null;
   const inactive = (workspace ? props.projects.length : items.length) - rows.length;
   const padding = detail ? Math.max(60_000, detail.summary[0] * 0.02) : 0;
   const change = (key: string, value: string | null) => {
@@ -125,7 +125,7 @@ export function ProjectTimeline(props: Props) {
               : tr("이 기간에 실행된 단계가 없어요.", "No stages ran in this period.")}
           </p>
           <ol className="m-0 grid list-none gap-2 p-0">
-            {summary.stages.map(({ name, ms }) => <li key={name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,24%)_1fr_5em]">
+            {summary.stages.map(({ id, name, ms }) => <li key={id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,24%)_1fr_8em]">
               <span>{name}</span>
               <span className="text-right font-semibold tabular-nums sm:col-start-3">{stageMinutes(ms, tr)}</span>
               <div className="col-span-2 h-1 rounded-full bg-[var(--line-soft)] sm:col-span-1 sm:col-start-2 sm:row-start-1" aria-hidden>

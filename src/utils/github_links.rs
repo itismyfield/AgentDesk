@@ -1,29 +1,29 @@
-fn github_path_segments(raw: &str) -> Option<Vec<&str>> {
+fn github_path(raw: &str) -> Option<(String, Vec<&str>)> {
     let trimmed = raw.trim().trim_end_matches(".git").trim_matches('/');
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let path = if let Some(path) = trimmed.strip_prefix("git@github.com:") {
-        path
-    } else if let Some(path) = trimmed.strip_prefix("ssh://git@github.com/") {
+    let path = if let Some(path) = trimmed
+        .strip_prefix("git@github.com:")
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))
+    {
         path
     } else if trimmed.starts_with("https://github.com/")
         || trimmed.starts_with("http://github.com/")
     {
-        let index = trimmed.rfind("github.com/")?;
-        &trimmed[index + "github.com/".len()..]
+        trimmed.rsplit_once("github.com/")?.1
     } else {
         trimmed
     };
 
-    let segments = path
-        .trim_matches('/')
+    let segments: Vec<_> = path
         .split('/')
         .map(str::trim)
         .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    (!segments.is_empty()).then_some(segments)
+        .collect();
+    let owner = *segments.first()?;
+    let repo = segments.get(1)?.trim_end_matches(".git");
+    if !valid_github_owner_or_repo_segment(owner) || !valid_github_owner_or_repo_segment(repo) {
+        return None;
+    }
+    Some((format!("{owner}/{repo}"), segments))
 }
 
 fn valid_github_owner_or_repo_segment(segment: &str) -> bool {
@@ -35,37 +35,26 @@ fn valid_github_owner_or_repo_segment(segment: &str) -> bool {
 }
 
 pub fn normalize_github_repo_id(raw: &str) -> Option<String> {
-    let segments = github_path_segments(raw)?;
-    let owner = segments.first()?.trim();
-    let repo = segments.get(1)?.trim().trim_end_matches(".git");
-    if !valid_github_owner_or_repo_segment(owner) || !valid_github_owner_or_repo_segment(repo) {
-        return None;
-    }
-    Some(format!("{owner}/{repo}"))
+    github_path(raw).map(|(repo, _)| repo)
 }
 
-fn issue_number_from_segments(segments: &[&str]) -> Option<i64> {
-    segments.windows(2).find_map(|window| {
+pub fn normalize_github_issue_url(raw: &str) -> Option<String> {
+    let (repo_id, segments) = github_path(raw)?;
+    let issue_number = segments.windows(2).find_map(|window| {
         if window[0] != "issues" {
             return None;
         }
         let issue_number = window[1].parse::<i64>().ok()?;
         (issue_number > 0).then_some(issue_number)
-    })
-}
-
-pub fn normalize_github_issue_url(raw: &str) -> Option<String> {
-    let segments = github_path_segments(raw)?;
-    let repo_id = normalize_github_repo_id(raw)?;
-    let issue_number = issue_number_from_segments(&segments)?;
+    })?;
     Some(format!(
         "https://github.com/{repo_id}/issues/{issue_number}"
     ))
 }
 
 pub fn pull_request(url: &str, repo: &str) -> Option<(String, i64)> {
-    let segments = github_path_segments(url)?;
-    let same = normalize_github_repo_id(url)?.eq_ignore_ascii_case(repo);
+    let (found, segments) = github_path(url)?;
+    let same = found.eq_ignore_ascii_case(repo);
     let ["pull", number] = segments.get(2..4)? else {
         return None;
     };
