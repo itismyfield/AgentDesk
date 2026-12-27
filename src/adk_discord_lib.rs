@@ -147,6 +147,7 @@ pub mod services {
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
     pub(crate) use adk_runtime::services::turn_host;
+    pub(crate) use adk_runtime::services::turn_summary_line;
 
     pub mod discord {
         pub(crate) use adk_engine::services::discord::health;
@@ -170,6 +171,7 @@ pub mod services {
         pub mod a2ui;
         pub mod adk_session;
         pub mod agentdesk_config;
+        pub mod agy_delivery;
         pub mod bot_runtime;
         pub mod bot_settings_state;
         pub mod command_audit;

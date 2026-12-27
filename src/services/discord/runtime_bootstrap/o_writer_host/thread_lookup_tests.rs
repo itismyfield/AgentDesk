@@ -184,7 +184,7 @@ async fn i10742_a_request_that_is_not_polled_does_not_stop_the_others() {
 }
 #[tokio::test]
 async fn i10742_agy_permission_checks_count_each_discord_request() {
-    use crate::services::tui_o::writer::{agy_delivery::Transport, confirm};
+    use crate::services::{discord::agy_delivery::Transport, tui_o::writer::confirm};
 
     let (http, load) = slow_discord().await;
     let port = GatewayPort::new(http, 10742);

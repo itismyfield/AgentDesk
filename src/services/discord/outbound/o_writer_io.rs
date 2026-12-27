@@ -454,10 +454,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn link_previews_are_enabled_only_for_writer_bodies_including_agy() {
+        use crate::services::discord::agy_delivery::{LiveTransport, Piece, Post, Transport, hash};
         use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-        use crate::services::tui_o::writer::agy_delivery::{
-            LiveTransport, Piece, Post, Transport, hash,
-        };
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         use std::num::NonZeroU64;
 

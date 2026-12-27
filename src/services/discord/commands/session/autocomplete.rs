@@ -111,7 +111,7 @@ async fn agy_recorded(
     shared: &Arc<SharedData>,
     channel: ChannelId,
 ) -> Option<(String, Option<(String, String)>)> {
-    use crate::services::tui_o::writer::agy_delivery::recorded_conversation;
+    use crate::services::discord::agy_delivery::recorded_conversation;
     let provider = ProviderKind::Antigravity;
     let pool = shared.pg_pool.as_ref()?;
     let channel_id = channel.get().to_string();

@@ -87,7 +87,7 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
 }
 
 #[cfg(unix)]
-pub(crate) fn recorded_channel_endpoint(channel: u64, logical: u64) -> Option<ChannelEndpoint> {
+pub fn recorded_channel_endpoint(channel: u64, logical: u64) -> Option<ChannelEndpoint> {
     let policy = policy_for(channel, || {
         if channel == logical {
             relation(channel)
