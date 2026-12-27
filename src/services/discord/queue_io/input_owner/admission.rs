@@ -113,7 +113,6 @@ mod tests {
     #![cfg(unix)]
 
     use super::*;
-    use crate::config::TestRuntimeRootGuard;
     use crate::services::discord::runtime_store::{discord_pending_queue_root, durable_probe};
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
@@ -144,7 +143,6 @@ mod tests {
 
     #[tokio::test]
     async fn pending_is_not_accepted_or_consumed() {
-        let _root = TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
         let (handle, path) = owner(&registry, 727_391).await;
         let original = input(8_000_000_000_000_001_910, "routine prompt");
@@ -176,7 +174,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_ticket_never_names_a_second_original() {
-        let _root = TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
         let (handle, _) = owner(&registry, 727_392).await;
         let ticket = AdmissionTicket::new();
@@ -214,7 +211,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_exact_turn_is_the_attempt_armed_for_the_ticket_original() {
-        let _root = TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
         let (handle, _) = owner(&registry, 727_394).await;
         let ticket = AdmissionTicket::new();

@@ -399,7 +399,6 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
     use crate::services::turn_orchestrator::{Waiting, waiting_origin};
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -484,7 +483,6 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
 
 #[tokio::test(flavor = "current_thread")]
 async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
