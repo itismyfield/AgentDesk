@@ -5,7 +5,7 @@ duplicate/scope, three-way and sorted-order checks for these files.
 
 | List | Row key and sort order |
 |---|---|
-| `scripts/ci/test-removal-justifications.txt` | Binary and test or module prefix, removal kind, then platform scope |
+| `scripts/ci/test-removal-justifications.txt` | Binary and test name or prefix, removal kind, then platform scope |
 | `scripts/ci/source_text_guard_allowlist.txt` | Crate and test ID |
 | `scripts/ci/rust_test_relocations.txt` | Source binary and test ID, with unique destination IDs per binary |
 | `scripts/ci/test_wait_allowlist.txt` | Repository-relative path |

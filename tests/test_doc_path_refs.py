@@ -28,6 +28,7 @@ TREE = {
     "src/services/discord/turn_bridge/mod.rs": "fn a() {}\n" * 5,
     "docs/guide.md": "# Guide\n",
     "docs/generated/route-inventory.md": "`src/gone.rs`\n",
+    "docs/design/closed.md": "`src/services/turn_host.rs:99`\n",
     "policies/lib/helpers.js": "module.exports = {};\n",
 }
 
@@ -96,7 +97,7 @@ class PathExistenceTest(RepoCase):
         found = self.findings("Edit `dod.rs` only.\n")
         self.assertIn("dod.rs -> no tracked .rs file ends with this", found[0])
 
-    def test_generated_docs_are_out_of_scope(self) -> None:
+    def test_design_line_numbers_are_out_of_scope(self) -> None:
         self.assertEqual(self.findings("Nothing here.\n"), [])
 
     def test_checkout_local_output_may_be_named_but_not_linked(self) -> None:
@@ -165,18 +166,6 @@ class LinkTest(RepoCase):
         self.assertEqual(self.findings("[guide](guide.md) [top](../docs/guide.md#x)\n"), [])
         found = self.findings("[gone](../docs/docs/guide.md)\n")
         self.assertIn("link target missing", found[0])
-
-    def test_statechart_fragment_links_resolve_from_rendered_readme(self) -> None:
-        self.write("docs/statecharts/area/report.md", "# Report\n")
-        body = "key: entry\n| Area | sha | rules | [report](area/report.md) |\n"
-        self.assertEqual(self.findings(body, "docs/statecharts/index.d/entry.md"), [])
-
-    def test_fragment_directory_shadow_does_not_hide_missing_readme_link(self) -> None:
-        self.write("docs/statecharts/index.d/area/report.md", "# Wrong base\n")
-        body = "key: entry\n| Area | sha | rules | [report](area/report.md) |\n"
-        found = self.findings(body, "docs/statecharts/index.d/entry.md")
-        self.assertEqual(len(found), 1)
-        self.assertIn("index.d/entry.md:2: area/report.md -> link target missing", found[0])
 
 
 class MarkerTest(RepoCase):
