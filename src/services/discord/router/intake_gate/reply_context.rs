@@ -52,8 +52,9 @@ pub(in crate::services::discord::router) async fn thread_starter_context(
         channel_id: parent,
         message_id: starter,
     };
-    let request = http.fire::<serenity::MessageCreateEvent>(Request::new(route, LightMethod::Get));
-    let result = tokio::time::timeout(Duration::from_secs(2), admitted(request)).await;
+    let request = Request::new(route, LightMethod::Get);
+    let lookup = admitted(http.fire::<serenity::MessageCreateEvent>(request));
+    let result = tokio::time::timeout(Duration::from_secs(2), lookup).await;
     read.finish(match &result {
         Ok(Ok(_)) => "read",
         Ok(Err(_)) => "unavailable",
