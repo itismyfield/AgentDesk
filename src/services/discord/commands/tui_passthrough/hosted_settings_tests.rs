@@ -123,6 +123,7 @@ impl Fixture {
         let execution = HostedExecution {
             ownership: Default::default(),
             launch: None,
+            direct: false,
             schema: 1,
             state,
             execution_nonce: nonce.clone(),

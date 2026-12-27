@@ -4,6 +4,7 @@ use child_permit::{Ready, WriterPolicy, writer_kind};
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
+pub(crate) mod direct;
 #[cfg(unix)]
 pub use codex_resume::operator_codex_start;
 
@@ -14,7 +15,6 @@ mod owner_port;
 mod placement;
 pub use endpoint::HostedLaunchEndpoint;
 mod prepared;
-#[cfg(unix)]
 pub mod retire;
 pub mod retired_hold;
 pub mod runtime_marker;
@@ -37,7 +37,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
-#[cfg(unix)]
 use crate::services::agy_acp::relay::launch::{RelayLaunch, Spec};
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
 use crate::services::session_host;
@@ -55,20 +54,12 @@ pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;
 
-#[cfg(unix)]
 pub type RecordedRelay = Option<Arc<RelayLaunch>>;
-#[cfg(not(unix))]
-pub type RecordedRelay = Option<std::convert::Infallible>;
 
-#[cfg(unix)]
 fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
     relay.as_deref().map(|relay| relay.plan())
 }
 
-#[cfg(not(unix))]
-fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
-    relay.as_ref().map(|never| match *never {})
-}
 use runtime_marker::HOST_KIND_TEMP_EXT;
 pub(crate) fn hosted_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL
@@ -120,9 +111,33 @@ pub struct HostedLaunchRequest {
     pub provider_root: Option<PathBuf>,
 }
 
+impl HostedLaunchRequest {
+    pub(crate) fn recorded(owner: &HostedOwner, endpoint: Option<HostedLaunchEndpoint>) -> Self {
+        Self {
+            child: None,
+            endpoint,
+            owner: owner.clone(),
+            channel_id: owner.channel_id.parse().ok(),
+            expected_native_session_id: None,
+            resume: false,
+            resume_start: None,
+            provider_root: None,
+        }
+    }
+}
+
 pub struct HostedLaunchCommand {
     pub cwd: PathBuf,
     pub command: String,
+}
+
+impl HostedLaunchCommand {
+    pub(crate) fn relay(relay: &RelayLaunch) -> Self {
+        Self {
+            cwd: relay.cwd().to_owned(),
+            command: relay.command().to_owned(),
+        }
+    }
 }
 
 impl HostedLaunchCommand {
@@ -253,7 +268,6 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
     Ok(())
 }
 
-#[cfg(unix)]
 pub(crate) type Prepare<'a> = Box<
     dyn FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HostedLaunchCommand, String> + 'a,
 >;
@@ -279,7 +293,7 @@ pub(crate) struct ResumePreparation {
 
 struct Open {
     launching: clear_epoch::Launching,
-    endpoint: HostedLaunchEndpoint,
+    endpoint: Option<HostedLaunchEndpoint>,
     fence: crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
     observed: HostedObservation,
 }
@@ -293,9 +307,13 @@ async fn open(
     let owner = &launch.owner;
     let launching =
         clear_epoch::Launching::for_launch(owner).map_err(HostedLaunchError::Prepare)?;
-    let endpoint = admit(launch.endpoint.as_ref())?.clone();
-    if relay_plan(relay).is_some_and(|plan| {
-        (&plan.owner, plan.identity, &plan.endpoint) != (owner, identity, &endpoint)
+    let plan = relay_plan(relay);
+    let endpoint = match plan {
+        Some(plan) if plan.core.is_none() => launch.endpoint.clone(),
+        _ => Some(admit(launch.endpoint.as_ref())?.clone()),
+    };
+    if plan.is_some_and(|plan| {
+        (&plan.owner, plan.identity, plan.endpoint()) != (owner, identity, endpoint.as_ref())
     }) {
         return Err(HostedLaunchError::Unsupported(RELAY_PLAN_DIFFERS));
     }
@@ -328,9 +346,11 @@ async fn vacant(
                 retired_hold::before_fresh(&launch.owner, record).await?;
             }
             #[cfg(not(unix))]
-            return Err(HostedLaunchError::RetiredHold(
-                "retired hold durability is unavailable on this platform".into(),
-            ));
+            if !record.direct || record.owner != launch.owner {
+                return Err(HostedLaunchError::RetiredHold(
+                    "retired hold durability is unavailable on this platform".into(),
+                ));
+            }
         }
         HostedRecord::Known(record) => return Err(HostedLaunchError::Occupied(Some(record.state))),
         HostedRecord::Unknown(_) => return Err(HostedLaunchError::Occupied(None)),
@@ -345,12 +365,13 @@ async fn vacant(
 
 fn child_policy(
     launch: &HostedLaunchRequest,
-    endpoint: &HostedLaunchEndpoint,
+    endpoint: Option<&HostedLaunchEndpoint>,
     recorded: bool,
 ) -> Result<Option<(u64, String)>, HostedLaunchError> {
     let Some(child) = &launch.child else {
         return Ok(None);
     };
+    let endpoint = endpoint.ok_or(HostedLaunchError::Unsupported(ENDPOINT_MISSING))?;
     let owner = &launch.owner;
     let parent = child
         .check(owner, endpoint)
@@ -370,7 +391,7 @@ fn child_policy(
 }
 
 struct Reservation<'a> {
-    core: HostedLaunch,
+    core: Option<HostedLaunch>,
     identity: SessionIdentityKind,
     relay: &'a RecordedRelay,
     policy: Option<String>,
@@ -383,18 +404,17 @@ pub(crate) struct Reserved {
     _launching: clear_epoch::Launching,
 }
 
-#[cfg(unix)]
 pub(crate) async fn reserve_alone(
     pool: &PgPool,
     launch: HostedLaunchRequest,
     prepare: Prepare<'_>,
     preparation: Option<ResumePreparation>,
-    core: HostedLaunch,
+    core: Option<HostedLaunch>,
     relay: &RecordedRelay,
 ) -> Result<Reserved, HostedLaunchError> {
     let open = open(pool, &launch, (CHANNEL_OWNER, relay), preparation.as_ref()).await?;
     vacant(&launch, &open.observed.record).await?;
-    let child = child_policy(&launch, &open.endpoint, relay.is_some())?;
+    let child = child_policy(&launch, open.endpoint.as_ref(), relay.is_some())?;
     let how = Reservation {
         core,
         identity: CHANNEL_OWNER,
@@ -466,8 +486,9 @@ async fn reserve(
     let nonce = incarnation.context.execution_nonce.clone();
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
     let mut pending = prepared::pending(owner.clone(), &nonce, how.relay);
-    let host = how.core.host.clone();
-    pending.launch = Some(how.core);
+    pending.direct = how.core.is_none();
+    let host = how.core.as_ref().map(|core| core.host.clone());
+    pending.launch = how.core;
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
@@ -497,7 +518,9 @@ async fn reserve(
         Err(error) => return Err(HostedLaunchError::Pending(error)),
     }
     crate::services::tui_prompt_dedupe::install_hosted_execution(&owner.logical_key, &nonce);
-    let markers = record_host_marker(&owner.logical_key, &host).map_err(HostedLaunchError::Marker);
+    let markers = host
+        .map_or(Ok(()), |host| record_host_marker(&owner.logical_key, &host))
+        .map_err(HostedLaunchError::Marker);
     #[cfg(unix)]
     let markers = markers.and_then(|()| {
         crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
@@ -533,7 +556,7 @@ async fn reserve(
         let endpoint = endpoint.clone();
         checked.1 = Some(Box::new(move || {
             let current = tokio::runtime::Handle::current().block_on(async {
-                if child.as_ref().is_some_and(|child| child.check(&owner, &endpoint).is_err()) { return false; }
+                if child.as_ref().is_some_and(|child| endpoint.as_ref().is_none_or(|at| child.check(&owner, at).is_err())) { return false; }
                 (match &preparation {None=>true, Some(preparation)=>resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)})
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
                         if matches!(row.record, HostedRecord::Known(ref r)
@@ -582,7 +605,6 @@ pub async fn retire_own_pending(
     retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed).await
 }
 
-#[cfg(unix)]
 pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
     let owner = &record.owner;
     let identity = (
@@ -596,7 +618,6 @@ pub(crate) fn relay_spec(record: &HostedExecution) -> Option<Spec> {
         .flatten()
 }
 
-#[cfg(unix)]
 pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
     let owner = &record.owner;
     RelayLaunch::inactive(

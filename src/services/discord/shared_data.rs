@@ -131,7 +131,6 @@ impl SharedData {
         }
     }
 
-    #[cfg(unix)]
     pub(super) async fn active_recorded_mailbox(
         &self,
         channel: u64,
@@ -148,7 +147,6 @@ impl SharedData {
         }))
     }
 
-    #[cfg(unix)]
     pub async fn has_active_recorded_mailbox(&self, channel: u64) -> Result<bool, String> {
         Ok(self.active_recorded_mailbox(channel).await?.is_some())
     }

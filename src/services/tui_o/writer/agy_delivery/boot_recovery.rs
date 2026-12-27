@@ -82,15 +82,22 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
 }
 
 fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
-    use crate::services::session_host::{HostRecovery, registry};
+    use crate::services::session_host::{HostLiveness, HostRecovery, registry};
     if record.state == HostedState::Retired {
         return Some(HostRecovery::Gone);
     }
-    let reader = registry::reader_of(record)?;
-    Some(crate::services::session_host::recover(
-        record,
-        reader.as_ref(),
-    ))
+    if record.direct {
+        return match registry::recorded_liveness(record) {
+            HostLiveness::Live => Some(HostRecovery::SameExecution),
+            HostLiveness::DeadOrAbsent => Some(HostRecovery::Gone),
+            HostLiveness::ProbeError => None,
+        };
+    }
+    #[cfg(unix)]
+    return registry::reader_of(record)
+        .map(|reader| crate::services::session_host::recover(record, reader.as_ref()));
+    #[cfg(windows)]
+    None
 }
 
 fn fence(

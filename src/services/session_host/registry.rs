@@ -8,7 +8,8 @@ use sqlx::PgPool;
 use super::host_action_gate::{
     CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
-use super::hosted::pane_probe::{HostOs, ProcessOs, start_text};
+use super::hosted::pane_probe::{HostOs, ProcessOs, RecordedProcess, recorded_process};
+use super::hosted::provenance::process_stamp;
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
@@ -28,7 +29,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 pub use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
-#[cfg(unix)]
 use crate::services::hosted_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
 use crate::services::tui_input::writer_lease;
 
@@ -409,10 +409,9 @@ pub fn live_process(
     let unread = || HostError::Protocol("the session's process is unreadable".into());
     let root = host.execution_pid(session)?;
     if let Some(pid) = root
-        && let Ok(start) = HostOs.start(pid)
+        && let Ok(process) = process_stamp(pid)
     {
-        let start = start_text(start.identity);
-        return Ok(Some(ProcessStamp { pid, start }));
+        return Ok(Some(process));
     }
     let exited = root.is_some_and(|pid| HostOs.exists(pid) == Ok(false))
         || host.liveness(session) == HostLiveness::DeadOrAbsent;
@@ -674,20 +673,6 @@ impl CoreExecution {
         }
     }
 
-    #[cfg(unix)]
-    fn reading(&self) -> PaneReading {
-        match self.liveness() {
-            HostLiveness::Live => PaneReading::Present {
-                root: self.expected.root.clone(),
-                provider: PaneProvider::Execution(self.expected.provider_process.clone()),
-            },
-            HostLiveness::DeadOrAbsent => PaneReading::Missing,
-            HostLiveness::ProbeError => {
-                PaneReading::Unreadable("the session core did not answer".into())
-            }
-        }
-    }
-
     pub fn gone(&self) -> bool {
         self.liveness() == HostLiveness::DeadOrAbsent
     }
@@ -718,9 +703,37 @@ pub fn execution_host(record: &HostedExecution) -> Option<Box<CoreExecution>> {
     CoreExecution::of(record).map(Box::new)
 }
 
-#[cfg(unix)]
+fn reading(expected: &ExpectedExecution, liveness: HostLiveness) -> PaneReading {
+    match liveness {
+        HostLiveness::Live => PaneReading::Present {
+            root: expected.root.clone(),
+            provider: PaneProvider::Execution(expected.provider_process.clone()),
+        },
+        HostLiveness::DeadOrAbsent => PaneReading::Missing,
+        HostLiveness::ProbeError => {
+            PaneReading::Unreadable("the session core did not answer".into())
+        }
+    }
+}
+
+pub(crate) fn process_liveness(process: &ProcessStamp) -> HostLiveness {
+    match recorded_process(&HostOs, process) {
+        RecordedProcess::ExactAlive => HostLiveness::Live,
+        RecordedProcess::ProvenAbsent | RecordedProcess::Replaced => HostLiveness::DeadOrAbsent,
+        RecordedProcess::Unreadable => HostLiveness::ProbeError,
+    }
+}
+
+pub(crate) fn recorded_liveness(record: &HostedExecution) -> HostLiveness {
+    let here = || local_node().as_deref() == Some(record.owner.owner_node.as_str());
+    match &record.expected {
+        Some(expected) if record.direct && here() => process_liveness(&expected.root),
+        _ => CoreExecution::of(record).map_or(HostLiveness::ProbeError, |core| core.liveness()),
+    }
+}
+
 pub fn agy_process_ended(record: &HostedExecution) -> bool {
-    CoreExecution::of(record).is_some_and(|core| core.gone())
+    recorded_liveness(record) == HostLiveness::DeadOrAbsent
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
@@ -744,24 +757,39 @@ pub fn capture_execution(
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {
-    let Some(execution) = execution_host(record) else {
-        return false;
-    };
-    let read = tokio::task::spawn_blocking(move || execution.liveness() == HostLiveness::Live);
+    let record = record.clone();
+    let read =
+        tokio::task::spawn_blocking(move || recorded_liveness(&record) == HostLiveness::Live);
     read.await.unwrap_or(false)
 }
 
-#[cfg(unix)]
+pub async fn wait_ended(record: &HostedExecution) {
+    loop {
+        let observed = record.clone();
+        let ended = tokio::task::spawn_blocking(move || agy_process_ended(&observed));
+        if ended.await.unwrap_or(false) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
-    let core = CoreExecution::of(record)?;
+    let expected = record.expected.clone()?;
+    let read: Box<dyn Fn() -> HostLiveness + Send> = if record.direct {
+        let record = record.clone();
+        Box::new(move || recorded_liveness(&record))
+    } else {
+        let core = CoreExecution::of(record)?;
+        Box::new(move || core.liveness())
+    };
     Some(Box::new(move || {
-        let reading = core.reading();
+        let reading = reading(&expected, read());
         let ended = matches!(reading, PaneReading::Missing);
         Proof { reading, ended }
     }))
 }
 
-#[cfg(unix)]
 pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     let HostedRecord::Known(record) = &row.record else {
         return Err(RetireRefusal::NoRow("unreadable record"));
@@ -777,15 +805,14 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     }))
 }
 
-#[cfg(unix)]
 pub async fn retire_proven(
     pool: &PgPool,
     row: &HostedObservation,
     record: &HostedExecution,
     proof: &Proof,
 ) -> Result<Retired, RetireRefusal> {
-    let created = CoreExecution::of(record).filter(|core| !core.external);
-    if let Some(core) = created.filter(|_| proof.ended) {
+    #[cfg(unix)]
+    if let Some(core) = CoreExecution::of(record).filter(|core| !core.external && proof.ended) {
         let ended = tokio::task::spawn_blocking(move || core.end_left()).await;
         let ended = ended.unwrap_or(Err(NotEnded::Unanswered));
         ended.map_err(|why| RetireRefusal::Changed(format!("{why:?}")))?;
@@ -793,7 +820,6 @@ pub async fn retire_proven(
     retire::on_reading(pool, row, record, &proof.reading, proof.ended).await
 }
 
-#[cfg(unix)]
 pub async fn retire(
     pool: &PgPool,
     row: &HostedObservation,
@@ -846,7 +872,7 @@ impl HostedExecutionReader for CoreReader {
         if handle != self.core.at.pane_id {
             return HostedPaneReading::Unreadable("not the recorded session".into());
         }
-        match self.core.reading() {
+        match reading(&self.core.expected, self.core.liveness()) {
             PaneReading::Present { .. } => HostedPaneReading::Present(self.running.clone()),
             PaneReading::Missing => HostedPaneReading::Missing,
             PaneReading::Unreadable(why) => HostedPaneReading::Unreadable(why),

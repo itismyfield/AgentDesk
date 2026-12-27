@@ -531,6 +531,98 @@ fn agy_transcript(home: &std::path::Path, id: &str) -> std::path::PathBuf {
         .join(".system_generated/logs/transcript.jsonl")
 }
 
+#[tokio::test]
+async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> anyhow::Result<()> {
+    use super::{ChannelId, ExpiryTarget, ProviderKind, expire_before_resume};
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::discord::runtime_store::channel_prefs::{
+        change_surface, restore_direct_mode,
+    };
+    use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
+    use crate::services::session_host::terminal_choice::Mode;
+    use crate::services::tui_o::writer::agy_delivery::recorded_resume_selector;
+    use crate::services::turn_host::{ExecutionMode, expected_owner};
+    use std::time::{Duration, SystemTime};
+
+    let homes = crate::config::pin_runtime_host_for_test();
+    let cwd = homes.root.path().canonicalize()?;
+    let _node = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(11_360_490);
+    change_surface(&pool, channel.get(), |saved| {
+        saved.mode = Some(Mode::Stream)
+    })
+    .await
+    .map_err(anyhow::Error::msg)?;
+    restore_direct_mode(&pool, channel.get())
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let logical = "fixture-direct-expiry";
+    let key = adk_session::build_namespaced_session_key(&shared.token_hash, &provider, logical);
+    let owner = expected_owner(&provider, channel.get(), Some(&key)).unwrap();
+    let mut record = test_support::record(
+        &owner,
+        &uuid::Uuid::new_v4().to_string(),
+        HostedState::Retired,
+    );
+    record.location = None;
+    record.direct = true;
+    record.source_ref.initial_source = Some("fixture-relay".into());
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd(
+        &cwd,
+        Some(homes.claude_home.path()),
+    )
+    .map_err(anyhow::Error::msg)?;
+    std::fs::create_dir_all(&dir)?;
+    std::fs::File::create(dir.join(format!("{id}.jsonl")))?
+        .set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))?;
+    sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,raw_provider_session_id,hosted_execution)
+        VALUES ($1,'claude','idle','discord_channel',$2,$3,$4,$5,$6)")
+        .bind(&key).bind(&shared.token_hash).bind(channel.to_string()).bind(cwd.to_str()).bind(&id).bind(test_support::wire(&record)).execute(&pool).await?;
+    let resume = || {
+        recorded_resume_selector(
+            &pool,
+            &provider,
+            (homes.root.path(), &shared.token_hash),
+            (channel.get(), Some(&key)),
+        )
+    };
+    assert_eq!(resume().await.as_ref(), Some(&id));
+    let transition = shared
+        .session_transition_locks
+        .acquire(channel)
+        .await
+        .unwrap();
+    let (mut session, mut memento, mut reason) = (Some(id), true, "resume");
+    let target = ExpiryTarget {
+        mode: ExecutionMode::Interactive,
+        cwd: cwd.to_str().unwrap(),
+        key: Some(&key),
+        logical: Some(logical),
+        transition: &transition,
+        current: None,
+    };
+    assert_eq!(
+        expire_before_resume(
+            &shared,
+            &provider,
+            channel,
+            target,
+            (&mut session, &mut memento, &mut reason)
+        )
+        .await,
+        Ok(true)
+    );
+    assert_eq!((session, resume().await), (None, None));
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow::Result<()> {

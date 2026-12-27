@@ -14,10 +14,10 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     let provider_for_restore = provider_for_setup.clone();
     let reconcile = reconcile.clone();
     tokio::spawn(async move {
-        #[cfg(unix)]
         {
             use crate::services::discord::outbound::o_writer_io::agy::recovery;
             recovery::adopt_restarted_turns(&shared_for_tmux2, Some(&http_for_tmux)).await;
+            #[cfg(unix)]
             crate::services::discord::turn_finalizer::active_supply::drain_agy_at_boot(
                 &shared_for_tmux2,
             );
@@ -50,7 +50,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             )
             .await;
         }
-        #[cfg(unix)]
         crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(
             &http_for_tmux,
             &shared_for_tmux2,

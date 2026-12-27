@@ -441,7 +441,13 @@ pub(crate) async fn record_pane_location_pg(
     execution_nonce: &str,
     location: HostedLocation,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
-    let next = plan_fill(&observed.record, owner, execution_nonce, location, None)?;
+    let next = plan_fill(
+        &observed.record,
+        owner,
+        execution_nonce,
+        Some(location),
+        None,
+    )?;
     compare_and_set_pg(pool, observed, &next, None).await
 }
 
@@ -450,14 +456,14 @@ pub async fn record_launch_evidence_pg(
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
-    location: HostedLocation,
+    location: impl Into<Option<HostedLocation>>,
     expected: ExpectedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_fill(
         &observed.record,
         owner,
         execution_nonce,
-        location,
+        location.into(),
         Some(expected),
     )?;
     compare_and_set_pg(pool, observed, &next, None).await
@@ -606,7 +612,7 @@ fn plan_fill(
     current: &HostedRecord,
     owner: &HostedOwner,
     execution_nonce: &str,
-    location: HostedLocation,
+    location: Option<HostedLocation>,
     expected: Option<ExpectedExecution>,
 ) -> Result<HostedExecution, HostedTransitionError> {
     let current = same_execution(current, owner, execution_nonce)?;
@@ -614,7 +620,9 @@ fn plan_fill(
         return Err(HostedTransitionError::NotAllowed(Some(current.state)));
     }
     let mut next = current.clone();
-    fill_once(&mut next.location, location)?;
+    if let Some(location) = location {
+        fill_once(&mut next.location, location)?;
+    }
     if let Some(expected) = expected {
         fill_once(&mut next.expected, expected)?;
     }

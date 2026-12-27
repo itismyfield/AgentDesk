@@ -335,7 +335,9 @@ pub(in crate::services::agy_acp) fn ended(
         return Ok(true);
     }
     #[cfg(windows)]
-    let _ = relay;
+    if super::journal::exited(relay.parent().unwrap_or(relay))? {
+        return Ok(true);
+    }
     #[cfg(unix)]
     match super::journal::open_private(&relay.with_file_name(super::CHILD)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -81,7 +81,7 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
             crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
             &ctx.data().provider,
         ) && let Some(target) = boot.agy_target(channel)
-            && crate::services::turn_host::recorded_endpoint(channel, target.logical_channel())
+            && crate::services::turn_host::recorded_seat(channel, target.logical_channel())
                 .is_some()
         {
             return Some(ProviderKind::Antigravity);

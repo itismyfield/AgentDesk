@@ -134,7 +134,6 @@ async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     for (provider, channel, text) in [
-        (ProviderKind::Antigravity, 1, "hello"),
         (ProviderKind::Claude, 2, "hello"),
         (ProviderKind::Codex, 3, "/model"),
     ] {
@@ -142,6 +141,91 @@ async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
         let taken = intake(&shared, &provider, &req, vec![], IntakeSource::Live).await;
         assert!(taken.is_none(), "{provider:?}: {taken:?}");
     }
+}
+
+#[tokio::test]
+async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg() {
+    use crate::services::discord::queue_io::input_owner::ingress::{Intake, IntakeSource, intake};
+    use crate::services::discord::runtime_store::channel_prefs::{
+        change_surface, restore_direct_mode,
+    };
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test, mode};
+    use crate::services::session_host::terminal_choice::Mode;
+    use crate::services::turn_orchestrator::read_channel_queue;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _generation =
+        crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(
+            true,
+        );
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let parent = 11_360_410;
+    let channel = ChannelId::new(parent + 1);
+    let _thread = force_relation_for_test(channel.get(), Relation::Child { parent });
+    change_surface(&pool, parent, |saved| saved.mode = Some(Mode::Stream))
+        .await
+        .unwrap();
+    let broken = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    broken.close().await;
+    assert!(restore_direct_mode(&broken, channel.get()).await.is_err());
+    let unavailable = mode(channel.get());
+    restore_direct_mode(&pool, channel.get()).await.unwrap();
+    assert!(unavailable.is_err(), "{unavailable:?}");
+    assert_eq!(mode(channel.get()), Ok(Mode::Stream));
+    for provider in [
+        ProviderKind::Antigravity,
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+    ] {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let first = 100_000_011_360_410;
+        let running = Arc::new(crate::services::provider::CancelToken::new());
+        assert!(
+            crate::services::discord::mailbox_try_start_turn(
+                &shared,
+                channel,
+                running,
+                UserId::new(4350),
+                MessageId::new(first - 1)
+            )
+            .await
+        );
+        for (id, source) in [
+            (first, IntakeSource::Live),
+            (first + 1, IntakeSource::RoutedWorker),
+        ] {
+            let req = request(channel, id, "keep this input");
+            assert_eq!(
+                intake(&shared, &provider, &req, vec![], source).await,
+                Some(Intake::Accepted)
+            );
+        }
+        let queue = read_channel_queue(&provider, &shared.token_hash, channel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(queue.held_sources().owed, [first, first + 1]);
+        #[cfg(windows)]
+        {
+            use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
+            use crate::services::discord::router::message_handler::owner_recover;
+            drop(shared);
+            let mut restarted = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut restarted).unwrap().provider = provider;
+            assert!(restore_direct_mode(&broken, channel.get()).await.is_err());
+            owner_recover(&restarted, channel).await;
+            restore_direct_mode(&pool, channel.get()).await.unwrap();
+            let waiting = list_waiting_inputs(&restarted.mailbox(channel))
+                .await
+                .unwrap();
+            let mut ids: Vec<_> = waiting.iter().map(|item| item.message_id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [first, first + 1]);
+        }
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 fn submission_for_admission(channel_id: ChannelId, message_id: u64) -> IntakeSubmission {

@@ -2,9 +2,9 @@ use std::sync::atomic::Ordering;
 
 use super::SharedData;
 use crate::services::cluster::intake_worker::{IntakeHost, IntakeWorkerLifecycle, ShutdownProbe};
-#[cfg(unix)]
-use crate::services::discord::session_transition::UnplacedLease;
-use crate::services::discord::session_transition::{SessionTransitionHost, SessionTransitionLocks};
+use crate::services::discord::session_transition::{
+    SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
+};
 
 impl SessionTransitionHost for SharedData {
     fn transition_locks(&self) -> &SessionTransitionLocks {
@@ -16,7 +16,6 @@ impl SessionTransitionHost for SharedData {
     }
 }
 
-#[cfg(unix)]
 impl SharedData {
     pub(in crate::services::discord) fn try_agy_boot_host(
         &self,

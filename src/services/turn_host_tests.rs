@@ -443,10 +443,13 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
     let _open = force_admission(Admission::new(true, None));
-    let endpoint = recorded_endpoint(CHANNEL, CHANNEL).unwrap();
+    let endpoint = recorded_endpoint_for_test(CHANNEL, CHANNEL).unwrap();
     let relay = |endpoint| RecordedStdio {
         logical_channel: CHANNEL,
-        endpoint,
+        core: Some(crate::services::agy_acp::plan::RelayCore {
+            endpoint,
+            witness: session_host::ServerWitness::for_test(1),
+        }),
         owner: HostedOwner {
             provider: ProviderKind::Antigravity.as_str().into(),
             ..owner(&CHANNEL.to_string())
@@ -454,7 +457,6 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: session_host::ServerWitness::for_test(1),
     };
     let agy = ProviderKind::Antigravity;
     let judge = |plan: ExecutionPlan, channel| async move {
@@ -483,7 +485,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     let held = HostedRefusal::RecordedPlanHeld { detail: "endpoint" };
     assert_eq!(refusal(judge(on(elsewhere), CHANNEL).await), held);
     assert_eq!(
-        refusal(judge(on(recorded_endpoint(8, CHANNEL).unwrap()), 8).await),
+        refusal(judge(on(recorded_endpoint_for_test(8, CHANNEL).unwrap()), 8).await),
         HostedRefusal::RecordedPlanHeld { detail: "owner" }
     );
     assert!(matches!(
@@ -519,7 +521,10 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let agy = ProviderKind::Antigravity;
     let relay = RecordedStdio {
         logical_channel: CHANNEL,
-        endpoint: recorded_endpoint(CHANNEL, CHANNEL).unwrap(),
+        core: Some(crate::services::agy_acp::plan::RelayCore {
+            endpoint: recorded_endpoint_for_test(CHANNEL, CHANNEL).unwrap(),
+            witness: session_host::ServerWitness::for_test(1),
+        }),
         owner: HostedOwner {
             provider: agy.as_str().into(),
             ..owner(&CHANNEL.to_string())
@@ -527,7 +532,6 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: session_host::ServerWitness::for_test(1),
     };
     let enabled = crate::services::agy_acp::relay::steering_tests::enable();
     let bot = crate::services::agy_acp::plan::allows_input(true, &agy);
