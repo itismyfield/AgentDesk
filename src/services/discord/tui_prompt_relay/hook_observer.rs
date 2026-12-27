@@ -36,20 +36,6 @@ pub(super) fn hook_observation_target(event: &HookEvent) -> Option<String> {
 
 pub(super) fn spawn_tui_prompt_relay_observer(
     provider_name: String,
-    hook_rx: tokio::sync::broadcast::Receiver<HookEvent>,
-    relay: impl FnMut(ObservedTuiPrompt) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
-) {
-    spawn_tui_prompt_relay_observer_inner(
-        provider_name,
-        hook_rx,
-        relay,
-        #[cfg(test)]
-        None,
-    );
-}
-
-pub(super) fn spawn_tui_prompt_relay_observer_inner(
-    provider_name: String,
     mut hook_rx: tokio::sync::broadcast::Receiver<HookEvent>,
     mut relay: impl FnMut(ObservedTuiPrompt) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     #[cfg(test)] probe: Option<Arc<HookObserverProbe>>,

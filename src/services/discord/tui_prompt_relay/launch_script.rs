@@ -2,29 +2,6 @@ use super::*;
 #[cfg(test)]
 use crate::services::session_host::session_temp_path;
 
-#[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ClaudeTuiLaunchInfo {
-    pub(super) working_dir: PathBuf,
-    pub(super) session_id: String,
-    pub(super) binding_context_path: Option<PathBuf>,
-}
-
-#[cfg(unix)]
-pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLaunchInfo, String> {
-    let script = std::fs::read(path)
-        .map_err(|error| format!("read Claude TUI launch script {}: {error}", path.display()))?;
-    let parsed = crate::utils::parsed_bytes::reuse(path, script, |script| {
-        let script = std::str::from_utf8(script).map_err(|error| error.to_string())?;
-        Ok(parse_claude_tui_launch_script_content(script))
-    })
-    .map_err(|error| format!("read Claude TUI launch script {}: {error}", path.display()))?;
-    (*parsed)
-        .clone()
-        .ok_or_else(|| format!("parse Claude TUI launch script {}", path.display()))
-}
-
-#[cfg(unix)]
 pub(super) fn claude_tui_rehydrated_binding(
     session_id: &str,
     transcript_path: &Path,
@@ -32,109 +9,8 @@ pub(super) fn claude_tui_rehydrated_binding(
     crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
         transcript_path.display().to_string(),
         Some(session_id.to_owned()),
-        claude_tui_rehydrate_start_offset(transcript_path),
+        std::fs::metadata(transcript_path).map_or(0, |meta| meta.len()),
     )
-}
-
-#[cfg(unix)]
-fn parse_claude_tui_launch_script_content(script: &str) -> Option<ClaudeTuiLaunchInfo> {
-    let mut working_dir: Option<PathBuf> = None;
-    let mut session_id: Option<String> = None;
-    let mut binding_context_path = None;
-    for line in script.lines() {
-        let words = shell_words_from_line(line.trim());
-        if words.first().is_some_and(|word| word == "export") {
-            if let Some(path) = words
-                .iter()
-                .skip(1)
-                .find_map(|word| word.strip_prefix("AGENTDESK_BINDING_CONTEXT="))
-            {
-                binding_context_path = (!path.is_empty()).then(|| PathBuf::from(path));
-            }
-            continue;
-        }
-        if words.first().is_some_and(|word| word == "unset")
-            && words
-                .iter()
-                .skip(1)
-                .any(|word| word == "AGENTDESK_BINDING_CONTEXT")
-        {
-            binding_context_path = None;
-            continue;
-        }
-        if words.first().is_some_and(|word| word == "cd") {
-            if let Some(dir) = words.get(1).filter(|value| !value.trim().is_empty()) {
-                working_dir = Some(PathBuf::from(dir));
-            }
-            continue;
-        }
-        if !words.first().is_some_and(|word| word == "exec") {
-            continue;
-        }
-        for pair in words.windows(2) {
-            if matches!(pair[0].as_str(), "--session-id" | "--resume") && !pair[1].trim().is_empty()
-            {
-                session_id = Some(pair[1].clone());
-                break;
-            }
-        }
-    }
-    Some(ClaudeTuiLaunchInfo {
-        working_dir: working_dir?,
-        session_id: session_id?,
-        binding_context_path,
-    })
-}
-
-#[cfg(unix)]
-fn shell_words_from_line(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut saw_word = false;
-    let mut in_single = false;
-    let mut chars = line.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            saw_word = true;
-            continue;
-        }
-
-        if ch.is_whitespace() {
-            if saw_word {
-                words.push(std::mem::take(&mut current));
-                saw_word = false;
-            }
-            continue;
-        }
-
-        match ch {
-            '\'' => {
-                in_single = true;
-                saw_word = true;
-            }
-            '\\' => {
-                if let Some(next) = chars.next() {
-                    current.push(next);
-                    saw_word = true;
-                }
-            }
-            _ => {
-                current.push(ch);
-                saw_word = true;
-            }
-        }
-    }
-
-    if saw_word {
-        words.push(current);
-    }
-    words
 }
 
 #[cfg(test)]
@@ -151,13 +27,6 @@ mod tests {
         };
         let (_root, _env) = fixture();
         let previous = prepared();
-        let script = format!(
-            "{}cd '/tmp/project'\\''s dir'\nexec 'claude' '--session-id' 'launch-session'\n",
-            previous.env_lines(),
-        );
-        let parsed = parse_claude_tui_launch_script_content(&script).unwrap();
-        assert_eq!(parsed.session_id, "launch-session");
-        assert_eq!(parsed.binding_context_path.as_ref(), Some(&previous.path));
         let mut next = previous.context.clone();
         next.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
         let next = PreparedIncarnation::create(next).unwrap();
@@ -165,13 +34,7 @@ mod tests {
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, &next.context.execution_nonce).unwrap();
         let captured = HookBindingEnvelope::capture_from_env("claude", |key| {
-            (key == "AGENTDESK_BINDING_CONTEXT").then(|| {
-                parsed
-                    .binding_context_path
-                    .clone()
-                    .unwrap()
-                    .into_os_string()
-            })
+            (key == "AGENTDESK_BINDING_CONTEXT").then(|| previous.path.clone().into_os_string())
         });
         assert_eq!(
             captured.context,

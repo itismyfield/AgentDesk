@@ -79,24 +79,20 @@ pub(super) async fn post_passive_prompt_notice(
     if recorded_discord_input(shared, prompt, channel).await {
         return;
     }
-    let status_only = matches!(
-        decision.injected_class,
-        InjectedPromptClass::TaskNotificationEvent
-    );
-    let Some(notify_http) = task_notification_prompt::resolve_gate(
-        shared,
-        prompt,
-        channel,
-        decision.injected_class,
-        event,
-    )
-    .await
+    if let Some(event) = event {
+        return task_notification_prompt::deliver_notification(
+            shared,
+            prompt,
+            channel,
+            decision.injected_class,
+            event,
+        )
+        .await;
+    }
+    let Some(notify_http) = task_notification_prompt::notify_http(shared, prompt, channel).await
     else {
         return;
     };
-    if status_only {
-        return;
-    }
     if injected_prompt_suppresses_user_turn_lifecycle(
         decision.injected_class,
         decision.slash_command_kind.as_deref(),
