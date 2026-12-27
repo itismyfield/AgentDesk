@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
+use adk_discord::services::discord::a2ui::DiscordMessage;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use poise::serenity_prelude::{ChannelId, Http};
+use serde_json::json;
 use sqlx::PgPool;
 
 use super::{HealthRegistry, HttpStart, ThreadTurnRuntime, resolve_bot_http};
@@ -11,13 +13,13 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
-use crate::services::discord::http::dispatch_untrusted_channel_text;
+use crate::services::discord::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::discord::router::HeadlessTurnStartError;
 use crate::services::discord::session_runtime::resolve_channel_name;
 use crate::services::discord::settings::validate_bot_channel_routing;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::services::routines::store::INPUT_LOCK;
 
@@ -76,18 +78,26 @@ impl RoutineBotHttpPort for HealthRegistry {
         &'a self,
         target: &'a RoutineInputTarget,
         channel: u64,
-        content: String,
+        content: RoutineNotice,
     ) -> BoxFuture<'a, Result<u64>> {
         Box::pin(async move {
             if channel == 0 {
                 bail!("invalid routine notice channel");
             }
-            let message = dispatch_untrusted_channel_text(
-                &target.owner_http,
-                ChannelId::new(channel),
-                content,
-            )
-            .await
+            let http = &target.owner_http;
+            let channel = ChannelId::new(channel);
+            let message = match content {
+                RoutineNotice::Text(text) => {
+                    dispatch_untrusted_channel_text(http, channel, text).await
+                }
+                RoutineNotice::Detection(text) => {
+                    let card = DiscordMessage::container(
+                        vec![json!({"type":10,"content":text})],
+                        json!({"parse":[]}),
+                    );
+                    dispatch_channel_card(http, channel, &card).await
+                }
+            }
             .map_err(crate::services::discord::http::classify_discord_post_error)
             .map_err(|error| anyhow!("{error}"))?;
             Ok(message.id.get())
@@ -314,7 +324,7 @@ mod tests {
         );
         assert_eq!(
             registry
-                .post_notice(&target, 321, text.clone())
+                .post_notice(&target, 321, RoutineNotice::Text(text.clone()))
                 .await
                 .unwrap(),
             900_001

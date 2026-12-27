@@ -10,8 +10,8 @@ use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_log::routine_thread_delivery_bot;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest,
 };
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 use crate::services::routines::test_support::run_due_tick;
@@ -291,7 +291,7 @@ impl RoutineBotHttpPort for BotHttp {
         &'a self,
         _: &'a RoutineInputTarget,
         _: u64,
-        _: String,
+        _: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         panic!("failure attention must not post a routine input notice")
     }
