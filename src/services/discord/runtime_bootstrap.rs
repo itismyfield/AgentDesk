@@ -496,7 +496,6 @@ mod bootstrap_tests {
 
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let registry = Arc::new(health::HealthRegistry::new());
         let shared = crate::services::discord::make_shared_data_for_tests();
