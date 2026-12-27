@@ -153,20 +153,23 @@ impl Tools {
         frame: &Frame,
         now: DateTime<Utc>,
         continuation: u64,
+        asked: bool,
     ) -> bool {
         let Some(turn) = &frame.turn else {
             return false;
         };
         !self.overflow
             && frame.uses.iter().any(|(id, invocation)| {
-                !invocation.background
+                (asked || !invocation.background)
                     && !invocation.name.is_empty()
                     && invocation.offset > continuation
                     && !frame.results.contains(id)
                     && self
                         .pairs
                         .get(&(turn.clone(), id.clone()))
-                        .is_some_and(|pair| !pair.complete && pair.pre.is_some_and(|at| now >= at))
+                        .map_or(asked, |pair| {
+                            !pair.complete && (asked || pair.pre.is_some_and(|at| now >= at))
+                        })
             })
     }
 }
@@ -216,15 +219,15 @@ mod tests {
         let at = turn.at;
         let later = at + chrono::Duration::seconds(31);
         let mut pairs = Tools::default();
-        assert!(!pairs.open_for_stop(&frame, later, 0));
+        assert!(!pairs.open_for_stop(&frame, later, 0, false));
         pairs.note(turn, "same-id", at, false);
-        assert!(!pairs.open_for_stop(&frame, at - chrono::Duration::seconds(1), 0));
-        assert!(pairs.open_for_stop(&frame, later, 0));
+        assert!(!pairs.open_for_stop(&frame, at - chrono::Duration::seconds(1), 0, false));
+        assert!(pairs.open_for_stop(&frame, later, 0, false));
         assert!(pairs.lease_end(&frame, later, 0).is_none());
-        assert!(!pairs.open_for_stop(&frame, later, 20));
+        assert!(!pairs.open_for_stop(&frame, later, 20, false));
         assert!(pairs.lease_end(&frame, at, 20).is_none());
         pairs.note(turn, "same-id", later, true);
-        assert!(!pairs.open_for_stop(&frame, later, 0));
+        assert!(!pairs.open_for_stop(&frame, later, 0, false));
     }
 
     #[test]

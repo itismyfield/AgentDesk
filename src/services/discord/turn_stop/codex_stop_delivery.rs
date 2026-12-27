@@ -214,7 +214,7 @@ pub(super) async fn stop_restarted(
             }
             let turn = match &identity {
                 TurnIdentity::Claude(turn) => {
-                    let now = activity::observe_restarted_stop(&logical, target.working());
+                    let now = activity::observe_restarted_stop(&logical, target.reported());
                     if !turn.still_current() {
                         return Err(Refused("identity"));
                     }
