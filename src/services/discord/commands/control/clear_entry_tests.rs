@@ -2097,7 +2097,7 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
                     assert_eq!(body, serde_json::json!({"force": false}));
                     seen.fetch_add(1, Ordering::SeqCst);
                     axum::Json(
-                        serde_json::json!({"ok": true, "outcome": "hosted", "delivery": "sent"}),
+                        serde_json::json!({"ok": true, "outcome": "herdr", "delivery": "sent"}),
                     )
                 }
             },
