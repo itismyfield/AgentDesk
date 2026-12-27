@@ -122,6 +122,15 @@ async fn new_thread_replies_once_after_parent_node_override_returns_pg() {
             .unwrap();
             polls(3).await;
             assert!(gateway.calls().contains(&("facts", channel)));
+            if !fresh {
+                let candidate = cutover::boot_snapshot()
+                    .unwrap()
+                    .output_candidate(channel)
+                    .unwrap();
+                assert_eq!(candidate.late_adoption_reason(), Some("node override"));
+                assert!(gateway.alarms.halted().is_empty());
+                assert!(gateway.alarms.released().is_empty());
+            }
             assert!(!ready.accepts(channel));
             assert!(!harness.store.has_channel_dir(channel));
             assert!(harness.port.posts().is_empty());
