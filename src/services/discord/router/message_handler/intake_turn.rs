@@ -6,6 +6,7 @@ use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload
 use crate::services::discord::commands::{
     ResetStart, channel_fast_mode_setting, reset_provider_session_if_pending, turn_launch_settings,
 };
+use crate::services::discord::mailbox_finish::release_unstarted_turn;
 use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
 use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
@@ -553,7 +554,6 @@ pub(super) async fn handle_text_message(
         let recorded_selected = false;
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
-        let owned = owner.is_some();
         let mut turn = ExecutionContext::new(
             provider.clone(),
             channel_id.get(),
@@ -607,12 +607,7 @@ pub(super) async fn handle_text_message(
         let prepared = match start.prepare(context, turn, Some(&mut intake_latency)).await {
             Ok(prepared) => prepared,
             Err(refused) => {
-                use crate::services::discord::mailbox_finish::{release_unstarted_turn, unwind_unstarted_turn};
-                if owned {
-                    release_unstarted_turn(shared, channel_id, &cancel_token).await;
-                } else {
-                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-                }
+                release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
                 return Err(match refused {
                     Unprepared::Uploads(error) => error.into(),
@@ -1333,7 +1328,6 @@ impl TurnStart<'_> {
         let timing = crate::logging::intake_timing::carry();
         #[cfg(unix)]
         let native_context = turn.stored();
-        let writer = writer_turn::WriterTurn::new(owner.is_some(), session.generation);
         let (tx, rx) = mpsc::channel();
         let (producer_shared, provider, producer_cancel) =
             (shared.clone(), provider.clone(), cancel.clone());
@@ -1412,7 +1406,7 @@ impl TurnStart<'_> {
                 owner: None,
             });
         }
-        Ok(Running::Streaming(writer.finish(
+        Ok(Running::Streaming(writer_turn::finish(
             shared.clone(),
             cancel,
             turn,
