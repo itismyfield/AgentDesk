@@ -22,7 +22,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
 ) -> Result<ReadOutputResult, String> {
     let (token, logical) = cancel_token
         .and_then(|token| {
-            let logical = crate::services::provider::herdr_provider_terminal_only(Some(&token))?;
+            let logical = crate::services::provider::hosted_provider_terminal_only(Some(&token))?;
             Some((token, logical))
         })
         .ok_or("Codex rollout tail refused: the turn holds no stop state")?;
@@ -61,7 +61,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
             None | Some(Ok(0)) => {
                 let mut pane_is_alive =
                     || !death.observe(is_alive().into(), Some((&file, current_offset)));
-                if let Some(ended) = parser::herdr_eof(
+                if let Some(ended) = parser::hosted_eof(
                     &sender,
                     (&mut state, &mut partial_line),
                     rollout_path,

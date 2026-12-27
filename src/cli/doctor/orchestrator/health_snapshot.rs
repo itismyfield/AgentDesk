@@ -33,39 +33,16 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
             Err(detail_error)
         }
     }) {
-        Ok(mut body) => {
-            attach_checker_evidence(&cfg, &mut body, || {
-                crate::cli::client::get_json_at(
-                    &base,
-                    crate::cli::doctor::contract::LATEST_STARTUP_DOCTOR_ENDPOINT,
-                )
-            });
-            HealthSnapshot {
-                base,
-                body: Some(body),
-                error: None,
-            }
-        }
+        Ok(body) => HealthSnapshot {
+            base,
+            body: Some(body),
+            error: None,
+        },
         Err(e) => HealthSnapshot {
             base,
             body: None,
             error: Some(e.to_string()),
         },
-    }
-}
-
-fn attach_checker_evidence(
-    cfg: &config::Config,
-    body: &mut Value,
-    fetch: impl FnOnce() -> Result<Value, String>,
-) {
-    if cfg.session_hosts.herdr.endpoints.is_empty() {
-        return;
-    }
-    if let Ok(doctor) = fetch()
-        && let Some(evidence) = doctor.get("herdr_checker")
-    {
-        body["herdr_checker"] = evidence.clone();
     }
 }
 
