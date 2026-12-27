@@ -12,8 +12,7 @@ names, ``#[command(name = ...)]`` / ``#[arg(long = ...)]`` overrides).
 Parsing ``args.rs`` instead of dumping ``agentdesk --help`` keeps the check
 cheap enough to run on every CI pass without a cargo build. The clap unit
 tests in ``src/cli/args.rs`` (``top_level_command_name_snapshot_...``) pin the
-runtime name derivation; ``tests/test_generate_cli_reference.py`` asserts this
-generator reproduces that snapshot so the two cannot diverge silently.
+runtime name derivation.
 
 Test modules (``#[cfg(test)] mod``) are blanked before parsing; ``target/`` is
 never scanned. Commands are rendered in declaration order (the order

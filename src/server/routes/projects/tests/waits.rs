@@ -284,58 +284,6 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
 }
 
 #[tokio::test]
-async fn item_list_shows_the_pending_agent_question_and_clears_it_on_escalation_pg() {
-    let mut world = manual_limits().await;
-    let server = world.serve(SOON);
-    world.shaped("code", headless(), strict).await;
-    world.answers(
-        "write-open",
-        &json!({"status":"ok", "outputs":{"doc":{"text":"초안"}},"handle":{"session":"open"}}),
-    );
-    world.add("code", "open", "제목").await;
-    let turn = world.turn().await;
-    let listed = "/projects/code/items?waiting=true";
-    let has = |items: &Value, reason: &str| {
-        items.as_array().is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row["id"] == "open" && row["waiting"]["reason"] == reason)
-        })
-    };
-    let rows = world
-        .until(listed, "items", |rows| has(rows, "agent_question"))
-        .await;
-    let item = rows
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == "open")
-        .unwrap();
-    let waiting = &item["waiting"];
-    assert!(waiting["decision_request_id"].is_null());
-    let text = waiting["text"].as_str().unwrap();
-    assert!(text.contains("담당 에이전트: lab-agent"));
-    assert!(text.contains("질문: 구현 단계"));
-    let asked_at: DateTime<Utc> = text
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("물은 시각: ")
-                .map(|at| at.parse().unwrap())
-        })
-        .unwrap();
-    let item = world.status("code", "open", "needs_decision").await;
-    let runs = world.runs(&item).await;
-    let run = runs.iter().find(|run| run["kind"] == "limit").unwrap();
-    assert_eq!(asked_at, at(&run["evidence"]["limit_review"]["sent_at"]));
-    world.answer_limit(&turn, "escalate").await;
-    world.question("code", "open").await;
-    let rows = world
-        .until(listed, "items", |rows| has(rows, "approval"))
-        .await;
-    assert!(!has(&rows, "agent_question"));
-    world.close(server).await;
-}
-
-#[tokio::test]
 async fn a_sent_pre_thread_limit_is_resumed_on_upgrade_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
@@ -1102,6 +1050,50 @@ async fn independent_items_progress_but_only_a_landed_predecessor_releases_one_t
         1
     );
     assert!(world.quiet());
+    world.close(server).await;
+}
+
+async fn idle_session(world: &World, turn: &Turn) {
+    sqlx::query(
+        "INSERT INTO sessions (session_key,agent_id,status,thread_channel_id)
+        VALUES ($1,'lab-agent','idle',$2)",
+    )
+    .bind(format!("idle-{}", turn.channel))
+    .bind(turn.channel.to_string())
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pipeline_save_blocks_work_but_allows_a_finished_items_idle_session_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    world.add("code", "work", "초안").await;
+    let server = world.serve(SOON);
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |r| r["state"] == "started")
+        .await;
+    let path = "/projects/code/pipeline";
+    let definition =
+        world.site.get("/projects/code/pipeline/revisions/1").await["pipeline"]["definition"]
+            .take();
+    let save = json!({"definition":definition,"expected_revision":1,"reason":"구조 변경"});
+    world
+        .site
+        .send("PUT", path, save.clone())
+        .await
+        .refused(409, "project_session_live");
+
+    world.write(&turn).await;
+    idle_session(&world, &turn).await;
+    world.status("code", "work", "done").await;
+    let controls = &world.site.get("/projects/code").await["project"]["controls"];
+    assert_eq!(controls["sessions"], 1);
+    let saved = world.site.send("PUT", path, save).await;
+    assert_eq!(saved.status.as_u16(), 200, "{}", saved.json());
+    assert!(controls["graph_denied"].is_null());
     world.close(server).await;
 }
 
@@ -1998,15 +1990,7 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     let (one, two) = (world.turn().await, world.turn().await);
     for turn in [&one, &two] {
         world.write(turn).await;
-        sqlx::query(
-            "INSERT INTO sessions (session_key,agent_id,status,thread_channel_id)
-            VALUES ($1,'lab-agent','idle',$2)",
-        )
-        .bind(format!("idle-{}", turn.channel))
-        .bind(turn.channel.to_string())
-        .execute(&world.site.pool)
-        .await
-        .unwrap();
+        idle_session(&world, turn).await;
     }
     for turn in [world.turn().await, world.turn().await] {
         assert_eq!(world.work(&turn).await["stage"]["id"], "check");

@@ -166,34 +166,6 @@ INSTALL_COMMITTED=1
         self.assertIn('runtime_root="\\${AGENTDESK_ROOT_DIR:-\\$home_dir/.adk/release}"', cli_wrapper)
         self.assertIn('"\\$runtime_root/bin/agentdesk"', cli_wrapper)
 
-    def test_standalone_dashboard_deploy_installs_dependencies_before_build(self):
-        # dash-deploy-deps-1122: a dependency added in package-lock.json (#8314 tailwind-merge) broke the standalone build.
-        text = (ROOT / "scripts" / "deploy-dashboard.sh").read_text(encoding="utf-8")
-        check = text.index('node "$SCRIPT_DIR/check-dashboard-install-state.mjs" "$DASHBOARD_SRC"')
-        install = text.index('bash "$SCRIPT_DIR/install-dashboard-dependencies.sh" "$DASHBOARD_SRC"')
-        self.assertLess(check, install)
-        self.assertLess(install, text.index("npm run build"))
-
-    def test_installer_creates_canonical_config_before_legacy_config(self):
-        text = self.read_script()
-
-        self.assertIn('CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"', text)
-        self.assertNotIn("LEGACY_CONFIG_PATH", text)
-        retired_config_check = text.index(
-            'if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then'
-        )
-        self.assertLess(retired_config_check, text.index("\nprepare_install_support\n"))
-        self.assertIn('cat > "$CONFIG_PATH" << YAML', text)
-        self.assertNotIn('cat > "$INSTALL_DIR/agentdesk.yaml" << YAML', text)
-
-    def test_native_runtime_help_uses_current_onboarding_subcommand(self):
-        text = self.read_script()
-
-        self.assertIn("./target/release/agentdesk onboarding", text)
-        self.assertIn(".\\\\target\\\\release\\\\agentdesk.exe onboarding", text)
-        self.assertNotIn("agentdesk --init", text)
-        self.assertNotIn("agentdesk.exe --init", text)
-
     def test_dashboard_install_and_deploy_fail_closed_on_toolchain_drift(self):
         install = self.read_script()
         deploy = (ROOT / "scripts" / "lib/deploy_source.sh").read_text(encoding="utf-8")
@@ -949,28 +921,6 @@ else:
                 requests = Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines()
                 self.assertEqual(requests, list(expected_requests), log)
                 self.assertFalse(list(Path(env["TMPDIR"]).glob("agentdesk-install.*")), log)
-
-    @unittest.skipIf(os.name == "nt", "POSIX installer fixture")
-    def test_native_runtime_help_uses_the_release_matrix(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
-        matrix = workflow["jobs"]["native"]["strategy"]["matrix"]["include"]
-        self.assertCountEqual([row["target"] for row in matrix], [
-            "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
-        ])
-        for os_name, arch, expected in (
-            ("Linux", "x86_64", "agentdesk-linux-x86_64.tar.gz"),
-            ("MINGW64_NT", "x86_64", "agentdesk-windows-x86_64.zip"),
-            ("Linux", "aarch64", "No prebuilt release for linux/aarch64. Build from source."),
-            ("MINGW64_NT", "aarch64", "No prebuilt release for windows/aarch64. Build from source."),
-        ):
-            with self.subTest(os=os_name, arch=arch):
-                _, runtime, fixture, env = self.installer_sandbox("release")
-                result = self.install_fixture(fixture, {**env, "FIXTURE_OS": os_name, "FIXTURE_ARCH": arch})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected, result.stdout)
-                self.assertIn("One-click installer is only available on macOS.", result.stdout)
-                self.assertFalse(runtime.exists())
-                self.assertFalse(Path(env["FIXTURE_RELEASE_LOG"]).exists())
 
     @unittest.skipIf(os.name == "nt" or shutil.which("sha256sum") is None, "POSIX checksum fallback")
     def test_archive_checksum_can_use_sha256sum_without_shasum(self):

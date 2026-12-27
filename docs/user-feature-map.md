@@ -119,8 +119,6 @@ needs_live: `false`
 - 기존 시험 정의: `src/services/discord/decisions/forum/dashboard_tests.rs::dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg`
 - 기존 시험 정의: `src/services/discord/queue_io/transport/tests.rs::rest_queue_routing_preserves_thread_parent_and_dm_policy`
 - 기존 시험 정의: `src/services/message_outbox/identity_tests.rs::dm_session_routes_outbox_delivery_through_provider_bot`
-- 기존 시험 정의: `tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_no_discord_dm_channel_resolution`
-- 기존 시험 정의: `tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_restart_reports_have_no_dm_routing`
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |
@@ -206,7 +204,6 @@ needs_live: `true`
 needs_live: `true`
 
 - 기존 시험 정의: `src/server/routes/routines/execution_mode_http_tests.rs::routine_display_patch_survives_router_reload_pg`
-- 기존 시험 정의: `src/services/routines/discord_log.rs::run_outcome_message_includes_result_summary_preview`
 - 기존 시험 정의: `src/services/routines/execution_mode_pg_tests.rs::routine_display_edits_preserve_due_input_and_screen_wait_pg`
 - 기존 시험 정의: `src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg`
 - 기존 시험 정의: `src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg`

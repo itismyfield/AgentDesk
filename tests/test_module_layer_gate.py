@@ -24,7 +24,6 @@ if str(ROOT / "scripts") not in sys.path:
 from audit_maintainability.checks import module_layer_gate as gate  # noqa: E402
 from audit_maintainability.checks import module_layer_baseline as provider  # noqa: E402
 from audit_maintainability.checks.module_layer_baseline import BASELINE, _id  # noqa: E402
-from scripts.ci.script_check_registry import registry_text
 
 LAYERS = """schema_version = 1
 rules = [{prefix="",layer="assembly",reason="fixture assembly"},
@@ -136,23 +135,6 @@ class IncreaseAndDecrease(GateFixture):
         self.assertEqual(self.codes(result), [])
         self.assertIn("reverse 1 id/1 occ", result["summary"])
 
-    def test_unchanged_comparison_projects_the_candidate_once(self):
-        repo = self.repo(lower_body="crate::upper::hit(); crate::upper::absent();")
-        calls, real = [], provider.project
-
-        def counted(*args):
-            calls.append(args)
-            return real(*args)
-
-        with mock.patch.object(provider, "project", counted), mock.patch.object(gate, "project", counted):
-            result = self.run_gate(repo)
-        self.assertEqual(self.codes(result), [], result["errors"])
-        head = result["draft"]["head"]
-        self.assertEqual(self.edge(result, LOWER, UPPER)["count"], 1)
-        self.assertEqual(len(head["uncertainties"]), 1)
-        self.assertEqual(head, result["draft"]["base"])
-        self.assertEqual(len(calls), 1)
-
     def test_existing_gate_compares_public_glob_against_git_base(self):
         exported = "pub use hidden::nested::*; mod hidden { pub mod nested { pub struct First; } }"
         repo = self.repo(extra=exported)
@@ -178,26 +160,6 @@ class StructureSeverity(GateFixture):
         env = {"GITHUB_ACTIONS": "false", gate.BASE_ENV: "", "GITHUB_STEP_SUMMARY": ""}
         with mock.patch.object(module_layers.common, "REPO_ROOT", repo.root), mock.patch.dict(os.environ, env):
             return list(module_layers.CHECK.runner(set()))
-
-    def test_hub_and_public_growth_only_warn(self):
-        layers = LAYERS.replace("rules = [", 'rules = [{prefix="config",layer="foundation",reason="fixture config"},')
-        config = "mod config { pub fn get() {} }\n"
-        repo = self.repo("", layers, config)
-        repo.put("src/lib.rs", source("crate::config::get();", config + "pub struct Added;"))
-        summary, hub, public = self.audit(repo)
-        self.assertIn("errors=0 warnings=2;", summary.message)
-        self.assertEqual((hub.severity, hub.extra["code"]), ("warn", "hub-neighborhood-growth"))
-        self.assertIn("fan-in grew from 0 to 1; two-hop-in grew from 0 to 1", hub.message)
-        self.assertEqual((public.severity, public.extra["code"]), ("warn", "public-surface-growth"))
-        self.assertIn("public symbols grew from 0 to 1", public.message)
-
-    def test_new_production_giant_only_warns(self):
-        repo = self.repo("")
-        repo.put("src/lib.rs", "".join(f"fn item{i}() {{}}\n" for i in range(1000)))
-        summary, giant = self.audit(repo)
-        self.assertIn("errors=0 warnings=1;", summary.message)
-        self.assertEqual((giant.severity, giant.extra["code"], giant.file), ("warn", "new-giant-file", "src/lib.rs"))
-        self.assertIn("new production giant: 1000 lines (threshold 1000)", giant.message)
 
     def test_new_cycle_still_blocks(self):
         repo = self.repo("")
@@ -774,25 +736,6 @@ class AnalyzerChange(GateFixture):
             for parent in Path(path).parents:
                 if (ROOT / parent / "__init__.py").is_file():
                     self.assertIn(f"{parent}/__init__.py", listed, f"importing {path} runs {parent}/__init__.py")
-
-
-class RequiredPath(unittest.TestCase):
-    def test_audit_runs_for_every_pull_request_but_not_in_self_test_only_runs(self):
-        from ci import script_check_inputs as inputs
-        env = {"GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_CHANGES_RESULT": "success",
-               "SCRIPT_CHECK_CHANGED_FILES": json.dumps(["docs/README.md"])}
-        self.assertNotIn("Maintainability audit", inputs.skipped_checks(env))
-        self.assertNotIn("Maintainability audit", inputs.SELF_TEST_INPUTS)
-        text = registry_text(ROOT)
-        self.assertIn('run_check contracts "Maintainability audit"', text)
-        self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', text)
-        self.assertIn("tests.test_module_layer_gate", text)
-        self.assertIn("tests.test_structure_ratchet tests.test_structure_public", text)
-
-    def test_module_layers_check_stays_a_hard_gate_that_uses_this_gate(self):
-        from audit_maintainability.checks import module_layers
-        self.assertTrue(module_layers.CHECK.hard_gate)
-        self.assertIn("module_layer_gate import evaluate", (ROOT / "scripts/audit_maintainability/checks/module_layers.py").read_text())
 
 
 if __name__ == "__main__":

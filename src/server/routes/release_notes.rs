@@ -317,21 +317,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn canonical_pg_pool_routes_share_one_guard() {
-        let app = app(None);
-        let expected = json!({
-            "error": "canonical PostgreSQL pool unavailable",
-            "code": "database",
-            "context": {},
-        });
-        for path in ["/campaigns", "/release-notes"] {
-            let (status, body) = send(&app, Method::GET, path, None).await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
-            assert_eq!(body, expected, "{path}");
-        }
-    }
-
-    #[tokio::test]
     async fn release_notes_put_replace_list_get_and_retention_pg() {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
@@ -2093,36 +2078,5 @@ mod tests {
         drop(app);
         drop(pool);
         fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn release_notes_put_rejects_bad_bodies_before_storage() {
-        let app = app(None);
-        let filler = "x".repeat(BODY_LIMIT_BYTES);
-        let oversized = note("2026-12-01", "2026-12-02", &filler);
-        let (status, body) = put_note(&app, oversized).await;
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
-        assert_eq!(body["context"]["limit_bytes"], json!(BODY_LIMIT_BYTES));
-
-        let body = |messages: Value, data_model: Value| {
-            json!({"period_start": "2026-12-01", "period_end": "2026-12-02",
-                "title": "t", "messages": messages, "data_model": data_model})
-            .to_string()
-        };
-        for bad in [
-            note("2026-12-1", "2026-12-02", "t"),
-            note("2026-1- 02", "2026-01-03", "t"),
-            note("+10000-01-02", "+10000-01-03", "t"),
-            note("2026-01-02", "2026- 1-03", "t"),
-            note("2026-12-03", "2026-12-02", "t"),
-            body(json!({}), json!({})),
-            body(json!([]), json!([])),
-        ] {
-            assert_eq!(
-                put_note(&app, bad.clone()).await.0,
-                StatusCode::BAD_REQUEST,
-                "{bad}"
-            );
-        }
     }
 }

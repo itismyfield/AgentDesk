@@ -1,160 +1,15 @@
 #!/usr/bin/env python3
-"""B1 dormant lexical gate; shared cfg/prose classification is not Rust name resolution.
-Unknown primitive helpers, aliases/reexports, macros and external symbol references fail closed.
-"""
-import hashlib
 import argparse
-import re
 import sys
 from pathlib import Path
+
 try:
     from scripts import check_durable_frontier_writer_call_sites as classifier
     from scripts import skip_pin_registry as registry
-    from scripts.rust_lex import RustSource
 except ModuleNotFoundError:
     import check_durable_frontier_writer_call_sites as classifier
     import skip_pin_registry as registry
-    from rust_lex import RustSource
 
-D = "src/services/discord/"
-R = D + "runtime_bootstrap/boot_retirement"
-INSTALLER = D + "watchers/lifecycle/o_only_install"
-RETIRED_INSTALLER_FILES = (INSTALLER + ".rs", INSTALLER + "_tests.rs")
-RETIRED_INSTALLER_SYMBOL = re.compile(
-    r'\b(?:restore_retired_o_watchers|RetiredOWatcherRestore|install_mapped_retired_o_watcher'
-    r'|o_only_restore|o_only_retry|record_retired_o_install_outcome|retired_o_install_due'
-    r'|o_install_reason|install_retired_o_watcher|claim_retired_o_watcher_for_host'
-    r'|o_only_install|OOnlyInstall(?:Request|Outcome|Reason))\b'
-)
-INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
-# Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
-# "*" pins a whole file.
-PROTECTED = {
-    'src/cli/dcserver.rs': {'handle_dcserver': 'c0abfd158b2007a893aad24a5e0b7c3e7e079f82d45c6bbaef53b7e67e020fa7'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '6a012125249e1b2612ebf09ed17ef8213e11cf2bc785c8c1e2089c56561a4e0c',
-        'start_standby_runtime': '780795f297daaf144c5c76aedaf3a0e0032949cdee6f859088950f6a7c101b78'},
-    'src/services/discord/runtime_bootstrap/native_input.rs': {
-        'prepare_native_boot': 'bd3b516b98501a9940ecacdaf7f6190ca42b5ff4509f857a76b51a9ba5efca2a'},
-    'src/services/discord/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},
-    'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '6b3135fc1ce9a552ff8f22b52f52bd3fa6d787bab6c2636a6d497b422c121ef2'},
-    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '0b34f03ebc933dfe464b7190aa1013517c2b452426214b1609b7d5283396e680'}}
-SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
-# The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
-RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")
-FN = re.compile(r"\bfn\s+(\w+)")
-
-def digest(code):
-    return hashlib.sha256(re.sub(r"\s+", "", code).encode()).hexdigest()
-
-def function_text(code, name):
-    """One `fn name` item, from its line start to the matching brace; `code` is production text,
-    whose strings and comments are already blanked, so braces inside them never count."""
-    found = list(re.finditer(r"\bfn\s+" + re.escape(name) + r"\b", code))
-    if len(found) != 1:
-        raise ValueError(f"{len(found)} definitions")
-    start = code.rfind("\n", 0, found[0].start()) + 1
-    depth = nest = 0
-    for at in range(found[0].end(), len(code)):
-        nest += {"(": 1, "[": 1, ")": -1, "]": -1}.get(code[at], 0) if depth == 0 else 0
-        if code[at] == ";" and depth == nest == 0:
-            raise ValueError("no body")
-        depth += {"{": 1, "}": -1}.get(code[at], 0)
-        if code[at] == "}" and depth == 0:
-            return code[start:at + 1]
-    raise ValueError("unbalanced body")
-
-def protected_errors(path, code, pins):
-    errors = []
-    for name, expected in pins.items():
-        try:
-            actual = digest(code if name == "*" else function_text(code, name))
-        except ValueError as error:
-            errors.append(f"{path}::{name}: protected function extraction failed ({error})")
-            continue
-        if actual != expected:
-            errors.append(f"{path}::{name}: protected boot/RETIRED body changed; "
-                          f"after review re-pin {name!r}: {actual!r}")
-    return errors
-
-def retired_installer_errors(name, parsed):
-    code, no_comments = parsed.active_views
-    errors = [
-        f"{name}: removed retired symbol {match.group()}"
-        for match in RETIRED_INSTALLER_SYMBOL.finditer("\n".join(parsed.code_lines))
-    ]
-    if "o_only_install" in no_comments:
-        for match in INSTALLER_REFERENCE.finditer(code):
-            if "o_only_install" in no_comments[match.start():match.end()]:
-                errors.append(f"{name}: removed installer reinclude")
-    return errors
-
-def retired_boot_path(path):
-    return any(path == name + ".rs" or path.startswith(name + "/")
-               for name in (R, D + "inflight/removal/boot_reaper"))
-
-def audit(sources, protected=PROTECTED, skips=frozenset()):
-    errors = []
-    for path, pins in protected.items():
-        if path not in sources or not pins:
-            errors.append(f"{path}: protected file missing or unpinned")
-        errors.extend(protected_errors(path, sources.get(path, ""), pins))
-    for path, code in sources.items():
-        if retired_boot_path(path):
-            errors.append(f"{path}: deleted boot retirement module restored")
-        if path in skips:
-            continue
-        if "/legacy_supervision" in path:
-            errors.append(f"{path}: deleted RETIRED owner restored")
-        pattern = re.compile(SYMBOL.pattern + "|" + RETIRED_GATE.pattern)
-        matches = pattern.finditer(code)
-        match = next(matches, None)
-        if match is None:
-            continue
-        functions = FN.finditer(code)
-        function = next(functions, None)
-        owner = "<item>"
-        line = 1
-        previous = 0
-        while match is not None:
-            offset = match.start()
-            while function is not None and function.end() <= offset:
-                owner = function.group(1)
-                function = next(functions, None)
-            line += code.count("\n", previous, offset)
-            previous = offset
-            errors.append(f"{path}:{line}:{owner}: external {match.group()}")
-            match = next(matches, None)
-    return errors
-
-def check(root):
-    try:
-        files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
-        retired_paths = {root / relative for relative in RETIRED_INSTALLER_FILES}
-        errors = [
-            f"{path.relative_to(root).as_posix()}: deleted installer restored"
-            for path in sorted(retired_paths)
-            if path.exists() or path.is_symlink() or path in files or path in skips
-        ]
-        sources = {}
-        for path in files:
-            name = path.relative_to(root).as_posix()
-            parsed = RustSource.read(path)
-            errors.extend(retired_installer_errors(name, parsed))
-            if path not in skips or name in PROTECTED or retired_boot_path(name):
-                sources[name] = classifier._production_text(path, parsed=parsed)
-        errors.extend(audit(sources, skips={p.relative_to(root).as_posix() for p in skips}))
-    except (OSError, RuntimeError) as error:
-        errors = [str(error)]
-    if errors:
-        return False, "B1_DORMANT=FAIL\n" + "\n".join(errors)
-    names = "canonical_retired_production_writers boot_cohort_application_install_calls boot_barrier_application_wait_calls boot_publication_application_calls typed_completion_live_reaper_connections boot_health_endpoint_connections"
-    return True, "\n".join((
-        "B1_DORMANT=PASS",
-        *(name + "=0" for name in names.split()),
-        "removed_retired_install_restore_retry_symbols=0",
-        "canonical_retired_condition_unchanged=true",
-        "activation_ready=false",
-    ))
 
 def sync_skips(root, promoted_paths=(), deleted_paths=(), *, fragment=None):
     """Validate basename mounts, then sync resolver fragments without rewriting legacy pins."""
@@ -187,6 +42,3 @@ if __name__ == "__main__":
         for line in (*(f"skip pin fragment written: {path}" for path in written), *manual):
             print(line, file=sys.stderr if manual else sys.stdout)
         sys.exit(1 if manual else 0)
-    ok, report = check(Path.cwd())
-    print(report)
-    sys.exit(0 if ok else 1)

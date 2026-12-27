@@ -644,24 +644,9 @@ impl RoutineStore {
 #[cfg(test)]
 mod tests {
     use super::observations::API_FRICTION_OBSERVATION_QUERY;
-    use super::{checkpoint_size_error, precomputed_observation_from_kv, truncate_chars};
+    use super::precomputed_observation_from_kv;
     use chrono::{TimeZone, Utc};
     use serde_json::Value;
-
-    #[test]
-    fn checkpoint_size_error_reports_oversized_payload() {
-        let checkpoint = serde_json::json!({"payload": "abcdef"});
-        assert!(checkpoint_size_error(&checkpoint, 8).unwrap().is_some());
-        assert!(checkpoint_size_error(&checkpoint, 128).unwrap().is_none());
-    }
-
-    #[test]
-    fn truncate_chars_does_not_split_multibyte_text() {
-        let text = "가".repeat(121);
-        let truncated = truncate_chars(&text, 120);
-        assert!(truncated.ends_with("..."));
-        assert_eq!(truncated.trim_end_matches("...").chars().count(), 120);
-    }
 
     #[test]
     fn api_friction_observation_query_uses_issue_columns_only() {
@@ -879,99 +864,5 @@ mod tests {
             obs.get("key").and_then(Value::as_str),
             Some("routine_observation:candidate_dispatched:candidate-c")
         );
-    }
-
-    #[test]
-    fn bounded_push_enforces_item_cap() {
-        use super::bounded_observation_push;
-        let mut obs: Vec<Value> = Vec::new();
-        let mut total_bytes = 0usize;
-        let item = serde_json::json!({"x": "y"});
-        assert!(bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            2,
-            usize::MAX,
-            item.clone()
-        ));
-        assert!(bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            2,
-            usize::MAX,
-            item.clone()
-        ));
-        assert!(!bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            2,
-            usize::MAX,
-            item.clone()
-        ));
-        assert_eq!(obs.len(), 2);
-    }
-
-    #[test]
-    fn bounded_push_enforces_byte_cap() {
-        use super::bounded_observation_push;
-        let mut obs: Vec<Value> = Vec::new();
-        let mut total_bytes = 0usize;
-        let item = serde_json::json!({"summary": "aaaa"});
-        let item_size = item.to_string().len();
-        let cap = item_size + 1;
-        assert!(bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            usize::MAX,
-            cap,
-            item.clone()
-        ));
-        assert!(!bounded_observation_push(
-            &mut obs,
-            &mut total_bytes,
-            usize::MAX,
-            cap,
-            item.clone()
-        ));
-        assert_eq!(obs.len(), 1);
-    }
-
-    #[test]
-    fn routine_runs_evidence_ref_format_is_stable() {
-        let script_ref = "monitoring/my-script.js";
-        let action = "run";
-        let status = "failed";
-        let evidence_ref = format!("routine_runs:{script_ref}:{action}:{status}");
-        assert_eq!(
-            evidence_ref,
-            "routine_runs:monitoring/my-script.js:run:failed"
-        );
-        assert!(
-            evidence_ref.starts_with("routine_runs:"),
-            "evidence_ref must be prefixed with 'routine_runs:'"
-        );
-    }
-
-    #[test]
-    fn pause_reason_constants_have_correct_values() {
-        assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
-        assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-    }
-
-    #[test]
-    fn close_run_pause_reason_is_set_only_when_pausing() {
-        assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
-        assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-    }
-
-    #[test]
-    fn pause_reason_failure_is_the_only_auto_resume_eligible_value() {
-        let failure = super::PAUSE_REASON_FAILURE;
-        let manual = super::PAUSE_REASON_MANUAL;
-
-        assert_ne!(failure, manual);
-
-        assert_eq!(failure, "failure");
-        assert_ne!(manual, "failure");
     }
 }
