@@ -64,7 +64,7 @@
 | O12 (a) | **미수리** | `src/services/tui_o/writer/restart_end.rs:760` `refresh`. [이전 Codex 제출 커밋](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_o/writer/actor/codex_submission.rs#L316)과 [이전 새 root 전환](https://github.com/itismyfield/AgentDesk/blob/320e04cd90b307004370cb5cddd3df4fa30ab009/src/services/tui_o/writer/actor/fresh_resume.rs#L85)은 삭제(#9307, #7651) | 재시작 종료 증거가 정산되지 않음 → 그 채널. O6과 같은 원인(G2) | O6과 같음 | O6과 같음 | 정산은 `src/services/tui_o/writer/codex_end_proof_tests.rs:853` `retired_restart_end_replays_across_a_positive_delivery_start`. 경보 시험 없음 | 0건 |
 | O13 (a) | 허용 보류 | `src/services/tui_o/writer/renumbered.rs:129` `halt_at` · `src/services/tui_o/writer/historical_hops.rs:17` · `src/services/tui_o/writer/rotation/source_refresh.rs:26` `refresh_binding` · `src/services/tui_o/writer/rotation/scoped.rs:62` `check_scoped_metadata` · `src/services/tui_o/writer/rotation/codex_end.rs:20` · `src/services/tui_o/writer/rotation/codex_fresh.rs:183` · `src/services/tui_o/writer/rotation/clear_end.rs:26` | 원본 변조, 바인딩·커서·경계 불일치 → 그 연결 또는 그 채널 | L·H·U | 같은 실행의 증거를 다시 확인하면 재개, writer가 멈췄으면 host 재시작. 상한 없음 | `src/services/tui_o/writer/source_identity_tests.rs:199` `a_filled_rebind_onto_a_stored_source_whose_bytes_changed_halts_without_attaching` · `src/services/tui_o/writer/codex_end_proof_tests.rs:564` `codex_end_only_and_mismatched_identity_evidence_never_prove_a_hop` · `src/services/tui_o/writer/clear_end_proof_tests.rs:132` `spaced_confirmed_clears_never_exceed_three_readers`. BindingGap 시험 없음 | 4건 · 12-17 18:10 |
 
-사유별 자동 재기동은 `src/services/tui_o/writer/host/restart.rs:26` `serve`에 있다. SchemaBlocked·LedgerViolation·비일시 Halted의 재기동 0회를 바꾸는 일은 #8325의 별도 조각이며 이 표에서는 현재 동작만 적는다. 누락 원본의 상태 전이는 `docs/statecharts/tui-o-writer/WriterMissingHalt.tla`를 따른다.
+사유별 자동 재기동은 `src/services/tui_o/writer/host/restart.rs:26` `serve`에 있다. SchemaBlocked·LedgerViolation·비일시 Halted의 재기동 0회를 바꾸는 일은 #8325의 별도 조각이며 이 표에서는 현재 동작만 적는다.
 
 ## 입력 보류와 임대
 
@@ -81,8 +81,6 @@
 | I9 (a) | 삭제 | `src/services/discord/turn_finalizer/guarded_finish_residue.rs`(`1e0d0c6211`, #7651). `src/services/discord/health/mailbox.rs:62` `purge_idle_channel_mailbox_registry_entry`는 수동 API용이라 보류 지점이 아니다 | — | — | — | — | 문자열 없음 |
 | I10 (a) | 허용 보류 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:112` `try_create_restart_marker` | 인증되지 않은 nonce·재사용·디스크 오류 → 그 전환의 marker 발행 | 호출자의 오류 로그 | 현재 nonce의 새 전환 요청. 기존 권한은 유지 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:500` `nonce_charset_gate_refuses_smuggled_newlines_and_builds_no_path` | 문자열 없음 |
 | I11 (c) | 수리 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:240` `follow_promotion_handoff_chain` · `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:484` `standby_until_fenced` | 전환 확정·취소 증거가 없음 → 그 노드의 승계 전체 | 상한에서 L | 100ms 폴링, 전체 300초. 넘으면 fence를 유지하고 운영 복구 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:143` `proven_standby_promotion_survives_the_exact_follow_deadline` · `src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:166` `fenced_standby_promotion_wakes_both_provider_retries_without_acquisition` · `src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:220` `unresolved_standby_promotion_stops_following_without_clearing_the_marker` | 0건 |
-
-키를 보내기 전 보류의 상한은 `docs/statecharts/input-single-path/PreKeyHoldCap.tla`를 따른다.
 
 ## 부팅 및 세션 수명
 

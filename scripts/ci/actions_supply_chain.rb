@@ -18,7 +18,6 @@ module ActionsSupplyChain
     "ci-pr-infra-retry.yml" => {"retry" => PR_FILES.merge("actions" => "write")},
     "main-ci-triage.yml" => {"triage" => TRIAGE, "nightly" => TRIAGE},
     "release.yml" => {"native" => ACTIONS, "publish" => {"contents" => "write"}},
-    "statecharts-tlc.yml" => {"report" => {"issues" => "write"}},
   }.freeze
 
   def self.action_id(ref)

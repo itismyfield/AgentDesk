@@ -1,3 +1,0 @@
-tui-o-writer/WriterThreadLaunchAfter.cfg	WriterThreadLaunch	-	-
-tui-o-writer/WriterThreadLaunchBefore.cfg	WriterThreadLaunch	-	BodyPosted
-tui-o-writer/WriterThreadLaunchMutNoEarly.cfg	WriterThreadLaunch	-	BodyPosted
