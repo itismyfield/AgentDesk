@@ -52,10 +52,15 @@ export function lab(stateDir: string) {
   }
   return {
     gateway, http, calls, notices, closed: () => closed, disconnect: () => disconnect(),
-    models: () => ({ async end() { return true }, async transcribe(pcm: Buffer) {
-      if (pcm.some(Boolean)) process.send?.({ pcm: pcm.toString('hex') })
-      return { text: '보고서 찾아줘', confidence: 1 }
-    }, close() {} }),
+    models: () => ({
+      async detect(pcm: Buffer): Promise<[number, Buffer][]> { return [[1, pcm]] },
+      async end() { return true },
+      async transcribe(pcm: Buffer) {
+        if (pcm.some(Boolean)) process.send?.({ pcm: pcm.toString('hex') })
+        return { text: '보고서 찾아줘', confidence: 1 }
+      },
+      close() {},
+    }),
     join() {
       receive({ op: 10, s: null, t: null, d: { heartbeat_interval: 60000 } })
       dispatch('READY', { user: { id: 'bot' } })
