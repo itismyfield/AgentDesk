@@ -213,7 +213,7 @@ Discord 답이나 해당 입력의 대화 기록이 없으면 통과하지 않�
 
 ## 호스트 선언과 기동 전 경계
 
-v1 manifest와 receipt의 `hosts.herdr.socket`은 `runtime/herdr/socket`으로 고정한다.
+v1 manifest와 receipt의 `hosts.hc.socket`은 `runtime/hc/socket`으로 고정한다.
 `session_hosts.herdr_core`와 `HC_SOCKET`은 인스턴스 루트 바로 아래 `hc`를 쓴다.
 macOS에서 holder 이름까지 포함한 소켓 경로가 103바이트 이내여야 한다.
 실행 노드와 선호 노드 모두 인스턴스 UUID를 쓴다. 바이너리는
