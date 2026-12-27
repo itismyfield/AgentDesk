@@ -109,8 +109,6 @@ Reserve --start-turn for an explicit new-turn work handoff (/api/agents/{id}/han
     /// Apply pending PostgreSQL migrations before release activation
     #[command(hide = true)]
     ReleaseMigratePostgres,
-    /// Herdr-hosted executions on this node: read-only status, and retire of an ended one
-    Herdr(crate::cli::herdr::HerdrArgs),
     #[command(about = "Continue this Claude or Codex conversation in a new thread after exit")]
     Bind {
         channel: Option<String>,
@@ -282,7 +280,7 @@ fn root_command() -> clap::Command {
     for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
         let group = match sub.get_name() {
             "dcserver" | "onboarding" | "cluster" | "restart-dcserver" | "dashboard" | "doctor"
-            | "guide" | "config" | "herdr" => 0,
+            | "guide" | "config" => 0,
             _ => 1,
         };
         use std::fmt::Write;
@@ -1167,7 +1165,6 @@ mod tests {
             "dashboard",
             "doctor",
             "release-migrate-postgres",
-            "herdr",
             "bind",
             "unbind",
             "bindings",

@@ -1,13 +1,10 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::owner_input;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+use crate::services::session_host::session_fixture_tests::{PANE, SessionFixture};
+use crate::services::session_host::{HostKey, HostMutation, HostSessionRef};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-    sync::atomic::Ordering,
-};
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
 enum Order {
@@ -86,7 +83,7 @@ async fn key_and_bind(order: Order) {
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let f = Fixture::for_host(root, Some(pool.clone()), "herdr").await;
+    let f = Fixture::for_host(root, Some(pool.clone()), "herdr_core").await;
     f.pin().await;
     start_primary(&f).await;
     let channel = f.ticket.channel_id;
@@ -108,8 +105,8 @@ async fn key_and_bind(order: Order) {
 
     f.keyed().await;
     assert!(f.phase().await.may_have_sent());
-    let rig = HerdrRig::start();
-    let socket = rig.socket().to_path_buf();
+    let rig = SessionFixture::start();
+    let host = rig.core.host();
     let mut target = f.ticket.key.target();
     target["_attempt"] = f.ticket.key.to_value();
     let key = tokio::task::spawn_blocking(move || {
@@ -121,28 +118,21 @@ async fn key_and_bind(order: Order) {
             Arc::new(|_, _| Ok(())),
             Arc::new(|_| Ok(())),
             || {
-                let mut pane = UnixStream::connect(socket).unwrap();
-                pane.set_read_timeout(Some(WAIT_CAP)).unwrap();
+                let session = HostSessionRef {
+                    kind: host.kind(),
+                    name: PANE,
+                };
                 owner_input::keyed();
-                writeln!(
-                    pane,
-                    "{}",
-                    json!({"id":"first-key","method":"pane.send_keys",
-                        "params":{"pane_id":PANE,"keys":["enter"]}})
-                )
-                .unwrap();
-                let mut reply = String::new();
-                BufReader::new(pane).read_line(&mut reply).unwrap();
                 assert_eq!(
-                    serde_json::from_str::<serde_json::Value>(&reply).unwrap()["id"],
-                    "first-key"
+                    host.send_keys(session, &[HostKey::Enter]).unwrap(),
+                    HostMutation::Confirmed
                 );
             },
         );
         assert!(proof.is_none());
     });
     await_within(key, WAIT_CAP).await.unwrap();
-    assert_eq!(rig.sends().len(), 1);
+    assert_eq!(rig.keys(), ["enter"]);
 
     match order {
         Order::KeyFirst => {
@@ -161,7 +151,7 @@ async fn key_and_bind(order: Order) {
     assert!(matches!(f.phase().await, AttemptPhase::Keyed { .. }));
     finish_with_o(&f).await;
     assert_eq!(f.saved().await.source, committed.source);
-    assert_eq!(rig.sends().len(), 1);
+    assert_eq!(rig.keys(), ["enter"]);
     pool.close().await;
     db.drop().await;
 }

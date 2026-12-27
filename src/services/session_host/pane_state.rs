@@ -40,10 +40,10 @@ mod tests {
 
         for (written, expected) in [
             ("tmux", HostKindMarker::Unrecognized("tmux".into())),
-            ("herdr\n", HostKindMarker::Known(HostKind::Herdr)),
+            ("herdr\n", HostKindMarker::Known(HostKind::Retired)),
             ("process", HostKindMarker::Unrecognized("process".into())),
             ("zellij", HostKindMarker::Unrecognized("zellij".to_string())),
-            ("Herdr", HostKindMarker::Unrecognized("Herdr".to_string())),
+            ("Hosted", HostKindMarker::Unrecognized("Hosted".to_string())),
             ("herd", HostKindMarker::Unrecognized("herd".to_string())),
             ("", HostKindMarker::Unrecognized(String::new())),
         ] {

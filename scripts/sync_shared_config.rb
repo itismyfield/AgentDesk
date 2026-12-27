@@ -10,7 +10,7 @@ require "time"
 SHARED = %w[agents session_hosts agy_acp discord].freeze
 SECRET_KEY = /(?:\A|[_-])(?:token|secret|password|passwd|credentials?|(?:api|access|private|auth)[_-]?key)\z/i.freeze
 URL_USERINFO = %r{://[^/\s]*@}.freeze
-HERDR = %w[session_hosts herdr].freeze
+CORES = %w[herdr_core rex].freeze
 N = Psych::Nodes
 
 class SyncError < StandardError; end
@@ -153,18 +153,21 @@ class Merge
 
   def initialize(peer, secrets)
     @node = text_at(peer, "cluster", "instance_id").to_s.strip
-    @endpoints = dig(peer, *HERDR, "endpoints")
+    @hosts = dig(peer, "session_hosts")
     @secrets = secrets
     @node_owned = []
   end
 
-  def local_endpoint?(name)
-    !@node.empty? && text_at(@endpoints, name, "execution_node").to_s.strip == @node
+  def local_endpoint?(core, name)
+    !@node.empty? && text_at(@hosts, core, "endpoints", name, "execution_node").to_s.strip == @node
   end
 
   def node_owned?(path, value)
-    (path[0..-2] == HERDR + ["endpoints"] && local_endpoint?(path.last)) ||
-      (path == HERDR + ["default_endpoint"] && value.is_a?(N::Scalar) && local_endpoint?(value.value))
+    group, core, setting, name = path
+    return false unless group == "session_hosts" && CORES.include?(core)
+
+    (setting == "endpoints" && path.size == 4 && local_endpoint?(core, name)) ||
+      (setting == "default_endpoint" && path.size == 3 && value.is_a?(N::Scalar) && local_endpoint?(core, value.value))
   end
 
   # A mapping whose own secret exists only on the canonical node would be half-configured here.

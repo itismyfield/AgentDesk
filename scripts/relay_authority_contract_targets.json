@@ -24,8 +24,8 @@
     {
       "name": "foreign-claim",
       "file": "src/services/discord/turn_finalizer/episode.rs",
-      "target": "services::discord::herdr_terminate::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
-      "judge": "src/services/discord/herdr_terminate_tests.rs"
+      "target": "services::discord::session_termination::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
+      "judge": "src/services/discord/session_termination_tests.rs"
     }
   ],
   "authority_surface_comment": "Relay authority paths, each with the guards that protect it: a fixed mutation row, a named target lane run on every PR, a production entry test, or a known gap citing its issue. check_relay_authority_contract.py --check-manifest requires every path to exist, every guard to resolve (row file, active lane, a lib test the linux build compiles, #issue), and every mutation row and active lane to be declared. Authority cannot be decided from a path pattern, so new authority files are added here by review.",
@@ -86,7 +86,7 @@
       ]
     },
     {
-      "path": "src/services/discord/herdr_terminate.rs",
+      "path": "src/services/discord/session_termination.rs",
       "decides": "whether a captured hosted turn can enter rowless settlement and whether its release is confirmed",
       "guards": [
         "named_target:relay-e2e-local-model-queue-wake"

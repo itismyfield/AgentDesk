@@ -2568,9 +2568,6 @@ src/services/platform/binary_resolver.rs|Command::new|resolution.resolved_path.a
 src/services/reminders/worker.rs|Command::new|path
 src/services/routines/builtin_check.rs|Command::new|mail_command()?
 src/services/routines/trigger.rs|Command::new|program
-src/services/session_host/herdr/autostart/candidate.rs|Command::new|path
-src/services/session_host/herdr/autostart/spawn.rs|Command::new|binary
-src/services/session_host/herdr/policy/checker.rs|Command::new|self.binary
 src/services/session_host/herdr_core/transport.rs|Command::new|(self.hc)(&self.at)?
 src/services/session_host/registry.rs|Command::new|binary
 src/services/session_host/registry.rs|resolve_binary_with_login_shell|name

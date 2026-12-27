@@ -9,7 +9,7 @@ fn ticket(id: u64, pre_source: bool) -> Value {
         json!({"kind":"existing","session_id":format!("session-{id}"),
             "transcript":format!("/fixture/{id}.jsonl"),"file":[1, id],"offset":id})
     };
-    let target = json!({"host":"herdr","owner":"pane","root":"/fixture",
+    let target = json!({"host":"herdr_core","owner":"pane","root":"/fixture",
         "execution_nonce":format!("run-{id}")});
     json!({"key":{"identity":{"primary":id,"queued_generation":3,
             "sources":[{"message_id":id,"queued_generation":3}]},
@@ -75,7 +75,7 @@ fn stored_tickets_reencode_byte_for_byte_with_unknown_fields_and_shapes() {
         assert_eq!(read.key.primary(), key["identity"]["primary"].as_u64());
         assert_eq!(read.key.owner(), target["owner"].as_str());
         assert!(read.key.targets(target));
-        assert!(!read.key.targets(&json!({"host":"herdr"})));
+        assert!(!read.key.targets(&json!({"host":"herdr_core"})));
         assert!(read.extra.is_true("any_key"));
         assert_eq!(read.extra.get("future").as_ref(), Some(&raw["future"]));
     }
