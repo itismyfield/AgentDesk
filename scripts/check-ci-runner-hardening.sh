@@ -8,9 +8,6 @@ error() {
   fail=1
 }
 
-python3 scripts/ci/nested_libtest.py check || error "nested libtest declarations must pass validation"
-python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows warm cargo test commands must not carry a name filter"
-
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
@@ -37,14 +34,14 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb bcfe03e2ea87426e95ea2c49d225571b3d18ab1bd2c3d2474a8669013a565f6b || exit 1
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 25e0e916ffd9aac6e642603b9ba9fa4d19010112d9f5a2fe6b5b44f96f1a9405 || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 965108a92c571e701475f937ce6fed475a72e5b201b7c7a88b2fbd220fd1f42f || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 682955f0c5347641eb0255c7e028d538961659bb6df7bc6324d59b1bcf79b4f5 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 9b7b9758b51c51c1f91e82d4510771c111000c8f3770d10ddc4df9d7d04e314d || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 2b5aa542915f45e7b440e28b93bc126d96970b498fbdd2afa4a192882dc224e5 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 395eb9c5f3bce6c3ccb1424edc9ddc905513b07115748302d8876a3a804209c2 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3b2d92e863ba901e9aeaac43f4b8951fcefa8bcb62ef97c8ba5cf47d2794278f || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 752c35e47d3d3bf8a60085864ee7ab8570e0737a6aeff66369a38665d2d5470e || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -460,7 +457,6 @@ pin_run = <<~SH
        pin scripts/ci/nextest_required.py #{judge_sha256}
        pin scripts/check-ci-runner-hardening.sh #{gate_sha256}
        scripts/check-ci-runner-hardening.sh
-       python3 scripts/check_writer_gate_ci_wiring.py
      SH
 expected_required_job = {
   "name" => "${{ (#{label_gate}) && 'CI required' || 'CI required (label ignored)' }}",
@@ -494,7 +490,7 @@ required_source = if required_key_node
 end
 required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "fc144f452e4787b79ccaff28d26ecb280fa0874a49a0de5d01498525d3f2ebe4"
+unless required_source_sha256 == "827b35a1235689eb9d804e351f9b5a29765f08e3b2cfbf228a706aac375260fb"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end

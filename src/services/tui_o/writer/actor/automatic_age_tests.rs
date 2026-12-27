@@ -37,9 +37,10 @@ fn automatic_age_reads_captured_claude_rows_and_uses_the_latest_dialogue() {
     );
     let dir = tempfile::tempdir().unwrap();
     let cursor = cursor(dir.path(), &bytes);
-    assert_eq!(
-        last_dialogue(&cursor),
-        Some(timestamp("2026-09-27T12:06:35.524Z"))
-    );
+    let fingerprint = Fingerprint::path(&cursor.source).unwrap();
+    assert!(matches!(
+        claude_age(&cursor, &fingerprint),
+        ClaudeAge::Dialogue(last) if last == timestamp("2026-09-27T12:06:35.524Z")
+    ));
     assert_eq!(std::fs::read(&cursor.source.path).unwrap(), bytes);
 }

@@ -21,11 +21,12 @@ pub struct ActivationFacts {
 }
 
 impl ActivationFacts {
-    fn blocker(&self) -> Option<String> {
-        self.transient_blocker().or_else(|| self.final_blocker())
+    pub(super) fn final_blocker(&self, candidate: &Candidate) -> Option<String> {
+        self.node_blocker()
+            .filter(|_| candidate.child_surface().is_none())
     }
 
-    pub fn final_blocker(&self) -> Option<String> {
+    fn node_blocker(&self) -> Option<String> {
         if self.runner_sessions != 0 {
             return Some(format!("{} sessions on another node", self.runner_sessions));
         }
@@ -205,28 +206,27 @@ fn adopt(
     if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
         return Err(format!("adoption is already {adoption:?}"));
     }
+    if let Some(detail) = facts.as_ref().ok().and_then(ActivationFacts::node_blocker) {
+        return Err(detail);
+    }
     let at = Instant::now();
     let checked = facts
-        .and_then(|facts| facts.blocker().map_or(Ok(()), Err))
+        .and_then(|facts| facts.transient_blocker().map_or(Ok(()), Err))
         .and_then(|()| match local_custody()? {
             true => Err("Legacy retains delivery custody".into()),
             false => Ok(()),
         })
         .and_then(|()| plan());
     spent.check = since(at);
-    let plan = match checked {
-        Ok(plan) => plan,
-        Err(detail) => {
-            if *adoption == Adoption::Pending {
-                *adoption = Adoption::Released;
-            }
-            return Err(detail);
+    let plan = checked.inspect_err(|_| {
+        if *adoption == Adoption::Pending {
+            *adoption = Adoption::Released;
         }
-    };
+    })?;
     #[cfg(any(test, feature = "test-support"))]
     test_hook::run(channel, test_hook::Step::BeforeWrite)?;
     let at = Instant::now();
-    let created = candidate.init_scope(channel).and_then(|scope| {
+    let created = candidate.init_scope().and_then(|scope| {
         let child = candidate.child_surface();
         create(store, (channel, child), plan, origin, &scope)
     });

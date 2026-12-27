@@ -12,23 +12,16 @@ pub(super) struct Directory {
 }
 
 pub(super) fn root() -> std::io::Result<PathBuf> {
-    attachments_root(crate::config::runtime_root())
-}
-
-fn attachments_root(runtime: Option<PathBuf>) -> std::io::Result<PathBuf> {
-    runtime
+    crate::config::runtime_root()
         .map(|root| root.join("runtime").join("portable_attachments"))
         .ok_or_else(|| std::io::Error::other("runtime root unavailable"))
 }
 
 impl Directory {
     pub(super) fn new() -> std::io::Result<Self> {
-        Self::in_root(&root()?)
-    }
-
-    fn in_root(root: &Path) -> std::io::Result<Self> {
-        fs::create_dir_all(root)?;
-        if fs::symlink_metadata(root)?.file_type().is_symlink() {
+        let root = root()?;
+        fs::create_dir_all(&root)?;
+        if fs::symlink_metadata(&root)?.file_type().is_symlink() {
             return Err(std::io::Error::other(
                 "attachment root must not be a symlink",
             ));
@@ -122,10 +115,6 @@ mod tests {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let expected = runtime.path().join("runtime/portable_attachments");
         assert_eq!(root().unwrap(), expected);
-        assert_eq!(
-            attachments_root(None).unwrap_err().to_string(),
-            "runtime root unavailable"
-        );
         let active = Directory::new().unwrap();
         assert_eq!(active.path().parent(), Some(expected.as_path()));
         assert!(
@@ -136,7 +125,7 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("bundle-")
         );
-        let orphan = Directory::in_root(&expected).unwrap();
+        let orphan = Directory::new().unwrap();
         let Directory {
             _lease: orphan_lock,
             directory,

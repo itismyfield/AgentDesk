@@ -10,10 +10,11 @@ pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crat
 
 #[cfg(unix)]
 pub(super) async fn attach_session_cores(json: &mut serde_json::Value) {
-    const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+    use crate::services::session_host::{InteractiveSessionHost, traits::ServerProbe};
     for core in crate::config::session_hosts::local_cores() {
-        let connect = tokio::net::UnixStream::connect(&core.socket_path);
-        let connected = matches!(tokio::time::timeout(CONNECT_WAIT, connect).await, Ok(Ok(_)));
+        let connected = ServerProbe(core.host, Some(&core.socket_path))
+            .reachable()
+            .await;
         let state = ["unreachable", "reachable"][usize::from(connected)];
         json["session_cores"][format!("{}/{}", core.host.label(), core.key)] = state.into();
     }
@@ -124,6 +125,13 @@ mod tests {
 
     #[test]
     fn health_publishes_resolved_default_and_explicit_channel_bindings() {
+        let empty = crate::config::Config::default();
+        let _empty = force_for_test(None, &[]);
+        assert_eq!(
+            hosts(&empty),
+            json!({"configured_channels": [], "channel_endpoints": {},
+                "admission": "not_evaluated", "restart_required": false})
+        );
         let live = serde_json::from_value(json!({
             "server": {}, "cluster": {"instance_id": "observer"},
             "agents": [{"id": "fixture", "name": "fixture", "channels": {
@@ -140,14 +148,13 @@ mod tests {
         .unwrap();
         let _hosts = crate::config::session_hosts::force_config_for_test(&live);
         let _off = force_admission(Admission::new(false, None));
-        assert_eq!(hosts(&live)["admission"], "stopped(env)");
-        assert_eq!(hosts(&live)["restart_required"], false);
+        let booted = hosts(&live);
+        assert_eq!(booted["configured_channels"], json!(["41", "42"]));
+        assert_eq!(booted["admission"], "stopped(env)");
+        assert_eq!(booted["restart_required"], false);
+        assert_eq!(hosts(&empty)["restart_required"], true);
         assert_eq!(
-            hosts(&crate::config::Config::default())["restart_required"],
-            true
-        );
-        assert_eq!(
-            hosts(&live)["channel_endpoints"],
+            booted["channel_endpoints"],
             json!({"41": "book-user", "42": "mini-user"})
         );
     }

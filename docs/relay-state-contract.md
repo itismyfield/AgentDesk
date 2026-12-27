@@ -144,9 +144,7 @@ sym:<module>::<path>::<Symbol>
 ```
 
 Paths are written from `src/services/discord/`; a path that starts with
-`provider`, `turn_orchestrator` or `tui_o` is written from `src/services/`. The
-gate is enforced in two halves, each by the tool that can actually prove its
-half:
+`provider`, `turn_orchestrator` or `tui_o` is written from `src/services/`.
 
 - **Existence is proven by the compiler.** Every `sym:` anchor here has a
   matching real reference in a `#[cfg(test)] mod relay_state_contract_refs`
@@ -159,40 +157,19 @@ half:
   field). Each fails to **compile** if its symbol is renamed, moved, or removed,
   and `cargo check --workspace --all-targets` (a required CI gate) compiles those
   blocks. So a rename trips CI regardless of raw strings, macros, or cfg — the
-  compiler is the source of truth for existence. The block's cfg gate and every
-  attribute inside it are checked against byte-exact whitelists (no cfg parser):
-  the gate must be `#[cfg(test)]` or `#[cfg(all(test, unix))]`, and the only
-  attribute allowed inside the block is `#[test]`. `unix` is allowed because the
+  compiler is the source of truth for existence. The block's cfg gate is
+  `#[cfg(test)]` or `#[cfg(all(test, unix))]`. `unix` is allowed because the
   only required PR Rust compile is the `lint` job's clippy (a Linux runner,
   where `cfg(unix)` is true), so that required job compiles the block; the
   windows lane is advisory/non-required and skipped for relay-only changes, so a
   windows/non-ubuntu gate would run in no required job. The native receipt is
   `#[cfg(unix)]`, so its anchor block is `#[cfg(all(test, unix))]`.
-  Anything else fails loudly — a feature/non-test or non-ubuntu block gate, a
-  malformed cfg, or an item-level `#[cfg(feature = "never")]` on a reference that
-  would drop it from the compile while the block survives.
-- **Doc↔code agreement is proven by `scripts/check_contract_symbol_refs.py`**,
-  which does only a cheap exact set comparison: the distinct `sym:` anchors here
-  must equal the distinct anchors the checker **parses out of the reference
-  expressions themselves** (resolving `super::` / `crate::services::discord::` to
-  the paths above). It parses no Rust definitions and reads no comments, so there
-  is nothing for a text bypass to exploit. It runs in
-  `scripts/ci-script-checks.sh` and as an unconditional `ci-pr.yml` step (a
-  relax-safe branch must not skip a contract gate).
 
 When you move contract code, update the `sym:` anchor here **and** its
 compiler-checked reference together.
 
-**How the two halves stay on together in CI.** The set-comparison half is an
-explicit `ci-pr.yml` step. The compile-existence half is the required
-`lint` job's clippy compile; a `relay_contract` path filter (the anchor files it lists, this
-doc, and the gate script) force-runs it for doc-only binding changes as well as
-Rust changes. No branch-name escape hatch may skip either half.
-
-**There is no "mislabeled comment" gap.** The anchor name is derived from the
-reference the compiler checks, so no comment is trusted and none exists: comment
-out or `use super::*;`-replace a reference and its anchor disappears, tripping
-the set comparison.
+A `relay_contract` path filter (the anchor files it lists and this doc) runs
+the required `lint` job for doc-only binding changes as well as Rust changes.
 
 ---
 
@@ -312,7 +289,7 @@ state.
 
 ## I22. A turn is settled once, and settling admits the queue once
 
-- Definition: `sym:herdr_terminate::settle_captured` releases the captured
+- Definition: `sym:session_termination::settle_captured` releases the captured
   mailbox episode through `turn_finalizer::settle_rowless`, a direct release
   and bookkeeping call, not an additional actor or queue. The mailbox checks
   message, nonce, start bound and token identity together (I8). The direct
@@ -328,14 +305,14 @@ state.
   - only the invocation that removes the captured token clears reactions,
     lowers `global_active` by exactly one and publishes queue admission once;
   - a duplicate or a different active token is not released. The caller checks
-    `sym:herdr_terminate::confirm_captured_released` against the captured mailbox
+    `sym:session_termination::confirm_captured_released` against the captured mailbox
     before reporting retirement without winning a release;
   - an unreadable or replaced mailbox cannot prove retirement, and cancellation
     of the waiting HTTP caller does not cancel release bookkeeping already in
     the spawned settlement task.
 - Violation surface: two "queue eligible" events start two turns at once, or
   `global_active` drifts and the restart drain waits for a turn that is gone.
-- Enforcement: the tests in `herdr_terminate::tests` and the mailbox identity
+- Enforcement: the tests in `session_termination::tests` and the mailbox identity
   contract. The relay-authority mutation gate removes the exact token argument
   in `turn_finalizer::episode::claim` and must see
   `idle_cleanup_requires_the_same_expired_rowless_turn` fail.

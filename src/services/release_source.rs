@@ -30,8 +30,6 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
-const RECOGNIZED_FACT_COUNT: usize = 3;
-
 #[derive(Debug, Deserialize)]
 struct ReleaseSourceManifest {
     generated_at: Option<String>,
@@ -83,14 +81,10 @@ fn read(path: impl AsRef<Path>) -> ReleaseSourceObservation {
         Some(_) => Err(ReleaseSourceUnobservedReason::RepoHeadInvalid),
         None => Err(ReleaseSourceUnobservedReason::RepoHeadMissing),
     };
-    let latest_postgres_migration = match nonempty(manifest.latest_postgres_migration) {
-        Some(value) => Ok(value),
-        None => Err(ReleaseSourceUnobservedReason::LatestPostgresMigrationMissing),
-    };
-    let repo_dirty = match nonempty(manifest.repo_dirty) {
-        Some(value) => Ok(value),
-        None => Err(ReleaseSourceUnobservedReason::RepoDirtyMissing),
-    };
+    let latest_postgres_migration = nonempty(manifest.latest_postgres_migration)
+        .ok_or(ReleaseSourceUnobservedReason::LatestPostgresMigrationMissing);
+    let repo_dirty =
+        nonempty(manifest.repo_dirty).ok_or(ReleaseSourceUnobservedReason::RepoDirtyMissing);
 
     ReleaseSourceObservation::Manifest {
         generated_at,
@@ -134,33 +128,23 @@ fn health_json_for(
             if let Some(value) = generated_at {
                 health["generated_at"] = serde_json::json!(value);
             }
-            match repo_head {
-                Ok(value) => {
-                    health["deployed_repo_head"] = serde_json::json!(value);
-                }
-                Err(reason) => {
-                    failures.push(reason.as_str());
-                }
-            }
-            match latest_postgres_migration {
-                Ok(value) => {
-                    health["deployed_latest_postgres_migration"] = serde_json::json!(value);
-                }
-                Err(reason) => {
-                    failures.push(reason.as_str());
-                }
-            }
-            match repo_dirty {
-                Ok(value) => {
-                    health["deployed_repo_dirty"] = serde_json::json!(value);
-                }
-                Err(reason) => {
-                    failures.push(reason.as_str());
+            let facts = [
+                ("deployed_repo_head", repo_head),
+                (
+                    "deployed_latest_postgres_migration",
+                    latest_postgres_migration,
+                ),
+                ("deployed_repo_dirty", repo_dirty),
+            ];
+            for (key, fact) in &facts {
+                match fact {
+                    Ok(value) => health[*key] = serde_json::json!(value),
+                    Err(reason) => failures.push(reason.as_str()),
                 }
             }
             if !failures.is_empty() {
                 health["observation_status"] =
-                    serde_json::json!(if failures.len() == RECOGNIZED_FACT_COUNT {
+                    serde_json::json!(if failures.len() == facts.len() {
                         "unobserved"
                     } else {
                         "partial"

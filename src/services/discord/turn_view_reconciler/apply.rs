@@ -5,14 +5,8 @@ const RETURNED: &str = "restart_return_queued";
 
 pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, result: &'static str) {
     use crate::logging::intake_stage::{Reaction, defer_reaction};
-    if target.kind != TurnViewTargetKind::IntakeUserMessage {
+    let Some(emoji) = reaction_set::intake_marker(target, state) else {
         return;
-    }
-    let emoji = match state {
-        TurnViewState::Pending => '⏳',
-        TurnViewState::Queued | TurnViewState::QueuedMerged => '📬',
-        TurnViewState::QueuedReconcile => '🔄',
-        _ => return,
     };
     let channel = target.channel_id.get();
     defer_reaction(
@@ -116,9 +110,8 @@ impl TurnViewReconciler {
                 self.persist_target(target, &applied, shared, source);
             } else {
                 self.finalize_target_locked(target, &applied, source, &lock);
-                if state.terminal()
-                    && shared.provider == crate::services::provider::ProviderKind::Antigravity
-                {
+                let relayed = crate::services::session_host::surface_policy::uses_relay;
+                if state.terminal() && relayed(&shared.provider, target.channel_id.get()) {
                     self.injected.forget(target);
                 }
             }
@@ -129,45 +122,21 @@ impl TurnViewReconciler {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn apply_diff_or_cold_terminal(
+    pub(super) async fn apply_view_change(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
-        applied: TurnViewState,
+        view: &AppliedTarget,
         desired: TurnViewState,
-        cold: bool,
-        legacy_queue_reactions: &[char],
-        identity: &ResolvedIdentity,
         source: &'static str,
     ) -> TurnViewDelivery {
-        if cold && desired.terminal() {
-            let mut delivery = self
-                .apply_unknown_clear(shared, target, identity, source)
-                .await;
-            if !matches!(delivery, TurnViewDelivery::FailedPermanent) {
-                delivery = delivery.merge(
-                    self.apply_diff(
-                        shared,
-                        target,
-                        TurnViewState::None,
-                        desired,
-                        identity,
-                        source,
-                    )
-                    .await,
-                );
-            }
-            return delivery;
-        }
-
-        if !legacy_queue_reactions.is_empty() {
+        if !view.legacy_queue_reactions.is_empty() {
             let delivery = self
                 .remove_legacy_queue_reactions(
                     shared,
                     target,
-                    legacy_queue_reactions,
-                    identity,
+                    &view.legacy_queue_reactions,
+                    &view.identity,
                     source,
                 )
                 .await;
@@ -175,8 +144,15 @@ impl TurnViewReconciler {
                 return delivery;
             }
         }
-        self.apply_diff(shared, target, applied, desired, identity, source)
-            .await
+        self.apply_diff(
+            shared,
+            target,
+            view.applied,
+            desired,
+            &view.identity,
+            source,
+        )
+        .await
     }
 
     pub(super) async fn remove_legacy_queue_reactions(
@@ -207,36 +183,24 @@ impl TurnViewReconciler {
         identity: &ResolvedIdentity,
         source: &'static str,
     ) -> TurnViewDelivery {
-        let applied_reactions = reaction_set::for_state(applied);
-        let desired_reactions = reaction_set::for_state(desired);
+        let before = reaction_set::for_state(applied);
+        let after = reaction_set::for_state(desired);
         let mut applied_ops = Vec::new();
-        for emoji in applied_reactions {
-            if desired_reactions.contains(emoji) {
-                continue;
-            }
-            let delivery = self
-                .apply_reaction(shared, target, *emoji, false, identity, source)
-                .await;
-            if !delivery.delivered() {
-                self.compensate_reaction_ops(shared, target, identity, source, &applied_ops)
+        for (from, to, add) in [(before, after, false), (after, before, true)] {
+            for &emoji in from {
+                if to.contains(&emoji) {
+                    continue;
+                }
+                let delivery = self
+                    .apply_reaction(shared, target, emoji, add, identity, source)
                     .await;
-                return delivery;
+                if !delivery.delivered() {
+                    self.compensate_reaction_ops(shared, target, identity, source, &applied_ops)
+                        .await;
+                    return delivery;
+                }
+                applied_ops.push((emoji, add));
             }
-            applied_ops.push((*emoji, false));
-        }
-        for emoji in desired_reactions {
-            if applied_reactions.contains(emoji) {
-                continue;
-            }
-            let delivery = self
-                .apply_reaction(shared, target, *emoji, true, identity, source)
-                .await;
-            if !delivery.delivered() {
-                self.compensate_reaction_ops(shared, target, identity, source, &applied_ops)
-                    .await;
-                return delivery;
-            }
-            applied_ops.push((*emoji, true));
         }
         TurnViewDelivery::Delivered
     }

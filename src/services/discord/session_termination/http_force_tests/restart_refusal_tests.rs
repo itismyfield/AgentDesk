@@ -38,7 +38,14 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                 }
                 2 => {
                     record.state = HostedState::Pending;
-                    record.location = None;
+                    let at = record.location.take().unwrap();
+                    record.launch = Some(crate::db::dispatched_sessions::hosted_execution::HostedLaunch {
+                        host: at.host,
+                        endpoint_config_key: at.endpoint_config_key,
+                        socket_addr: at.socket_addr,
+                        model: None,
+                        effort: None,
+                    });
                     record.expected = None;
                     Some(serde_json::to_value(&record).unwrap())
                 }

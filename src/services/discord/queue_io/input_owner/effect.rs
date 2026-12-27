@@ -38,6 +38,11 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
+    fn frame_mismatch() -> Self {
+        owner_input::vetoed("frame_mismatch");
+        Self::NotSent(NoKey::new(Cause::FrameMismatch, "frame_mismatch"))
+    }
+
     pub fn for_handoff(self) -> Attempt {
         match self {
             Self::Submitted => Ok(()),
@@ -152,7 +157,7 @@ pub(super) async fn run_with_owner(
                         let stop = SeedStopAuthority::Reserved { attempt, proof };
                         owner.cancel_seed_not_sent(stop)
                     }
-                    (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
+                    _ if readiness_held => owner.hold_not_sent_with_due(&key, proof, Some(at())),
                     (true, _) => owner.hold_not_sent(&key, proof),
                     (_, true) => owner.refuse_not_sent(&key, proof),
                     _ => owner.retain_not_sent(&key, proof),

@@ -202,7 +202,7 @@ impl Server {
     fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let pid = child.id();
-            Self::rpc(&self.root, "server.stop", json!({}));
+            child.kill().unwrap();
             let status = crate::test_support::wait::join_within(
                 std::thread::spawn(move || child.wait()),
                 WAIT_CAP,

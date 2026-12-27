@@ -357,7 +357,7 @@ fn reconnect_pass(
             shared.clone(),
             provider,
             crate::services::discord::ChannelId::new(channel),
-            "herdr_root_replaced",
+            "hosted_root_replaced",
         );
     }
 }
@@ -447,7 +447,7 @@ impl<'a> RestartScope<'a> {
             && record
                 .location
                 .as_ref()
-                .is_some_and(|at| at.is_at(endpoint))
+                .is_some_and(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
     }
 
     async fn publish(
@@ -628,7 +628,7 @@ async fn wake_first_input(shared: &Arc<SharedData>, channel: ChannelId) {
     if owned(shared, channel).await {
         wake_waiting_owner(shared, channel).await;
     } else {
-        closed(shared, &shared.provider, channel, "herdr_reattached");
+        closed(shared, &shared.provider, channel, "hosted_reattached");
     }
 }
 

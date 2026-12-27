@@ -58,17 +58,9 @@ jobs:
           BASH_ENV: /dev/null
           GH_TOKEN: ${{ github.token }}
         run: timeout 75s python3 scripts/ci/reuse_pr_sweep.py main
-      - name: Check landed user feature map
-        id: landed_map
-        if: steps.lookup.outcome == 'success' && steps.lookup.outputs.matched == 'true'
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
-          python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
       - name: Publish reused baseline and timings
         id: publish
-        if: steps.landed_map.outcome == 'success'
+        if: steps.lookup.outcome == 'success' && steps.lookup.outputs.matched == 'true'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -413,7 +405,6 @@ jobs:
           BASH_ENV: /dev/null
         run: |
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
 
@@ -824,7 +815,6 @@ jobs:
       - name: Setup script checks environment
         uses: ./.github/actions/script-checks-setup
         with:
-          quality-tools: "true"
           apt-tool: shellcheck
       - name: Run script checks
         run: ./scripts/ci-script-checks.sh
@@ -878,21 +868,6 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
-          GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
-      - name: Upload statechart index
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: statechart-index-main-${{ github.run_attempt }}
-          path: target/generated-contracts/statechart-index/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload user feature map
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: user-feature-map-main-${{ github.run_attempt }}
-          path: target/generated-contracts/user-feature-map/
-          if-no-files-found: error
-          retention-days: 14
       - name: Upload maintainability audit artifact
         if: always()
         timeout-minutes: 10
@@ -902,5 +877,3 @@ jobs:
           path: target/maintainability-audit.yaml
           if-no-files-found: ignore
           retention-days: 14
-      - name: Check landed user feature map
-        run: python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD

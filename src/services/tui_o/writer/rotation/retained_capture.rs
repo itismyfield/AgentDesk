@@ -156,6 +156,9 @@ impl<B: BindingEvents> Sources<B> {
             }
             Err(error) => return Err(halt(format!("spool append: {error:?}"))),
         }
+        if retried && self.readers.iter().all(|reader| reader.pending.is_none()) {
+            writer.clear_alarm("spool_full");
+        }
         if first_capture && self.reader_config.is_some() {
             for old in &mut self.readers {
                 if self
@@ -177,7 +180,9 @@ impl<B: BindingEvents> Sources<B> {
                 crate::services::tui_o::shadow::IDENTITY_VERSION,
             );
         }
-        let Some(through) = self.finish_source(store, deriver, owed, &batch.source, None)? else {
+        let Some(through) =
+            self.finish_source(writer.store(), deriver, owed, &batch.source, None)?
+        else {
             return Ok(());
         };
         let reader = &mut self.readers[index];

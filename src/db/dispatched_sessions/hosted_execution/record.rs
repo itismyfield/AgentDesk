@@ -1,8 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::config::session_hosts::ChannelEndpoint;
 use crate::domain::host_observation::hosts_sessions;
+use std::path::Path;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 pub const RETIRED_HOST: &str = "herdr";
@@ -38,15 +38,15 @@ pub struct HostedLocation {
 }
 
 impl HostedLocation {
-    pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
-        self.on_endpoint(endpoint) && self.named_session == endpoint.session_name
+    pub fn is_at(&self, endpoint: (&str, &str, &str, &Path), session_name: &str) -> bool {
+        self.on_endpoint(endpoint) && self.named_session == session_name
     }
 
-    pub(crate) fn on_endpoint(&self, endpoint: &ChannelEndpoint) -> bool {
-        self.host == endpoint.host.as_str()
-            && self.execution_node == endpoint.execution_node
-            && self.endpoint_config_key == endpoint.key
-            && self.socket_addr == endpoint.socket_path.to_string_lossy()
+    pub fn on_endpoint(&self, (host, node, key, socket): (&str, &str, &str, &Path)) -> bool {
+        self.host == host
+            && self.execution_node == node
+            && self.endpoint_config_key == key
+            && self.socket_addr == socket.to_string_lossy()
     }
 }
 
@@ -179,13 +179,12 @@ pub(super) fn filled(values: &[&str]) -> bool {
 
 impl HostedExecution {
     pub fn on_retired_host(&self) -> bool {
-        let at = self.location.as_ref().map(|at| at.host.as_str());
-        let launch = self.launch.as_ref().map(|launch| launch.host.as_str());
         self.external().is_none()
-            && at
-                .into_iter()
-                .chain(launch)
-                .all(|host| host == RETIRED_HOST)
+            && self.persisted_host() == RETIRED_HOST
+            && self
+                .launch
+                .as_ref()
+                .is_none_or(|launch| launch.host == RETIRED_HOST)
     }
 
     pub fn bound_as(&self, current: &Self) -> bool {
@@ -238,6 +237,10 @@ impl HostedExecution {
             HostedOwnership::Managed => None,
             HostedOwnership::ExternalOwned(adoption) => Some(adoption),
         }
+    }
+
+    pub fn is_recorded(&self) -> bool {
+        self.external().is_none() && self.source_ref.initial_source.is_some()
     }
 
     pub fn is_consistent(&self) -> bool {

@@ -27,8 +27,10 @@ async fn restart_pass(rig: &Rig, hosted: SessionFixture) -> ReconnectCounts {
         reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
-    let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());
-    joined.await.unwrap().unwrap()
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    tokio::task::spawn_blocking(|| join_within(std::thread::spawn(pass), WAIT_CAP))
+        .await
+        .unwrap()
 }
 
 async fn restarted(
@@ -380,6 +382,6 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     .await;
     assert_eq!(
         reading().await.notice_observation().hold_leaf,
-        Some("herdr_owner_mismatch")
+        Some("hosted_owner_mismatch")
     );
 }

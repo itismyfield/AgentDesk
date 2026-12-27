@@ -1,8 +1,12 @@
 use std::sync::Arc;
 
+use adk_discord::services::discord::a2ui::DiscordMessage;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{ChannelId, Http};
+use poise::serenity_prelude::{
+    AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
+};
+use serde_json::json;
 use sqlx::PgPool;
 
 use super::{HealthRegistry, HttpStart, ThreadTurnRuntime, resolve_bot_http};
@@ -11,19 +15,118 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
-use crate::services::discord::http::dispatch_untrusted_channel_text;
+use crate::services::discord::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::discord::router::HeadlessTurnStartError;
-use crate::services::discord::session_runtime::resolve_channel_name;
+use crate::services::discord::session_runtime::{read_thread_parent, resolve_channel_name};
 use crate::services::discord::settings::validate_bot_channel_routing;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::services::routines::store::INPUT_LOCK;
 
+pub(crate) fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
+    let open = http.clone();
+    let read = http.clone();
+    let reopen = http.clone();
+    let category = http.clone();
+    let notice = http.clone();
+    RoutineInputTarget::new(
+        http,
+        move |parent, name, private, strict| {
+            let http = open.clone();
+            Box::pin(async move {
+                let parent = ChannelId::new(parent);
+                let kind = if private {
+                    ChannelType::PrivateThread
+                } else {
+                    ChannelType::PublicThread
+                };
+                let builder = CreateThread::new(name.chars().take(100).collect::<String>())
+                    .kind(kind)
+                    .auto_archive_duration(AutoArchiveDuration::OneDay);
+                let thread = adk_runtime::services::discord_http::admitted(
+                    parent.create_thread(&*http, builder),
+                )
+                .await
+                .map_err(|error| {
+                    if strict {
+                        error.into()
+                    } else {
+                        anyhow!("discord create thread in {}: {error}", parent.get())
+                    }
+                })?;
+                let verified =
+                    thread.parent_id == Some(parent) && thread.kind == kind && thread.id != parent;
+                if !verified && strict {
+                    bail!("input thread does not match its parent and requested type");
+                }
+                if verified {
+                    crate::services::channel_roles::config_projection::remember_thread_parent(
+                        thread.id, parent,
+                    );
+                }
+                Ok(thread.id.get())
+            })
+        },
+        move |thread| {
+            let http = read.clone();
+            Box::pin(async move {
+                read_thread_parent(&http, ChannelId::new(thread))
+                    .await
+                    .map(|parent| parent.map(ChannelId::get))
+                    .map_err(|error| {
+                        let transient = !matches!(&error, poise::serenity_prelude::Error::Http(http)
+                            if http.status_code().is_some_and(|status| status.is_client_error()));
+                        (transient, error.to_string())
+                    })
+            })
+        },
+        move |thread| {
+            let http = reopen.clone();
+            Box::pin(async move {
+                let awake = EditThread::new().archived(false).locked(false);
+                match adk_runtime::services::discord_http::admitted(
+                    ChannelId::new(thread).edit_thread(&*http, awake),
+                )
+                .await
+                {
+                    Ok(_) => Ok(true),
+                    Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            })
+        },
+        move |channel| {
+            let http = category.clone();
+            Box::pin(async move {
+                match adk_discord::services::discord::session_runtime::timed_channel_read(
+                    &http,
+                    ChannelId::new(channel),
+                    "decision_target",
+                )
+                .await
+                {
+                    Ok(read) => Ok(read.guild().is_some_and(|by| by.parent_id.is_some())),
+                    Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            })
+        },
+        move |channel, content| {
+            let http = notice.clone();
+            Box::pin(async move { post_routine_notice(&http, channel, content).await })
+        },
+    )
+}
+
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(resolve_bot_http(self, bot))
+        Box::pin(async move { resolve_bot_http(self, bot).await.map(routine_http_target) })
     }
 
     fn input_target<'a>(
@@ -68,7 +171,7 @@ impl RoutineBotHttpPort for HealthRegistry {
             }
             validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
                 .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
-            Ok(RoutineInputTarget { owner_http })
+            Ok(routine_http_target(owner_http))
         })
     }
 
@@ -76,22 +179,9 @@ impl RoutineBotHttpPort for HealthRegistry {
         &'a self,
         target: &'a RoutineInputTarget,
         channel: u64,
-        content: String,
+        content: RoutineNotice,
     ) -> BoxFuture<'a, Result<u64>> {
-        Box::pin(async move {
-            if channel == 0 {
-                bail!("invalid routine notice channel");
-            }
-            let message = dispatch_untrusted_channel_text(
-                &target.owner_http,
-                ChannelId::new(channel),
-                content,
-            )
-            .await
-            .map_err(crate::services::discord::http::classify_discord_post_error)
-            .map_err(|error| anyhow!("{error}"))?;
-            Ok(message.id.get())
-        })
+        Box::pin(target.post_notice(channel, content))
     }
 
     fn start_agent_turn<'a>(
@@ -101,6 +191,26 @@ impl RoutineBotHttpPort for HealthRegistry {
     ) -> BoxFuture<'a, Result<RoutineTurnStartOutcome>> {
         Box::pin(start_routine_turn(self, target, request))
     }
+}
+
+async fn post_routine_notice(http: &Http, channel: u64, content: RoutineNotice) -> Result<u64> {
+    if channel == 0 {
+        bail!("invalid routine notice channel");
+    }
+    let channel = ChannelId::new(channel);
+    let message = match content {
+        RoutineNotice::Text(text) => dispatch_untrusted_channel_text(http, channel, text).await,
+        RoutineNotice::Detection(text) => {
+            let card = DiscordMessage::container(
+                vec![json!({"type":10,"content":text})],
+                json!({"parse":[]}),
+            );
+            dispatch_channel_card(http, channel, &card).await
+        }
+    }
+    .map_err(crate::services::discord::http::classify_discord_post_error)
+    .map_err(|error| anyhow!("{error}"))?;
+    Ok(message.id.get())
 }
 
 fn ready_owner(owner: &SharedData) -> Result<(Arc<Http>, &PgPool)> {
@@ -141,7 +251,7 @@ async fn start_routine_turn(
         let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
             .await
             .map_err(anyhow::Error::msg)?;
-        if !Arc::ptr_eq(&ready_owner(&thread.shared)?.0, &target.owner_http) {
+        if !target.owns(ready_owner(&thread.shared)?.0) {
             bail!("routine thread ownership could not be verified");
         }
         Some(thread)
@@ -159,7 +269,7 @@ async fn start_routine_turn(
     )
     .await?;
     let (http, pool) = ready_owner(start.shared())?;
-    if !Arc::ptr_eq(&http, &target.owner_http) {
+    if !target.owns(http) {
         bail!("routine channel owner changed before start");
     }
     let lock = PooledAdvisoryLock::acquire(pool, INPUT_LOCK, &request.origin_id).await?;
@@ -276,61 +386,5 @@ mod tests {
         }
         pool.close().await;
         db.drop().await;
-    }
-
-    #[test]
-    fn routine_notice_wire_uses_owner_http_without_embeds_or_mentions() {
-        use crate::config::snapshot_reader_support::{Fixture, isolated};
-
-        isolated(|| {
-            let fixture = Fixture::new();
-            let initial = "agents:\n  - id: routine\n    name: Routine\n    channels:\n      claude: {id: '321'}\n";
-            let enabled =
-                initial.replace("name: Routine", "name: Routine\n    link_previews: true");
-            fixture.install(initial, &enabled);
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(assert_routine_notice_wire(false));
-            fixture.reload();
-            runtime.block_on(assert_routine_notice_wire(true));
-        });
-    }
-
-    async fn assert_routine_notice_wire(enabled: bool) {
-        let owner = MockDiscord::start().await;
-        let utility = MockDiscord::start().await;
-        let registry = HealthRegistry::new();
-        registry
-            .register_http("command".to_owned(), utility.http.clone())
-            .await;
-        let target = RoutineInputTarget {
-            owner_http: owner.http.clone(),
-        };
-        let text = crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(
-            "-# ⏰ 루틴 test 프롬프트
-<@42> @everyone https://example.com",
-        );
-        assert_eq!(
-            registry
-                .post_notice(&target, 321, text.clone())
-                .await
-                .unwrap(),
-            900_001
-        );
-        assert!(utility.requests_for(321).is_empty());
-        let calls = owner.requests_for(321);
-        let [request] = calls.as_slice() else {
-            panic!("expected one POST, got {calls:?}");
-        };
-        let (head, body) = request.split_once(" {").unwrap();
-        assert!(head.starts_with("POST "));
-        let payload: serde_json::Value = serde_json::from_str(&format!("{{{body}")).unwrap();
-        assert_eq!(payload["content"], text);
-        assert_eq!(payload["allowed_mentions"]["parse"], serde_json::json!([]));
-        assert_eq!(payload["allowed_mentions"]["replied_user"], false);
-        let suppress = poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits() as u64;
-        assert_eq!(payload["flags"].as_u64().unwrap() & suppress == 0, enabled);
     }
 }

@@ -6,6 +6,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::channel_policy::BootChannels;
+use crate::services::tui_o::cutover::{self, intake_route::relay_gate};
+use crate::services::tui_o::ownership::OwnershipGate;
 use serde_json::Value;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -30,7 +32,7 @@ pub async fn bound_executions(
     scope: &RecoveryScope<'_>,
 ) -> Result<Vec<(u64, uuid::Uuid)>, sqlx::Error> {
     let node = crate::config::session_hosts::local_node();
-    let records = local_records(scope, node.as_deref(), None).await?;
+    let records = local_records(scope, HostedState::Bound, node.as_deref(), None).await?;
     Ok(records
         .iter()
         .filter_map(|(record, _)| {
@@ -44,14 +46,15 @@ pub async fn bound_executions(
 
 async fn local_records(
     scope: &RecoveryScope<'_>,
+    state: HostedState,
     node: Option<&str>,
     only: Option<u64>,
 ) -> Result<Vec<(HostedExecution, Value)>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, Value)>(
         "SELECT channel_id, hosted_execution FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
          AND discord_token_hash=$2 AND channel_id IS NOT NULL AND instance_id=$3 AND ($4::text IS NULL OR channel_id=$4)
-         AND hosted_execution->>'state'='bound' AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
-    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).fetch_all(scope.pool).await?;
+         AND hosted_execution->'state'=$5 AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+    ).bind(scope.provider.as_str()).bind(scope.token_hash).bind(node).bind(only.map(|id| id.to_string())).bind(sqlx::types::Json(state)).fetch_all(scope.pool).await?;
     Ok(rows
         .into_iter()
         .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
@@ -88,6 +91,16 @@ fn recover(record: &HostedExecution) -> Option<crate::services::session_host::Ho
         record,
         reader.as_ref(),
     ))
+}
+
+fn fence(
+    snapshot: &BootChannels,
+    provider: &ProviderKind,
+    channel: u64,
+) -> Option<(Arc<OwnershipGate>, u64)> {
+    let gate = relay_gate(snapshot, provider.as_str(), channel)?;
+    let epoch = gate.current().epoch()?;
+    Some((gate, epoch))
 }
 
 pub struct RecoveryScope<'a> {
@@ -176,7 +189,6 @@ where
 {
     use super::{finish_recorded, recover_custody, recovery::sealed_plans};
     use crate::services::tui_o::store::agy_delivery::journal_channels;
-    use crate::services::tui_o::{cutover, ownership};
 
     let RecoveryScope {
         root,
@@ -195,13 +207,15 @@ where
     if !streams && !snapshot.agy_home() {
         return settled;
     }
-    let gate = ownership::gate(provider.as_str());
-    let Some(epoch) = gate.current().epoch() else {
-        return settled;
-    };
     let node = crate::config::session_hosts::local_node();
+    take_over_pending(
+        &scope,
+        (&snapshot, node.as_deref(), only),
+        (&mailbox_active, &permit),
+    )
+    .await;
     let records = checked(
-        local_records(&scope, node.as_deref(), only).await,
+        local_records(&scope, HostedState::Bound, node.as_deref(), only).await,
         only,
         "agy recorded rows could not be read",
     )
@@ -220,6 +234,9 @@ where
             continue;
         };
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
+            continue;
+        };
+        let Some((gate, epoch)) = fence(&snapshot, provider, channel) else {
             continue;
         };
         if !streams && !selected_destination(&snapshot, channel).await {
@@ -362,14 +379,8 @@ where
             .filter(|channel| !streams || journals.contains(channel))
             .collect();
         for &channel in &owned {
-            if let Err(error) = finish_unbound(
-                &scope,
-                &snapshot,
-                (&gate, epoch),
-                (channel, node),
-                (&observe, &permit),
-            )
-            .await
+            if let Err(error) =
+                finish_unbound(&scope, &snapshot, (channel, node), (&observe, &permit)).await
             {
                 tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
             }
@@ -381,9 +392,9 @@ where
         } else {
             selected_destination(&snapshot, channel).await
         };
-        if !selected {
+        let Some((gate, epoch)) = fence(&snapshot, provider, channel).filter(|_| selected) else {
             continue;
-        }
+        };
         if let Err(error) =
             close_orphaned(&scope, (&gate, epoch), channel, false, &mailbox_active).await
         {
@@ -447,6 +458,56 @@ where
     settled
 }
 
+async fn take_over_pending<M>(
+    scope: &RecoveryScope<'_>,
+    (snapshot, node, only): (&BootChannels, Option<&str>, Option<u64>),
+    (mailbox_active, permit): (
+        &(impl Fn(u64) -> M + Sync),
+        &(impl Fn(u64) -> Result<Option<BootHost>, String> + Sync),
+    ),
+) where
+    M: Future<Output = Result<bool, String>> + Send,
+{
+    let records = checked(
+        local_records(scope, HostedState::Pending, node, only).await,
+        only,
+        "unbound recorded launches could not be read",
+    )
+    .unwrap_or_default();
+    for (record, _) in records {
+        let Some((channel, ..)) = relay_source(&record) else {
+            continue;
+        };
+        if *scope.provider == ProviderKind::Antigravity
+            && !selected_destination(snapshot, channel).await
+        {
+            continue;
+        }
+        let pending = record.clone();
+        let live = tokio::task::spawn_blocking(move || {
+            crate::services::hosted_launch::relay_inactive(&pending).is_ok_and(|ended| !ended)
+        });
+        if !live.await.unwrap_or(false) {
+            continue;
+        }
+        let Some((gate, epoch)) = fence(snapshot, scope.provider, channel) else {
+            continue;
+        };
+        let Ok(Some(host)) = permit(channel) else {
+            continue;
+        };
+        if !matches!(mailbox_active(channel).await, Ok(false)) {
+            continue;
+        }
+        let resolved = super::producer::resolve_pending(scope.pool, record, (&gate, epoch), host);
+        checked(
+            resolved.await,
+            Some(channel),
+            "recorded launch still waits for its evidence",
+        );
+    }
+}
+
 pub async fn stop_autonomous(
     scope: &RecoveryScope<'_>,
     channel: u64,
@@ -455,7 +516,7 @@ pub async fn stop_autonomous(
         return Ok(Some(stopped));
     }
     let node = crate::config::session_hosts::local_node();
-    let records = local_records(scope, node.as_deref(), Some(channel))
+    let records = local_records(scope, HostedState::Bound, node.as_deref(), Some(channel))
         .await
         .map_err(|error| error.to_string())?;
     let Some((_, log_id, dir)) = records.first().and_then(|(r, _)| relay_source(r)) else {
@@ -463,13 +524,15 @@ pub async fn stop_autonomous(
     };
     let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id)
         .map_err(|error| error.to_string())?;
-    let gate = crate::services::tui_o::ownership::gate(scope.provider.as_str());
+    let gate =
+        cutover::with_boot_channels(|boot| relay_gate(boot?, scope.provider.as_str(), channel))
+            .ok_or("agy stop authority is missing")?;
     super::autonomous::stop_unwatched(&(dir, header), &gate).await
 }
 
 pub async fn close_orphaned<O>(
     scope: &RecoveryScope<'_>,
-    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (gate, epoch): (&OwnershipGate, u64),
     channel: u64,
     explicit_clear: bool,
     mailbox_active: &(impl Fn(u64) -> O + Sync),
@@ -522,7 +585,7 @@ where
 
 async fn close_orphan_locked<O>(
     scope: &RecoveryScope<'_>,
-    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (gate, epoch): (&OwnershipGate, u64),
     (turn, explicit_clear): (super::Unfinished, bool),
     node: Option<&str>,
     mailbox_active: &(impl Fn(u64) -> O + Sync),
@@ -587,7 +650,7 @@ where
 
 pub async fn reconcile_cleared<O>(
     scope: &RecoveryScope<'_>,
-    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (gate, epoch): (&OwnershipGate, u64),
     channel: u64,
     expected_execution: Option<uuid::Uuid>,
     mailbox_active: &(impl Fn(u64) -> O + Sync),
@@ -657,7 +720,6 @@ where
 async fn finish_unbound<O>(
     scope: &RecoveryScope<'_>,
     snapshot: &BootChannels,
-    (gate, epoch): (&Arc<crate::services::tui_o::ownership::OwnershipGate>, u64),
     (channel, node): (u64, &str),
     (observe, permit): (
         &(impl Fn(u64) -> O + Sync),
@@ -678,6 +740,9 @@ where
     {
         return Ok(());
     }
+    let Some((gate, epoch)) = fence(snapshot, scope.provider, channel) else {
+        return Ok(());
+    };
     let mut resolved_source = None;
     loop {
         let mut tx = scope
@@ -687,7 +752,7 @@ where
             .map_err(|error| error.to_string())?;
         let pending = settle_unbound_locked(
             scope,
-            (gate, epoch),
+            (&gate, epoch),
             (&turn, node),
             resolved_source.as_ref(),
             observe,
@@ -707,9 +772,8 @@ where
         let Some(host) = permit(channel)? else {
             return Ok(());
         };
-        if !super::producer::retire_unadmitted_pending(scope.pool, *record, (gate, epoch), host)
-            .await?
-        {
+        let resolved = super::producer::resolve_pending(scope.pool, *record, (&gate, epoch), host);
+        if resolved.await? != HostedState::Retired {
             return Ok(());
         }
         resolved_source = Some(source);
@@ -718,7 +782,7 @@ where
 
 async fn settle_unbound_locked<O>(
     scope: &RecoveryScope<'_>,
-    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (gate, epoch): (&OwnershipGate, u64),
     (turn, node): (&RecoveryTurn, &str),
     resolved_source: Option<&SourceRef>,
     observe: &(impl Fn(u64) -> O + Sync),

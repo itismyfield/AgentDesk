@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{
+use super::model::{
     CODEX_FALLBACK_CONTEXT_WINDOW, ProviderCapabilities, ProviderCompactionAdapter,
     ProviderDefaultBehavior, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
     StreamJsonDialectId,

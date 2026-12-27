@@ -16,8 +16,8 @@ use super::{
     Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
     share, write,
 };
-use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
+use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Owner, Plan, Run,
     Stage, StageView, State, Tool,
@@ -1276,6 +1276,7 @@ pub async fn since(
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub struct ProjectTimelineRun {
     id: Uuid,
+    stage_id: String,
     name: String,
     round: i64,
     repeats: bool,
@@ -1341,7 +1342,7 @@ pub async fn timeline(
             FROM history GROUP BY item_uid
          ), visible AS (
             SELECT h.item_uid, jsonb_agg(jsonb_build_object(
-                'id', h.id, 'name', coalesce((SELECT s->>'name' FROM jsonb_array_elements(v.definition->'stages') s
+                'id', h.id, 'stage_id', h.stage_id, 'name', coalesce((SELECT s->>'name' FROM jsonb_array_elements(v.definition->'stages') s
                     WHERE s->>'id' = h.stage_id), h.stage_id),
                 'start', h.began, 'end', h.settled_at, 'outcome', h.outcome, 'returned', h.returned,
                 'round', h.round, 'repeats', h.repeats, 'had_failure', h.had_failure,

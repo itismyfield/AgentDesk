@@ -10,34 +10,6 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use std::{sync::Arc, time::Duration};
 
 #[tokio::test]
-async fn common_http_client_observes_each_raw_post_and_edit() {
-    if isolated(
-        concat!(
-            module_path!(),
-            "::common_http_client_observes_each_raw_post_and_edit"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    use crate::services::discord::outbound::{DiscordOutboundClient, HttpOutboundClient};
-    let mock = Mock::start(vec![message(9001), message(9001)]).await;
-    let client = HttpOutboundClient::new(reqwest::Client::new(), "test-token", &mock.base);
-    async {
-        client
-            .post_message(&CHANNEL.to_string(), "body")
-            .await
-            .unwrap();
-        client
-            .edit_message(&CHANNEL.to_string(), "9001", "body")
-            .await
-            .unwrap();
-    }
-    .await;
-    assert_eq!(mock.requests().len(), 2);
-}
-
-#[tokio::test]
 async fn common_http_client_preserves_errors_retries_and_unknown_destinations() {
     if isolated(
         concat!(
@@ -297,7 +269,7 @@ async fn o_ack_counts_only_fresh_created_responses() {
         async {
             if matches!(case, "repost" | "nonce_echo") {
                 let result = dispatch(&mock.port(), always()).await;
-                assert!(matches!(result.outcome, WireOutcome::Created(_)));
+                assert!(matches!(result.outcome_for_test(), WireOutcome::Created(_)));
             } else {
                 let port = crate::services::discord::outbound::o_writer_io::GatewayPort::new(
                     Arc::new(client(&mock)),

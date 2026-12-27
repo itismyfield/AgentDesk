@@ -144,8 +144,7 @@ action's post-step `--show-stats` reads a fresh, empty server. With `0` the
 server lives until the runner's orphan-process cleanup at job end. The value is
 not part of any cache key: rust-cache hashes only `CARGO`/`CC`/`CFLAGS`/`CXX`/
 `CMAKE`/`RUST` env, and sccache's Rust key takes `CARGO_*` env.
-`scripts/check-ci-runner-hardening.sh` pins the PR workflow env, and
-`tests/test_fast_check_ci_wiring.py` checks the value in all three workflows.
+`scripts/check-ci-runner-hardening.sh` pins the PR workflow env.
 
 All macOS CI jobs use GitHub-hosted runners and explicitly clear both
 `RUSTC_WRAPPER` and `SCCACHE_GHA_ENABLED` before build steps so a Homebrew

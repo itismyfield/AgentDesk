@@ -379,24 +379,8 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
 
 #[cfg(test)]
 mod assignment_redaction_tests {
-    use super::{format_tool_input, skill_description};
+    use super::format_tool_input;
     use crate::domain::tool_text::redact_sensitive_for_placeholder;
-
-    #[test]
-    fn a_skill_is_described_by_its_own_words_not_by_its_file_header() {
-        for (header, shown) in [
-            ("description: 한 줄 설명", "한 줄 설명"),
-            ("description: \"감싼 설명\"", "감싼 설명"),
-            (
-                "description: >-\n  여러 줄에\n  걸친 설명\nmetadata:\n  type: x",
-                "여러 줄에 걸친 설명",
-            ),
-            ("name: ego\nmetadata:\n  type: x", "제목"),
-        ] {
-            let content = format!("---\n{header}\n---\n# 제목\n본문");
-            assert_eq!(skill_description(&content), shown);
-        }
-    }
 
     #[test]
     fn summaries_mask_quoted_and_spaced_assignments_before_display() {

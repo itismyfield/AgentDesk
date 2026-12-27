@@ -11,6 +11,7 @@ fn runtime() -> Arc<SharedData> {
 }
 
 async fn add(shared: &SharedData, channel: ChannelId, ids: &[u64]) -> ChannelMailboxHandle {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(
@@ -19,12 +20,8 @@ async fn add(shared: &SharedData, channel: ChannelId, ids: &[u64]) -> ChannelMai
         )
         .await
         .unwrap();
-    for id in ids {
-        let item: PendingQueueItem = serde_json::from_value(serde_json::json!({
-            "author_id":7,"message_id":id,"channel_id":channel.get(),
-            "source_message_ids":[id],"queued_generation":1,"text":format!("original {id}")
-        }))
-        .unwrap();
+    for &id in ids {
+        let item: PendingQueueItem = queue_item(channel.get(), id, 7, 1, format!("original {id}"));
         mailbox
             .v2_admit_ticket(item, format!("ticket-{id}"))
             .await

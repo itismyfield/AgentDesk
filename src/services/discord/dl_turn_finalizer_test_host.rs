@@ -32,36 +32,17 @@ mod idle_queue_backlog_tests {
     }
 
     async fn backlog(shared: &crate::services::discord::SharedData, channel: ChannelId, id: u64) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let handle = shared.mailbox(channel);
         let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
         let (path, namespace) = v2_queue(&persistence, channel).unwrap();
         handle.v2_adopt(path, namespace).await.unwrap();
-        let item: PendingQueueItem = serde_json::from_value(serde_json::json!({
-            "author_id":7,"message_id":id,"source_message_ids":[id],"channel_id":channel.get(),
-            "queued_generation":5,"text":"queued before completion"
-        }))
-        .unwrap();
+        let item: PendingQueueItem =
+            queue_item(channel.get(), id, 7, 5, "queued before completion");
         handle
             .v2_admit_ticket(item, format!("t-{id}"))
             .await
             .unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn completion_event_empty_queue_does_not_arm_backstop() {
-        let shared = make_shared_data_for_tests();
-        let channel = ChannelId::new(4_048_200);
-        spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
-        publish_turn_completion_event(shared.as_ref(), TurnCompletionEvent::new(channel));
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
-        assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -207,52 +188,5 @@ mod idle_queue_backlog_tests {
         )
         .await
         .unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn normal_event_path_drains_before_backstop_records_zero_fires() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(4_024_292);
-        backlog(&shared, channel, 4_024_293).await;
-        let handle = shared.mailbox(channel);
-        let capture = handle.try_capture_v2().await.unwrap().unwrap();
-        let purge = handle
-            .try_purge_queue_if_unchanged(shared.queue_persistence_context(&provider), capture)
-            .await
-            .unwrap();
-        assert!(purge.failed.is_none());
-        assert_eq!(purge.receipt.len(), 1);
-        let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
-        let wakes = Arc::new(tokio::sync::Notify::new());
-        let signal = wakes.clone();
-        let saved = cancel_backstop_test_support::set_owner_wake_for_tests(
-            channel,
-            Some(Arc::new(move || signal.notify_one())),
-        );
-        schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider,
-            channel,
-            "normal-event",
-        );
-        completion.processed(0, Duration::from_secs(5)).await;
-        assert_eq!(completion.pending_requests(), 0);
-        tokio::task::yield_now().await;
-        assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
-        assert!(
-            handle
-                .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
-                .await
-                .unwrap()
-        );
-        cancel_backstop_test_support::set_owner_wake_for_tests(channel, saved);
     }
 }

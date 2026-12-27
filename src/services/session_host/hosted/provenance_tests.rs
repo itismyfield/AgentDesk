@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(target_os = "linux")]
 fn at(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(seconds)
+    std::time::UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
 #[cfg(target_os = "linux")]

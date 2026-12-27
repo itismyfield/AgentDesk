@@ -40,7 +40,7 @@ pub mod auth {
     }
 }
 pub mod bridge_deadline;
-pub use adk_base::utils::dag;
+pub mod dag;
 pub mod discord;
 mod env_flag;
 pub use env_flag::env_flag;
@@ -50,9 +50,9 @@ pub fn parse_env_flag_for_test(name: &str, raw: Option<&str>, default: bool) -> 
     raw.map_or(default, |raw| env_flag::parse_value(name, raw, default))
 }
 
-pub use adk_base::utils::format;
-pub use adk_base::utils::github_links;
-pub use adk_base::utils::home_path;
+pub mod format;
+pub mod github_links;
+pub mod home_path;
 pub mod http_status {
     use axum::http::StatusCode;
 
@@ -75,7 +75,7 @@ pub mod input_validation;
 pub mod loopback_url;
 pub mod observed_task;
 pub mod parsed_bytes;
-pub use adk_base::utils::redact;
+pub mod redact;
 pub(crate) mod retention_days {
     use std::env::{self, VarError};
     use std::sync::Once;

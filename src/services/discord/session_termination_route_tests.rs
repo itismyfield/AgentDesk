@@ -12,7 +12,7 @@ use crate::services::discord::session_termination::route_tests::{
     JSON, LOOPBACK, body, capture, post, results_of, switch,
 };
 use crate::services::discord::session_termination::{
-    OperatorTerminate, TerminationResult, load, probe_after_close, probe_after_fence,
+    OperatorTerminate, TerminationResult, load, probe_after_fence,
     terminate_explicit_session_for_test, test_queue,
 };
 use crate::services::discord::{ChannelId, SharedData};
@@ -194,15 +194,13 @@ fn act_route_wrong_nonce_zero_effect_pg() {
 fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
     let name = "act_route_endpoint_lost_after_close_is_indeterminate_pg";
     with_node(name, Stored::Bound, async |rig, node| {
-        probe_after_close(Box::new(|| {
-            Box::pin(async { hosted::clear_endpoints_here() })
-        }));
+        rig.disconnect_after_close();
         let (status, reply) = node.terminate(hosted::EXECUTION).await;
         assert_eq!(
             (status, &reply["result"]),
             (StatusCode::INTERNAL_SERVER_ERROR, &json!("indeterminate"))
         );
-        assert_eq!(reply["detail"], "no local endpoint after the close");
+        assert_eq!(reply["detail"], "session host did not answer");
         assert_eq!(closes(rig), 1);
         assert_eq!(node.row().await, node.bound());
         assert!(hosted::held());
@@ -577,7 +575,18 @@ mod session_core_tests {
             };
             std::fs::write(node.marker(), core.kind().as_str()).unwrap();
             let confirmed = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy);
-            assert!(confirmed.await.is_err(), "{:?}", core.kind());
+            let request = OperatorTerminate {
+                session_key: node.key.clone(),
+                execution_nonce: hosted::EXECUTION.into(),
+            }
+            .for_idle_cleanup(confirmed.await.unwrap(), node.pool.clone());
+            core.world().sessions[0].report("working");
+            let result =
+                terminate_explicit_session_for_test(request, node.shared.clone(), &node.pool).await;
+            assert!(
+                matches!(result, TerminationResult::Refused(_)),
+                "{result:?}"
+            );
             assert_eq!((node.row().await, live(core)), (node.bound(), true));
         });
     }
@@ -595,13 +604,61 @@ mod session_core_tests {
                 close_expired_bound(&node.shared, channel, &row, &transition, holds).await
             };
             node._switches.set_terminate(Some(false));
-            assert_eq!(close(true).await, Err("expired_herdr_termination_disabled"));
+            assert_eq!(
+                close(true).await,
+                Err("expired_hosted_termination_disabled")
+            );
             node._switches.set_terminate(None);
-            assert_eq!(close(false).await, Err("expired_herdr_not_closed"));
+            assert_eq!(close(false).await, Err("expired_hosted_not_closed"));
             assert_eq!((node.row().await, live(core)), (node.bound(), true));
             assert!(takes_input(record), "{:?}", core.kind());
             assert_eq!(close(true).await, Ok(()), "{:?}", core.kind());
             assert_retired(node, core).await;
         });
     }
+}
+
+#[test]
+fn a_bound_close_interrupted_before_retirement_releases_the_turn_once_pg() {
+    use crate::services::discord::session_termination::{probe_after_close, test_turn};
+
+    let name = "a_bound_close_interrupted_before_retirement_releases_the_turn_once_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
+        let channel = ChannelId::new(CHANNEL);
+        let token = test_turn::start(&node.shared, channel, 51, "turn-a").await;
+        let terminate = || {
+            let request = OperatorTerminate {
+                session_key: node.key.clone(),
+                execution_nonce: hosted::EXECUTION.into(),
+            };
+            terminate_explicit_session_for_test(request, node.shared.clone(), &node.pool)
+        };
+        let (closed, stopped) = tokio::sync::oneshot::channel();
+        probe_after_close(Box::new(move || {
+            Box::pin(async move {
+                closed.send(()).unwrap();
+                std::future::pending().await
+            })
+        }));
+        tokio::select! {
+            result = terminate() => panic!("retired before interruption: {result:?}"),
+            reached = stopped => reached.unwrap(),
+        }
+        assert_eq!(closes(rig), 1);
+        assert_eq!(node.row().await, node.bound());
+        assert!(hosted::held());
+        assert!(
+            test_turn::active(&node.shared, channel)
+                .await
+                .is_some_and(|active| Arc::ptr_eq(&active, &token))
+        );
+        assert_eq!(terminate().await, TerminationResult::Retired);
+        assert_eq!(closes(rig), 1);
+        assert_eq!(
+            node.row().await,
+            Some((hosted::HostedState::Retired, hosted::EXECUTION.into()))
+        );
+        assert!(!hosted::held());
+        assert!(test_turn::active(&node.shared, channel).await.is_none());
+    });
 }

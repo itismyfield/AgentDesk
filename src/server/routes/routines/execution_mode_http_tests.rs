@@ -243,8 +243,8 @@ fn conditional_router(state: AppState) -> Router {
 }
 
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use futures::future::BoxFuture;
 use poise::serenity_prelude::Http;
@@ -273,7 +273,13 @@ impl PromptInputProbe {
 
 impl RoutineBotHttpPort for PromptInputProbe {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(async { Ok(self.http.clone()) })
+        Box::pin(async {
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
+        })
     }
     fn input_target<'a>(
         &'a self,
@@ -283,16 +289,18 @@ impl RoutineBotHttpPort for PromptInputProbe {
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         Box::pin(async move {
             assert_eq!((provider, parent, thread), self.route);
-            Ok(RoutineInputTarget {
-                owner_http: self.http.clone(),
-            })
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
         })
     }
     fn post_notice<'a>(
         &'a self,
         _: &'a RoutineInputTarget,
         channel: u64,
-        _: String,
+        _: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async move {
             let mut notices = self.notices.lock().unwrap();
@@ -1233,7 +1241,9 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         )
         .await
         .unwrap_err();
-    let (status, Json(body)) = super::responses::definition_store_error(raced).into_json_response();
+    let (status, Json(body)) =
+        super::helpers::request_error(crate::services::routines::definition_failure(raced))
+            .into_json_response();
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "conflict");
 
@@ -1330,7 +1340,8 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         .await
         .unwrap_err();
     let (status, Json(body)) =
-        super::responses::definition_store_error(failed).into_json_response();
+        super::helpers::request_error(crate::services::routines::definition_failure(failed))
+            .into_json_response();
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["code"], "database");
     let (status, _, body) = conditional_request(
@@ -1349,7 +1360,9 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 async fn get_view(state: &AppState, id: &str) -> Value {
     let store = super::helpers::routine_store(state).unwrap();
     let routine = store.get_routine(id).await.unwrap().expect("routine row");
-    super::responses::routine_view(&state.config.routines, &store, routine)
+    super::helpers::routines(state)
+        .unwrap()
+        .view(routine)
         .await
         .expect("routine view")
 }

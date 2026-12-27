@@ -169,9 +169,9 @@ impl SupervisedWorkerRegistry {
                         let _epoch = LeaderOnlyWorkerEpoch::start(spec);
                         rt.block_on(async {
                             let work = super::super::maintenance_tick::policy_tick_loop(
-                                Some(tick_pg_pool.clone()),
-                                Some(tick_cluster_runtime.clone()),
-                                Some(shutdown.clone()),
+                                &tick_pg_pool,
+                                &tick_cluster_runtime,
+                                &shutdown,
                                 tick_health_registry.clone(),
                                 tick_config.clone(),
                             );
@@ -387,6 +387,7 @@ impl SupervisedWorkerRegistry {
                     let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
                         let engine = Engine {
+                            agent_ports: crate::server::worker_registry::project_agent_ports(),
                             close_decision: crate::services::discord::decisions::project::conclude,
                             pool: pool.clone(),
                             node: node.clone(),

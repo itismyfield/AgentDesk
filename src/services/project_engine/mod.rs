@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::db::projects::Cause;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::pipeline::{Outcome, Run};
+use crate::services::provider::ProviderKind;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
 
@@ -26,23 +27,21 @@ const WHY_LIMIT: usize = 1024;
 
 pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
 
+pub type ChannelProfiles = fn(std::num::NonZeroU64) -> Option<(ProviderKind, Vec<String>)>;
+
+pub struct AgentPorts {
+    pub end_turn: fn(u64) -> futures::future::BoxFuture<'static, Result<bool, String>>,
+    pub close_session:
+        for<'a> fn(&'a str, &'a str) -> futures::future::BoxFuture<'a, Result<Value, String>>,
+    pub channel_profiles: ChannelProfiles,
+}
+
 pub struct Engine {
+    pub agent_ports: AgentPorts,
     pub close_decision: fn(sqlx::PgTransaction<'static>, uuid::Uuid, bool) -> DecisionClose,
     pub pool: PgPool,
     pub node: String,
     pub bots: Option<Arc<dyn RoutineBotHttpPort>>,
-}
-
-fn excused(run: &Run) -> bool {
-    run.excused()
-}
-
-fn working(run: &Run) -> bool {
-    run.occupies_item_seat()
-}
-
-fn threaded(run: &Run) -> bool {
-    run.agent().is_some()
 }
 
 async fn mark(

@@ -29,7 +29,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     gateway_waiter: Option<GatewayWaiterGuard>,
     handback_breaker: GatewayHandbackBreaker,
     restored_model_overrides: &[(ChannelId, String)],
-    restored_fast_mode_channels: &[ChannelId],
+    fast_mode_count: usize,
 ) {
     {
         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -43,11 +43,8 @@ pub(super) async fn run_bot_start_gateway_runtime(
                 restored_model_overrides.len()
             );
         }
-        if !restored_fast_mode_channels.is_empty() {
-            tracing::info!(
-                "  [{ts}] ⚡ restored fast mode channels: {} channel(s)",
-                restored_fast_mode_channels.len()
-            );
+        if fast_mode_count > 0 {
+            tracing::info!("  [{ts}] ⚡ restored fast mode channels: {fast_mode_count} channel(s)");
         }
     }
 
@@ -455,7 +452,10 @@ impl CommandBot {
             "status" => args
                 .iter()
                 .any(|arg| matches!(arg.value, serenity::ResolvedValue::Boolean(true))),
-            "compact" => data.provider == ProviderKind::Antigravity,
+            "compact" => crate::services::session_host::surface_policy::uses_relay(
+                &data.provider,
+                c.channel_id.get(),
+            ),
             _ => false,
         };
         let ack =

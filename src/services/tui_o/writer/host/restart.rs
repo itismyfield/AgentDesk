@@ -1,5 +1,5 @@
 use super::super::actor::native_input::hold_after_policy;
-use super::recover::recover;
+use super::recover::{Unrecovered, recover};
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::resume;
@@ -284,20 +284,25 @@ impl<I: HostIo> Hosted<'_, I> {
     }
 
     fn replay(&self, cause: &StopCause) -> Option<ChannelStore> {
-        match recover(self.runtime_root, self.channel, cause.unsent.as_ref()) {
-            Ok(Recovered::Store(store)) => self.safe_replay(*store),
+        self.safe_replay(recover(
+            self.runtime_root,
+            self.channel,
+            cause.unsent.as_ref(),
+        ))
+    }
+
+    fn safe_replay(&self, recovered: Result<Recovered, Unrecovered>) -> Option<ChannelStore> {
+        let store = match recovered {
+            Ok(Recovered::Store(store)) => *store,
             Ok(Recovered::Fresh(_)) => {
                 hold(&self.alarms, self.channel, "init missing on resume");
-                None
+                return None;
             }
             Err(error) => {
                 hold(&self.alarms, self.channel, &error.detail);
-                None
+                return None;
             }
-        }
-    }
-
-    fn safe_replay(&self, store: ChannelStore) -> Option<ChannelStore> {
+        };
         if store.ledger().unresolved().is_some() {
             hold(
                 &self.alarms,
@@ -329,7 +334,6 @@ impl<I: HostIo> Hosted<'_, I> {
             let recovered = recover(self.runtime_root, self.channel, cause.unsent.as_ref());
             phase.finish(if recovered.is_ok() { "ok" } else { "held" });
             match recovered {
-                Ok(Recovered::Store(store)) => return self.safe_replay(*store),
                 Err(error) if error.transient => {
                     tracing::warn!(
                         channel = self.channel,
@@ -337,14 +341,7 @@ impl<I: HostIo> Hosted<'_, I> {
                         "[tui_o] writer store recovery failed transiently; waiting again"
                     );
                 }
-                Ok(Recovered::Fresh(_)) => {
-                    hold(&self.alarms, self.channel, "init missing on resume");
-                    return None;
-                }
-                Err(error) => {
-                    hold(&self.alarms, self.channel, &error.detail);
-                    return None;
-                }
+                result => return self.safe_replay(result),
             }
         }
     }

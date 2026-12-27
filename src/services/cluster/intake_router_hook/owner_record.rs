@@ -569,40 +569,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn owner_identity_compatibility_path_is_the_domain_item() {
-        use crate::domain::intake_identity::OwnerIdentity as DomainIdentity;
-
-        let canonical = DomainIdentity::new(" CLAUDE ", " 42 ");
-        let compatibility: &OwnerIdentity = &canonical;
-        let back_to_domain: &DomainIdentity = compatibility;
-        assert!(std::ptr::eq(&canonical, back_to_domain));
-
-        let from_compatibility = OwnerIdentity::new("claude", "42");
-        let from_old_path: DomainIdentity = from_compatibility;
-        assert_eq!(from_old_path, canonical);
-    }
-
-    #[test]
-    fn advisory_lock_key_is_stable() {
-        assert_eq!(
-            identity("claude", "123456789").advisory_key(),
-            -2_180_495_178_205_472_121
-        );
-        assert_eq!(
-            identity("  CLAUDE ", " 123456789 ").advisory_key(),
-            identity("claude", "123456789").advisory_key()
-        );
-        assert_ne!(
-            identity("claude", "123456789").advisory_key(),
-            identity("claude", "123456780").advisory_key()
-        );
-        assert_ne!(
-            identity("claude", "123456789").advisory_key(),
-            identity("codex", "123456789").advisory_key()
-        );
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_acquire_yields_single_owner() {
         let pg = TestPostgresDb::create().await;

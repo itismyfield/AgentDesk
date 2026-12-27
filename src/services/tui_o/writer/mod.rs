@@ -19,10 +19,7 @@ pub mod owed;
 pub mod physical_end;
 pub mod pieces;
 pub mod progress;
-#[cfg(not(any(test, feature = "test-support")))]
 mod replay;
-#[cfg(any(test, feature = "test-support"))]
-pub mod replay;
 pub mod reply_anchor;
 pub mod restart_end;
 mod stale_backlog;
@@ -313,7 +310,9 @@ pub enum WriterAlarm {
 
 pub trait AlarmSink: Send + Sync {
     fn raise(&self, channel: u64, alarm: WriterAlarm);
-    fn waiting_cleared(&self, _channel: u64) {}
+    fn waiting_cleared(&self, channel: u64) {
+        self.clear_alarm(channel, "waiting_too_long");
+    }
     fn reconcile_reader_count(&self, _channel: u64, _count: usize) {}
     fn reconcile_retained_readers(
         &self,
@@ -325,7 +324,7 @@ pub trait AlarmSink: Send + Sync {
     fn reconcile_boundary_pending(&self, _channel: u64, _count: usize) {}
     fn resume_pending(&self, _channel: u64, _pending: bool) {}
     fn halt_cleared(&self, _channel: u64) {}
-    fn unresolved_cleared(&self, _channel: u64) {}
+    fn clear_alarm(&self, _channel: u64, _kind: &str) {}
 }
 
 mod historical_hops;

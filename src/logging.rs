@@ -19,8 +19,7 @@ const DEFAULT_DCSERVER_LOG_MAX_FILES: usize = 10;
 pub const DEFAULT_TRACING_DIRECTIVE: &str =
     "agentdesk=info,adk_discord=info,adk_engine=info,adk_runtime=info,maintenance=info";
 
-pub(crate) fn tracing_env_filter() -> Result<EnvFilter> {
-    let mut filter = EnvFilter::from_default_env();
+fn tracing_env_filter(mut filter: EnvFilter) -> Result<EnvFilter> {
     for directive in DEFAULT_TRACING_DIRECTIVE.split(',') {
         let directive = directive
             .parse()
@@ -33,7 +32,6 @@ pub(crate) fn tracing_env_filter() -> Result<EnvFilter> {
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
     use super::*;
-    use std::ffi::OsString;
     use tracing_subscriber::fmt::writer::MakeWriter;
 
     #[derive(Clone)]
@@ -60,42 +58,15 @@ pub mod tests {
         }
     }
 
-    fn tracing_env_filter_with_rust_log_unset() -> EnvFilter {
-        static ENV_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-        let saved = std::env::var_os("RUST_LOG");
-        remove_rust_log_for_test();
-        let filter = tracing_env_filter().expect("default tracing filter");
-        restore_rust_log_for_test(saved);
-        filter
-    }
-
-    fn remove_rust_log_for_test() {
-        // SAFETY: logging tests serialize this process-wide mutation with ENV_LOCK
-        // and restore the previous value before releasing the lock.
-        unsafe {
-            std::env::remove_var("RUST_LOG");
-        }
-    }
-
-    fn restore_rust_log_for_test(saved: Option<OsString>) {
-        // SAFETY: logging tests serialize this process-wide mutation with ENV_LOCK
-        // and restore the previous value before releasing the lock.
-        unsafe {
-            match saved {
-                Some(value) => std::env::set_var("RUST_LOG", value),
-                None => std::env::remove_var("RUST_LOG"),
-            }
-        }
-    }
-
     pub fn capture_logs_with_default_filter<F>(emit: F) -> String
     where
         F: FnOnce(),
     {
         let buffer = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt()
-            .with_env_filter(tracing_env_filter_with_rust_log_unset())
+            .with_env_filter(
+                tracing_env_filter(EnvFilter::new("")).expect("default tracing filter"),
+            )
             .with_ansi(false)
             .without_time()
             .with_target(true)
@@ -107,69 +78,32 @@ pub mod tests {
         tracing::subscriber::with_default(subscriber, emit);
         String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
     }
+}
 
-    #[test]
-    fn trace_context_builder_fields_are_recorded_and_inherited_by_a_nested_child_event() {
-        let logs = capture_logs_with_default_filter(|| {
-            let span = session_span(
-                "builder-consumer",
-                None,
-                Some(Cow::Borrowed("builder-channel")),
-                Some("builder-session"),
-            );
-            span.in_scope(|| {
-                tracing::info!("parent scope marker");
-                let child = tracing::info_span!("nested_child_operation");
-                child.in_scope(|| tracing::info!("nested child marker"));
-            });
-            tracing::info!("outside any span marker");
-        });
-
-        let parent_line = logs
-            .lines()
-            .find(|line| line.contains("parent scope marker"))
-            .expect("parent-scope event logged");
-        assert!(
-            parent_line.contains("channel_id=Some(\"builder-channel\")"),
-            "{parent_line}"
-        );
-        assert!(
-            parent_line.contains("session_key=Some(\"builder-session\")"),
-            "{parent_line}"
-        );
-
-        let child_line = logs
-            .lines()
-            .find(|line| line.contains("nested child marker"))
-            .expect("nested child event logged");
-        assert!(
-            child_line.contains("channel_id=Some(\"builder-channel\")"),
-            "child event must inherit the ancestor span's field: {child_line}"
-        );
-        assert!(
-            child_line.contains("session_key=Some(\"builder-session\")"),
-            "child event must inherit the ancestor span's field: {child_line}"
-        );
-
-        let outside_line = logs
-            .lines()
-            .find(|line| line.contains("outside any span marker"))
-            .expect("post-span event logged");
-        assert!(
-            !outside_line.contains("channel_id=Some(\"builder-channel\")"),
-            "field must not leak once the span has closed: {outside_line}"
-        );
-    }
+fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let location = info
+                .location()
+                .map(|at| format!("{}:{}", at.file(), at.line()));
+            let thread = std::thread::current().name().map(str::to_string);
+            let panic = crate::utils::observed_task::panic_payload_summary(info.payload());
+            tracing::error!(target: "adk_runtime::services::resident_loops", location, thread, %panic, "panic");
+            previous(info);
+        }));
+    });
 }
 
 fn init_tracing_once() -> Result<()> {
     crate::utils::redact::register_common_env_secrets();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_env_filter()?)
+        .with_env_filter(tracing_env_filter(EnvFilter::from_default_env())?)
         .with_writer(RedactingStdout)
         .try_init()
         .map_err(|error| anyhow::anyhow!("Failed to initialize tracing subscriber: {error}"))?;
-    crate::services::resident_loops::install_panic_hook();
+    install_panic_hook();
     Ok(())
 }
 
@@ -195,7 +129,7 @@ fn init_dcserver_tracing_once() -> Result<()> {
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
-    let filter = tracing_env_filter()?;
+    let filter = tracing_env_filter(EnvFilter::from_default_env())?;
     let log_max = log_level(filter.max_level_hint());
     tracing_subscriber::registry()
         .with(
@@ -210,7 +144,7 @@ fn init_dcserver_tracing_once() -> Result<()> {
             anyhow::anyhow!("Failed to initialize dcserver tracing subscriber: {error}")
         })?;
     log::set_max_level(log_max);
-    crate::services::resident_loops::install_panic_hook();
+    install_panic_hook();
     Ok(())
 }
 

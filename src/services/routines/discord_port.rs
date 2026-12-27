@@ -1,43 +1,83 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
-use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, CreateThread, Http};
 
 use super::store::RoutineStore;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
 
-pub type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
+pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
+type OpenThread = dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
+type ReadParent =
+    dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (bool, String)>> + Send + Sync;
+type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
+type PostNotice = dyn Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 
 pub struct RoutineInputTarget {
-    pub owner_http: Arc<Http>,
+    owner: Arc<dyn Send + Sync>,
+    open: Box<OpenThread>,
+    parent: Box<ReadParent>,
+    reopen: Box<ChannelCheck>,
+    category: Box<ChannelCheck>,
+    notice: Box<PostNotice>,
 }
 
 impl RoutineInputTarget {
+    pub fn new(
+        owner: Arc<dyn Send + Sync>,
+        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>>
+        + Send
+        + Sync
+        + 'static,
+        parent: impl Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (bool, String)>>
+        + Send
+        + Sync
+        + 'static,
+        reopen: impl Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
+        category: impl Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
+        notice: impl Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            owner,
+            open: Box::new(open),
+            parent: Box::new(parent),
+            reopen: Box::new(reopen),
+            category: Box::new(category),
+            notice: Box::new(notice),
+        }
+    }
+
+    pub fn owns(&self, owner: Arc<dyn Send + Sync>) -> bool {
+        Arc::ptr_eq(&self.owner, &owner)
+    }
+
+    pub async fn reopen_thread(&self, thread: u64) -> Result<bool> {
+        (self.reopen)(thread).await
+    }
+
+    pub async fn has_category(&self, channel: u64) -> Result<bool> {
+        (self.category)(channel).await
+    }
+
+    pub async fn post_notice(&self, channel: u64, content: RoutineNotice) -> Result<u64> {
+        (self.notice)(channel, content).await
+    }
+
     pub async fn open_thread(&self, parent: u64, name: &str) -> Result<u64> {
         self.open_scoped_thread(parent, name, false).await
     }
 
     pub async fn open_scoped_thread(&self, parent: u64, name: &str, private: bool) -> Result<u64> {
-        let kind = if private {
-            ChannelType::PrivateThread
-        } else {
-            ChannelType::PublicThread
-        };
-        let parent = ChannelId::new(parent);
-        let new = CreateThread::new(name.chars().take(100).collect::<String>())
-            .kind(kind)
-            .auto_archive_duration(AutoArchiveDuration::OneDay);
-        let created = parent.create_thread(&*self.owner_http, new);
-        let thread = adk_runtime::services::discord_http::admitted(created).await?;
-        if thread.parent_id != Some(parent) || thread.kind != kind || thread.id == parent {
-            bail!("input thread does not match its parent and requested type");
-        }
-        crate::services::channel_roles::config_projection::remember_thread_parent(
-            thread.id, parent,
-        );
-        Ok(thread.id.get())
+        (self.open)(parent, name.to_owned(), private, true).await
+    }
+
+    pub(super) async fn open_log_thread(&self, parent: u64, name: &str) -> Result<u64> {
+        (self.open)(parent, name.to_owned(), false, false).await
+    }
+
+    pub(super) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (bool, String)> {
+        (self.parent)(thread).await
     }
 }
 
@@ -113,6 +153,11 @@ impl RoutineTurnStartStatus {
     }
 }
 
+pub enum RoutineNotice {
+    Text(String),
+    Detection(String),
+}
+
 pub trait RoutineBotHttpPort: Send + Sync {
     fn previous_input<'a>(
         &'a self,
@@ -148,7 +193,7 @@ pub trait RoutineBotHttpPort: Send + Sync {
         &'a self,
         target: &'a RoutineInputTarget,
         channel: u64,
-        content: String,
+        content: RoutineNotice,
     ) -> BoxFuture<'a, Result<u64>>;
     fn start_agent_turn<'a>(
         &'a self,
@@ -159,7 +204,7 @@ pub trait RoutineBotHttpPort: Send + Sync {
 }
 
 pub(super) struct RoutineThreadHttp {
-    pub(super) http: Arc<Http>,
+    pub(super) target: RoutineInputTarget,
     pub(super) bot: String,
 }
 
@@ -176,9 +221,9 @@ pub(super) async fn resolve_routine_thread_http(
         }
         tried.push(bot);
         match bot_http.resolve(bot).await {
-            Ok(http) => {
+            Ok(target) => {
                 return Ok(RoutineThreadHttp {
-                    http,
+                    target,
                     bot: bot.to_string(),
                 });
             }

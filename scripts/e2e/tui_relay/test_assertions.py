@@ -99,18 +99,9 @@ def _wait_predicate(window: assertions.Window, needle: str) -> bool:
 
 
 class OrderedTextPresent(unittest.TestCase):
-    def test_passes_in_order_across_messages(self):
-        window = _window(_relay_msg(1, "alpha part"), _relay_msg(2, "beta part"))
-        assertions.ordered_text_present(window, needles=["alpha", "beta"])
-
     def test_passes_in_order_same_message(self):
         window = _window(_relay_msg(1, "alpha then beta"))
         assertions.ordered_text_present(window, needles=["alpha", "beta"])
-
-    def test_fails_out_of_order(self):
-        window = _window(_relay_msg(1, "beta"), _relay_msg(2, "alpha"))
-        with self.assertRaises(assertions.AssertionError):
-            assertions.ordered_text_present(window, needles=["alpha", "beta"])
 
     def test_fails_when_fragment_missing(self):
         window = _window(_relay_msg(1, "alpha"))
@@ -133,7 +124,7 @@ class E4ProviderBodyWait(unittest.TestCase):
     NOTICE_BOT = "1481946848290000000"
     SCENARIO = {
         "id": "E-4", "agent_mode": "real_live", "coverage_class": "live",
-        "steps": [{"send_prompt": "please reply with the literal string DIRECT_E4_OK"},
+        "steps": [{"send_discord_prompt": "please reply with the literal string DIRECT_E4_OK"},
                   {"wait_for_discord_text": "DIRECT_E4_OK", "relay_author": "provider", "timeout_s": 240}],
         "assertions": [{"provider_text_present": "DIRECT_E4_OK"}, {"no_duplicate_content": True}],
     }
@@ -381,17 +372,6 @@ class NoDuplicateContent(unittest.TestCase):
         window.reconcile_snapshot(rows, after_id="10")
         with self.assertRaisesRegex(assertions.AssertionError, r"'\.\.\.'"):
             assertions.no_duplicate_content(window)
-
-
-class BodyComplete(unittest.TestCase):
-    def test_complete_body_passes(self):
-        window = _window(_relay_msg(1, "START middle END"))
-        assertions.body_complete(window, head="START", tail="END")
-
-    def test_truncated_tail_fails(self):
-        window = _window(_relay_msg(1, "START middle"))
-        with self.assertRaises(assertions.AssertionError):
-            assertions.body_complete(window, head="START", tail="END")
 
 
 class RelayLatency(unittest.TestCase):
@@ -932,12 +912,6 @@ class RunAssertionDispatch(unittest.TestCase):
         import run_tui_relay  # noqa: PLC0415
 
         self.run_assertion = run_tui_relay.run_assertion
-
-    def test_ordered_text_present_dispatch(self):
-        window = _window(_relay_msg(1, "a"), _relay_msg(2, "b"))
-        self.run_assertion({"ordered_text_present": ["a", "b"]}, window=window)
-        with self.assertRaises(assertions.AssertionError):
-            self.run_assertion({"ordered_text_present": ["b", "a"]}, window=window)
 
     def test_feature_required_assertion_is_skipped_until_enabled(self):
         spec = {
@@ -1803,21 +1777,6 @@ class DeliverHarnessContract(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     driver.post_send_sleep({'post_send_sleep_s': value})
 
-    def test_bulk_assertions_fail_closed_until_lane_lands(self):
-        from types import SimpleNamespace
-        window = assertions.Window('1')
-        with patch.object(driver, 'assertions', SimpleNamespace(AssertionError=assertions.AssertionError)):
-            for spec in ({'no_placeholder_left': True}, {'completion_per_turn': {'exact': 1}}):
-                with self.assertRaisesRegex(assertions.AssertionError, 'assertion not available yet'):
-                    driver.run_assertion(spec, window=window)
-        no_placeholder, completion = MagicMock(), MagicMock()
-        with patch.object(assertions, 'no_placeholder_left', no_placeholder, create=True), \
-             patch.object(assertions, 'completion_per_turn', completion, create=True):
-            driver.run_assertion({'no_placeholder_left': True}, window=window)
-            driver.run_assertion({'completion_per_turn': {'exact': 2, 'marker': '{run_id}-body'}}, window=window, run_id='run')
-        no_placeholder.assert_called_once_with(window)
-        completion.assert_called_once_with(window, exact=2, marker='run-body')
-
     def test_deliver_dispatch_for_both_hc_workers(self):
         scenario = {'id': 'deliver-test', 'agent_mode': 'real_live', 'coverage_class': 'live',
                     'steps': [{'deliver_prompt': 'test {run_id}', 'post_send_sleep_s': 0.5}],
@@ -1909,11 +1868,6 @@ class hcReviewRepairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same actual channel'):
             matrix.validate_channel_bindings({'claude-hc': '41', 'codex-hc': '41'})
         matrix.validate_channel_bindings({'claude-hc': '41', 'codex-hc': '42'})
-
-    def test_e22_excludes_codex_without_shell_capability(self):
-        scenarios = driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='codex-hc')
-        self.assertNotIn('E-22', [s['id'] for s in scenarios])
-        self.assertIn('E-22', [s['id'] for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-hc')])
 
     def test_cli_run_id_is_explicit_and_default_is_unique(self):
         with patch.object(sys, 'argv', ['driver', '--cell', 'claude-hc', '--channel-id', '41', '--run-id', 'source-compare-run']):

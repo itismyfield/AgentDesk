@@ -1,0 +1,2 @@
+agentdesk cli::dcserver_restart_marker::tests::staging_publish_eexist_preserves_existing_owner | removed | #9307 기존 소유자와 파일 보존을 같은 쓰기 절차로 반복한다. 실제 생성 함수의 충돌 시험과 쓰기 실패 시험은 유지한다.
+agentdesk cli::discord_thread_create_lock::windows::tests::wait_status_accepts_normal_and_abandoned_but_reports_errors | removed | [platform=windows] #9307 사용하지 않는 내부 대기 결과 구분과 오류 문구를 고정한다. 실제 프로세스의 잠금 대기와 소유자 종료 후 복구 시험은 유지한다.

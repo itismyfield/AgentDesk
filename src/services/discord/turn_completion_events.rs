@@ -1,8 +1,6 @@
 use serenity::model::id::ChannelId;
 use tokio::sync::broadcast;
 
-use crate::services::turn_orchestrator::FinishTurnResult;
-
 use super::SharedData;
 
 pub const TURN_COMPLETION_EVENT_BUS_CAPACITY: usize = 64;
@@ -109,9 +107,9 @@ pub fn publish_mailbox_release_completion_event(
     shared: &SharedData,
     channel_id: ChannelId,
     turn_id: Option<u64>,
-    finish: &FinishTurnResult,
+    token_removed: bool,
 ) {
-    if finish.removed_token.is_some() {
+    if token_removed {
         publish_turn_completion_event(
             shared,
             TurnCompletionEvent::queue_eligible(channel_id, turn_id),

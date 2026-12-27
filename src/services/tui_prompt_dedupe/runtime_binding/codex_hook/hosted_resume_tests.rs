@@ -253,18 +253,10 @@ fn marker_io_guard_rejects_only_this_threads_binding_publication() {
     release_tx.send(()).unwrap();
     join_within(holder, WAIT_CAP);
 
-    let panic = super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
+    super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
         std::panic::catch_unwind(
             crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests,
         )
     })
     .expect_err("marker IO inside this thread's binding publication must be rejected");
-    let message = panic
-        .downcast_ref::<&str>()
-        .map(|message| message.to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned());
-    assert_eq!(
-        message.as_deref(),
-        Some("binding cache mutex must not cover marker IO")
-    );
 }

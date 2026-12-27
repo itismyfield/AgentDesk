@@ -147,6 +147,9 @@ where
         .await
         {
             Ok(()) => {
+                if hold == Some("restart_witness") {
+                    actor.writer.halt_cleared();
+                }
                 let openers = actor.deriver.restart_projection().failed_openers();
                 actor.sources.install_failures(openers);
                 true
@@ -155,7 +158,7 @@ where
                 if !sources_resumed {
                     resumed.send_replace(false);
                 }
-                tracing::warn!(?alarm, "[tui_o] restart witness remains unreadable");
+                actor.writer.alarm(alarm);
                 false
             }
         };
@@ -335,7 +338,7 @@ where
         let channel = actor.writer.channel();
         let hosted = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
         if hosted
-            || crate::services::tui_o::turn_mode::transcript_turns(channel)
+            || crate::services::tui_o::turn_mode::confirmed(channel)
             || crate::services::tui_o::cutover::thread_child(channel)
         {
             let asked = owing.demand.asked();

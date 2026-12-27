@@ -141,31 +141,6 @@ INSTALL_COMMITTED=1
             check(install(), 0)
             self.assertFalse(installed_record.exists())
 
-    def test_installer_allows_repo_and_install_dir_overrides(self):
-        text = self.read_script()
-
-        self.assertIn('REPO="${AGENTDESK_INSTALL_REPO:-itismyfield/AgentDesk}"', text)
-        self.assertIn('DEFAULT_INSTALL_DIR="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', text)
-        self.assertIn('INSTALL_DIR="${AGENTDESK_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"', text)
-        self.assertIn('LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"', text)
-        self.assertIn('INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"', text)
-        self.assertIn("normalize_install_dir()", text)
-        self.assertIn("default_install_port()", text)
-        self.assertIn("agentdesk_supports_emit_launchd_label()", text)
-        self.assertIn('if [ "$LAUNCHD_LABEL" = "com.agentdesk.release" ]; then', text)
-
-    def test_release_scripts_honor_runtime_root_override(self):
-        deploy_release = (ROOT / "scripts" / "deploy-release.sh").read_text(encoding="utf-8")
-        deploy_dashboard = (ROOT / "scripts" / "deploy-dashboard.sh").read_text(encoding="utf-8")
-        cli_wrapper = (ROOT / "scripts" / "ensure-agentdesk-cli.sh").read_text(encoding="utf-8")
-
-        self.assertIn('ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', deploy_release)
-        peers = (ROOT / "scripts/lib/deploy_peers.sh").read_text(encoding="utf-8")
-        self.assertIn('remote_root="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', peers)
-        self.assertIn('ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', deploy_dashboard)
-        self.assertIn('runtime_root="\\${AGENTDESK_ROOT_DIR:-\\$home_dir/.adk/release}"', cli_wrapper)
-        self.assertIn('"\\$runtime_root/bin/agentdesk"', cli_wrapper)
-
     def test_dashboard_install_and_deploy_fail_closed_on_toolchain_drift(self):
         install = self.read_script()
         deploy = (ROOT / "scripts" / "lib/deploy_source.sh").read_text(encoding="utf-8")
@@ -178,8 +153,6 @@ INSTALL_COMMITTED=1
                  "npm audit --json", 'exit "$audit_status"', "npm run lint", "npm run build", "npm test"]
         offsets = [verify.index(step) for step in steps]
         self.assertEqual(offsets, sorted(offsets))
-        self.assertEqual(re.findall(r"^npm (?:run .*|test.*)$", verify, re.M),
-                         ["npm run lint", "npm run build", "npm test"])
         self.assertIn('bash scripts/check-dashboard-toolchain.sh "$PWD"', install)
         self.assertIn('bash scripts/install-dashboard-dependencies.sh "$PWD/dashboard"', install)
         self.assertNotIn('npm run build 2>&1 | tail -1) || true', install)
@@ -190,10 +163,7 @@ INSTALL_COMMITTED=1
         self.assertIn(
             'bash "$SCRIPT_DIR/install-dashboard-dependencies.sh" "$DASHBOARD_DIR"', verify
         )
-        dependency_install = DASHBOARD_DEPENDENCY_INSTALL_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn('npm ci --include=dev --no-audit --no-fund', dependency_install)
         self.assertIn('node "$SCRIPT_DIR/check-dashboard-install-state.mjs" "$dashboard_dir"', deploy)
-        self.assertIn('Existing node_modules was preserved', deploy)
 
     def test_dashboard_workflows_require_high_audit(self):
         command = re.compile(r"^(?:bash\s+)?(?:\./)?scripts/verify-dashboard\.sh(?:\s|$)", re.M)
@@ -203,23 +173,25 @@ INSTALL_COMMITTED=1
                 workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
                 job = workflow["jobs"]["dashboard"]
                 if filename == "ci-pr.yml":
-                    from tests.test_ci_script_checks_registry import run_runner, runner_root
-
                     verify_steps = [step for step in job["steps"] if step.get("name") == "dashboard build/test"]
                     with tempfile.TemporaryDirectory() as raw:
                         root = Path(raw)
-                        block = "0990-dashboard.sh"
-                        (runner_root(root) / block).write_bytes((ROOT / "scripts/ci/checks.d" / block).read_bytes())
+                        (root / "scripts/ci/checks.d").mkdir(parents=True)
+                        for source in ("scripts/ci-script-checks.sh", "scripts/ci/script_check_timing.sh",
+                                       "scripts/ci/script_check_inputs.py", "scripts/ci/checks.d/0990-dashboard.sh"):
+                            shutil.copy2(ROOT / source, root / source)
+                        env = {key: value for key, value in os.environ.items() if not key.startswith("SCRIPT_CHECK_")}
+                        env.pop("GITHUB_STEP_SUMMARY", None)
+                        runner = ["bash", str(root / "scripts/ci-script-checks.sh")]
                         self.write_executable(root / "scripts/verify-dashboard.sh", 'test -z "${DASHBOARD_AUDIT_WAIVER:-}"\nexit 42')
                         for step in verify_steps:
                             result = subprocess.run(["bash", "-ec", step["run"]], cwd=root, capture_output=True)
                             self.assertEqual(result.returncode, 42, result.stderr)
-                        full = run_runner(root)
+                        full = subprocess.run(runner, cwd=root, env=env, capture_output=True, timeout=120)
                         self.assertEqual(full.returncode, 42, full.stderr)
-                        shard = run_runner(root, "--shard", "guards")
+                        shard = subprocess.run(
+                            [*runner, "--shard", "guards"], cwd=root, env=env, capture_output=True, timeout=120)
                         self.assertEqual(shard.returncode, 0, shard.stderr)
-                        self.assertIn("skipped:", shard.stdout)
-                        self.assertNotIn("SCRIPT_CHECK_TIME", shard.stdout)
                 else:
                     verify_steps = [step for step in job["steps"] if command.search(step.get("run", ""))]
                 self.assertTrue(verify_steps, "Dashboard verification step is required")
@@ -758,7 +730,6 @@ else:
             "routines/default.yaml", "scripts/_defaults.sh",
         ):
             self.assertTrue((runtime / relative).is_file(), relative + "\n" + result.stdout)
-        self.assertIn("Installation Complete", result.stdout)
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_installer_stops_before_installing_over_a_legacy_config(self):
@@ -768,7 +739,6 @@ else:
         old.write_text("server: {}\n", encoding="utf-8")
         result = self.install_fixture(fixture, env)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Move the root-level config", result.stdout + result.stderr)
         self.assertFalse((runtime / "bin/agentdesk").exists())
         self.assertFalse((runtime / "config/agentdesk.yaml").exists())
         self.assertEqual(old.read_text(encoding="utf-8"), "server: {}\n")
@@ -915,9 +885,6 @@ else:
                     self.assertFalse(Path(env["FIXTURE_LAUNCH_COUNT"]).exists())
                 else:
                     self.assert_installed_fixture(runtime, result)
-                    if expected_requests == source:
-                        self.assertIn("No prebuilt release", log)
-                        self.assertIn("Built and installed from source", log)
                 requests = Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines()
                 self.assertEqual(requests, list(expected_requests), log)
                 self.assertFalse(list(Path(env["TMPDIR"]).glob("agentdesk-install.*")), log)

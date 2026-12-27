@@ -156,7 +156,7 @@ pub(crate) fn provider_session_is_registered(provider: &str, provider_session_id
 pub(crate) fn hosted_bootstrap_vacant(channel: u64) -> Result<(), &'static str> {
     use crate::services::codex_tui::canary::CANARY_TMUX;
     if !crate::services::hosted_launch::hosted_canary(channel) {
-        return Err("not_herdr_canary");
+        return Err("not_hosted_canary");
     }
     if STATE
         .lock()
@@ -255,9 +255,6 @@ fn publish_runtime_binding(
     if tmux_session_name.is_empty() || binding.output_path.trim().is_empty() {
         return None;
     }
-    if binding.relay_output_path().trim().is_empty() {
-        return None;
-    }
     if codex_tui_binding_is_subagent(tmux_session_name, &binding) {
         return None;
     }
@@ -345,7 +342,6 @@ fn register_rehydrated_under_source_authority(
         || tmux_session_name.is_empty()
         || channel_id == 0
         || binding.output_path.trim().is_empty()
-        || binding.relay_output_path().trim().is_empty()
     {
         return None;
     }
@@ -490,7 +486,6 @@ fn adopt_continuation(
         tmux_session: &tmux_session_name,
         bound: &replaced,
         root,
-        command_session_id,
         payload_session_id,
         hook,
         opened: &opened,
@@ -506,44 +501,24 @@ fn adopt_continuation(
             &tmux_session_name,
             payload_session_id,
         );
-        state.tmux_by_provider_session.insert(
-            PromptKey::new("claude", payload_session_id),
-            TimedValue {
-                value: tmux_session_name.clone(),
-                recorded_at: Instant::now(),
-            },
+    } else {
+        let binding = state.runtime_by_tmux.get_mut(&tmux_session_name)?;
+        *previous = claude_source::switch_transcript(
+            &tmux_session_name,
+            binding,
+            payload_session_id,
+            &new_output_path,
         );
-        state.tmux_by_provider_session.insert(
-            command_key,
-            TimedValue {
-                value: tmux_session_name.clone(),
-                recorded_at: Instant::now(),
-            },
-        );
-        return Some((tmux_session_name, new_output_path));
     }
-
-    let binding = state.runtime_by_tmux.get_mut(&tmux_session_name)?;
-    *previous = claude_source::switch_transcript(
-        &tmux_session_name,
-        binding,
-        payload_session_id,
-        &new_output_path,
-    );
-    state.tmux_by_provider_session.insert(
-        PromptKey::new("claude", payload_session_id),
-        TimedValue {
-            value: tmux_session_name.clone(),
-            recorded_at: Instant::now(),
-        },
-    );
-    state.tmux_by_provider_session.insert(
-        command_key,
-        TimedValue {
-            value: tmux_session_name.clone(),
-            recorded_at: Instant::now(),
-        },
-    );
+    for key in [PromptKey::new("claude", payload_session_id), command_key] {
+        state.tmux_by_provider_session.insert(
+            key,
+            TimedValue {
+                value: tmux_session_name.clone(),
+                recorded_at: Instant::now(),
+            },
+        );
+    }
     Some((tmux_session_name, new_output_path))
 }
 

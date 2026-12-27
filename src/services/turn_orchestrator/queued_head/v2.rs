@@ -170,15 +170,18 @@ impl Owner {
 }
 
 impl Owner {
+    fn snapshots(&self) -> impl Iterator<Item = &SnapshotV2> {
+        std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, next)| next))
+    }
+
     pub fn retry_original(
         &self,
         raw: &str,
         candidate: &PendingQueueItem,
     ) -> Result<PendingQueueItem, String> {
         let ticket = Ticket::new(raw)?;
-        let prefix = format!("tk:{raw}:");
-        let snapshots = std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, s)| s));
-        let saved = snapshots.flat_map(SnapshotV2::binds).find_map(|b| {
+        let prefix = ticket.prefix();
+        let saved = self.snapshots().flat_map(SnapshotV2::binds).find_map(|b| {
             b.receipt
                 .starts_with(&prefix)
                 .then_some(b.context.as_ref()?.original.as_ref()?)
@@ -204,19 +207,11 @@ impl Owner {
     }
 
     fn person_at(&self, index: usize) -> bool {
-        let Some(digest) = self.snapshot.queued_digest(index) else {
-            return false;
-        };
-        let mut contexts = self
-            .snapshot
-            .queued_binds(index)
-            .filter_map(|bind| match &bind.at {
-                BindAt::Queued { item } if *item == digest => {
-                    Some(bind.context.as_ref().and_then(|c| c.execution.as_ref()))
-                }
-                _ => None,
-            });
-        contexts.all(ChannelMailboxHandle::person_input)
+        self.snapshot.items.get(index).is_some_and(|item| {
+            item.matching_queued_binds()
+                .map(AdmissionBind::execution)
+                .all(ChannelMailboxHandle::person_input)
+        })
     }
 
     pub fn is_for(&self, provider: &ProviderKind) -> bool {
@@ -255,11 +250,7 @@ impl Owner {
 
     pub(crate) fn restore(path: PathBuf, namespace: String) -> Result<Self, String> {
         super::super::pending_queue_persistence::refuse_dispatch_marker(&path)?;
-        let bytes = match std::fs::read_to_string(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
+        let bytes = Self::read_bytes(&path)?;
         let warm = bytes.is_none();
         let snapshot = match bytes.as_deref() {
             Some(raw) => sources::restore(raw, &namespace)?,
@@ -609,11 +600,10 @@ impl Owner {
         let people = (1..self.snapshot.items.len())
             .take_while(|index| self.person_at(*index))
             .count();
-        let head = soft(head.clone(), now, instant);
-        let merges =
-            |item: &&PendingQueueItem| head.merges_with(&soft((*item).clone(), now, instant));
-        let candidates = items.take(people).take_while(merges).take_while(|item| {
-            Self::retry_member(self.snapshot.items.first().expect("front"), item)
+        let first = soft(head.clone(), now, instant);
+        let candidates = items.take(people).take_while(|item| {
+            first.merges_with(&soft((*item).clone(), now, instant))
+                && Self::retry_member(head, item)
         });
         match self.front_hold() {
             Some(hold) => hold.matching_followers(candidates).cloned().collect(),
@@ -749,14 +739,6 @@ impl Owner {
 
     fn holds(&self, message: u64) -> bool {
         let s = &self.snapshot;
-        let attempts = s
-            .head_injection
-            .iter()
-            .chain(s.retained_inputs.iter().map(|r| &r.input));
-        let mut held = s
-            .items
-            .iter()
-            .chain(attempts.flat_map(InputAttempt::members));
         let names = |item: &PendingQueueItem| {
             item.message_id == message || item.source_message_ids.contains(&message)
         };
@@ -765,7 +747,7 @@ impl Owner {
                 || t.identity.sources.iter().any(|x| x.message_id == message)
         });
         let refused = (s.closed.refusals()).any(|r| r.names(message));
-        held.any(names) || settled || refused
+        s.held_items().any(names) || settled || refused
     }
 
     pub(crate) fn blocks_claim(
@@ -794,6 +776,28 @@ impl Owner {
 
     pub fn json(&self) -> Result<serde_json::Value, String> {
         serde_json::to_value(&self.snapshot).map_err(|error| error.to_string())
+    }
+}
+
+impl SnapshotV2 {
+    fn live_attempts(&self) -> impl Iterator<Item = &InputAttempt> {
+        self.head_injection
+            .iter()
+            .chain(self.retained_inputs.iter().map(|entry| &entry.input))
+    }
+
+    fn live_attempts_mut(&mut self) -> impl Iterator<Item = &mut InputAttempt> {
+        self.head_injection.iter_mut().chain(
+            self.retained_inputs
+                .iter_mut()
+                .map(|entry| &mut entry.input),
+        )
+    }
+
+    fn held_items(&self) -> impl Iterator<Item = &PendingQueueItem> {
+        self.items
+            .iter()
+            .chain(self.live_attempts().flat_map(InputAttempt::members))
     }
 }
 

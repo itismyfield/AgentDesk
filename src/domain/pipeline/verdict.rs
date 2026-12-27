@@ -185,7 +185,7 @@ impl Case {
             run.failures = Some(self.failures(stage, run, &failures, &missed)?);
             return Ok(Outcome::Failed);
         }
-        if !report.failures.is_empty() {
+        if !ok || !report.failures.is_empty() {
             return Err(Refusal::new("failures_without_miss", &stage.id));
         }
         Ok(Outcome::Passed)
@@ -296,6 +296,9 @@ impl Case {
         }
         drafts.sort_by(|left, right| left.name.cmp(&right.name));
         drafts.dedup_by(|left, right| left.outputs == right.outputs);
+        if drafts.windows(2).any(|pair| pair[0].name == pair[1].name) {
+            return Err(Refusal::new("candidates_mismatch", "ambiguous draft name"));
+        }
         Ok(drafts)
     }
 

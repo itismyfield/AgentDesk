@@ -233,10 +233,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     let enqueue = async move {
         if has_attachments(msg) {
             match router::prepare_catch_up_uploads(shared, provider, msg).await {
-                Ok(uploads) => {
-                    intervention.pending_uploads = uploads;
-                    intervention.merge_consecutive = false;
-                }
+                Ok(uploads) => intervention.pending_uploads = uploads,
                 Err(error) => {
                     return MailboxEnqueueOutcome {
                         persistence_error: Some(error),

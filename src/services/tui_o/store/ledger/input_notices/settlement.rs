@@ -109,7 +109,7 @@ impl NoticeState {
                 .unit_key
                 .as_ref()
                 .is_some_and(|key| ledger.input_notice_settled(key))
-            || (!self.settled.is_empty() && self.settled.contains_key(id))
+            || self.settled.contains_key(id)
     }
 
     pub(super) fn settle(
@@ -120,7 +120,7 @@ impl NoticeState {
         let id = record_id(&record);
         let evidence = self
             .evidence
-            .get(&id)
+            .get_mut(&id)
             .ok_or("settled notice has no evidence")?;
         if let Some(kept) = self.settled.get(&id) {
             if *kept != settlement {
@@ -170,9 +170,7 @@ impl NoticeState {
             }
         }
         let key = evidence.unit_key.clone();
-        if let Some(evidence) = self.evidence.get_mut(&id) {
-            evidence.release();
-        }
+        evidence.release();
         self.settled.insert(id, settlement);
         Ok(key)
     }

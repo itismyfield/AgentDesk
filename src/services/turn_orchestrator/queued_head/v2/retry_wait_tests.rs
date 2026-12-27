@@ -6,11 +6,8 @@ use crate::config::TestRuntimeRootGuard;
 use serde_json::json;
 
 fn item(id: u64) -> PendingQueueItem {
-    serde_json::from_value(
-        json!({"author_id":7,"message_id":id,"source_message_ids":[id],
-        "channel_id":7788002,"text":format!("original {id}"),"queued_generation":1}),
-    )
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(7788002, id, 7, 1, format!("original {id}"))
 }
 
 fn queue_dir() -> tempfile::TempDir {

@@ -202,19 +202,17 @@ fn admitted(
         activate()
     };
     #[cfg(any(test, feature = "test-support"))]
+    if let Err(detail) =
+        activation::test_hook::run(_channel, activation::test_hook::Step::BeforeAdmit)
     {
-        use activation::test_hook::{Step, note_refused, run};
-        if let Err(detail) = run(_channel, Step::BeforeAdmit) {
-            return Some(Err(detail));
-        }
-        let admitted = gate.admit(activate);
-        if admitted.is_none() {
-            note_refused(_channel);
-        }
-        admitted
+        return Some(Err(detail));
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    gate.admit(activate)
+    let admitted = gate.admit(activate);
+    #[cfg(any(test, feature = "test-support"))]
+    if admitted.is_none() {
+        activation::test_hook::note_refused(_channel);
+    }
+    admitted
 }
 
 pub(super) fn codex_sources<B: BindingEvents>(
@@ -389,9 +387,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
             .unwrap_or_else(|| Err("execution gate closed before init".into()))
             .map(|()| true);
     }
-    let fresh_thread = !prelaunch
-        && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
-        && candidate.child_surface().is_some();
+    let fresh_thread = !prelaunch && candidate.child_surface().is_some();
     let history = || {
         if prelaunch {
             return log.binding_events_since(channel, 0);
@@ -452,7 +448,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     } else {
         io.intake_fence(channel, provider).await?
     };
-    let saved_session = if fresh_thread {
+    let saved_session = if fresh_thread && fenced.facts.node_override.is_none() {
         fenced
             .hold
             .has_saved_provider_session(
@@ -469,7 +465,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     };
     let epoch = expected.epoch();
     let current = epoch.is_some() && gate.current() == expected;
-    let blocker = fenced.facts.final_blocker().filter(|_| current);
+    let blocker = fenced.facts.final_blocker(candidate).filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
         if saved_session.map_err(|error| format!("saved provider session: {error}"))? {

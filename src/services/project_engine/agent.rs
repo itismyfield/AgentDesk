@@ -1,16 +1,16 @@
 use anyhow::{Context, Error as AnyError, Result};
 use chrono::{DateTime, Duration, Utc};
-use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Engine, end, excused, mark, work, working};
+use super::{ChannelProfiles, Engine, end, mark, work};
 use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
-use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, State};
-use crate::services::discord::internal_api;
+use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
+use crate::services::git::{ProjectRepo, project_repo};
+use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
 };
@@ -47,10 +47,15 @@ pub async fn parent_of<'e>(
     Ok((route.provider.as_str().to_owned(), parent))
 }
 
-fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i64> {
-    use crate::services::discord::org_schema::channel_launch_profiles;
+fn channel_limit(
+    read: ChannelProfiles,
+    parent: u64,
+    provider: &str,
+    danger: u64,
+    now: i64,
+) -> Option<i64> {
     use crate::services::provider_usage::auth_profiles::profile_reset;
-    let configured = channel_launch_profiles(parent.try_into().ok()?);
+    let configured = read(parent.try_into().ok()?);
     let Some((_, profiles)) = configured.filter(|(kind, _)| kind.as_str() == provider) else {
         return profile_reset(provider, "default", danger, now);
     };
@@ -58,14 +63,8 @@ fn channel_limit(parent: u64, provider: &str, danger: u64, now: i64) -> Option<i
     profiles.iter().map(reset).min().flatten()
 }
 
-async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
+async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> Result<String> {
     use crate::services::git::worktree_resolver::project_tree;
-    let def = &open.case.definition;
-    let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
-    let Some(stage) = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none()) else {
-        return Ok(None);
-    };
-    let repo = open.item.repo.clone().context("project repository")?;
     let branch = stage.commits().then(|| work::item_branch(&open.item));
     let name = format!("project-{}", run.item_uid);
     let (name, base) = match stage.judges() {
@@ -77,7 +76,7 @@ async fn workspace(open: &Open, run: &Run) -> Result<Option<String>> {
     };
     let base = base.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
-        project_tree(&repo, &name, branch.as_deref(), base.as_deref()).map(Some)
+        project_tree(repo, &name, branch.as_deref(), base.as_deref())
     })
     .await?
 }
@@ -88,33 +87,90 @@ async fn opened(
     known: Option<u64>,
     name: &str,
 ) -> Result<u64> {
-    if let Some(known) = known {
-        let awake = EditThread::new().archived(false).locked(false);
-        match adk_runtime::services::discord_http::admitted(
-            ChannelId::new(known).edit_thread(&target.owner_http, awake),
-        )
-        .await
-        {
-            Ok(_) => return Ok(known),
-            Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
-            Err(error) => return Err(error.into()),
-        }
+    if let Some(known) = known
+        && target.reopen_thread(known).await?
+    {
+        return Ok(known);
     }
     target.open_thread(parent, name).await
 }
 
-fn allowed(pool: &PgPool, run: &Run) -> RoutineInputClaim {
-    let (pool, id, epoch) = (pool.clone(), run.id, run.control_epoch);
+pub(super) fn limited(
+    provider: &str,
+    routed: bool,
+    makes: bool,
+    danger: Option<u64>,
+    now: i64,
+) -> bool {
+    let policy::WorkLine { pct, free_sec } = policy::work_line();
+    (!routed && snapshots::is_deferring(provider, danger, now))
+        || (makes && snapshots::is_at_work_line(provider, pct, free_sec, now))
+}
+
+fn allowed(
+    pool: &PgPool,
+    open: &Open,
+    run: &Run,
+    parent: u64,
+    danger: Option<u64>,
+    read_profiles: ChannelProfiles,
+) -> RoutineInputClaim {
+    let def = &open.case.definition;
+    let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
+    let makes = work.is_some_and(|s| s.judges().is_none());
+    let routed = work.is_some_and(|s| def.code_stage(s));
+    let provider = run
+        .agent()
+        .filter(|_| run.started_at.is_none())
+        .map(|by| by.provider.clone());
+    let (pool, id, epoch, uid) = (pool.clone(), run.id, run.control_epoch, run.item_uid);
     RoutineInputClaim::new(move || {
-        let live = sqlx::query_scalar(
+        let live = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
              JOIN projects p ON p.id = i.project_id
              WHERE r.id = $1 AND r.state <> 'settled' AND p.control = 'running'
                AND r.control_epoch = $2 AND p.control_epoch = $2
                AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
         );
-        let pool = pool.clone();
-        Box::pin(async move { Ok(live.bind(id).bind(epoch).fetch_one(&pool).await?) })
+        let (pool, provider) = (pool.clone(), provider.clone());
+        Box::pin(async move {
+            if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
+                return Ok(false);
+            }
+            let Some(provider) = provider else {
+                return Ok(true);
+            };
+            let now = Utc::now().timestamp();
+            let reset = if limited(&provider, routed, makes, danger, now) {
+                Some(now)
+            } else if routed {
+                let danger = danger.context("provider pressure unavailable")?;
+                channel_limit(read_profiles, parent, &provider, danger, now)
+            } else {
+                None
+            };
+            let Some(reset) = reset else {
+                return Ok(true);
+            };
+            let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
+            let config = crate::config::snapshot().context("프로젝트 설정 없음")?;
+            let withdraw = |latest: &mut Open| {
+                let pending = |r: &&Run| {
+                    r.id == id
+                        && r.control_epoch == epoch
+                        && r.started_at.is_none()
+                        && r.evidence["released"] != true
+                        && latest.admits(r)
+                };
+                if let Some(run) = latest.case.runs.iter().find(pending).cloned() {
+                    latest.case.withdraw(&run, until);
+                }
+                Ok(())
+            };
+            let ws = &config.workspaces;
+            runs::change(&pool, ws, uid, false, super::ACTOR, withdraw).await?;
+            Ok(false)
+        })
     })
 }
 
@@ -131,7 +187,7 @@ impl Engine {
         if evidence["cancel"] == true {
             return self.hush(config, run, by).await;
         }
-        if excused(run) || (run.state == State::Reserved && *slots == 0) {
+        if run.excused() || (run.state == State::Reserved && *slots == 0) {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
@@ -145,7 +201,13 @@ impl Engine {
             let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
             let now = open.case.now.timestamp();
             let danger = danger.context("provider pressure unavailable")?;
-            if let Some(reset) = channel_limit(parent, provider, danger, now) {
+            if let Some(reset) = channel_limit(
+                self.agent_ports.channel_profiles,
+                parent,
+                provider,
+                danger,
+                now,
+            ) {
                 let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
                 let withdraw = |latest: &mut Open| {
                     latest.case.withdraw(run, until);
@@ -162,7 +224,7 @@ impl Engine {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return match self.speak(config, open, run, by, slots).await {
+            return match self.speak(config, open, run, by, (slots, danger)).await {
                 Err(error) => self.refused(config, run, error).await,
                 spoken => spoken,
             };
@@ -184,7 +246,7 @@ impl Engine {
         } else {
             ("결과를 받지 못했습니다. 지금 결과를 내세요.", true)
         };
-        let fresh = !working(run);
+        let fresh = !run.occupies_item_seat();
         if fresh && *slots == 0 {
             return Ok(());
         }
@@ -212,7 +274,7 @@ impl Engine {
         let over = match thread_of(run) {
             None => true,
             Some(_) if self.over(run, by).await? => true,
-            Some(thread) => internal_api::end_channel_turn(thread).await == Ok(false),
+            Some(thread) => (self.agent_ports.end_turn)(thread).await == Ok(false),
         };
         match over {
             true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
@@ -226,13 +288,37 @@ impl Engine {
         open: &Open,
         run: &Run,
         by: &Candidate,
-        slots: &mut usize,
+        (slots, danger): (&mut usize, Option<u64>),
     ) -> Result<()> {
         let (Some(bots), Some(agent)) = (&self.bots, by.agent.as_deref()) else {
             return Ok(());
         };
         let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
         let target = bots.input_target(&provider, parent, true).await?;
+        let def = &open.case.definition;
+        let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
+        let stage = stage.filter(|_| run.kind == Kind::Work && thread_of(run).is_none());
+        let tree = if let Some(stage) = stage {
+            let id = open.item.repo.clone().context("project repository")?;
+            let repo = project_repo(config, id).await;
+            let why = repo.as_ref().err();
+            if run.evidence["error"].as_str() != why.map(String::as_str)
+                && (why.is_some() || run.evidence["error_at"].is_null())
+            {
+                mark(&self.pool, config, run, |run, _| {
+                    run.evidence["error"] = json!(why);
+                    run.evidence["error_at"] = Value::Null;
+                })
+                .await?;
+                if let Some(error) = why {
+                    tracing::warn!(run = %run.id, %error, "project run not advanced");
+                }
+            }
+            let Ok(repo) = repo else { return Ok(()) };
+            Some((stage, repo))
+        } else {
+            None
+        };
         let mut run = run.clone();
         if run.state == State::Reserved {
             let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
@@ -243,7 +329,10 @@ impl Engine {
             *slots -= 1;
             run = taken;
         }
-        let cwd = workspace(open, &run).await?;
+        let cwd = match tree {
+            Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
+            None => None,
+        };
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
             let same = old
@@ -268,7 +357,14 @@ impl Engine {
         }
         let request = RoutineTurnStartRequest {
             interrupt_policy: None,
-            admission: allowed(&self.pool, &run),
+            admission: allowed(
+                &self.pool,
+                open,
+                &run,
+                parent,
+                danger,
+                self.agent_ports.channel_profiles,
+            ),
             provider,
             parent_channel_id: parent,
             channel_id: thread,

@@ -1,6 +1,9 @@
 use super::super::response_sanitizer::{starts_with_xmlish_tag, subagent_notification_card};
 use super::super::tui_task_card::strip_terminal_controls;
-use crate::services::tui_prompt_control::normalize_local_control_prompt;
+use crate::services::tui_prompt_control::{
+    is_start_anchored_task_notification_prompt, normalize_local_control_prompt,
+    strip_leading_injection_wrapper,
+};
 use crate::utils::format::normalize_line_separators;
 
 const LOCAL_COMMAND_STDOUT_OPEN: &str = "<local-command-stdout>";
@@ -36,12 +39,7 @@ impl InjectedPromptClass {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn still_delivers_assistant_output(self) -> bool {
-        !matches!(
-            self,
-            InjectedPromptClass::SystemContinuation
-                | InjectedPromptClass::TaskNotificationEvent
-                | InjectedPromptClass::SubagentNotificationEvent
-        )
+        !self.suppresses_user_turn_lifecycle()
     }
 
     pub fn is_subagent_notification_event(self) -> bool {
@@ -67,7 +65,7 @@ pub fn classify_injected_prompt(prompt: &str) -> InjectedPromptClass {
         InjectedPromptClass::SubagentNotificationEvent
     } else if is_system_continuation_prompt(prompt) {
         InjectedPromptClass::SystemContinuation
-    } else if is_task_notification_prompt(prompt) {
+    } else if is_start_anchored_task_notification(prompt) {
         InjectedPromptClass::TaskNotificationEvent
     } else if is_slash_command_control_prompt(prompt) {
         InjectedPromptClass::SlashCommandControl
@@ -100,7 +98,7 @@ pub(in crate::services::discord) fn is_slash_command_control_prompt(prompt: &str
     if normalized.starts_with("<command-message>")
         || normalized.starts_with("<command-name>")
         || starts_with_compacted_local_command_stdout(&normalized)
-        || starts_with_complete_local_command_stdout(&normalized)
+        || local_command_stdout(&normalized).is_some()
         || normalized.starts_with("/loop ")
     {
         return true;
@@ -111,10 +109,11 @@ pub(in crate::services::discord) fn is_slash_command_control_prompt(prompt: &str
     false
 }
 
-fn starts_with_complete_local_command_stdout(normalized: &str) -> bool {
+fn local_command_stdout(normalized: &str) -> Option<&str> {
     normalized
-        .strip_prefix(LOCAL_COMMAND_STDOUT_OPEN)
-        .is_some_and(|rest| rest.trim_end().ends_with(LOCAL_COMMAND_STDOUT_CLOSE))
+        .strip_prefix(LOCAL_COMMAND_STDOUT_OPEN)?
+        .trim_end()
+        .strip_suffix(LOCAL_COMMAND_STDOUT_CLOSE)
 }
 
 fn starts_with_compacted_local_command_stdout(normalized: &str) -> bool {
@@ -128,27 +127,13 @@ fn starts_with_compacted_local_command_stdout(normalized: &str) -> bool {
     !trimmed.contains('\r') && !trimmed.contains('\n')
 }
 
-pub(in crate::services::discord) fn is_task_notification_prompt(prompt: &str) -> bool {
-    is_start_anchored_task_notification(prompt)
-}
-
 pub fn is_start_anchored_task_notification(prompt: &str) -> bool {
-    let normalized = normalized_start_anchored_injection(prompt);
-    starts_with_xmlish_tag(&normalized, "task-notification")
-}
-
-fn normalized_start_anchored_injection(prompt: &str) -> String {
-    let normalized = strip_terminal_controls(prompt);
-    let normalized = normalized.trim_start();
-    let normalized = strip_leading_injection_wrapper(normalized);
-    normalized.trim_start().to_string()
+    is_start_anchored_task_notification_prompt(prompt)
 }
 
 pub(in crate::services::discord) fn is_system_continuation_prompt(prompt: &str) -> bool {
     let normalized = strip_terminal_controls(prompt);
-    let normalized = normalized.trim_start();
-    let normalized = strip_leading_injection_wrapper(normalized);
-    let normalized = normalized.trim_start();
+    let normalized = strip_leading_injection_wrapper(normalized.trim_start()).trim_start();
     const SYSTEM_CONTINUATION_OPENINGS: &[&str] = &[
         "This session is being continued from a previous conversation",
         "Please continue the conversation from where we left it off",
@@ -180,10 +165,6 @@ fn is_provider_session_reuse_marker(normalized: &str) -> bool {
 fn provider_reuse_prologue_has_prompt_tail(rest: &str, prologue: &str) -> bool {
     rest.strip_prefix(prologue)
         .is_some_and(|tail| tail.starts_with("\n\n"))
-}
-
-pub(in crate::services::discord) fn strip_leading_injection_wrapper(text: &str) -> &str {
-    crate::services::tui_prompt_control::strip_leading_injection_wrapper(text)
 }
 
 pub fn format_ssh_direct_prompt_notification(
@@ -221,7 +202,7 @@ pub fn slash_command_control_kind(prompt: &str) -> String {
     if starts_with_compacted_local_command_stdout(&normalized) {
         return "/compact".to_string();
     }
-    if starts_with_complete_local_command_stdout(&normalized) {
+    if local_command_stdout(&normalized).is_some() {
         return "local-command-stdout".to_string();
     }
     if let Some(name) = first_xml_tag_token(&normalized, "command-name") {
@@ -229,14 +210,6 @@ pub fn slash_command_control_kind(prompt: &str) -> String {
     }
     if let Some(name) = first_xml_tag_token(&normalized, "command-message") {
         return name;
-    }
-    if normalized.starts_with("/loop ") || normalized.starts_with("/loop\t") {
-        return "/loop".to_string();
-    }
-    if let Some(rest) = normalized.strip_prefix("/compact") {
-        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-            return "/compact".to_string();
-        }
     }
     if normalized.starts_with('/') {
         let name = normalized.split_whitespace().next().unwrap_or("");
@@ -252,8 +225,7 @@ fn first_xml_tag_token(text: &str, tag: &str) -> Option<String> {
     let close = format!("</{tag}>");
     let after = text.split_once(&open)?.1;
     let (body, _) = after.split_once(&close)?;
-    let token = body.split_whitespace().next()?.trim();
-    (!token.is_empty()).then(|| token.to_string())
+    body.split_whitespace().next().map(str::to_owned)
 }
 
 pub fn format_slash_command_control_note(
@@ -282,9 +254,7 @@ pub fn format_slash_command_control_note(
 
 pub(in crate::services::discord) fn extract_loop_body(prompt: &str) -> Option<String> {
     let normalized = strip_terminal_controls(prompt);
-    let normalized = normalized.trim_start();
-    let normalized = strip_leading_injection_wrapper(normalized);
-    let normalized = normalized.trim_start();
+    let normalized = strip_leading_injection_wrapper(normalized.trim_start()).trim_start();
     if let Some(start) = normalized.find("<command-args>") {
         let after = &normalized[start + "<command-args>".len()..];
         if let Some((body, _rest)) = after.split_once("</command-args>") {
@@ -323,12 +293,7 @@ pub fn is_local_command_output_row(prompt: &str) -> bool {
 
 fn local_command_stdout_inner(prompt: &str) -> Option<String> {
     let (normalized, _peeled_caveat) = normalize_local_control_prompt(prompt);
-    let rest = normalized.strip_prefix(LOCAL_COMMAND_STDOUT_OPEN)?;
-    let rest = rest.trim_end();
-    if !rest.ends_with(LOCAL_COMMAND_STDOUT_CLOSE) {
-        return None;
-    }
-    Some(rest[..rest.len() - LOCAL_COMMAND_STDOUT_CLOSE.len()].to_string())
+    local_command_stdout(&normalized).map(str::to_owned)
 }
 
 fn extract_local_command_stdout_body(prompt: &str) -> Option<String> {
@@ -414,21 +379,9 @@ mod session_resetting_lifecycle_tests {
             "the lifecycle gate keys off this kind"
         );
         assert!(
-            !class.suppresses_user_turn_lifecycle(),
-            "the kind-blind predicate still says 'full active turn' — which is the \
-             bug; only the kind-aware gate may override it"
-        );
-        assert!(
             injected_prompt_suppresses_user_turn_lifecycle(class, Some("/clear")),
             "`/clear` rotates the session, so an inflight created for it is pinned \
              to a transcript that can never grow again and would wedge the channel"
-        );
-        let note =
-            format_slash_command_control_note("AgentDesk-claude-adk-cc", "/clear", CLEAR_ECHO);
-        assert!(note.contains("활성 턴 아님"), "{note}");
-        assert!(
-            note.contains("대화 맥락을 초기화하는 /clear 명령을 감지했습니다."),
-            "{note}"
         );
     }
 

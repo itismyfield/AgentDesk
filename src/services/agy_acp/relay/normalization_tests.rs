@@ -98,6 +98,7 @@ impl Recording {
                     .append(Record::WriteResult {
                         accepted_start: accepted.start,
                         complete: true,
+                        unsent: false,
                     })
                     .unwrap();
             } else {
@@ -407,6 +408,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         .append(Record::WriteResult {
             accepted_start: accepted.start,
             complete: true,
+            unsent: false,
         })
         .unwrap();
     let restored = recorded_prompt(&log.relay.dir, &header, key)
@@ -721,6 +723,8 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         named_tool("masked","run_command",json!({"CommandLine":"cargo test","toolSummary":"Check token usage"})),
         named_tool("large","edit_file",json!({"Path":"c.rs","Target":"x".repeat(300_000),"Replacement":"y"})),
         named_tool("web","search_web",json!({"query":"rust ownership"})),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"failed","kind":"execute",
+            "status":"completed","rawOutput":{"exitCode":7,"combinedOutput":"private output"}})),
         done(1),
     ]);
     let text = payloads(turn).join("\n");
@@ -733,6 +737,7 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         "cargo test",
         "c.rs (+1 −1)",
         "WebSearch  rust ownership",
+        "-# ▸ Bash  exit 7  ✗",
     ] {
         assert!(text.contains(detail), "{text}");
     }
@@ -1551,6 +1556,7 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
                 if let Record::WriteResult {
                     accepted_start,
                     complete,
+                    ..
                 } = entry.record
                     && accepted_start == failed.start
                 {

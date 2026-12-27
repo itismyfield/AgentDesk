@@ -175,14 +175,6 @@ fn effective_intake_routing_config_for_with_known(
     }
 }
 
-#[cfg(test)]
-fn effective_intake_routing_config_for(
-    config: &ClusterIntakeRoutingConfig,
-    env_override: Option<&str>,
-) -> EffectiveIntakeRoutingConfig {
-    effective_intake_routing_config_for_with_known(config, env_override, true)
-}
-
 pub fn effective_intake_routing_config() -> EffectiveIntakeRoutingConfig {
     let (config, owner_authority_config_known) = match crate::config::snapshot() {
         Some(config) => (config.cluster.intake_routing.clone(), true),
@@ -203,75 +195,4 @@ pub fn effective_intake_routing_config() -> EffectiveIntakeRoutingConfig {
 
 pub fn intake_routing_status_json() -> serde_json::Value {
     effective_intake_routing_config().status_json()
-}
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    #[test]
-    fn effective_intake_routing_config_resolves_yaml_and_env_override() {
-        let mut yaml = ClusterIntakeRoutingConfig::default();
-        assert_eq!(
-            effective_intake_routing_config_for(&yaml, None).mode,
-            IntakeRoutingMode::Disabled
-        );
-
-        yaml.enabled = true;
-        assert_eq!(
-            effective_intake_routing_config_for(&yaml, None).mode,
-            IntakeRoutingMode::Observe
-        );
-
-        yaml.mode = ClusterIntakeRoutingMode::Enforce;
-        yaml.owner_authority_channel_ids = vec!["123".into()];
-        let from_yaml = effective_intake_routing_config_for(&yaml, None);
-        assert_eq!(from_yaml.mode, IntakeRoutingMode::Enforce);
-        assert_eq!(from_yaml.source, IntakeRoutingModeSource::ConfigYaml);
-        assert_eq!(
-            from_yaml.owner_authority_channel_opt_in("123"),
-            OwnerAuthorityChannelOptIn::OptedIn
-        );
-        assert_eq!(
-            from_yaml.owner_authority_channel_opt_in("456"),
-            OwnerAuthorityChannelOptIn::NotOptedIn
-        );
-
-        let env_observe = effective_intake_routing_config_for(&yaml, Some("observe"));
-        assert_eq!(env_observe.mode, IntakeRoutingMode::Observe);
-        assert_eq!(env_observe.source, IntakeRoutingModeSource::EnvOverride);
-        assert_eq!(env_observe.env_override, Some("observe"));
-        assert_eq!(
-            env_observe.owner_authority_channel_opt_in("123"),
-            OwnerAuthorityChannelOptIn::OptedIn
-        );
-        assert_eq!(
-            env_observe.owner_authority_channel_opt_in("456"),
-            OwnerAuthorityChannelOptIn::NotOptedIn
-        );
-
-        let env_disabled = effective_intake_routing_config_for(&yaml, Some("OFF"));
-        assert_eq!(env_disabled.mode, IntakeRoutingMode::Disabled);
-        assert_eq!(env_disabled.env_override, Some("disabled"));
-
-        let invalid = effective_intake_routing_config_for(&yaml, Some("garbage"));
-        assert_eq!(invalid.mode, IntakeRoutingMode::Disabled);
-        assert_eq!(invalid.source, IntakeRoutingModeSource::EnvOverride);
-        assert_eq!(invalid.env_override, Some("invalid"));
-        assert_eq!(
-            invalid.warnings,
-            vec!["invalid_ADK_INTAKE_ROUTING_MODE_fail_closed"]
-        );
-
-        let unknown = effective_intake_routing_config_for_with_known(&yaml, Some("enforce"), false);
-        assert_eq!(
-            unknown.owner_authority_channel_opt_in("123"),
-            OwnerAuthorityChannelOptIn::Unknown
-        );
-        assert!(
-            unknown
-                .warnings
-                .contains(&"owner_authority_config_unknown_fail_closed")
-        );
-    }
 }

@@ -1,5 +1,5 @@
 use super::worktree_cleanup::{Preservation, Removal, cleanup as remove_worktree, log_preserved};
-use super::{git_command, git_stdout_trimmed, upstream_base_ref};
+use super::{ProjectRepo, git_command, git_stdout_trimmed, upstream_base_ref};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -89,22 +89,21 @@ pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedW
             let _ = remove_worktree(repo, Removal::Prune);
             cleanup.removed += 1;
         }
-        Err(reason) => {
-            cleanup.preserved = Some(reason);
-            cleanup.failed += usize::from(reason == "git_remove_failed");
+        Err(failure) => {
+            cleanup.preserved = Some(failure.reason);
+            cleanup.failed += usize::from(failure.removal_failed);
         }
     }
     cleanup
 }
 
 pub fn project_tree(
-    id: &str,
+    ProjectRepo(repo): ProjectRepo,
     name: &str,
     branch: Option<&str>,
     base: Option<&str>,
 ) -> anyhow::Result<String> {
     use anyhow::{Context, ensure};
-    let repo = super::project_repo(id).context("project repository")?;
     let root = managed_worktrees_root(&repo).context("worktree root")?;
     let mut dirs = std::fs::DirBuilder::new();
     #[cfg(unix)]

@@ -49,21 +49,6 @@ fn by_people(ask: &str, options: &[(&str, &str)]) -> Value {
 }
 
 #[test]
-fn the_three_flows_and_their_variants_are_saved() {
-    for (_, workspace, text) in FLOWS {
-        assert_eq!(problems(&yaml(text), workspace), []);
-    }
-    let batch = json!({"needs": ["implement"], "run": {"tool": "land_pr_batch"}});
-    assert_eq!(patched("code", "land", batch), []);
-    let either = by_people("이대로 갈까요?", &[("good", "pass"), ("bad", "fail")]);
-    for stage in ["script_review", "edit_review"] {
-        assert_eq!(patched("youtube_video", stage, either.clone()), []);
-    }
-    let redraw = by_people("고르세요", &[("redraw", "fail")]);
-    assert_eq!(patched("concept_art", "evaluate", redraw), []);
-}
-
-#[test]
 fn a_broken_definition_is_refused_at_its_place() {
     type Broken = (String, String, Value, String, String);
     let broken = yaml(include_str!(

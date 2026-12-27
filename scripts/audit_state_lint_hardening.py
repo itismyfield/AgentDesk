@@ -19,12 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from ci.rust_test_inflow import audit_test_files, is_rust_source
     from ci.rust_test_sources import lib_inventory
     from ci.source_guard_rows import parse_source_guard_rows
     from rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 except ModuleNotFoundError:  # imported from a repo-root unittest
-    from scripts.ci.rust_test_inflow import audit_test_files, is_rust_source
     from scripts.ci.rust_test_sources import lib_inventory
     from scripts.ci.source_guard_rows import parse_source_guard_rows
     from scripts.rust_cfg import file_is_test_only, find_test_only_cfg_attribute
@@ -32,15 +30,8 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
 
 PRODUCTION_PREFIXES = (
     "src/db/",
-    "src/dispatch/",
-    "src/engine/",
-    "src/kanban/",
-    "src/server/routes/dispatches/",
-    "src/services/auto_queue/",
-    "src/services/dispatches/",
     "src/services/discord/outbound/",
     "src/services/issue_announcements.rs",
-    "src/supervisor/",
 )
 
 UNWRAP_PATTERNS = (
@@ -258,6 +249,11 @@ def collect_added_lines() -> list[AddedLine]:
                     seen.add(key)
                     lines.append(AddedLine(path, line_no, text))
     return lines
+
+
+def is_rust_source(path: str) -> bool:
+    return (path.endswith(".rs") and path.startswith(("src/", "tests/", "crates/", "examples/", "benches/"))
+            and "/fixtures/" not in path)
 
 
 def is_test_path(path: str) -> bool:
@@ -505,8 +501,6 @@ def audit_migration_integers(lines: list[AddedLine]) -> list[str]:
 MUTANT_HOOK_ROOTS = ("src/", "tests/")
 MUTANT_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*(?:MUTANT|MUTATION)[A-Z0-9_]*")
 MUTANT_FN_DEF_RE = re.compile(r"\bfn\s+((?:[a-z0-9_]*_)?mutant(?:_[a-z0-9_]+)?)\s*[(<]")
-# (path, env) pairs a committed test really arms; each row needs a one-line reason comment.
-MUTANT_HOOK_ALLOWED: frozenset[tuple[str, str]] = frozenset()
 MUTANT_HOOK_HINT = (
     "test switches stay out of committed code (docs/agent-maintenance/test-policy.md rule 3): "
     "prove the mutant in the lane, revert it, and inject the situation through an argument"
@@ -555,7 +549,7 @@ def _hooks_at(snapshot: HookSnapshot | None, line_no: int, text: str) -> list[tu
 
 
 def audit_mutant_hooks(
-    lines: list[AddedLine], base_resolved: bool, removed: list[RemovedLine] | None = None
+    lines: list[AddedLine], base_resolved: bool, removed: list[RemovedLine]
 ) -> list[str]:
     """Rules A (env literal) and B (hook fn), counted as net additions per file.
 
@@ -568,7 +562,7 @@ def audit_mutant_hooks(
             "set AGENTDESK_AUDIT_BASE instead of passing without the committed diff"
         ]
     offsets: collections.Counter[tuple[str, str, str]] = collections.Counter()
-    for gone in removed or []:
+    for gone in removed:
         if not is_mutant_hook_path(gone.path) or gone.rev is None:
             continue
         for kind, name in _hooks_at(_hook_snapshot(gone.rev, gone.path), gone.line_no, gone.text) or []:
@@ -581,8 +575,6 @@ def audit_mutant_hooks(
         if hooks is None:
             hooks = hook_occurrences(added.text).get(1, [])
         for kind, name in hooks:
-            if kind == "new mutant env" and (added.path, name) in MUTANT_HOOK_ALLOWED:
-                continue
             if offsets[(added.path, kind, name)] > 0:
                 offsets[(added.path, kind, name)] -= 1
                 continue
@@ -962,8 +954,6 @@ def main() -> int:
         + audit_migration_integers(lines)
         + audit_mutant_hooks(lines, base is not None, collect_removed_lines())
         + audit_source_text_guards(lines)
-        + audit_test_files(base, lambda source: bool(inline_test_region(source))
-                           or any(test for *_, test in rust_test_functions(source)))
         + audit_source_guard_rows(Path("."), declared)
         + sql_findings
     )

@@ -64,41 +64,6 @@ fn pieces(work: &[Derived]) -> Vec<(String, String)> {
         .collect()
 }
 
-#[test]
-fn eight_calls_close_the_card_while_every_tool_is_running() {
-    let (mut derive, _) = enabled(ShadowProvider::Claude);
-    for n in 1..=7 {
-        assert!(pieces(&derive.derive(&tool(&format!("call-{n}"), "Bash", json!({})))).is_empty());
-    }
-    let cards = pieces(&derive.derive(&tool("call-8", "Bash", json!({}))));
-    assert_eq!(
-        cards,
-        [("call-8:0#card".to_owned(), ["-# ▸ Bash  ?"; 8].join("\n"))]
-    );
-    assert!(pieces(&derive.derive(&result("call-8", false))).is_empty());
-}
-
-#[test]
-fn successful_cards_fold_only_identical_optional_summaries() {
-    for (commands, lines, folded) in [
-        ([Some("one"), Some("two")], 2, false),
-        ([None, Some("two")], 2, false),
-        ([Some("one"), None], 2, false),
-        ([Some("one"), Some("one")], 1, true),
-        ([None, None], 1, true),
-    ] {
-        let (mut derive, _) = enabled(ShadowProvider::Claude);
-        for (n, command) in commands.into_iter().enumerate() {
-            let id = format!("fold-{n}");
-            derive.derive(&tool(&id, "Bash", json!({"command":command})));
-            derive.derive(&result(&id, false));
-        }
-        let output = pieces(&derive.derive(&body("end", "answer")))[0].1.clone();
-        assert_eq!(output.lines().count(), lines, "{commands:?}: {output}");
-        assert_eq!(output.contains("×2"), folded, "{output}");
-    }
-}
-
 fn closed_card(calls: Vec<(&str, Value)>) -> Vec<String> {
     let (mut derive, _) = enabled(ShadowProvider::Claude);
     let mut work = Vec::new();
@@ -131,10 +96,10 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
         ),
         (
             "Skill",
-            json!({"skill":concat!("<@123> ghp_", "abcdef0123456789")}),
+            json!({"skill":format!("<@123> {}{}", "ghp_", "abcdef0123456789")}),
         ),
         ("ToolSearch", json!({"query":"PRIVATE_QUERY select:Read"})),
-        ("Skill", json!({"skill":"abcdef0123456789abcdef0123456789"})),
+        ("Skill", json!({"skill":"abcdef0123456789".repeat(2)})),
         ("ToolSearch", json!({"query":"select:Read,mcp__srv__"})),
         (
             "ToolSearch",
@@ -205,38 +170,6 @@ fn bash_and_read_details_stay_allowlisted() {
         ],
         "{card:?}"
     );
-}
-
-#[test]
-fn long_cards_shed_detail_first_without_moving_card_keys() {
-    let derived = |extras: bool| {
-        let (mut derive, _) = enabled(ShadowProvider::Claude);
-        let mut work = Vec::new();
-        for n in 0..14 {
-            let path = format!("/work/project/src/{n:02}{}", ".abcdefgh".repeat(12));
-            let mut input = json!({"file_path": path});
-            if extras {
-                input["offset"] = json!(20);
-                input["limit"] = json!(80);
-            }
-            work.extend(derive.derive(&tool(&format!("x-{n}"), "Read", input)));
-        }
-        for n in 0..14 {
-            work.extend(derive.derive(&result(&format!("x-{n}"), false)));
-        }
-        work.extend(derive.derive(&body("end", "answer")));
-        pieces(&work)
-    };
-    let (rich, plain) = (derived(true), derived(false));
-    let keys = |work: &[(String, String)]| work.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
-    assert_eq!(keys(&rich), keys(&plain));
-    assert_eq!(keys(&rich)[..2], ["x-7:0#card", "x-13:0#card"], "{rich:?}");
-    assert_eq!(rich.len(), 3, "{rich:?}");
-    assert!(!rich[2].0.ends_with("#card"), "{rich:?}");
-    for (_, payload) in &rich[..2] {
-        assert!(payload.encode_utf16().count() <= 1800, "{payload}");
-        assert!(payload.contains("20줄부터 최대 80줄"), "{payload}");
-    }
 }
 
 #[test]

@@ -41,8 +41,8 @@ use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::project_engine::planner::{planner_loop, runner_loop};
 use crate::services::project_engine::{Engine, tool::Runner};
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
-    RoutineTurnStartRequest, RoutineTurnStartStatus,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
@@ -117,7 +117,13 @@ struct Bots {
 
 impl RoutineBotHttpPort for Bots {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        Box::pin(async { Ok(self.http.clone()) })
+        Box::pin(async {
+            Ok(
+                crate::services::discord::health::routine_delivery::routine_http_target(
+                    self.http.clone(),
+                ),
+            )
+        })
     }
 
     fn input_target<'a>(
@@ -127,14 +133,16 @@ impl RoutineBotHttpPort for Bots {
         _: bool,
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         let owner_http = self.http.clone();
-        Box::pin(async { Ok(RoutineInputTarget { owner_http }) })
+        Box::pin(async {
+            Ok(crate::services::discord::health::routine_delivery::routine_http_target(owner_http))
+        })
     }
 
     fn post_notice<'a>(
         &'a self,
         _: &'a RoutineInputTarget,
         _: u64,
-        _: String,
+        _: RoutineNotice,
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async { anyhow::bail!("the engine posts no notices") })
     }
@@ -574,6 +582,7 @@ impl World {
             let pool = pool.unwrap();
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
+                agent_ports: crate::server::worker_registry::project_agent_ports(),
                 close_decision: crate::services::discord::decisions::project::conclude,
                 pool: pool.clone(),
                 node: node.clone(),
@@ -808,10 +817,14 @@ impl World {
         shown["work"].take()
     }
 
-    pub async fn report(&self, turn: &Turn, report: Value) {
+    pub async fn submit(&self, turn: &Turn, report: &Value) -> (u16, Value) {
         let report = self.file("report.json", &report.to_string());
         let line = turn.told("run submit").replace("<JSON 파일>", &report);
-        let (status, reply) = self.cli(&line).await;
+        self.cli(&line).await
+    }
+
+    pub async fn report(&self, turn: &Turn, report: Value) {
+        let (status, reply) = self.submit(turn, &report).await;
         assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
     }
 

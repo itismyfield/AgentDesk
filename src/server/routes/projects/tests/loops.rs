@@ -194,6 +194,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
     let pool = world.site.pool.clone();
     let config = crate::config::snapshot().unwrap();
     let engine = Engine {
+        agent_ports: crate::server::worker_registry::project_agent_ports(),
         close_decision: crate::services::discord::decisions::project::conclude,
         pool: pool.clone(),
         node: world.node.to_owned(),
@@ -454,9 +455,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         if !pass {
             let extra = std::path::Path::new(&judge.cwd).join("extra");
             std::fs::write(&extra, "edit").unwrap();
-            let path = world.file("report.json", &result.to_string());
-            let line = review.told("run submit").replace("<JSON 파일>", &path);
-            assert_eq!(world.cli(&line).await.0, 409);
+            assert_eq!(world.submit(&review, &result).await.0, 409);
             git(&judge.cwd, "add extra");
             std::fs::write(extra.with_extension("json"), "left").unwrap();
             let stop = json!({"mode":"immediate","reason":"심사 중단"});
@@ -1141,6 +1140,37 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 }
 
 #[tokio::test]
+async fn crossing_the_work_line_during_thread_setup_hands_off_before_input_pg() {
+    let mut world = World::open().await;
+    let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
+    world.shaped("code", thread(), thread_writers).await;
+    world.held.send_replace(true);
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let ready = |runs: &Value| runs[0]["evidence"]["thread_id"].is_string();
+    let first = world.until("/project-runs", "runs", ready).await[0].take();
+    assert_eq!(first["executor"]["provider"], "codex");
+    let tomorrow = Utc::now().timestamp() + 86_400;
+    codex_used(
+        &world,
+        json!([{"name":"7d","utilization":95,"reset":tomorrow}]),
+    )
+    .await;
+    world.held.send_replace(false);
+    let turn = world.turn().await;
+    codex_used(&world, json!([])).await;
+    assert_eq!(turn.provider, "claude");
+    let path = format!("/project-runs/{}", first["id"].as_str().unwrap());
+    let run = world.site.get(&path).await["run"].take();
+    assert_eq!(run["outcome"], "not_started");
+    assert!(run["started_at"].is_null());
+    assert!(world.quiet());
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn raised_work_line_admits_new_work_and_matches_rate_limits_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
@@ -1451,6 +1481,17 @@ async fn deployment_receipt_starts_the_verifier_without_a_coordinator_pg() {
     let input = &world.work(&verify).await["inputs"];
     assert_eq!(input["merge"]["main_commit"]["hash"], commit);
     assert_eq!(input["deploy"]["rollout"]["value"]["deployed"], commit);
+    let mut failed = found(true);
+    failed["status"] = json!("failed");
+    let (status, refused) = world.submit(&verify, &failed).await;
+    assert_eq!(status, 422);
+    assert_eq!(refused["context"]["reason"], "failures_without_miss");
+    let run = &world.site.get(&verify.run()).await["run"];
+    assert!(run["outcome"].is_null());
+    assert_eq!(
+        world.site.get("/projects/release/items/release").await["item"]["status"],
+        "running"
+    );
     world.report(&verify, found(true)).await;
     assert_eq!(
         world.steps("release", "release").await,
@@ -1574,4 +1615,83 @@ async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_
     }
     assert_eq!(classes, ["default", "common"]);
     world.close(server).await;
+}
+
+#[tokio::test]
+async fn repository_wait_tracks_the_mapping_and_starts_the_same_run_pg() {
+    let mut world = World::open().await;
+    drop(world.repository());
+    let _fallback = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_REPO_DIR",
+        &world.tools.path().join("absent"),
+    );
+    let mut body = world::draft("code", thread());
+    world::commits(&mut body);
+    body["project"]["umbrella_issue"] = Value::Null;
+    body["project"]["status"] = json!("planned");
+    let created = world.site.done("POST", "/projects", body).await;
+    let why = &created["local_repo_warning"];
+    assert!(
+        why.as_str()
+            .unwrap()
+            .contains("github.repo_dirs.owner/repo")
+    );
+    let start = json!({"expected_revision":created["project"]["revision"],"status":"active"});
+    let active = world.site.done("PATCH", "/projects/code", start).await;
+    assert_eq!(&active["local_repo_warning"], why);
+    world.add("code", "fix", "수리").await;
+    let engine = tick_engine(&world, Some(world.bots()));
+    let tick = async || {
+        engine
+            .tick(&crate::config::snapshot().unwrap())
+            .await
+            .unwrap()
+    };
+    tick().await;
+    tick().await;
+    let path = "/projects/code/items/fix";
+    let item = world.site.get(path).await["item"].take();
+    assert_eq!(item["pending"]["text"], *why);
+    assert_eq!(item["phases"][0]["kind"], "repo_unmapped");
+    let counts = world.site.get("/projects/code").await["project"]["counts"].take();
+    assert_eq!(counts["active"], 0);
+    assert_eq!(counts["pending"], 1);
+    let events = async || {
+        crate::db::projects::events::list(&world.site.pool, "code", Some("run_changed"), 0)
+            .await
+            .unwrap()
+    };
+    let before = events().await;
+    tick().await;
+    assert_eq!(events().await.len(), before.len());
+    let run = world.runs(&item).await[0]["id"].clone();
+    let wrong = world.tools.path().join("wrong");
+    std::fs::create_dir(&wrong).unwrap();
+    world::git(&wrong, "init");
+    world::git(
+        &wrong,
+        "remote add origin https://github.com/owner/other.git",
+    );
+    let configure = |dir: &str| {
+        let yaml = format!("server: {{}}\ngithub:\n  repo_dirs: {{'owner/repo': '{dir}'}}");
+        let path = world.file("mapping.yaml", &yaml);
+        let mut config = crate::config::load_from_path(std::path::Path::new(&path)).unwrap();
+        config.workspaces = world.site.config.workspaces.clone();
+        config.projects = world.site.config.projects.clone();
+        install(config);
+    };
+    configure("wrong");
+    let previous = crate::config::snapshot().unwrap();
+    configure("repo");
+    engine.tick(&previous).await.unwrap();
+    let mismatch = world.site.get(path).await["item"]["pending"].take();
+    let text = mismatch["text"].as_str().unwrap();
+    assert!(text.contains("github.repo_dirs.owner/repo") && text.contains("owner/other"));
+    tick().await;
+    let turn = world.turn().await;
+    assert_eq!(world.site.get(&turn.run()).await["run"]["id"], run);
+    assert!(turn.session.is_some());
+    assert!(world.site.get(path).await["item"]["pending"].is_null());
+    assert!(world.quiet());
+    world.site.close().await;
 }

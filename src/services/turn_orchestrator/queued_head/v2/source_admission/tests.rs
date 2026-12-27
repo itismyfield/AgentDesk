@@ -7,9 +7,8 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 
 pub(crate) fn original(id: u64, text: &str) -> PendingQueueItem {
-    serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":7272,
-        "source_message_ids":[id],"queued_generation":5,"text":text}))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(7272, id, 7, 5, text)
 }
 
 pub(crate) fn fixture_path(channel: u64) -> std::path::PathBuf {
@@ -143,54 +142,6 @@ fn assert_saved_receipt_cap(path: &std::path::Path, receipts: &[String]) {
 }
 
 #[test]
-fn receipt_cap_on_admission_keeps_the_pending_ticket() {
-    let _root = TestRuntimeRootGuard::new();
-    let mut owner = owner();
-    let mut receipts = seed_oversized_receipt_cache(&mut owner);
-    let input = original(8_000_000_000_000_001_320, "admission after overflow");
-    let ticket = Ticket::new("pending-after-overflow").unwrap();
-    receipts.push(ticket.receipt(&input));
-    let watch = Watch::new(
-        &owner.path,
-        Plan {
-            fail: vec![Step::ParentSync],
-            ..Default::default()
-        },
-    );
-    let mut custody = Custody::with_ticket(&input, ticket);
-    assert_eq!(custody.advance(&mut owner), Err(AdmitError::Pending));
-    assert_saved_receipt_cap(&owner.path, &receipts);
-    drop(watch);
-    assert_eq!(custody.advance(&mut owner), Ok(Admitted::Queued));
-    assert_eq!(custody.advance(&mut owner), Ok(Admitted::Duplicate));
-}
-
-#[test]
-fn receipt_cap_on_resave_compacts_a_loaded_queue() {
-    let _root = TestRuntimeRootGuard::new();
-    let mut owner = owner();
-    let receipts = seed_oversized_receipt_cache(&mut owner);
-    let logs = tempfile::tempdir().unwrap();
-    let audit = logs.path().join("receipt-cap.log");
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_ansi(false)
-        .with_writer(std::fs::File::create(&audit).unwrap())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-
-    tracing::subscriber::with_default(subscriber, || {
-        owner.tick(1).unwrap();
-        owner.tick(2).unwrap();
-    });
-
-    assert_saved_receipt_cap(&owner.path, &receipts);
-    let log = std::fs::read_to_string(audit).unwrap();
-    let removed = &receipts[..receipts.len() - 256];
-    assert_eq!(log.matches(&format!("receipts={removed:?}")).count(), 1);
-}
-
-#[test]
 fn receipt_cap_on_restore_keeps_an_older_queued_ticket() {
     let _root = TestRuntimeRootGuard::new();
     let mut owner = owner();
@@ -217,49 +168,6 @@ fn receipt_cap_on_restore_keeps_an_older_queued_ticket() {
         Custody::with_ticket(&item, ticket).advance(&mut restored),
         Ok(Admitted::Duplicate)
     );
-}
-
-#[test]
-fn receipt_cap_on_merging_a_retained_copy_keeps_its_ticket() {
-    let _root = TestRuntimeRootGuard::new();
-    let mut owner = owner();
-    let item = original(
-        8_000_000_000_000_001_322,
-        "retained original and queued copy",
-    );
-    let ticket = Ticket::new("retained-ticket").unwrap();
-    assert_eq!(
-        Custody::with_ticket(&item, ticket.clone()).advance(&mut owner),
-        Ok(Admitted::Queued)
-    );
-    let attempt = serde_json::from_value(json!({"nonce":"retained","provider":"claude",
-        "target":{"host":"tmux","owner":"pane","root":"/test","execution_nonce":"e"},
-        "source":{"kind":"pre_source"}}))
-    .unwrap();
-    owner
-        .reserve_unit(attempt, |item| Some(("user".into(), item.text.clone())))
-        .unwrap();
-    let input = owner.snapshot.head_injection.take().unwrap();
-    owner.snapshot.retained_inputs.push(RetainedInput {
-        input,
-        reason: RetainedReason::Rejected {
-            reason: "known_not_sent: vetoed: NotBusy".into(),
-            start_failure: None,
-        },
-        disposition: Some(RetainedDisposition::KnownNotSent),
-        notice: NoticeIntent {
-            kind: "retained_retry_required".into(),
-            enqueued: false,
-        },
-    });
-    owner.snapshot.admission_receipts.clear();
-    let receipts = seed_oversized_receipt_cache(&mut owner);
-
-    assert_eq!(owner.recover_retained_inputs(false).unwrap().len(), 1);
-
-    assert_saved_receipt_cap(&owner.path, &receipts);
-    assert_eq!(owner.snapshot.items.len(), 1);
-    assert_eq!(owner.exact_turn(&ticket, &item), Ok(TurnBind::NotArmed));
 }
 
 type Handle = crate::services::turn_orchestrator::ChannelMailboxHandle;

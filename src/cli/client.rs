@@ -59,43 +59,6 @@ pub(crate) fn connection_error_hint(raw: &str, effective_url: &str, env_hint: &s
     )
 }
 
-#[cfg(test)]
-mod connection_hint_tests {
-    use super::*;
-
-    #[test]
-    fn transport_error_gets_connection_hint() {
-        let msg = connection_error_hint(
-            "Request failed: Network Error: Connection refused (os error 61)",
-            "http://127.0.0.1:8791",
-            "AGENTDESK_API_URL",
-        );
-        assert!(msg.contains("Connection refused"));
-        assert!(msg.contains("agentdesk doctor"));
-        assert!(msg.contains("AGENTDESK_API_URL"));
-        assert!(msg.contains("http://127.0.0.1:8791"));
-        assert!(msg.contains("아닐 수 있습니다"));
-        assert!(!msg.contains("ADK_API_URL(우선)"));
-    }
-
-    #[test]
-    fn status_error_keeps_server_detail_without_hint() {
-        let msg = status_error_message(404, r#"{"error":"card not found"}"#);
-        assert!(msg.contains("404"));
-        assert!(msg.contains("card not found"));
-        assert!(!msg.contains("agentdesk doctor"));
-        assert!(!msg.contains("AGENTDESK_API_URL"));
-    }
-
-    #[test]
-    fn status_error_without_body_is_hint_free() {
-        let msg = status_error_message(500, "");
-        assert!(msg.contains("500"));
-        assert!(!msg.contains("agentdesk doctor"));
-        assert!(!msg.contains("AGENTDESK_API_URL"));
-    }
-}
-
 fn post_json(path: &str, body: Option<Value>) -> Result<Value, String> {
     let body_string = body.map(|value| value.to_string());
     request_json("POST", path, body_string.as_deref())

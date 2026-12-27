@@ -38,7 +38,15 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
         loaded.config
     };
 
-    crate::db::prompt_manifests::install_retention_config(config.prompt_manifest_retention.clone());
+    let retention = &config.prompt_manifest_retention;
+    let cap = |visibility| {
+        retention
+            .enabled
+            .then(|| retention.cap_for(visibility))
+            .flatten()
+    };
+    use crate::config::PromptManifestVisibilityKind::{AdkProvided, UserDerived};
+    crate::db::prompt_manifests::install_retention_config(cap(AdkProvided), cap(UserDerived));
     crate::services::provider_hosting::install_provider_hosting_config(&config);
 
     Ok(BootstrapState { config })
@@ -162,8 +170,8 @@ pub(crate) async fn prepare_session_hosts_boot(
     use crate::config::session_hosts::{approval_store::FileApprovalStore, migration};
     migration::select_for_boot(
         candidate,
-        &FileApprovalStore::runtime(),
-        &migration::PgRows(pool),
+        &FileApprovalStore::runtime(crate::services::discord::runtime_store::atomic_write),
+        &crate::services::settings::startup::PgRows(pool),
     )
     .await
 }
@@ -217,6 +225,7 @@ pub(crate) async fn prepare_dcserver_boot(
     crate::config_live_reload::start(
         crate::config::resolved_config_path(),
         config.config_hot_reload,
+        crate::services::tui_o::channel_policy::writer_boot,
     )
 }
 

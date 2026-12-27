@@ -12,7 +12,6 @@ enum_labels!(
         TooLarge => "too_large",
         UnsupportedType => "unsupported_type",
         ExternalRef => "external_ref",
-        NotConfirmed => "not_confirmed",
     }
     pub(crate) fn as_str(self) -> &'static str
 );
@@ -30,46 +29,45 @@ pub(crate) enum ImageBody {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolImage {
     pub(crate) call_id: String,
-    pub(crate) index: usize,
     pub(crate) body: ImageBody,
 }
 
 pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage> {
-    let results = match provider {
-        ShadowProvider::Claude => claude_results(record),
-        ShadowProvider::Codex => codex_result(record).into_iter().collect(),
-    };
-    numbered(results)
+    let payload = &record["payload"];
+    match (provider, str_at(record, "type")) {
+        (ShadowProvider::Claude, Some("user")) => claude_parts(record, "tool_result")
+            .flat_map(|item| {
+                let call_id = str_at(item, "tool_use_id");
+                images_of(call_id, item.get("content"), "image", claude_image)
+            })
+            .collect(),
+        (ShadowProvider::Codex, Some("response_item"))
+            if matches!(
+                str_at(payload, "type"),
+                Some("function_call_output" | "custom_tool_call_output")
+            ) =>
+        {
+            let call_id = str_at(payload, "call_id");
+            images_of(call_id, payload.get("output"), "input_image", codex_image)
+        }
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) fn recorded(result: &Value) -> Vec<ToolImage> {
-    numbered(images_of(
+    images_of(
         str_at(result, "call_id"),
         result.get("content"),
         "image",
         |part| inline(str_at(part, "media_type"), str_at(part, "data")),
-    ))
+    )
 }
 
-pub(super) fn image_label(media_type: &str, sha256: &str) -> Option<(String, String)> {
-    let ext = media_type.strip_prefix("image/")?;
-    let filename = format!("{}.{ext}", &sha256[..12]);
-    let payload = format!("-# 🖼️ {filename}");
+pub(super) fn image_label(mime: &str, hash: &str, text: Option<&str>) -> Option<(String, String)> {
+    let ext = mime.strip_prefix("image/")?;
+    let filename = format!("{}.{ext}", &hash[..12]);
+    let payload = format!("-# 🖼️ {}", text.unwrap_or("도구 이미지"));
     Some((filename, payload))
-}
-
-fn numbered<'a>(results: impl IntoIterator<Item = (&'a str, Vec<ImageBody>)>) -> Vec<ToolImage> {
-    let images = results.into_iter().flat_map(|(call_id, bodies)| {
-        bodies
-            .into_iter()
-            .enumerate()
-            .map(move |(index, body)| ToolImage {
-                call_id: call_id.to_owned(),
-                index,
-                body,
-            })
-    });
-    images.collect()
 }
 
 pub(crate) fn opened_uploads(
@@ -83,20 +81,15 @@ pub(crate) fn opened_uploads(
             .then_some(ShownUploads::All)
     };
     match provider {
-        ShadowProvider::Claude => {
-            let items = record.pointer("/message/content").and_then(Value::as_array);
-            let calls = items.into_iter().flatten().filter(|item| {
-                str_at(item, "type") == Some("tool_use") && str_at(item, "name") == Some("Read")
-            });
-            calls
-                .filter_map(|call| {
-                    Some((
-                        str_at(call, "id")?,
-                        opened(call.get("input")?, "file_path")?,
-                    ))
-                })
-                .collect()
-        }
+        ShadowProvider::Claude => claude_parts(record, "tool_use")
+            .filter(|item| str_at(item, "name") == Some("Read"))
+            .filter_map(|call| {
+                Some((
+                    str_at(call, "id")?,
+                    opened(call.get("input")?, "file_path")?,
+                ))
+            })
+            .collect(),
         ShadowProvider::Codex => {
             let call = record.get("payload").unwrap_or(&Value::Null);
             let uploads = match (str_at(call, "type"), str_at(call, "name")) {
@@ -116,33 +109,34 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-fn images_of<'a>(
-    call_id: Option<&'a str>,
-    parts: Option<&'a Value>,
-    image_type: &str,
-    body: fn(&Value) -> ImageBody,
-) -> Option<(&'a str, Vec<ImageBody>)> {
-    let call_id = call_id.filter(|id| !id.is_empty())?;
-    let parts = parts?.as_array()?.iter();
-    let bodies: Vec<ImageBody> = parts
-        .filter(|part| str_at(part, "type") == Some(image_type))
-        .map(body)
-        .collect();
-    (!bodies.is_empty()).then_some((call_id, bodies))
+fn claude_parts<'a>(record: &'a Value, kind: &str) -> impl Iterator<Item = &'a Value> {
+    record
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |item| str_at(item, "type") == Some(kind))
 }
 
-fn claude_results(record: &Value) -> Vec<(&str, Vec<ImageBody>)> {
-    if str_at(record, "type") != Some("user") {
+fn images_of(
+    call_id: Option<&str>,
+    parts: Option<&Value>,
+    image_type: &str,
+    body: fn(&Value) -> ImageBody,
+) -> Vec<ToolImage> {
+    let Some(call_id) = call_id.filter(|id| !id.is_empty()) else {
         return Vec::new();
-    }
-    let items = record.pointer("/message/content").and_then(Value::as_array);
-    let results = items.into_iter().flatten();
-    let results = results.filter(|item| str_at(item, "type") == Some("tool_result"));
-    let images = results.filter_map(|item| {
-        let call_id = str_at(item, "tool_use_id");
-        images_of(call_id, item.get("content"), "image", claude_image)
-    });
-    images.collect()
+    };
+    parts
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|part| str_at(part, "type") == Some(image_type))
+        .map(|part| ToolImage {
+            call_id: call_id.to_owned(),
+            body: body(part),
+        })
+        .collect()
 }
 
 fn claude_image(part: &Value) -> ImageBody {
@@ -152,19 +146,6 @@ fn claude_image(part: &Value) -> ImageBody {
         Some("url" | "file") => ImageBody::Omitted(OmitReason::ExternalRef),
         _ => ImageBody::Omitted(OmitReason::UnsupportedType),
     }
-}
-
-fn codex_result(record: &Value) -> Option<(&str, Vec<ImageBody>)> {
-    let payload = record.get("payload")?;
-    let output = matches!(
-        (str_at(record, "type"), str_at(payload, "type")),
-        (
-            Some("response_item"),
-            Some("function_call_output" | "custom_tool_call_output")
-        )
-    );
-    let call_id = output.then(|| str_at(payload, "call_id")).flatten();
-    images_of(call_id, payload.get("output"), "input_image", codex_image)
 }
 
 fn codex_image(part: &Value) -> ImageBody {

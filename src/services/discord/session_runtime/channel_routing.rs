@@ -681,6 +681,20 @@ pub async fn checked_thread_parent(
     Ok(parent)
 }
 
+pub async fn read_thread_parent(
+    http: &serenity::Http,
+    thread: ChannelId,
+) -> Result<Option<ChannelId>, serenity::Error> {
+    use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
+    match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
+        serenity::Channel::Guild(channel) if channel.id == thread => {
+            remember_channel_identity(&channel);
+            Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))
+        }
+        _ => Ok(None),
+    }
+}
+
 pub fn interaction_binding(
     channel_id: serenity::ChannelId,
     payload: Option<&serenity::PartialChannel>,

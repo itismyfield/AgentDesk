@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
 use crate::services::codex_tui::execution_end::hosted as codex_end;
+use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -47,7 +48,9 @@ pub(in super::super) async fn route_clear(
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
+    let relayed = uses_relay(provider, channel.get());
     let hosted = !existing_only
+        && !relayed
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
         && host_decision_of(shared, provider, channel.get())
@@ -76,7 +79,7 @@ pub(in super::super) async fn route_clear(
         settlement
             .clear_fence()
             .is_some_and(|clear| !clear.confirmed())
-            || !existing_only
+            || !(existing_only || relayed)
                 && (hosted
                     || settlement.attempts().any(|(_, attempt)| {
                         attempt.attribution.is_some() && attempt.phase.awaits_native_clear()
@@ -140,7 +143,7 @@ async fn settle_episode(
     owner: &ChannelOwner,
     fence: &ClearFence,
     retired: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if let Some(episode) = &fence.episode {
         let pending = owner
             .lock()
@@ -148,7 +151,10 @@ async fn settle_episode(
             .settlement()
             .attempt(&episode.attempt)
             .is_some_and(|a| a.phase.unresolved());
-        if pending && (retired || !fence.cancel_after_host()) {
+        if pending && !retired && fence.cancel_after_host() {
+            return Ok(true);
+        }
+        if pending {
             ports.settle_if_answered(owner, &episode.attempt).await;
             cancel_captured(owner, &episode.attempt).await?;
         }
@@ -162,7 +168,7 @@ async fn settle_episode(
             ack(&mut state, ClearAck::Cancelled).await?;
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 fn targets_input(
@@ -332,27 +338,14 @@ pub(in super::super) async fn settle(
     let persistence = shared.queue_persistence_context(provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let mut state = owner.lock().await;
-    if idle_only
-        && state
-            .settlement()
-            .clear_fence()
-            .is_some_and(|clear| !clear.confirmed())
-    {
+    let clear = state.settlement().clear_fence();
+    if idle_only && clear.is_some_and(|clear| !clear.confirmed()) {
         return Err("clear in progress".into());
     }
-    if existing_only
-        && let Some(clear) = state
-            .settlement()
-            .clear_fence()
-            .filter(|clear| clear.confirmed())
-    {
+    if existing_only && let Some(clear) = clear.filter(|clear| clear.confirmed()) {
         return Ok(clear.clone());
     }
-    if state
-        .settlement()
-        .clear_fence()
-        .is_none_or(|clear| clear.confirmed())
-    {
+    if clear.is_none_or(ClearProgress::confirmed) {
         let current = mailbox
             .try_snapshot()
             .await
@@ -495,7 +488,7 @@ pub(in super::super) async fn settle(
             receipt.await;
         }
         let protected = episode.as_ref().map(|ep| &ep.attempt);
-        if recover_ended(shared, channel, owner, Some((&lookup, protected)))
+        if recover_ended(shared, channel, owner, Some((&lookup, protected)), None)
             .await?
             .is_none()
         {
@@ -593,7 +586,7 @@ pub(in super::super) async fn settle(
         .host
         .as_ref()
         .is_some_and(|host| host.execution.state == HostedState::Retired);
-    settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired).await?;
+    let pending = settle_episode(NativeEffectPorts::new(shared), owner, &fence, retired).await?;
     let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
     let transition = if let Some(episode) = &fence.episode
         && effects_pending
@@ -636,19 +629,15 @@ pub(in super::super) async fn settle(
         return Err("native clear selector not confirmed".into());
     }
     let current = progress(&state, fence.request)?;
-    let finished_host = current
-        .host_result()
-        .cloned()
-        .or_else(|| match &fence.host {
-            None => Some(ClearHostResult::VerifiedAbsent),
-            Some(_) if current.selector_result() == Some(SelectorResult::Superseded) => {
-                Some(ClearHostResult::Superseded)
-            }
-            Some(host) if host.execution.state == HostedState::Retired => {
-                Some(ClearHostResult::ExactEnd(Box::new(host.clone())))
-            }
-            _ => None,
-        });
+    let finished_host = match (current.host_result(), &fence.host) {
+        (Some(result), _) => Some(result.clone()),
+        (_, None) => Some(ClearHostResult::VerifiedAbsent),
+        _ if current.selector_result() == Some(SelectorResult::Superseded) => {
+            Some(ClearHostResult::Superseded)
+        }
+        (_, Some(host)) if retired => Some(ClearHostResult::ExactEnd(Box::new(host.clone()))),
+        _ => None,
+    };
     drop(state);
     if let Some(result) = finished_host {
         commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
@@ -664,8 +653,12 @@ pub(in super::super) async fn settle(
             session_key: host.locator,
             execution_nonce: host.execution.execution_nonce,
         }
-        .after_retire(|_| async { TerminationResult::Retired })
-        .for_clear();
+        .after_retire(|_| async { TerminationResult::Retired });
+        let request = if existing_only && pending {
+            request.confirm_clear()
+        } else {
+            request.for_clear()
+        };
         match terminate_explicit_session(request, shared.clone(), pool).await {
             TerminationResult::Retired => {}
             result => return Err(result.outcome().1),

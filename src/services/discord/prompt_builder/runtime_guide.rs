@@ -74,8 +74,7 @@ impl<'a> PromptViewModel<'a> {
         BINDING
             .replace_all(template, |captures: &Captures<'_>| {
                 self.bindings()
-                    .lookup(&captures[1], None)
-                    .flatten()
+                    .lookup(&captures[1])
                     .unwrap_or(&captures[0])
                     .to_owned()
             })

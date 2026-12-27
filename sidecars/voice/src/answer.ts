@@ -20,12 +20,11 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   let text = '', prefix = '', completed = false, usage: Usage | undefined
   let first: Promise<Synthesis> | undefined
   async function speak(part: string): Promise<Synthesis> {
-    const result = await synthesize(scope, u, config, part, io, cancellation)
-    if ('clip' in result) {
-      if (!scope.accepts(u) || cancellation.aborted) return { error: 'cancelled' }
-      try { timing.firstClipMs ??= performance.now() - start; play(result.clip) } catch { return { error: 'external' } }
-    }
-    return result
+    return synthesize(scope, u, config, part, io, cancellation, clip => {
+      if (!scope.accepts(u) || cancellation.aborted) return
+      timing.firstClipMs ??= performance.now() - start
+      play(clip)
+    })
   }
   try {
     const request: InteractionRequest = {
@@ -36,7 +35,8 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
     }
     const { signal, settle } = scope.begin(u, config.model, request, cancellation)
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
-      if (signal.aborted || !scope.accepts(u) || evt.type === 'error') break
+      if (evt.type === 'error') { settle(undefined, evt.status); break }
+      if (signal.aborted || !scope.accepts(u)) break
       if (evt.type === 'text') {
         if (evt.text) timing.firstTextMs ??= performance.now() - start
         text += evt.text

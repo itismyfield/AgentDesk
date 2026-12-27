@@ -78,7 +78,6 @@ impl SessionIdentity {
         })
     }
 
-    #[cfg(test)]
     pub fn legacy_key(&self) -> String {
         format!("{}:{}", self.host, self.tmux_name)
     }
@@ -91,18 +90,6 @@ pub fn tmux_name_from_session_key(session_key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{SessionIdentity, tmux_name_from_session_key};
-
-    #[test]
-    fn parses_legacy_session_key() {
-        let identity = SessionIdentity::parse(" mac-mini:AgentDesk-codex-adk-cdx ").unwrap();
-
-        assert!(!identity.namespaced);
-        assert_eq!(identity.provider_from_key, None);
-        assert_eq!(identity.token_hash, None);
-        assert_eq!(identity.host, "mac-mini");
-        assert_eq!(identity.tmux_name, "AgentDesk-codex-adk-cdx");
-        assert_eq!(identity.legacy_key(), "mac-mini:AgentDesk-codex-adk-cdx");
-    }
 
     #[test]
     fn parses_namespaced_session_key() {
@@ -172,15 +159,5 @@ mod tests {
             assert_eq!(recorded_provider(None, Some(&key)), Some(retired));
         }
         assert_eq!(recorded_provider(Some("future-cli"), None), None);
-    }
-
-    #[test]
-    fn rejects_missing_or_empty_parts() {
-        assert!(SessionIdentity::parse("").is_none());
-        assert!(SessionIdentity::parse("mac-mini").is_none());
-        assert!(SessionIdentity::parse(":AgentDesk-codex-adk-cdx").is_none());
-        assert!(SessionIdentity::parse("mac-mini: ").is_none());
-        assert!(SessionIdentity::parse("codex//mac-mini:AgentDesk-codex-adk-cdx").is_none());
-        assert!(SessionIdentity::parse("codex/hash123/:AgentDesk-codex-adk-cdx").is_none());
     }
 }

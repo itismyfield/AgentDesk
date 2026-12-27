@@ -50,6 +50,7 @@ fn missing_writer_admission(
 #[derive(Default)]
 struct Selection {
     session: Option<String>,
+    trusted: bool,
     binding: Option<BindingEvent>,
     target: Option<Approval>,
     renumbered: Option<events::SourceId>,
@@ -73,6 +74,7 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
+#[path = "handoff/resume.rs"]
 mod resume;
 use crate::services::claude_tui::transcript_tail::previous_transcript_path;
 use resume::{Decision, operator_claude_cwd};
@@ -177,7 +179,7 @@ fn resumed_session(
     };
     let logical = &turn.owner.logical_key;
     let profile = &overlay.profile_id;
-    if session_host::terminal_choice::registration(turn.channel_id).is_none()
+    if !selected.trusted
         && !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)?
     {
         return Ok(lost(session, Lost::OtherAccount));
@@ -317,7 +319,7 @@ pub(crate) fn launch_on<T: Seat>(
             crate::services::claude_tui::owner_input::original_identity(),
         ),
     };
-    let (clear_generation, fence, observed, plan, operator) = runtime
+    let (clear_generation, fence, observed, plan, operator, streamed) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
                 .await
@@ -336,7 +338,9 @@ pub(crate) fn launch_on<T: Seat>(
             let operator = resume_plan::load_operator_target_pg(turn.pool, &row)
                 .await
                 .map_err(|error| error.to_string())?;
-            Ok((generation, fence, row, plan, operator))
+            let ids = row.provider_session_ids(turn.pool).await?;
+            let native = ids.and_then(|ids| ids.raw_provider_session_id);
+            Ok((generation, fence, row, plan, operator, native))
         })
         .map_err(|e| launch_error("resume_fence", e))?;
     let channel = turn.channel_id;
@@ -380,12 +384,21 @@ pub(crate) fn launch_on<T: Seat>(
         let target = (turn.pool, turn.channel_id);
         announce_hosted(runtime, target, &spent.session, Lost::Unresumable);
     }
-    let (selected, decision) = if let Some(intent) = &registered {
+    let streamed = streamed.filter(|_| {
+        matches!(&observed.record, HostedRecord::Known(prior) if prior.is_recorded())
+            && operator.is_none()
+            && !turn.force_fresh
+            && fence.is_none()
+    });
+    let given = registered.as_ref().map(|intent| &intent.native_session);
+    let trusted = given.is_some() || streamed.is_some();
+    let (selected, decision) = if let Some(native) = given.or(streamed.as_ref()) {
         let records = events::records_strict(channel)
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("{e:?}"))?;
         let selected = Selection {
-            session: Some(intent.native_session.clone()),
+            session: Some(native.clone()),
+            trusted,
             binding: bound_event(&records, logical).cloned(),
             ..Default::default()
         };
@@ -428,7 +441,9 @@ pub(crate) fn launch_on<T: Seat>(
             .map_err(|e| launch_error("fresh_session", e))?
             .session_id
     };
-    if T::moved(channel).is_some_and(|moved| moved.native_session != session_id) {
+    if session_host::terminal_choice::switch_mode(channel).is_none()
+        && T::moved(channel).is_some_and(|moved| moved.native_session != session_id)
+    {
         let why = format!("session {session_id} is not the conversation being moved");
         return Err(launch_error("moved_session", why));
     }
@@ -517,7 +532,7 @@ pub(crate) fn launch_on<T: Seat>(
                         events::codex::source_file_matches(file)
                             && (!approved || verified_file(file, None).ok().flatten().is_some())
                             && (operator_approved
-                                || registered.is_some()
+                                || trusted
                                 || crate::services::tmux_common::claude_session_auth_matches(
                                     &owner,
                                     &file.session_id,
@@ -817,7 +832,7 @@ impl PriorExecution<'_> {
         if nonce.is_some_and(|nonce| self.retired(nonce))
             || self.resumed_by_retired(logical, session)
         {
-            Some("herdr_retired")
+            Some("hosted_retired")
         } else if reboot_handoff && self.marked_before_boot(logical, nonce) {
             Some("host_rebooted")
         } else {
@@ -1753,7 +1768,7 @@ mod tests {
         };
         assert_eq!(
             prior.end_reason(log.logical, (Some("old-execution"), &session), true),
-            Some("herdr_retired")
+            Some("hosted_retired")
         );
         assert_eq!(
             select_session(log.channel, log.logical, None, &mut prior)

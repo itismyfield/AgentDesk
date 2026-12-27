@@ -18,7 +18,7 @@
 
 기준 SHA의 후보를 소진하면 재컴파일 없이 첫 부모를 따라 최대 30개 조상을 살핀다. 처음 다운로드한 조상 계획으로 한 번만 비교한다. 그 계획이 호환되지 않거나 아티팩트를 하나도 받지 못하면 실패한다. 경고와 단계 요약에 조상 SHA와 거리를 기록하고 요약에 run ID와 비교 시간을 남긴다.
 
-기준 소스에 누락된 모듈 파일이 없으면 조상 계획의 정적 Linux 시험을 기준 소스의 시험 ID와 ignore 상태로 갱신한다. 이미 착지한 이동·삭제·ignore 전환은 후속 PR의 손실로 세지 않는다. 소스에서 찾을 수 없는 조상 계획의 시험은 계속 비교한다. 기준 소스에 파일이 빠진 경우에는 조상 계획을 유지한다. 두 경우 모두 기준→head 소스에서 확인한 Linux 삭제·runnable→ignored도 손실로 센다. 조상 비교는 조상 계획이나 base 소스 인벤토리에 나타나지 않는 시험(조상 이후 추가되었거나 다시 runnable이 된 매크로 생성 시험 등)의 삭제·ignore 전환을 놓칠 수 있다. base 소스 판독은 head를 먼저 엄격히 읽고, base에서는 없는 `mod`·`include!` 대상 파일만 허용한다. 그때도 `src/` 아래 시험 파일이 crate root에서 도달 불가능해지면 비교하지 않고 실패한다(누락된 부모 아래 시험 파일이 남은 정상 복원도 자동 통과 범위에서 빠진다). 단계가 실패하면 summary 끝에 멈춘 단계(`sources`·`main-baseline`·`ancestor-baseline`·`diff`)를 적어, base 탓과 head 쪽 손실을 구분한다. 시험 worker는 이 job을 기다리지 않고, `CI required`가 N의 하나로 그 성공을 요구한다. 기준 SHA의 계획을 쓸 때 Linux 삭제·runnable→ignored는 두 계획으로 판정한다. macOS·Windows의 삭제와 runnable→ignored(`#[ignore]`, `#[ignore = "…"]`, `#[cfg_attr(<cfg>, ignore)]`를 플랫폼별로 판정)는 `rust_test_sources.py removed`로 base·head 소스를 비교해 찾는다. 판정할 수 없는 cfg나 ignore는 실패한다. 소스의 ignore 판정은 각 플랫폼 `compare`가 실제 nextest 목록의 ignored 표시와 대조한다(`ignore_mismatch`). 삭제 사유는 `scripts/ci/test-removal-justifications.txt`에 `<binary-id> <test> | removed | <이유>`로 쓴다. 같은 이유로 지우는 시험은 `mod::tests::*`나 `mod::tests::old_*`처럼 이름 접두사로 묶어도 된다. 일부 시험이 남아도 삭제된 시험에 적용한다. `runnable->ignored`는 정확한 시험 ID가 필요하다. 사유가 없는 손실은 실패하고, 손실이나 지속 중인 플랫폼 제외에 해당하지 않는 행은 경고한다. 보고 전용 모드는 없다. 매크로가 만든 시험은 소스 대조가 보지 못한다.
+기준 소스에 누락된 모듈 파일이 없으면 조상 계획의 정적 Linux 시험을 기준 소스의 시험 ID와 ignore 상태로 갱신한다. 이미 착지한 이동·삭제·ignore 전환은 후속 PR의 손실로 세지 않는다. 소스에서 찾을 수 없는 조상 계획의 시험은 계속 비교한다. 기준 소스에 파일이 빠진 경우에는 조상 계획을 유지한다. 두 경우 모두 기준→head 소스에서 확인한 Linux 삭제·runnable→ignored도 손실로 센다. 조상 비교는 조상 계획이나 base 소스 인벤토리에 나타나지 않는 시험(조상 이후 추가되었거나 다시 runnable이 된 매크로 생성 시험 등)의 삭제·ignore 전환을 놓칠 수 있다. base 소스 판독은 head를 먼저 엄격히 읽고, base에서는 없는 `mod`·`include!` 대상 파일만 허용한다. 그때도 `src/` 아래 시험 파일이 crate root에서 도달 불가능해지면 비교하지 않고 실패한다(누락된 부모 아래 시험 파일이 남은 정상 복원도 자동 통과 범위에서 빠진다). 단계가 실패하면 summary 끝에 멈춘 단계(`sources`·`main-baseline`·`ancestor-baseline`·`diff`)를 적어, base 탓과 head 쪽 손실을 구분한다. 시험 worker는 이 job을 기다리지 않고, `CI required`가 N의 하나로 그 성공을 요구한다. 기준 SHA의 계획을 쓸 때 Linux 삭제·runnable→ignored는 두 계획으로 판정한다. macOS·Windows의 삭제와 runnable→ignored(`#[ignore]`, `#[ignore = "…"]`, `#[cfg_attr(<cfg>, ignore)]`를 플랫폼별로 판정)는 `rust_test_sources.py removed`로 base·head 소스를 비교해 찾는다. 판정할 수 없는 cfg나 ignore는 실패한다. 소스의 ignore 판정은 각 플랫폼 `compare`가 실제 nextest 목록의 ignored 표시와 대조한다(`ignore_mismatch`). 삭제 사유는 `scripts/ci/test-removals/<조각 이름>.txt`에 `<binary-id> <test> | removed | <이유>`로 쓴다. 같은 이유로 지우는 시험은 `mod::tests::*`나 `mod::tests::old_*`처럼 이름 접두사로 묶어도 된다. 일부 시험이 남아도 삭제된 시험에 적용한다. `runnable->ignored`는 정확한 시험 ID가 필요하다. 사유가 없는 손실은 실패하고, 손실이나 지속 중인 플랫폼 제외에 해당하지 않는 행은 경고한다. 보고 전용 모드는 없다. 매크로가 만든 시험은 소스 대조가 보지 못한다.
 
 **주석 전용 PR.** `ci-pr.yml`의 `changes` job은 `scripts/ci/comment_only_gate.py`로
 PR이 주석만 바꾼 `.rs`(+ 어떤 path filter도 고르지 않는 `*.md`)인지 판정한다. 참이면
@@ -117,8 +117,6 @@ green으로 바뀌지 않는다"고 적었고, 그 전칭은 **실측으로 반�
    그 잔여에서 **빠진 것은 판정 단어 뒤가 word 문자인 경우**다. 경계가 아예 없던
    시절 `okhttp: connect`·`FAILED_upload_error`는 판정으로 읽혔으나,
    `VERDICT_AT_START`의 lookahead `(?=ok|FAILED|ignored|\W|$)`가 둘을 거부한다.
-   `tests/test_run_test_lane_5185.sh` §4g가 세 방향을 핀한다 — 4g-1이 `okhttp:`
-   거부, 4g-2가 `FAILED_upload_error` 거부, 4g-3이 `okok`의 두 판정 파싱 유지.
 
    **`\b` 형태의 워드 경계는 여기서 유일하게 배제된 형태다**: `ok` 뒤의 `\b`는
    다음 문자가 non-word이기를 요구하는데, 이 파서가 존재하는 이유인 병합 write
@@ -170,7 +168,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 (`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. Main의
 12개 worker의 실행 의존성은 `rust_build` 하나다. 소스 배선은 병렬 `scripts_contracts`에서
 검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 Main은 `test_inventory`, PR은 `base_compare`에서 실행한다. 시험 삭제나
-`#[ignore]` 전환은 `scripts/ci/test-removal-justifications.txt`에 종류에 맞는 사유가 있어야 통과한다.
+`#[ignore]` 전환은 `scripts/ci/test-removals/<조각 이름>.txt`에 종류에 맞는 사유가 있어야 통과한다.
 
 ### Gate ↔ 실제 커맨드
 
@@ -211,9 +209,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 판정할 때 N(nextest 실행)을 요구할지만 정한다. `ci-main.yml`은 #5232 R3 에서
 `changes` job과 그 `needs:`/`if:` 를 함께 제거해 위 Always-on 으로 옮겼다. main 쪽 필터가
 "유실됐다"고 판단해 그것들을 복원하면 `services::hang_forensics::tests` 와
-`services::health_diagnostics::tests` 가 main 에서 다시 조용히 미실행된다 —
-`tests/test_high_risk_recovery_path_filter.py` 가 그 복원과 이 문서 Always-on 목록의 이탈을
-양방향으로 red 로 만든다.
+`services::health_diagnostics::tests` 가 main 에서 다시 조용히 미실행된다.
 
 필터 패턴 목록의 정본은 `ci-pr.yml`의 `changes` job `Detect changed areas` step 의
 `filters:` 하나이며 여기에 사본을 두지 않는다 — 낡은 사본이 이 절을 한 번 거짓으로
@@ -248,13 +244,13 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 ### Script checks 샤드
 
-- 검사 등록은 `scripts/ci/checks.d/<NNNN>-<이름>.sh` 한 파일에 `if run_check <shard> "<title>"; then … fi` 블록 하나씩 둔다. `ci-script-checks.sh`는 공용 러너(Python 확인·샤드 선택·시간 기록·실패 보고)만 갖고, 끝에서 `checks.d/*.sh`를 파일 이름 순서로 `source`한다. 검사 하나를 더하려면 새 파일 하나만 만들고 네 자리 숫자 접두사로 실행 순서를 정한다(러너 수정 없음). 제목은 전체에서 유일해야 하고 파일 밖 명령·파일당 두 블록은 `tests/test_ci_script_checks_registry.py`가 막는다. PR 변경 경로로 건너뛸 수 있는 자체 시험은 같은 파일 블록 안에 `# self-test-inputs: <glob> …` 한 줄로 입력을 선언한다(`@script-tests`·`@user-feature-map`은 `scripts/ci/script_check_inputs.py`의 공용 묶음). 이 선언이 PR 입력 선택과 nightly 자체 시험 실행(`SCRIPT_CHECK_SELF_TESTS_ONLY=1`)을 함께 정한다.
+- 검사 등록은 `scripts/ci/checks.d/<NNNN>-<이름>.sh` 한 파일에 `if run_check <shard> "<title>"; then … fi` 블록 하나씩 둔다. `ci-script-checks.sh`는 공용 러너(Python 확인·샤드 선택·시간 기록·실패 보고)만 갖고, 끝에서 `checks.d/*.sh`를 파일 이름 순서로 `source`한다. 검사 하나를 더하려면 새 파일 하나만 만들고 네 자리 숫자 접두사로 실행 순서를 정한다(러너 수정 없음). 제목은 전체에서 유일해야 한다. PR 변경 경로로 건너뛸 수 있는 자체 시험은 같은 파일 블록 안에 `# self-test-inputs: <glob> …` 한 줄로 입력을 선언한다(`@script-tests`는 `scripts/ci/script_check_inputs.py`의 공용 묶음). 이 선언이 PR 입력 선택과 nightly 자체 시험 실행(`SCRIPT_CHECK_SELF_TESTS_ONLY=1`)을 함께 정한다.
 - PR CI는 각 검사를 `run_check` 블록으로 `guards`·`contracts`·`cargo`·`windows` 중 하나에 고정한다. 별도 잡(`scripts_guards`, `scripts_contracts`, `scripts_windows`, `cargo`는 `scripts`)이 `SCRIPT_CHECK_SHARD`로 자기 샤드를 실행한다. Rust toolchain·캐시는 `cargo`·`windows` 잡에 있다. `check-ci-runner-hardening.sh`는 샤드 잡의 실행 구조와 시간 한도(`guards` 45분, `contracts` 60분, `windows` 12분)를 검사한다.
 - 러너는 선택된 검사를 동시에 최대 4개(`SCRIPT_CHECK_JOBS`) 실행한다. 검사마다 임시 폴더·stdout·stderr·실패 기록이 따로 있고, 로그(건너뛴 검사 포함)와 `FAILED_CHECKS`는 파일 이름 순서로 나온다. 앞 검사가 아직 도는 동안 뒤 검사가 실패하면 그 로그를 stderr에 먼저 한 번 더 남긴다. 같은 포트·생성 문서·cargo target을 쓰는 검사는 파일 블록 안에 `# serial-group: <이름> …`을 선언하며, 같은 이름끼리는 파일 순서대로 하나씩 돈다. 여러 검사를 함께 돌릴 때 검사 안쪽 병렬 수(`SCRIPT_CHECK_INNER_JOBS`) 기본값은 2다.
 - 샤드가 없는 검사(`banner`만 연 검사)와 모르는 샤드 이름은 모든 샤드·목록 실행에서 실패한다. `run_check` 블록 밖 최상위 명령은 DEBUG trap이 실행 전에 막지만, 바로 앞 블록을 소유한 샤드에서는 그 블록 안으로 간주돼 실행된다. 다른 샤드와 목록 실행은 실패하므로 보장은 `CI required`의 `Script checks` 하위 판정이 FAIL이 되는 것이다. `SCRIPT_CHECK_LIST=1`은 `shard<TAB>title` 목록만 출력하고, `--shard <name>` 또는 `SCRIPT_CHECK_SHARD`로 선택하며, 둘 다 미설정인 로컬 실행은 전 검사를 돈다.
 - 이 가드가 `Script checks` 하위 판정(곧 `CI required`)을 FAIL로 만드는 것은 배정 누락·미등록 banner·목록 밖 추가 명령이다. 등록된 검사 본문을 조건으로 건너뛰는 형태(`if run_check … && false; then`, 본문 안 `if false`)는 기계로 막지 않으며 리뷰 대상이다.
-- 배포 후보 CI(`ci-main.yml`, `workflow_dispatch`)도 같은 네 샤드를 별도 잡에서 병렬 실행한다. 네 잡은 main 전용 env(`GFP_EVENT_NAME`·`GFP_REPOSITORY`·`GFP_CANDIDATE_SHA`, `TEST_LANE_BASELINE_REF=HEAD^1`)를 공유한다. 생성한 statechart index와 user feature map은 두 워크플로 모두 `contracts` 잡이 업로드한다. main의 배포 게이트는 run 전체 결론을 읽으므로 모든 샤드가 통과해야 한다. `check-ci-runner-hardening.sh`가 잡 집합·env·업로드 위치를 검사한다.
-- `CI required`의 `Script checks` 하위 판정은 네 샤드 잡에서 모두 success를 요구한다. `tests/test_ci_script_check_shards.py`가 샤드별 검사 목록의 합집합과 관문 집계를 검증한다.
+- 배포 후보 CI(`ci-main.yml`, `workflow_dispatch`)도 같은 네 샤드를 별도 잡에서 병렬 실행한다. 네 잡은 main 전용 env(`GFP_EVENT_NAME`·`GFP_REPOSITORY`·`GFP_CANDIDATE_SHA`, `TEST_LANE_BASELINE_REF=HEAD^1`)를 공유한다. main의 배포 게이트는 run 전체 결론을 읽으므로 모든 샤드가 통과해야 한다. `check-ci-runner-hardening.sh`가 잡 집합·env·업로드 위치를 검사한다.
+- `CI required`의 `Script checks` 하위 판정은 네 샤드 잡에서 모두 success를 요구한다.
 - 로컬에서 `python3` 이 3.10 이하이면 `PYTHON=/path/to/python3.11 ./scripts/ci-script-checks.sh` 로 같은 정책을 재현한다. 지원하지 않는 Python 은 check 본문 실행 전에 명확한 오류로 실패해야 한다.
 
 ## 3. High-risk recovery lane test axes

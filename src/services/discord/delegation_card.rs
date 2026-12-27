@@ -99,8 +99,8 @@ pub(super) async fn component(
                     config.as_deref(),
                     bot_owner,
                     component.user.id.get(),
-                    component.channel_id,
-                    parent,
+                    component.channel_id.get(),
+                    parent.map(|parent| parent.get()),
                 );
                 click_reply(&Loopback, click, &origin, &actor).await
             }

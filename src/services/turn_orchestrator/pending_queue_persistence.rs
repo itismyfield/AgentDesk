@@ -9,6 +9,7 @@ use super::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::runtime_store::discord_pending_queue_root as pending_queue_root;
 
 pub(super) mod queue_store;
 pub(super) mod queued_recovery;
@@ -74,10 +75,6 @@ pub struct PendingQueueSourceTextSegment {
     pub(crate) text: String,
 }
 
-fn pending_queue_root() -> Option<PathBuf> {
-    crate::services::discord::runtime_store::discord_pending_queue_root()
-}
-
 pub fn pending_queue_file_path(
     provider: &ProviderKind,
     token_hash: &str,
@@ -121,11 +118,9 @@ pub struct PendingQueueTmpCleanupAudit {
 fn pending_queue_tmp_channel_id(path: &Path) -> Option<u64> {
     let file_name = path.file_name()?.to_str()?;
     let trimmed = file_name.strip_prefix('.').unwrap_or(file_name);
-    let channel_part = trimmed
+    let (channel_part, _) = trimmed
         .split_once(".json.")
-        .map(|(channel, _)| channel)
-        .or_else(|| trimmed.split_once(".json.tmp").map(|(channel, _)| channel))
-        .or_else(|| trimmed.split_once(".json").map(|(channel, _)| channel))?;
+        .or_else(|| trimmed.split_once(".json"))?;
     channel_part.parse().ok()
 }
 
@@ -156,7 +151,7 @@ pub(super) fn cleanup_stale_pending_queue_tmp_files_in_dir(
         let channel_id = pending_queue_tmp_channel_id(&path);
         let age = pending_queue_tmp_file_age(&path, now);
         let age_secs = age.map(|age| age.as_secs());
-        let should_remove = age.map(|age| age >= stale_after).unwrap_or(false);
+        let should_remove = age.is_some_and(|age| age >= stale_after);
 
         let (action, error) = if should_remove {
             match fs::remove_file(&path) {
@@ -175,35 +170,18 @@ pub(super) fn cleanup_stale_pending_queue_tmp_files_in_dir(
             error,
         };
         let ts = chrono::Local::now().format("%H:%M:%S");
+        let details = format_args!(
+            "PENDING-QUEUE-TMP: provider={} token_hash={token_hash} channel_id={:?} path='{}' age_secs={:?} action={}",
+            provider.as_str(),
+            audit.channel_id,
+            audit.path.display(),
+            audit.age_secs,
+            audit.action
+        );
         match audit.action {
-            "removed_stale" => tracing::warn!(
-                "  [{ts}] 🧹 PENDING-QUEUE-TMP: provider={} token_hash={} channel_id={:?} path='{}' age_secs={:?} action={}",
-                provider.as_str(),
-                token_hash,
-                audit.channel_id,
-                audit.path.display(),
-                audit.age_secs,
-                audit.action
-            ),
-            "remove_failed" => tracing::warn!(
-                "  [{ts}] ⚠ PENDING-QUEUE-TMP: provider={} token_hash={} channel_id={:?} path='{}' age_secs={:?} action={} error={:?}",
-                provider.as_str(),
-                token_hash,
-                audit.channel_id,
-                audit.path.display(),
-                audit.age_secs,
-                audit.action,
-                audit.error
-            ),
-            _ => tracing::info!(
-                "  [{ts}] 🧹 PENDING-QUEUE-TMP: provider={} token_hash={} channel_id={:?} path='{}' age_secs={:?} action={}",
-                provider.as_str(),
-                token_hash,
-                audit.channel_id,
-                audit.path.display(),
-                audit.age_secs,
-                audit.action
-            ),
+            "removed_stale" => tracing::warn!("  [{ts}] 🧹 {details}"),
+            "remove_failed" => tracing::warn!("  [{ts}] ⚠ {details} error={:?}", audit.error),
+            _ => tracing::info!("  [{ts}] 🧹 {details}"),
         }
         audits.push(audit);
     }
@@ -263,19 +241,6 @@ pub fn cleanup_stale_pending_queue_tmp_files_all_tokens() -> Vec<PendingQueueTmp
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn system_time_to_unix_millis(time: SystemTime) -> Option<u64> {
-    let millis = time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_millis();
-    u64::try_from(millis).ok()
-}
-
-fn system_time_from_unix_millis(millis: u64) -> Option<SystemTime> {
-    SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(millis))
-}
-
-#[cfg(any(test, feature = "test-support"))]
 fn created_at_wall_time_ms_from_instant(
     created_at: Instant,
     reference_wall_time: SystemTime,
@@ -285,14 +250,20 @@ fn created_at_wall_time_ms_from_instant(
         .checked_duration_since(created_at)
         .and_then(|age| reference_wall_time.checked_sub(age))
         .unwrap_or(reference_wall_time);
-    system_time_to_unix_millis(created_at_wall_time)
+    let millis = created_at_wall_time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    u64::try_from(millis).ok()
 }
+
 fn created_at_instant_from_wall_time_ms(
     created_at_wall_time_ms: Option<u64>,
     reference_wall_time: SystemTime,
     reference_instant: Instant,
 ) -> Instant {
-    let Some(created_at_wall_time) = created_at_wall_time_ms.and_then(system_time_from_unix_millis)
+    let Some(created_at_wall_time) = created_at_wall_time_ms
+        .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
     else {
         return reference_instant;
     };
@@ -305,6 +276,7 @@ fn created_at_instant_from_wall_time_ms(
             .unwrap_or(reference_instant),
     }
 }
+
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn pending_queue_item_from_intervention(
     intervention: &Intervention,
@@ -352,15 +324,11 @@ pub(super) fn pending_queue_item_from_intervention(
             reference_instant,
         ),
         queued_generation: intervention.queued_generation,
-        source_message_ids: if intervention.source_message_ids.is_empty() {
-            vec![intervention.message_id.get()]
-        } else {
-            intervention
-                .source_message_ids
-                .iter()
-                .map(|id| id.get())
-                .collect()
-        },
+        source_message_ids: intervention
+            .source_ids()
+            .iter()
+            .map(|id| id.get())
+            .collect(),
         source_message_queued_generations,
         source_text_segments,
         text: intervention.text.clone(),
@@ -513,42 +481,10 @@ pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::turn_orchestrator::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
-
-    struct EnvGuard;
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-        }
-    }
-
-    fn intervention(message_id: u64, text: &str, created_at: Instant) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: 1,
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at,
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
+    use crate::services::turn_orchestrator::test_support::make_intervention;
 
     #[test]
     fn persisted_created_at_wall_time_restores_original_age() {
-        let _lock = lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
         const SAVE_WALL_TIME_MS: u64 = 1_700_000_000_000;
         let created_at = Instant::now();
         let save_wall_time = SystemTime::UNIX_EPOCH + Duration::from_millis(SAVE_WALL_TIME_MS);
@@ -556,7 +492,7 @@ mod tests {
         let downtime = Duration::from_secs(7);
         let save_instant = created_at + original_age;
         let item = pending_queue_item_from_intervention(
-            &intervention(10, "same text", created_at),
+            &make_intervention(10, "same text", created_at),
             ChannelId::new(20),
             None,
             save_wall_time,

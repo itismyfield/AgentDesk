@@ -155,11 +155,7 @@ impl TurnViewReconciler {
         target: TurnViewTarget,
         identity: TurnViewIdentity,
     ) -> TurnViewDelivery {
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, "busy_inject_reaction"));
+        let current = self.current_view(shared, target, "busy_inject_reaction");
         let tracked = current.is_some();
         let owner = current.map(|entry| entry.owner).unwrap_or_else(|| {
             turn_view_owner_for_message(
@@ -197,11 +193,9 @@ impl TurnViewReconciler {
                 return delivery;
             }
         }
-        let observed = *provider == crate::services::provider::ProviderKind::Antigravity
-            || crate::services::discord::turn_presence::supervisor::observes(
-                provider,
-                target.channel_id.get(),
-            );
+        let channel = target.channel_id.get();
+        let observed = crate::services::session_host::surface_policy::uses_relay(provider, channel)
+            || crate::services::discord::turn_presence::supervisor::observes(provider, channel);
         self.note_busy_injected(shared, target, identity, observed)
             .await
     }

@@ -15,22 +15,28 @@ struct MaterializedFile {
     len: usize,
 }
 
+impl MaterializedFile {
+    fn upload_record(&self, path: &std::path::Path) -> String {
+        format!(
+            "[File uploaded] {} → {} ({} bytes)",
+            serde_json::json!(self.filename),
+            path.display(),
+            self.len
+        )
+    }
+}
+
 impl MaterializedUploads {
     pub fn has_materialized_files(&self) -> bool {
         !self.files.is_empty()
     }
 
-    pub fn copy_into(self, directory: &std::path::Path) -> Result<Vec<String>, String> {
-        let Self {
-            mut records,
-            files,
-            _directory,
-        } = self;
-        if files.is_empty() {
-            return Ok(records);
+    pub fn copy_into(mut self, directory: &std::path::Path) -> Result<Vec<String>, String> {
+        if self.files.is_empty() {
+            return Ok(self.records);
         }
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-        for file in files {
+        for file in self.files {
             let name = file.path.file_name().ok_or("attachment filename missing")?;
             let target = directory.join(format!(
                 "{}_{}",
@@ -41,14 +47,9 @@ impl MaterializedUploads {
             if copied != file.len as u64 {
                 return Err("attachment copy length mismatch".into());
             }
-            records[file.record] = format!(
-                "[File uploaded] {} → {} ({} bytes)",
-                serde_json::json!(file.filename),
-                target.display(),
-                file.len
-            );
+            self.records[file.record] = file.upload_record(&target);
         }
-        Ok(records)
+        Ok(self.records)
     }
 
     #[cfg(test)]
@@ -56,19 +57,15 @@ impl MaterializedUploads {
         let directory = super::temporary::Directory::new().expect("temporary bundle directory");
         let path = directory.path().join("0-fixture.txt");
         std::fs::write(&path, bytes).expect("temporary bundle bytes");
+        let file = MaterializedFile {
+            record: 0,
+            path,
+            filename: filename.into(),
+            len: bytes.len(),
+        };
         Self {
-            records: vec![format!(
-                "[File uploaded] {} → {} ({} bytes)",
-                serde_json::json!(filename),
-                path.display(),
-                bytes.len()
-            )],
-            files: vec![MaterializedFile {
-                record: 0,
-                path,
-                filename: filename.into(),
-                len: bytes.len(),
-            }],
+            records: vec![file.upload_record(&file.path)],
+            files: vec![file],
             _directory: Some(directory),
         }
     }
@@ -109,18 +106,11 @@ pub async fn prepare(
             }
             Upload::Staged(reference) => super::staged::load(reference.clone()).await?,
         };
-        {
-            total += bundle
-                .as_bundle()
-                .entries
-                .iter()
-                .map(|entry| entry.bytes.len())
-                .sum::<usize>();
-            if total > super::store::MAX_BUNDLE_BYTES {
-                return Err("merged attachments exceed 24 MiB".into());
-            }
-            bundles.push(bundle);
+        total += bundle.as_bundle().byte_len();
+        if total > super::store::MAX_BUNDLE_BYTES {
+            return Err("merged attachments exceed 24 MiB".into());
         }
+        bundles.push(bundle);
     }
     let uploads = uploads.to_vec();
     tokio::task::spawn_blocking(move || {
@@ -132,7 +122,6 @@ pub async fn prepare(
         let mut records = Vec::new();
         let mut files = Vec::new();
         let mut bundles = bundles.into_iter();
-        let mut ordinal = 0;
         for upload in uploads {
             match upload {
                 Upload::Local(record) => records.push(record),
@@ -158,22 +147,18 @@ pub async fn prepare(
                             })
                             .map(|s| format!(".{s}"))
                             .unwrap_or_default();
+                        let ordinal = files.len();
                         let dest =
                             root.join(format!("{channel}-{ordinal}-{}{extension}", entry.sha256));
                         std::fs::write(&dest, &entry.bytes).map_err(|e| e.to_string())?;
-                        files.push(MaterializedFile {
+                        let file = MaterializedFile {
                             record: records.len(),
-                            path: dest.clone(),
+                            path: dest,
                             filename: entry.filename.clone(),
                             len: entry.bytes.len(),
-                        });
-                        records.push(format!(
-                            "[File uploaded] {} → {} ({} bytes)",
-                            serde_json::json!(entry.filename),
-                            dest.display(),
-                            entry.bytes.len()
-                        ));
-                        ordinal += 1;
+                        };
+                        records.push(file.upload_record(&file.path));
+                        files.push(file);
                     }
                 }
             }

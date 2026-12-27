@@ -1,10 +1,12 @@
 use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
-use crate::config::session_hosts::migration::{self, PgRows, RowSource};
+use crate::config::session_hosts::migration::{self, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::postgres;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::host_observation::HostKind;
+use crate::services::settings::startup::PgRows;
 
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
@@ -23,7 +25,7 @@ async fn seed(
     pool: &sqlx::PgPool,
     root: &std::path::Path,
     state: HostedState,
-    located: bool,
+    host: HostKind,
     channel: u64,
 ) {
     let mut row = record(
@@ -31,11 +33,11 @@ async fn seed(
         &format!("nonce-{channel}"),
         state,
     );
-    if !located {
-        row.location = None;
+    if let Some(launch) = row.launch.as_mut() {
+        launch.host = host.as_str().into();
     }
     if let Some(location) = row.location.as_mut() {
-        location.host = "herdr_core".into();
+        location.host = host.as_str().into();
         location.endpoint_config_key = "core".into();
         location.socket_addr = config(root, "old.sock").session_hosts.herdr_core.endpoints["core"]
             .socket_path
@@ -216,7 +218,7 @@ fn boot_entries_select_approved_hosts_pg() {
         }
         let mut candidate = old_config.clone();
         let old = BootSessionHosts::from_config(&old_config).unwrap();
-        let store = FileApprovalStore::runtime();
+        let store = FileApprovalStore::runtime(crate::services::discord::runtime_store::atomic_write);
         if matches!(scenario, "unchanged" | "unchanged-not-durable") {
             store.save(&old).unwrap();
         }
@@ -237,7 +239,7 @@ fn boot_entries_select_approved_hosts_pg() {
             candidate = config(&root, "new.sock");
         }
         if matches!(scenario, "refused" | "removed-agent") {
-            seed(&pool, &root, HostedState::Bound, true, 41).await;
+            seed(&pool, &root, HostedState::Bound, HostKind::HerdrCore, 41).await;
         }
         if scenario == "refused" {
             let hc = &mut candidate.session_hosts.herdr_core;
@@ -496,7 +498,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         &pool,
         std::path::Path::new("/fixture"),
         HostedState::Pending,
-        false,
+        HostKind::Rex,
         41,
     )
     .await;
@@ -504,7 +506,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         &pool,
         std::path::Path::new("/fixture"),
         HostedState::Bound,
-        true,
+        HostKind::HerdrCore,
         42,
     )
     .await;
@@ -513,7 +515,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         &pool,
         std::path::Path::new("/fixture"),
         HostedState::Retired,
-        true,
+        HostKind::HerdrCore,
         43,
     )
     .await;
@@ -527,7 +529,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         &pool,
         std::path::Path::new("/fixture"),
         HostedState::Retired,
-        true,
+        HostKind::HerdrCore,
         44,
     )
     .await;
@@ -552,16 +554,24 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         matches!(rows[3].record, HostedRecord::Unknown(_)),
         "an internally valid Retired payload with a different row owner must remain protected"
     );
-    let moved = session_hosts::ChannelEndpoint {
-        host: crate::domain::host_observation::HostKind::HerdrCore,
+    let moved = |host| session_hosts::ChannelEndpoint {
+        host,
         key: "core".into(),
         execution_node: "remote-node".into(),
         socket_path: Default::default(),
         session_name: String::new(),
     };
-    let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;
-    let placed: Vec<_> = placed.unwrap().iter().map(|row| row.channel).collect();
-    assert_eq!(placed, [42, 44]);
+    for (host, expected) in [
+        (HostKind::HerdrCore, vec![42, 44]),
+        (HostKind::Rex, vec![41]),
+    ] {
+        let placed = PgRows(Some(&pool))
+            .rows(&[].into(), &[moved(host)])
+            .await
+            .unwrap();
+        let channels: Vec<_> = placed.iter().map(|row| row.channel).collect();
+        assert_eq!(channels, expected);
+    }
     pool.close().await;
     db.drop().await;
 }

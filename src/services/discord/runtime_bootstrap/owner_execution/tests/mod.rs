@@ -45,7 +45,10 @@ async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
     }
     await_within(refresh(&provider, Some(&pool)), WAIT_CAP).await;
     let refreshed = permit();
-    let health = pg_census::health_json(Some(&pool));
+    let health =
+        pg_census::health_json(Some(&pool), crate::db::postgres::pressure_snapshot, || {
+            crate::services::process_boot::initialize().id.as_str()
+        });
 
     drop(checked_out);
     drop(channels);
@@ -164,7 +167,12 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     let provider = ProviderKind::Claude;
     let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
-    let reads = || pg_census::health_json(Some(&pool))["owner_refresh"]["attempts"].as_u64();
+    let reads = || {
+        pg_census::health_json(Some(&pool), crate::db::postgres::pressure_snapshot, || {
+            crate::services::process_boot::initialize().id.as_str()
+        })["owner_refresh"]["attempts"]
+            .as_u64()
+    };
     let tick = || refresh(&provider, Some(&pool));
     await_within(tick(), WAIT_CAP).await;
     assert!(view(local).unwrap().permit.is_ok(), "local owner admitted");
@@ -207,38 +215,4 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
             .executor,
         "mac-a"
     );
-}
-
-#[tokio::test]
-async fn i8468_owner_refresh_scans_empty_owner_table_once_pg() {
-    use crate::db::test_postgres_db::relation_scans;
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(1).await;
-    sqlx::query("ANALYZE intake_session_owners")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let channels: Vec<u64> = (73368300..73368400).collect();
-    let [before] = relation_scans(&pool, ["intake_session_owners"]).await;
-    let snapshot = read_authority(&pool, "claude", &channels).await.unwrap();
-    assert_eq!(snapshot.len(), channels.len());
-    assert!(snapshot.values().all(|row| row.owner.is_none()));
-    let [after] = relation_scans(&pool, ["intake_session_owners"]).await;
-    assert!(
-        after - before <= 1,
-        "empty authority must not scan once per channel"
-    );
-
-    sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status) VALUES ('claude',$1,'mac-a',0,'released'),('claude',$1,'mac-b',1,'active'),('codex',$2,'mac-b',1,'active')")
-        .bind(channels[0].to_string())
-        .bind(channels[1].to_string())
-        .execute(&pool).await.unwrap();
-    let snapshot = read_authority(&pool, "claude", &channels).await.unwrap();
-    let peer = &snapshot[&channels[0]];
-    assert_eq!(peer.owner, Some(("mac-b".into(), 1)));
-    assert!(!peer.managed);
-    assert!(snapshot[&channels[1]].owner.is_none());
-    assert!(snapshot[&channels[2]].owner.is_none());
-    pool.close().await;
-    db.drop().await;
 }

@@ -25,14 +25,17 @@ export function timelineSearch(params: URLSearchParams, place: { ws: string } | 
   return next;
 }
 
-export const isOpenProject = ({ counts }: Project) => counts.done < counts.total || counts.total === 0;
+const unconfirmed = ({ counts, controls }: Project) => !!controls?.unknown && counts.done === counts.total;
+export const isOpenProject = (project: Project) => !project.counts.total || project.counts.done < project.counts.total || unconfirmed(project);
 
 type StateLabel = { tone: DotTone; text: string };
 
-export function projectState({ status, control, counts }: Project, tr: Tr): StateLabel {
+export function projectState(project: Project, tr: Tr): StateLabel {
+  const { status, control, counts } = project;
   const running = status === "active" && control === "running";
   if (status === "archived") return { tone: "neutral", text: tr("보관됨", "Archived") };
-  if (counts.total > 0 && counts.done === counts.total) return { tone: "ok", text: tr("끝남", "Done") };
+  if (unconfirmed(project)) return { tone: "warn", text: tr("확인 불가", "Unknown") };
+  if (!isOpenProject(project)) return { tone: "ok", text: tr("끝남", "Done") };
   const text = control === "stopped" ? tr("멈춤", "Stopped")
     : control === "stopping" ? tr("멈추는 중", "Stopping")
     : running && counts.active ? tr("진행 중", "Running")
@@ -42,11 +45,12 @@ export function projectState({ status, control, counts }: Project, tr: Tr): Stat
   return { tone: counts.waiting ? "warn" : running && counts.active ? "info" : "neutral", text };
 }
 
-export const progressOf = ({ counts }: Project) => (counts.total ? counts.done / counts.total : 0);
+export const progressOf = (project: Project) => (project.counts.total && !unconfirmed(project) ? project.counts.done / project.counts.total : 0);
 
-export function countsLine({ counts }: Pick<Project, "counts">, tr: Tr): string {
+export function countsLine(project: Project, tr: Tr): string {
+  const { counts } = project;
   return [
-    tr(`${counts.total}개 중 ${counts.done}개 끝남`, `${counts.done} of ${counts.total} done`),
+    !unconfirmed(project) && tr(`${counts.total}개 중 ${counts.done}개 끝남`, `${counts.done} of ${counts.total} done`),
     counts.waiting > 0 && tr(`확인 필요 ${counts.waiting}`, `${counts.waiting} need attention`),
     counts.active > 0 && tr(`진행 중 ${counts.active}`, `${counts.active} running`),
     counts.pending > 0 && tr(`기다림 ${counts.pending}`, `${counts.pending} waiting`),
@@ -80,6 +84,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   closing: ["info", "이슈 닫는 중", "Closing issue"],
   seat: ["neutral", "자리 기다림", "Waiting for a slot"],
   file_conflict: ["neutral", "앞선 일감 기다림", "Waiting for another item"],
+  repo_unmapped: ["neutral", "저장소 설정 기다림", "Waiting for repository configuration"],
   no_node: ["neutral", "컴퓨터 기다림", "Waiting for a computer"],
   paused_build_nodes: ["neutral", "컴퓨터 재개 기다림", "Waiting for a computer"],
   budget: ["warn", "예산 확인 기다림", "Awaiting budget"],
@@ -105,8 +110,9 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   failed: ["err", "실패", "Failed"],
 };
 
-export function itemState({ phases }: Pick<ProjectItem, "phases">, tr: Tr): StateLabel {
+export function itemState({ phases, status }: Pick<ProjectItem, "phases" | "status">, tr: Tr): StateLabel {
   const labels = phases.map(({ kind, round, stage }): StateLabel => {
+    if (status === "ready" && kind === "seat") return { tone: "neutral", text: tr("준비됨 · 배정 기다림", "Ready · awaiting assignment") };
     if (kind === "fixing") return { tone: "info", text: tr(`고치는 중 (${round}번째)`, `Fixing (round ${round})`) };
     if (kind === "running") return { tone: "info", text: tr(`${stage} 진행 중`, `Running ${stage}`) };
     const label = PHASE_LABELS[kind];
@@ -123,6 +129,7 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
   const { status, pending } = item;
   const waiting = personWait(item);
   if (status === "done" || status === "cancelled") return tr("더 할 일이 없어요", "Nothing left to do");
+  if (pending?.reason === "unknown" || item.phases.some(phase => phase.kind === "unknown")) return tr("실행 상태를 확인해야 해요", "Check the run status");
   if (status === "failed") return tr("다시 할지 취소할지 에이전트에게 알려 주세요", "Tell an agent whether to retry or cancel");
   if (waiting?.decision_request_id) return tr("답을 고르면 이어서 해요", "Continues once you answer");
   if (pending?.reason === "user_reply") return tr("답변을 받으면 이어서 해요", "Continues when you reply");
@@ -137,7 +144,7 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
       : tr("완료 기준을 적으면 시작해요", "Starts once it has criteria");
   }
   const name = (id: string) => project.board?.find((stage) => stage.id === id)?.name ?? id;
-  if (pending && !["result", "unknown"].includes(pending.reason)) return name(pending.stage ?? item.board_stage);
+  if (pending && pending.reason !== "result") return name(pending.stage ?? item.board_stage);
   if (!detail) return unread;
   const active = new Set(item.phases.map((phase) => phase.stage));
   const next = detail.stages.find((stage) => !active.has(stage.id) && !["passed", "skipped"].includes(String(stage.state)));
@@ -173,7 +180,7 @@ export function stageState(stage: ProjectItemDetail["stages"][number], { status,
   const state = String(stage.state);
   if (over && UNSETTLED.includes(state)) return { tone: "neutral", text: tr("멈추는 중", "Stopping") };
   const active = phases.find((phase) => phase.stage === stage.id);
-  if (active && UNSETTLED.includes(state)) return itemState({ phases: [active] }, tr);
+  if (active && UNSETTLED.includes(state)) return itemState({ status, phases: [active] }, tr);
   if (state === "passed" && stage.attempt > 1) {
     const count = ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"][stage.attempt] ?? stage.attempt;
     return { tone: "ok", text: tr(`${count} 번 만에 통과`, `Passed after ${stage.attempt} attempts`) };

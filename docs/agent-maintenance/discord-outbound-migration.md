@@ -444,7 +444,6 @@ button hits the manual outbound API, which is covered under §3.A
 - `src/services/discord/outbound/completed_turn_ledger.rs` (#4564): catch-up reads
   cancelled or permanently refused input IDs and merged aliases. Completed-turn
   delivery is identified by DB turns and, for agy, the delivery journal.
-  `scripts/check_durable_frontier_writer_call_sites.py` pins the remaining writers.
 
 ## 6. Guardrail proposal (DoD #4)
 

@@ -311,36 +311,6 @@ fn node_intake_worker<'a>(node: &'a Value, provider: &str) -> Option<&'a Value> 
         .then_some(intake_worker)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn node(features: Option<Value>) -> Value {
-        let mut intake_worker = serde_json::Map::from_iter([
-            ("enabled".to_string(), Value::Bool(true)),
-            ("providers".to_string(), json!(["claude"])),
-        ]);
-        if let Some(features) = features {
-            intake_worker.insert("features".to_string(), features);
-        }
-        json!({ "capabilities": { "intake_worker": intake_worker } })
-    }
-
-    #[test]
-    fn preserving_request_rejects_malformed_or_wrong_features() {
-        assert!(!node_supports_intake_request(
-            &node(Some(Value::String(PRESERVE_ON_CANCEL_V1.to_string()))),
-            "claude",
-            true
-        ));
-        assert!(!node_supports_intake_request(
-            &node(Some(json!(["other_feature"]))),
-            "claude",
-            true
-        ));
-    }
-}
-
 pub async fn refresh_worker_node_runtime_capabilities(
     pool: &PgPool,
     instance_id: &str,

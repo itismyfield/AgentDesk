@@ -15,23 +15,15 @@ pub fn normalize_whitespace(value: &str) -> String {
 }
 
 pub fn safe_suffix(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    &s[s.ceil_char_boundary(s.len() - max_bytes)..]
+    &s[s.ceil_char_boundary(s.len().saturating_sub(max_bytes))..]
 }
 
 pub fn safe_prefix(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
     &s[..s.floor_char_boundary(max_bytes)]
 }
 
 pub fn safe_truncate(s: &mut String, max_bytes: usize) {
-    if s.len() > max_bytes {
-        s.truncate(s.floor_char_boundary(max_bytes));
-    }
+    s.truncate(s.floor_char_boundary(max_bytes));
 }
 
 pub fn expand_tilde_string(path: &str) -> String {
@@ -44,4 +36,8 @@ pub fn expand_tilde_path(path: &str) -> std::path::PathBuf {
         .then(|| expand_user_path(path))
         .flatten()
         .unwrap_or_else(|| std::path::PathBuf::from(path))
+}
+
+pub fn shell_escape(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }

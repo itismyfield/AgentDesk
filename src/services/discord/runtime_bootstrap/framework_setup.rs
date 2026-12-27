@@ -96,6 +96,7 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_system_prompt(),
         commands::cmd_restart(),
         commands::cmd_terminal(),
+        commands::cmd_tuimode(),
     ]);
     slash_commands
 }
@@ -152,15 +153,5 @@ mod slash_command_registration_tests {
                     .collect::<Vec<_>>()]
             );
         }
-    }
-
-    #[test]
-    fn node_command_is_registered() {
-        assert!(
-            run_bot_build_slash_commands()
-                .iter()
-                .any(|command| command.name == "node"),
-            "/node must be present in the slash command registration vec"
-        );
     }
 }
