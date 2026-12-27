@@ -116,8 +116,7 @@ pub struct Osc7501Record {
 
 impl PartialEq for Osc7501Record {
     fn eq(&self, other: &Self) -> bool {
-        (self.state, self.turn, self.kind, &self.window)
-            == (other.state, other.turn, other.kind, &other.window)
+        self.turn == other.turn && self.same_report(other)
     }
 }
 
@@ -162,11 +161,8 @@ impl Osc7501Record {
         Some(report)
     }
 
-    pub(super) fn same_report(self, newer: &Self) -> bool {
-        Self {
-            turn: newer.turn,
-            ..self
-        } == *newer
+    pub(super) fn same_report(&self, newer: &Self) -> bool {
+        (self.state, self.kind, &self.window) == (newer.state, newer.kind, &newer.window)
     }
 
     pub fn older_than(&self, turn: Option<u64>) -> bool {

@@ -75,6 +75,7 @@ struct Prompt {
     title: String,
     text: String,
     note: Option<String>,
+    waiting: Option<String>,
     request: Option<(u64, String)>,
     reported_at: Option<i64>,
     kept: Option<KeptChoice>,
@@ -140,13 +141,34 @@ fn whole(text: &str) -> (String, bool) {
     (shown, whole)
 }
 
-fn describe(window: &ChoiceWindow) -> Prompt {
-    let kind = match window.record.kind {
-        Some(BlockedKind::Question) => "질문",
-        _ => "권한 요청",
+fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
+    use BlockedKind::*;
+    let record = &window.record;
+    let claude = window.owner.provider == "claude";
+    let kind = match record.kind {
+        _ if !claude && !project => return None,
+        Some(Question) => "질문",
+        Some(Permission) => "권한 요청",
+        _ if !project => return None,
+        Some(Auth) => "로그인 요청",
+        None => "확인 요청",
     };
+    let provider = if claude { "Claude" } else { "Codex" };
     let mut prompt = Prompt {
-        title: format!("Claude {kind}"),
+        title: format!("{provider} {kind}"),
+        waiting: project.then(|| {
+            let msg = match (record.kind, record.message()) {
+                (Some(Permission), "trust this folder") => "이 폴더를 신뢰할지 확인해 주세요.",
+                (Some(Permission), s) if s.starts_with("approve ") => {
+                    "도구 사용을 허용할지 확인해 주세요."
+                }
+                (_, msg) => msg,
+            };
+            let msg = whole(msg).0;
+            format!(
+                "{kind} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
+            )
+        }),
         text: "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into(),
         note: None,
         request: None,
@@ -157,7 +179,7 @@ fn describe(window: &ChoiceWindow) -> Prompt {
     let Some((seq, id, asked, agent)) =
         choice_request(&window.nonce, |asked| asked_in(window, asked))
     else {
-        return prompt;
+        return Some(prompt);
     };
     if let Some(agent) = agent {
         let who = format!("Claude의 서브에이전트 {}", collapsed(&whole(&agent).0));
@@ -203,14 +225,21 @@ fn describe(window: &ChoiceWindow) -> Prompt {
             }
         }
     }
-    prompt
+    Some(prompt)
 }
 
 impl Card {
     fn body(&self) -> Result<Value, Error> {
         let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
         let mut children = vec![json!("text")];
-        let mut nodes = vec![text("text", &self.prompt.text)];
+        let mut nodes = vec![text(
+            "text",
+            self.prompt.waiting.as_ref().unwrap_or(&self.prompt.text),
+        )];
+        if self.prompt.waiting.is_some() && self.prompt.request.is_some() {
+            children.push(json!("details"));
+            nodes.push(text("details", &self.prompt.text));
+        }
         let line = if self.message == 0 && !self.prompt.choices.is_empty() {
             Some("카드를 저장하고 있어요. 버튼이 켜지지 않으면 터미널에서 답해 주세요.")
         } else {
@@ -529,6 +558,9 @@ impl Worker {
             self.posting = None;
         }
         let mut row = Row::load(&self.pool, nonce).await?;
+        let project = window.is_some() && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM stage_runs WHERE state <> 'settled' AND revoked_at IS NULL AND evidence->>'thread_id' = $1)"
+        ).bind(self.channel.to_string()).fetch_one(&self.pool).await?;
         if self.seen() != seen {
             return Ok(Some(Duration::ZERO));
         }
@@ -543,7 +575,7 @@ impl Worker {
                 self.resume(row, window).await?;
             }
         }
-        let prompt = window.as_ref().map(describe);
+        let prompt = window.as_ref().and_then(|w| describe(w, project));
         let now = window.zip(prompt);
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or("discord client unavailable")?;
@@ -575,12 +607,16 @@ impl Worker {
     async fn resume(&self, row: &mut Row, window: &ChoiceWindow) -> Result<(), Error> {
         let (card, at) = (&row.card, window.record.reported_at);
         let here = card.nonce == window.nonce && card.channel == self.channel;
+        let project = card.prompt.waiting.is_some();
         let same = here && at.is_some() && card.prompt.reported_at == at;
-        let Some(kept) = card.prompt.kept.clone().filter(|_| same) else {
+        if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
+            restore_choice_request(&window.nonce, kept);
+        } else if !project || !here || card.prompt.request.is_some() {
+            return Ok(());
+        }
+        let Some(mut prompt) = describe(window, project) else {
             return Ok(());
         };
-        restore_choice_request(&window.nonce, kept);
-        let mut prompt = describe(window);
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
         if card.state == State::Open && prompt == card.prompt {
             row.change(&self.pool, |card| {
@@ -842,7 +878,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
 }
 
 pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    if *provider == ProviderKind::Claude && shared.pg_pool.is_some() {
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) && shared.pg_pool.is_some() {
         let follow = follow(Arc::downgrade(shared), provider.clone());
         super::task_supervisor::spawn_observed("session_choice", follow);
     }

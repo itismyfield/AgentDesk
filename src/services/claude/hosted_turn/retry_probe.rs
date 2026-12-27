@@ -76,28 +76,24 @@ pub(crate) fn read(
             HostedRecord::Legacy => return Screen::Ready,
             HostedRecord::Unknown(_) => return Screen::Unknown,
         };
-        let other = record.execution_nonce != nonce;
-        let ended = matches!(record.state, HostedState::Bound | HostedState::Retired);
-        let cleared = match &cause {
-            Cause::PendingUnplaced { .. } => other || record.state == HostedState::Retired,
-            Cause::PendingUnproven { .. } => other || ended || record.expected.is_some(),
-            _ => {
-                let logical = owner.logical_key.as_str();
-                if !other
-                    && !ended
-                    && hosted_run::of(&record)
-                        .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true))
-                {
-                    waiting = true;
-                    return Screen::Blocked;
-                }
-                waiting || other || ended || start_logged(channel, logical, nonce, &session)
+        if record.execution_nonce != nonce || record.state == HostedState::Retired {
+            return Screen::Ready;
+        }
+        match cause {
+            Cause::PendingUnplaced { .. } => Screen::Unknown,
+            _ if record.state == HostedState::Bound => Screen::Ready,
+            Cause::PendingUnproven { .. } if record.expected.is_none() => Screen::Unknown,
+            Cause::PendingUnproven { .. } => Screen::Ready,
+            _ if hosted_run::of(&record)
+                .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true)) =>
+            {
+                waiting = true;
+                Screen::Blocked
             }
-        };
-        if cleared {
-            Screen::Ready
-        } else {
-            Screen::Unknown
+            _ if waiting || start_logged(channel, &owner.logical_key, nonce, &session) => {
+                Screen::Ready
+            }
+            _ => Screen::Unknown,
         }
     })
 }
