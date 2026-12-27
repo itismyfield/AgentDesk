@@ -800,10 +800,15 @@ os._exit(0)"#;
         }).await.unwrap();
     }
 
-    async fn close_over_dropped_connection(
-        relay_dies: bool,
-        recorded_tools: bool,
-    ) -> (Option<bool>, bool) {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Peer {
+        Finishes,
+        Dies,
+        DiesUnrecorded,
+        Refuses,
+    }
+
+    async fn close_against(peer: Peer) -> (Option<bool>, bool) {
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let root = tmp.path().canonicalize().unwrap();
@@ -835,18 +840,21 @@ os._exit(0)"#;
         client.accept(action(cause, "one", b"one\n")).await.unwrap();
         drop(client);
         let tool = super::pid_file(&root, "tool");
-        if !recorded_tools {
+        if peer == Peer::DiesUnrecorded {
             std::fs::remove_file(dir.with_file_name("child.json")).unwrap();
         }
-        let socket = dir.join(SOCKET);
-        std::fs::remove_file(&socket).unwrap();
-        let front = tokio::net::UnixListener::bind(&socket).unwrap();
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let front = (peer != Peer::Finishes).then(|| {
+            let socket = dir.join(SOCKET);
+            std::fs::remove_file(&socket).unwrap();
+            let front = tokio::net::UnixListener::bind(&socket).unwrap();
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+            front
+        });
         let running = relay.abort_handle();
         let dropping = tokio::spawn(async move {
-            loop {
+            while let Some(front) = &front {
                 let connection = front.accept().await.unwrap();
-                if relay_dies {
+                if peer != Peer::Refuses {
                     relay.abort();
                     let _ = relay.await;
                     return;
@@ -856,28 +864,27 @@ os._exit(0)"#;
         });
         let close = crate::services::agy_acp::close_relay(&record);
         let closed = tokio::time::timeout(std::time::Duration::from_secs(5), close).await;
-        assert_eq!(running.is_finished(), relay_dies);
+        assert_eq!(running.is_finished(), peer != Peer::Refuses);
         let ended = super::eventually(std::time::Duration::from_secs(1), || !super::alive(tool));
         dropping.abort();
         running.abort();
         if !ended {
             assert_eq!(unsafe { libc::kill(tool as i32, libc::SIGKILL) }, 0);
         }
-        (closed.ok().and_then(Result::ok), ended)
+        (closed.ok().map(|closed| closed.unwrap_or(false)), ended)
     }
 
     #[tokio::test]
-    async fn i8834_relay_that_dies_during_the_close_request_ends_closed() {
-        let closed = close_over_dropped_connection(true, true).await;
-        assert_eq!(closed, (Some(true), true));
+    async fn i8834_relay_that_finishes_or_dies_during_the_close_request_ends_closed() {
+        for peer in [Peer::Finishes, Peer::Dies] {
+            assert_eq!(close_against(peer).await, (Some(true), true), "{peer:?}");
+        }
     }
 
     #[tokio::test]
-    async fn i8834_dropped_connection_is_not_closed_while_the_relay_or_a_tool_runs() {
-        for (relay_dies, recorded_tools) in [(false, true), (true, false)] {
-            let (closed, ended) = close_over_dropped_connection(relay_dies, recorded_tools).await;
-            assert_ne!(closed, Some(true), "relay_dies={relay_dies}");
-            assert!(!ended, "relay_dies={relay_dies}");
+    async fn i8834_dropped_connection_fails_at_once_while_the_relay_or_a_tool_runs() {
+        for peer in [Peer::Refuses, Peer::DiesUnrecorded] {
+            assert_eq!(close_against(peer).await, (Some(false), false), "{peer:?}");
         }
     }
 }
