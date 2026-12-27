@@ -1,5 +1,8 @@
 use super::*;
 use crate::config::disk_write::{check_round_trip, typed_document, yaml_child, yaml_set};
+use crate::utils::secret_file::ConfigLock;
+
+const SETTINGS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 enum FileSnapshot {
@@ -326,17 +329,17 @@ fn save_runtime_bot_settings_checked(
 }
 
 fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
-    static ONE_BOT_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _saving = ONE_BOT_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let json_path = bot_settings_path()
+        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
+    if let Some(parent) = json_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
     let yaml_path = super::config_path_for_write();
     let yaml_snapshot = yaml_path
         .as_ref()
         .map(|path| capture_file_snapshot(path))
         .transpose()?;
-    let json_path = bot_settings_path()
-        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
     let json_snapshot = capture_file_snapshot(&json_path)?;
 
     persist_bot_auth_to_yaml_checked(token, settings)?;
