@@ -910,7 +910,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                     assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
                 }
                 if kind == HostKind::HerdrCore {
-                    let mut labels = json!({"adk_op": record.execution_nonce, "adk_name":title,
+                    let mut labels = json!({"adk_op": record.execution_nonce, "where":title,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
                         "adk_logical": rig.owner.logical_key});
                     if let Some(parent) = parent {
