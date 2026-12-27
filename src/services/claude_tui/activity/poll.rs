@@ -19,7 +19,7 @@ pub(super) fn cycle<'a>(
 }
 
 fn observe(session: &str) {
-    let _snapshot = super::observe_at(session, super::clock(session), false);
+    let _snapshot = super::observe_at(session, super::clock(session));
 }
 
 #[cfg(any(test, feature = "test-support"))]

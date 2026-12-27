@@ -138,6 +138,7 @@ fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
                 ]}
             }));
             case.claude_tool_hook(PreToolUse, "fg");
+            case.screen(!background);
             if nested {
                 case.append_claude_row(json!({
                     "type":"user","timestamp":chrono::Utc::now(),"sessionId":"parent",
@@ -167,15 +168,16 @@ fn claude_stop_escapes_a_turn_thinking_past_its_last_record_until_its_stop_hook(
     use crate::services::claude_tui::hook_server::HookEventKind::{Stop, UserPromptSubmit};
 
     with_pool(|pool, root, runtime| {
-        for (n, hooks, expected) in [
-            (824, &[UserPromptSubmit][..], 1),
-            (825, &[UserPromptSubmit, Stop][..], 0),
+        for (n, hooks, idle_secs, expected) in [
+            (824, &[UserPromptSubmit][..], 31, 1),
+            (825, &[UserPromptSubmit, Stop][..], 31, 0),
+            (827, &[][..], 0, 1),
         ] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
             for hook in hooks {
                 activity::deliver_hook_for_tests(&case.owner.logical_key, hook.clone(), None);
             }
-            let later = chrono::Duration::seconds(31);
+            let later = chrono::Duration::seconds(idle_secs);
             activity::advance_clock_for_tests(&case.owner.logical_key, later);
             let _registry = case.rig.register();
             let reply =
@@ -280,7 +282,7 @@ fn hosted_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
                 &case.owner.logical_key,
                 chrono::Duration::seconds(31),
             );
-            let snapshot = activity::observe_for_stop(&case.owner.logical_key);
+            let snapshot = activity::observe_for_stop(&case.owner.logical_key, None);
             assert_eq!(snapshot.foreground, Foreground::Tool);
             if state == TuiTurnState::Idle {
                 case.append_claude_row(json!({
@@ -288,7 +290,7 @@ fn hosted_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
                 }));
                 activity::deliver_hook_for_tests(&case.owner.logical_key, Stop, None);
                 assert_eq!(
-                    activity::observe_for_stop(&case.owner.logical_key).foreground,
+                    activity::observe_for_stop(&case.owner.logical_key, None).foreground,
                     Foreground::Idle
                 );
             }
@@ -328,6 +330,7 @@ fn hosted_text_stop_rejects_finished_or_unwitnessed_foreground() {
             (833, "stop-expired"),
         ] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.screen(false);
             let session = &case.owner.logical_key;
             if matches!(mode, "stop-recent" | "stop-expired") {
                 activity::deliver_hook_for_tests(session, UserPromptSubmit, None);
@@ -344,7 +347,6 @@ fn hosted_text_stop_rejects_finished_or_unwitnessed_foreground() {
                 if mode == "stop-expired" {
                     activity::advance_clock_for_tests(session, chrono::Duration::seconds(3));
                 }
-                case.screen(false);
             } else {
                 case.append_claude_row(json!({
                     "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent",
@@ -353,7 +355,7 @@ fn hosted_text_stop_rejects_finished_or_unwitnessed_foreground() {
                 if mode == "post-before-result" {
                     case.claude_tool_hook(PreToolUse, "fg");
                     assert_eq!(
-                        activity::observe_for_stop(session).foreground,
+                        activity::observe_for_stop(session, None).foreground,
                         Foreground::Tool
                     );
                 }
@@ -368,7 +370,7 @@ fn hosted_text_stop_rejects_finished_or_unwitnessed_foreground() {
                 "{mode}"
             );
             assert_eq!(
-                activity::observe_for_stop(session).foreground,
+                activity::observe_for_stop(session, None).foreground,
                 Foreground::Unknown,
                 "{mode}"
             );
