@@ -293,7 +293,7 @@ Lib tests for agent setup and CRUD cover:
   paths.
 
 ```bash
-cargo test --lib -- setup_dry_run_returns_ordered_plan_without_writing_pg setup_failures_report_created_skipped_and_rollback_order_pg config_secret_tests
+cargo nextest run --workspace --lib setup_dry_run_returns_ordered_plan_without_writing_pg setup_failures_report_created_skipped_and_rollback_order_pg config_secret_tests
 ```
 
 The Postgres-backed tests (`*_pg`) require the test Postgres database

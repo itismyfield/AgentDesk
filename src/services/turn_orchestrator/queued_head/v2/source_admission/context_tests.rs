@@ -1,7 +1,6 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::runtime_store::discord_pending_queue_root;
 use serde_json::json;
 
@@ -13,7 +12,6 @@ fn original() -> PendingQueueItem {
 
 #[test]
 fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
-    let _root = TestRuntimeRootGuard::new();
     let path = discord_pending_queue_root()
         .unwrap()
         .join("claude/person-context/789641.json");

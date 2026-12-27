@@ -151,11 +151,7 @@ pub struct Config {
     pub cluster: ClusterConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub kanban: KanbanConfig,
-    #[serde(
-        default,
-        deserialize_with = "runtime_settings::read",
-        skip_serializing_if = "is_default"
-    )]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub runtime: RuntimeSettingsConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub routines: RoutinesConfig,
