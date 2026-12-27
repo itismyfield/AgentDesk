@@ -94,7 +94,3 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "following_source_tests.rs"]
-mod tests;

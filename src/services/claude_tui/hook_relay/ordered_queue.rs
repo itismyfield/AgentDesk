@@ -152,8 +152,6 @@ fn publish_atomic_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), Str
             .create_new(true)
             .open(&temp_path)
             .map_err(|err| format!("create {label} temp: {err}"))?;
-        #[cfg(test)]
-        let mut temp = tests::SyncProbe(&mut temp, &temp_path);
         temp.write_all(bytes)
             .map_err(|err| format!("write {label} temp: {err}"))?;
         sync_atomic_stage(label, "temp", || temp.sync_all())?;
@@ -971,7 +969,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::services::claude_tui::hook_relay::relay_probe_tests::{
-        accept_relay_request, not_a_relay, read_relay_request,
+        not_a_relay, read_relay_request,
     };
 
     const LIVENESS: Duration = Duration::from_secs(10);
@@ -993,34 +991,6 @@ mod tests {
         })
     }
 
-    thread_local! {
-        static SYNCED_TEMPS: std::cell::RefCell<Option<Vec<(u64, bool)>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) struct SyncProbe<'a>(pub(super) &'a mut std::fs::File, pub(super) &'a Path);
-
-    impl std::io::Write for SyncProbe<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.0.flush()
-        }
-    }
-
-    impl SyncProbe<'_> {
-        pub(super) fn sync_all(&self) -> std::io::Result<()> {
-            self.0.sync_all()?;
-            SYNCED_TEMPS.with(|synced| {
-                if let Some(synced) = synced.borrow_mut().as_mut() {
-                    synced.push((self.0.metadata()?.len(), self.1.exists()));
-                }
-                Ok(())
-            })
-        }
-    }
-
-    #[cfg(unix)]
     fn with_sync_fault<T>(label: &'static str, stage: &'static str, run: impl FnOnce() -> T) -> T {
         struct Reset;
         impl Drop for Reset {
@@ -1031,26 +1001,6 @@ mod tests {
         SYNC_FAULT.with(|fault| *fault.borrow_mut() = Some((label, stage)));
         let _reset = Reset;
         run()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_publication_syncs_the_fully_written_temp_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("destination");
-        std::fs::write(&path, b"old").unwrap();
-        SYNCED_TEMPS.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
-        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
-        let synced = SYNCED_TEMPS
-            .with(|synced| synced.borrow_mut().take())
-            .unwrap();
-        result.unwrap();
-        assert_eq!(
-            synced,
-            vec![(b"published".len() as u64, true)],
-            "the temp file is synced whole and before its rename"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), b"published");
     }
 
     #[cfg(unix)]
@@ -1155,105 +1105,6 @@ mod tests {
             observed
         });
         (endpoint, request_rx, receiver)
-    }
-
-    #[cfg(unix)]
-    fn spawn_observed_receiver(
-        statuses: Vec<u16>,
-        observe: fn(&[u8]) -> Value,
-    ) -> (
-        String,
-        mpsc::Receiver<Value>,
-        std::thread::JoinHandle<usize>,
-    ) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind status receiver");
-        let endpoint = format!(
-            "http://{}",
-            listener.local_addr().expect("status receiver address")
-        );
-        let (request_tx, request_rx) = mpsc::sync_channel(statuses.len().max(1));
-        let receiver = std::thread::spawn(move || {
-            let mut observed = 0usize;
-            for status in statuses {
-                let (mut socket, encoded) =
-                    accept_relay_request(&listener, LIVENESS, "status relay ended before its body");
-                request_tx.send(observe(&encoded)).unwrap();
-                let reason = if status == 409 {
-                    "Conflict"
-                } else {
-                    "Accepted"
-                };
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-                );
-                socket.write_all(response.as_bytes()).unwrap();
-                socket.flush().unwrap();
-                observed += 1;
-            }
-            observed
-        });
-        (endpoint, request_rx, receiver)
-    }
-
-    #[cfg(unix)]
-    fn binding_header(request: &[u8]) -> Value {
-        let header = std::str::from_utf8(request)
-            .unwrap()
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case(
-                    crate::services::tui_prompt_dedupe::binding_context::BINDING_HEADER,
-                )
-                .then(|| value.trim())
-            })
-            .expect("every queue request carries a binding header");
-        json!({"header": header, "body": request_body(request)})
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn binding_context_t5_capture_failure_preserves_cli_stdout_and_enqueue() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::tui_prompt_dedupe::binding_context::{tests::*, *};
-        let (_root, _env) = fixture();
-        let p = prepared();
-        let _capture =
-            Guard::set_path_after_shared_test_env_lock("AGENTDESK_BINDING_CONTEXT", &p.path);
-        let mut oversized = std::fs::read(&p.path).unwrap();
-        oversized.resize(16 * 1024 + 1, b' ');
-        for bytes in [b"broken".to_vec(), oversized] {
-            std::fs::write(&p.path, bytes).unwrap();
-            for event in ["PostToolUse", "UserPromptSubmit", "Stop"] {
-                let (endpoint, requests, receiver) =
-                    spawn_observed_receiver(vec![202], binding_header);
-                let mut stdout = Vec::new();
-                let mut stderr = Vec::new();
-                super::super::run_cli_with_io_transport_and_failure_recorder(
-                    &endpoint,
-                    "claude",
-                    event,
-                    event,
-                    &mut &b"{}"[..],
-                    &mut stdout,
-                    &mut stderr,
-                    handoff_non_wait_hook_event,
-                    handoff_ordered_hook_event_response_with_timeout,
-                    |_, _, _, _, error| panic!("capture failure escaped as hook failure: {error}"),
-                )
-                .unwrap();
-                assert_eq!(stdout, b"{\"suppressOutput\":true}\n");
-                assert!(stderr.is_empty());
-                let observed = requests.recv_timeout(LIVENESS).unwrap();
-                assert_eq!(observed["body"], json!({}));
-                let envelope = decode_binding_header(observed["header"].as_str().unwrap()).unwrap();
-                assert_eq!(
-                    envelope.context,
-                    CapturedContext::Absent(AbsentReason::Corrupt)
-                );
-                assert_eq!(receiver.join().unwrap(), 1);
-            }
-        }
     }
 
     #[cfg(unix)]

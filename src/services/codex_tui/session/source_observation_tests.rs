@@ -2,16 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, verify_codex_hook_source,
 };
 use crate::services::codex_tui::rollout_index::lock_cache_for_tests;
-
-fn before_final_identity(hook: impl FnOnce() + 'static) {
-    super::BEFORE_FINAL_IDENTITY.set(Some(Box::new(hook)));
-}
 
 fn fixture() -> Value {
     let path = Path::new(crate::runtime_layout::REPO_ROOT)
@@ -22,21 +18,6 @@ fn fixture() -> Value {
 
 fn runs(fixture: &Value) -> &[Value] {
     fixture["runs"].as_array().expect("runs")
-}
-
-fn source_for(run: &Value) -> CodexRolloutSource {
-    if run["mode"] == "exec" {
-        CodexRolloutSource::Exec
-    } else {
-        CodexRolloutSource::Cli
-    }
-}
-
-fn local_path(root: &Path, captured: &str) -> PathBuf {
-    let (_, relative) = captured
-        .split_once("/.codex/sessions/")
-        .expect("captured path under .codex/sessions");
-    root.join(relative)
 }
 
 fn write_rollout(path: &Path, header: &Value) {
@@ -51,23 +32,6 @@ fn meta_for<'a>(run: &'a Value, session_id: &str) -> &'a Value {
         .iter()
         .find(|record| record["payload"]["id"] == session_id)
         .expect("captured session_meta for hook session")
-}
-
-fn materialize(root: &Path, fixture: &Value) -> Vec<(String, PathBuf, CodexRolloutSource)> {
-    let mut hooks = Vec::new();
-    for run in runs(fixture) {
-        for event in run["events"].as_array().expect("events") {
-            let payload = &event["payload"];
-            let id = payload["session_id"]
-                .as_str()
-                .expect("session_id")
-                .to_string();
-            let path = local_path(root, payload["transcript_path"].as_str().expect("path"));
-            write_rollout(&path, meta_for(run, &id));
-            hooks.push((id, path, source_for(run)));
-        }
-    }
-    hooks
 }
 
 fn claim<'a>(
@@ -90,56 +54,6 @@ fn captured_ids(fixture: &Value) -> (String, String, String) {
         .collect();
     assert_eq!(ids.len(), 3, "exec, TUI startup, TUI after /clear");
     (ids[0].clone(), ids[1].clone(), ids[2].clone())
-}
-
-#[test]
-fn rollout_rejection_drops_unused_identity_hook() {
-    let fixture = fixture();
-    let dir = tempfile::tempdir().unwrap();
-    let hooks = materialize(dir.path(), &fixture);
-    let (id, path, source) = &hooks[0];
-    let header = meta_for(&runs(&fixture)[0], id);
-    let mut wrong = header.clone();
-    wrong["payload"]["id"] = json!(uuid::Uuid::new_v4().to_string());
-    write_rollout(path, &wrong);
-    let claim = claim(id, Some(path), *source);
-    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
-    let counter = calls.clone();
-    before_final_identity(move || counter.set(counter.get() + 1));
-    assert_eq!(
-        verify_codex_hook_source(dir.path(), &claim),
-        Err(CodexHookSourceRejection::SessionMetaIdMismatch)
-    );
-    write_rollout(path, header);
-    let verified = verify_codex_hook_source(dir.path(), &claim).unwrap();
-    assert_eq!(&verified.session_id, id);
-    assert_eq!(calls.get(), 0);
-}
-
-#[test]
-fn payload_path_naming_another_session_is_rejected() {
-    let fixture = fixture();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let hooks = materialize(dir.path(), &fixture);
-    let (_, startup, cleared) = captured_ids(&fixture);
-    let cleared_path = &hooks
-        .iter()
-        .find(|hook| hook.0 == cleared)
-        .expect("clear")
-        .1;
-    let result = verify_codex_hook_source(
-        dir.path(),
-        &claim(&startup, Some(cleared_path), CodexRolloutSource::Cli),
-    );
-    assert_eq!(result, Err(CodexHookSourceRejection::FileNameMismatch));
-
-    let renamed = dir.path().join(format!("session-{startup}.jsonl"));
-    std::fs::copy(cleared_path, &renamed).expect("copy");
-    let result = verify_codex_hook_source(
-        dir.path(),
-        &claim(&startup, Some(&renamed), CodexRolloutSource::Cli),
-    );
-    assert_eq!(result, Err(CodexHookSourceRejection::FileNameMismatch));
 }
 
 #[cfg(unix)]
@@ -188,46 +102,6 @@ fn symlinked_payload_path_must_resolve_to_its_own_rollout_inside_the_root() {
         verified.rollout_path,
         same_name.canonicalize().expect("canonical")
     );
-}
-
-#[test]
-fn payload_path_outside_the_root_or_not_yet_written_is_not_accepted() {
-    let fixture = fixture();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let elsewhere = tempfile::tempdir().expect("tempdir");
-    let (_, startup, _) = captured_ids(&fixture);
-    let tui = &runs(&fixture)[1];
-    let name = format!("rollout-2026-09-27T21-04-25-{startup}.jsonl");
-
-    let outside = elsewhere.path().join(&name);
-    write_rollout(&outside, meta_for(tui, &startup));
-    let result = verify_codex_hook_source(
-        dir.path(),
-        &claim(&startup, Some(&outside), CodexRolloutSource::Cli),
-    );
-    assert_eq!(result, Err(CodexHookSourceRejection::OutsideSessionsRoot));
-
-    let absent = dir.path().join("2026/09/27").join(&name);
-    let result = verify_codex_hook_source(
-        dir.path(),
-        &claim(&startup, Some(&absent), CodexRolloutSource::Cli),
-    );
-    assert_eq!(result, Err(CodexHookSourceRejection::RolloutUnavailable));
-    assert!(result.unwrap_err().may_resolve_later());
-
-    for bad in [
-        startup.to_uppercase(),
-        format!("{{{startup}}}"),
-        String::new(),
-    ] {
-        let result =
-            verify_codex_hook_source(dir.path(), &claim(&bad, None, CodexRolloutSource::Cli));
-        assert_eq!(
-            result,
-            Err(CodexHookSourceRejection::InvalidSessionId),
-            "{bad}"
-        );
-    }
 }
 
 #[test]

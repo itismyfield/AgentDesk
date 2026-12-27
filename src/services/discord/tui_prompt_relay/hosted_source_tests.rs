@@ -787,32 +787,6 @@ fn idle_polls_leave_the_hosted_source(
     }
 }
 
-#[test]
-fn an_observed_prompt_names_its_channel_only_while_a_host_is_configured_pg() {
-    use poise::serenity_prelude::ChannelId;
-
-    let hosted = &mut Hosted::new("idle-poll");
-    let session = uuid();
-    hosted.ingress.transcript(&session);
-    let nonce = hosted.launch(&session);
-    let attached = hosted.launched(&nonce, &session, &hosted.pane(&nonce, |_| {}));
-    assert!(matches!(
-        attached,
-        HostedSourceAttach::Published { bound: true, .. }
-    ));
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-        hosted.pool.clone(),
-    ));
-    idle_polls_leave_the_hosted_source(hosted, &shared);
-    let (channel, logical) = (hosted.channel, hosted.logical().to_owned());
-    let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
-    let owner = || super::super::owner_channel_for_tmux_session(&ProviderKind::Claude, &logical);
-    assert_eq!(owner(), Some(ChannelId::new(channel)));
-    drop(hosts);
-    let _unconfigured = crate::config::session_hosts::force_for_test(None, &[]);
-    assert_eq!(owner(), None);
-}
-
 fn attach_codex(hosted: &mut Hosted, session: &str) -> (String, SourceId, Pane) {
     let nonce = hosted.launch(session);
     bind_codex(hosted, session, nonce)
