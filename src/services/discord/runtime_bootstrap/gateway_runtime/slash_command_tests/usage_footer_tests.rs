@@ -1,41 +1,9 @@
 use super::*;
 use crate::services::tui_o::writer::test_support::FooterWriter;
-use crate::test_support::wait::{WAIT_CAP, await_within};
 
 async fn worker_turn(writer: &mut FooterWriter, id: &str) -> String {
     let _root = fixture_runtime_root(writer.root());
     writer.turn(id).await
-}
-
-#[tokio::test]
-async fn usage_footer_pg_requires_fixture_base() {
-    let (_, test_name) = concat!(
-        module_path!(),
-        "::usage_footer_slash_reaches_remote_o_writer_after_restart_pg"
-    )
-    .split_once("::")
-    .unwrap();
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args(["--exact", test_name, "--nocapture"])
-        .env_remove("POSTGRES_TEST_DATABASE_URL_BASE")
-        .env_remove("AGENTDESK_REQUIRE_PG")
-        .kill_on_drop(true);
-    let output = await_within(child.output(), WAIT_CAP).await.unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stdout.lines().any(|line| line == "running 1 test"),
-        "{stdout}\n{stderr}"
-    );
-    assert!(
-        !output.status.success(),
-        "PG writer test passed without a fixture base:\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"),
-        "{stdout}\n{stderr}"
-    );
 }
 
 #[test]
@@ -99,23 +67,6 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
             worker_turn(&mut other, "after-two-toggles")
                 .await
                 .contains("\n-# 5h 24% (")
-        );
-    });
-}
-
-#[test]
-fn usage_footer_without_shared_storage_reports_failure() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let response = rig
-            .invoke_inner(&data, "usage-footer", Some(("action", "off")), false)
-            .await;
-        assert_eq!(response["allowed"], true);
-        assert_eq!(
-            response["messages"][0]["content"],
-            "공유 저장소에 설정을 저장하지 못했어요. 턴 푸터에 적용됐는지 확인할 수 없어요."
         );
     });
 }

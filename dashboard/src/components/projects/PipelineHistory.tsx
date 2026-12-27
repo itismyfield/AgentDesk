@@ -1,15 +1,24 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
+import type { Pipeline } from "../../api/projects";
+import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
+import { localeName } from "../../i18n";
 import { plainLine } from "../../lib/plainLine";
 import { momentLabel } from "../../lib/seoulTime";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, Chip, KitCard, Row, RowButton, SectionCard } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
-import { stagesOf, useSavedBy } from "./PipelineEditor";
+import { stagesOf, type Stage } from "./pipelineDefinition";
 import { usePipelineRevision, usePipelineRevisions } from "./projectQueries";
 import type { Tr } from "./projectView";
 
-type Stage = NonNullable<ReturnType<typeof stagesOf>>[number];
+export function useSavedBy(isKo: boolean) {
+  const roster = useWorkspaceAgents();
+  return ({ actor }: Pipeline, at: string) => {
+    const agent = roster?.find(({ id }) => id === actor);
+    return [agent && localeName(isKo ? "ko" : "en", agent), at].filter(Boolean).join(" · ");
+  };
+}
 
 const revisionName = (revision: number, tr: Tr) => tr(`${revision}번째 정의`, `Revision ${revision}`);
 
@@ -41,8 +50,10 @@ function RevisionChanges({ projectId, previous, stages, tr }: { projectId: strin
   }
   if (!query.data) return <CardSkeleton label={tr("앞 판과 비교하는 중", "Comparing revisions")} />;
   const earlier = stagesOf(query.data);
-  if (!earlier) return null;
+  return earlier && <StageChanges earlier={earlier} stages={stages} tr={tr} />;
+}
 
+export function StageChanges({ earlier, stages, tr }: { earlier: Stage[]; stages: Stage[]; tr: Tr }) {
   const changes = pairsById(earlier, stages).map(({ id, old, current }) => {
     const fields = [
       [tr("단계 이름", "Stage name"), old?.name, current?.name],
