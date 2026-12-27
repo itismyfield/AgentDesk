@@ -400,15 +400,20 @@ mod host_guard_tests {
 
     #[test]
     fn compact_targets_only_the_verified_claude_pane_pg() {
-        compact_targets_only_the_verified_pane_pg(ProviderKind::Claude);
+        compact_targets_only_the_verified_pane_pg(ProviderKind::Claude, false);
+    }
+
+    #[test]
+    fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
+        compact_targets_only_the_verified_pane_pg(ProviderKind::Claude, true);
     }
 
     #[test]
     fn compact_targets_only_the_verified_codex_pane_pg() {
-        compact_targets_only_the_verified_pane_pg(ProviderKind::Codex);
+        compact_targets_only_the_verified_pane_pg(ProviderKind::Codex, false);
     }
 
-    fn compact_targets_only_the_verified_pane_pg(provider: ProviderKind) {
+    fn compact_targets_only_the_verified_pane_pg(provider: ProviderKind, pending: bool) {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
         };
@@ -433,7 +438,13 @@ mod host_guard_tests {
             &crate::config::runtime_root().unwrap().join("missing.yaml"),
         );
         let codex = provider == ProviderKind::Codex;
-        let channel_base = if codex { 8_128_010 } else { 8_128_000 };
+        let channel_base = if pending {
+            8_128_020
+        } else if codex {
+            8_128_010
+        } else {
+            8_128_000
+        };
         let thread = ChannelId::new(channel_base + 1);
         let tmux_channel = ChannelId::new(channel_base + 2);
         let parent = ChannelId::new(channel_base + 3);
@@ -494,14 +505,18 @@ mod host_guard_tests {
             {
                 let mut core = shared.core.lock().await;
                 let session = core.sessions.get_mut(&thread).unwrap();
-                session.session_id = Some(native.clone());
+                if !pending {
+                    session.restore_provider_session(Some(native.clone()));
+                }
                 session.current_path = Some("/work".into());
             }
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             use crate::services::tui_prompt_dedupe::binding_context::{
                 BindingContext, PreparedIncarnation,
             };
-            let context = PreparedIncarnation::create(BindingContext {
+            let root = crate::config::runtime_root().unwrap();
+            let source = root.join("project").join(format!("{native}.jsonl"));
+            let prepared = PreparedIncarnation::create(BindingContext {
                 schema: 1,
                 provider: provider.as_str().into(),
                 created_at: chrono::Utc::now(),
@@ -512,11 +527,12 @@ mod host_guard_tests {
                 host: None,
                 expected_native_session_id: None,
                 launch_mode: "fresh".into(),
-                provider_root: None,
+                provider_root: pending.then_some(root),
                 first_prompt_digest: None,
                 source_policy: None,
                 resume_start: None,
-            }).unwrap().path;
+            }).unwrap();
+            let context = prepared.path;
             if codex {
                 rig.provider_seen_without_children(&context);
                 rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::PROVIDER]);
@@ -546,8 +562,16 @@ mod host_guard_tests {
                     crate::services::session_host::session_temp_path(&logical, "spawn_nonce"),
                     &nonce,
                 ).unwrap();
-                let source = crate::config::runtime_root().unwrap().join(format!("{native}.jsonl"));
-                crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
+                if pending {
+                    use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
+                    readiness::initialize();
+                    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+                    readiness::note_hook("claude", &HookEventKind::SessionStart, &native,
+                        &json!({"source":"startup","session_id":native,"transcript_path":source}),
+                        Some(&prepared.context), Some(chrono::Utc::now()), false);
+                } else {
+                    crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
+                }
             }
             rig.show_panes(&[PANE]);
             let owner = HostedOwner {
@@ -558,7 +582,7 @@ mod host_guard_tests {
             let mut expected = rig.expected(&nonce);
             expected.binding_provider = provider.as_str().into();
             let record = HostedExecution { ownership: Default::default(),
-                launch: None, schema: 1, state: HostedState::Bound, execution_nonce: nonce.clone(),
+                launch: None, schema: 1, state: if pending { HostedState::Pending } else { HostedState::Bound }, execution_nonce: nonce.clone(),
                 expected: Some(expected),
                 location: Some(HostedLocation {
                     host: "herdr".into(), execution_node: NODE.into(), endpoint_config_key: KEY.into(),
@@ -575,7 +599,7 @@ mod host_guard_tests {
             );
             sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,claude_session_id,hosted_execution,instance_id) VALUES ($1,$2,'idle','discord_channel',$3,$4,'/work',$5,$6,$7)")
                 .bind(&key).bind(provider.as_str()).bind(&shared.token_hash).bind(thread.to_string())
-                .bind(&native).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
+                .bind((!pending).then_some(&native)).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
                 .execute(&pool).await.unwrap();
             std::fs::write(
                 crate::services::session_host::session_temp_path(&logical, "host_kind"),
@@ -593,8 +617,10 @@ mod host_guard_tests {
             assert_eq!(observed_parent, Some((parent, Some("compact-parent".into()))));
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
 
-            crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
-            assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
+            if !pending {
+                crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
+                assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
+            }
 
             assert!(rig.sends().is_empty());
             if codex {
@@ -609,8 +635,43 @@ mod host_guard_tests {
                 assert!(retired_transport.take_calls().is_empty());
                 set_title("work");
             }
-            let notice = compact::notice(&shared, &provider, thread, &logical).await;
-            assert_eq!(notice, "압축을 시작했어요.");
+            if pending {
+                use crate::db::dispatched_sessions::hosted_execution::{
+                    HostedCasOutcome, HostedLookup, HostedLookupKey, bind_published_source_pg, load_hosted_execution_pg,
+                };
+                use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
+                use std::os::unix::fs::MetadataExt;
+
+                let terminal = json!({"type":"system","subtype":"turn_duration","sessionId":native});
+                std::fs::write(&source, format!("{terminal}\n")).unwrap();
+                let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
+                let checked = std::sync::Arc::new(tokio::sync::Notify::new());
+                let signal = checked.clone();
+                rig.on_reply(move |call| {
+                    if matches!(call.request, HerdrRequest::SessionSnapshot { .. }) {
+                        signal.notify_one();
+                    }
+                });
+                let send = approved.send(&shared, thread);
+                tokio::pin!(send);
+                tokio::select! {
+                    outcome = &mut send => panic!("before binding: {outcome:?}"),
+                    () = checked.notified() => {}
+                }
+                assert!(rig.sends().is_empty());
+                let lookup = load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(&key)).await;
+                let HostedLookup::Found(row) = lookup else { panic!() };
+                let file = source.metadata().unwrap();
+                let proof = (native.as_str(), source.as_path(), (file.dev(), file.ino()));
+                let bound = bind_published_source_pg(
+                    &pool, &row, &record.owner, &record.execution_nonce, Some(proof),
+                ).await.unwrap();
+                assert_eq!(bound, HostedCasOutcome::Written);
+                assert_eq!(send.await, Outcome::Sent);
+            } else {
+                let notice = compact::notice(&shared, &provider, thread, &logical).await;
+                assert_eq!(notice, "압축을 시작했어요.");
+            }
             let sends = rig.sends();
             assert!(sends.iter().all(|p| p["pane_id"] == PANE));
             let (emptied, command) = sends.split_at(sends.len() - 2);

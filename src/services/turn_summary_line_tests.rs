@@ -169,7 +169,8 @@ fn end_date_changes_at_kst_midnight_only() {
                         model: Model {
                             name: Some("Opus 4.6"),
                             effort: Some("high"),
-                            fast: true
+                            fast: true,
+                            ..Model::default()
                         },
                         context_pct: Some(45),
                         ..Footer::default()
@@ -189,7 +190,7 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
             Model {
                 name: Some("  "),
                 effort: Some(" "),
-                fast: false,
+                ..Model::default()
             },
             "-# ⏱️ 1초",
         ),
@@ -197,7 +198,7 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
             Model {
                 name: Some("a\n-# injection"),
                 effort: Some("()"),
-                fast: false,
+                ..Model::default()
             },
             "-# ⏱️ 1초",
         ),
@@ -205,7 +206,7 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
             Model {
                 name: Some("gpt-6.2-sol"),
                 effort: None,
-                fast: false,
+                ..Model::default()
             },
             "-# ⏱️ 1초 · gpt-6.2-sol",
         ),
@@ -213,7 +214,7 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
             Model {
                 name: None,
                 effort: Some("ultra"),
-                fast: false,
+                ..Model::default()
             },
             "-# ⏱️ 1초 · ultra",
         ),
@@ -222,6 +223,7 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
                 name: Some("Opus"),
                 effort: None,
                 fast: true,
+                ..Model::default()
             },
             "-# ⏱️ 1초 · Opus (fast)",
         ),

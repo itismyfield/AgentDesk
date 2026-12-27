@@ -580,8 +580,8 @@ fn herdr_settings_apply_on_a_thread_whose_row_names_the_parent_agent_pg() {
             )
             .await;
             assert_eq!(
-                compact.map(|(_, _, session)| session).as_deref(),
-                Ok(native())
+                compact.map(|(_, _, session)| session),
+                Ok(Some(native().into()))
             );
 
             fx.record_on_confirm(
