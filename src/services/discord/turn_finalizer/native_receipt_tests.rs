@@ -3440,6 +3440,158 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
 }
 
 #[tokio::test]
+async fn restart_mid_send_replays_only_an_absent_unstarted_input_before_its_followers_pg() {
+    use super::native_redesign_red::r3_authorized;
+    use crate::services::discord::{
+        host_teardown_gate::test_support::ResumeOwnerWakeProbe,
+        router::message_handler::owner_recover, turn_finalizer::native_prepare::fixtures,
+    };
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let _log = super::terminal::BindingLogRoot::enter(&root);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut channel =
+        ((chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22) + 9307;
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let boot = |generation| {
+            let mut shared = b2b_shared(Some(pool.clone()));
+            let data = Arc::get_mut(&mut shared).unwrap();
+            data.provider = provider.clone();
+            data.restart.current_generation = generation;
+            fixtures::activate(&shared, &root);
+            shared
+                .turn_view_reconciler
+                .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+            shared
+        };
+        let shared = boot(1);
+        let mut cases = vec![];
+        for case in [
+            "missing", "recorded", "queued", "started", "torn", "changed",
+        ] {
+            channel += 10;
+            let cid = ChannelId::new(channel);
+            let path = root.join(format!("{channel}.jsonl"));
+            let mut file = File::create(&path).unwrap();
+            let codex = provider == ProviderKind::Codex;
+            if codex {
+                codex_prompt(&mut file, "native", 1_796_439_600_250);
+            } else {
+                writeln!(file, "{}", user("working", FRAME)).unwrap();
+            }
+            let meta = file.metadata().unwrap();
+            let target = receipt_target(&shared, Path::new("/adk/hosted.sock"), channel).await;
+            let source = crate::domain::human_input::native_source::Source {
+                target,
+                provider: provider.as_str().into(),
+                session_id: "native".into(),
+                transcript: path,
+                file: crate::services::tui_o::shadow::capture::file_identity(&meta).into(),
+                offset: meta.len(),
+                binding_watermark: None,
+            };
+            bound_in_log(channel, &source);
+            let (id, key) =
+                reserve_receipt(&shared, channel, channel + 1, &source, "first", false).await;
+            r3_authorized(&shared, channel, &id, &key).await;
+            shared
+                .mailbox(cid)
+                .v2_request(move |slot| {
+                    let queue = slot.as_mut().unwrap();
+                    if matches!(case, "recorded" | "started") {
+                        queue.payload_started(&key, 10_001)?;
+                    }
+                    for (n, text) in [(2, "second"), (3, "third")] {
+                        let item = serde_json::from_value(json!({
+                            "author_id": 7, "message_id": channel + n, "channel_id": channel,
+                            "text": text, "queued_generation": 1
+                        }))
+                        .unwrap();
+                        assert!(queue.enqueue(&item)?);
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            match case {
+                "recorded" => busy_rows(&mut file, codex, 2, "first"),
+                "queued" if codex => writeln!(file, "{}", codex_input("one", "first")[0]).unwrap(),
+                "queued" => {
+                    let record = json!({"type":"queue-operation", "operation":"enqueue",
+                        "sessionId":"native", "content":"first"});
+                    writeln!(file, "{record}").unwrap();
+                }
+                "torn" => file.write_all(b"{").unwrap(),
+                "changed" => {
+                    let mut next = source;
+                    next.session_id = "next".into();
+                    next.transcript = root.join(format!("next-{channel}.jsonl"));
+                    let meta = File::create(&next.transcript).unwrap().metadata().unwrap();
+                    next.file =
+                        crate::services::tui_o::shadow::capture::file_identity(&meta).into();
+                    bound_in_log(channel, &next);
+                }
+                _ if codex => writeln!(file, "{}", codex_input("one", "quote: first")[0]).unwrap(),
+                _ => writeln!(file, "{}", user("quote", "quote: first")).unwrap(),
+            }
+            cases.push((cid, case, id));
+        }
+        stop_shared(shared).await;
+        for generation in [2, 3] {
+            let shared = boot(generation);
+            for (cid, case, id) in &cases {
+                let mailbox = shared.mailbox(*cid);
+                let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, *cid, &mailbox);
+                assert!(Box::pin(owner_recover(&shared, *cid)).await);
+                let queued = mailbox
+                    .v2_request(|slot| {
+                        Ok(slot
+                            .as_ref()
+                            .unwrap()
+                            .snapshot
+                            .items
+                            .iter()
+                            .map(|m| m.text.clone())
+                            .collect::<Vec<_>>())
+                    })
+                    .await
+                    .unwrap();
+                let expected = if *case == "missing" {
+                    vec!["first", "second", "third"]
+                } else {
+                    vec!["second", "third"]
+                };
+                assert_eq!(queued, expected, "{provider:?} {case} boot {generation}");
+                let posts = sqlx::query_as::<_, (String, String)>(
+                    "SELECT session_key, content FROM message_outbox
+                     WHERE target=$1 AND reason_code IN ('hosted.recovery_refusal', 'retained.unconfirmed')"
+                ).bind(format!("channel:{}", cid.get())).fetch_all(&pool).await.unwrap();
+                assert_eq!(
+                    posts.len(),
+                    usize::from(matches!(*case, "started" | "torn" | "changed")),
+                    "{case}"
+                );
+                if let Some((key, text)) = posts.first() {
+                    assert!(key.contains(&format!(":{}:claim-", cid.get() + 1)));
+                    assert!(text.contains("다시 보내"));
+                }
+                if *case == "recorded" {
+                    assert!(
+                        !owned_receipts(&active_owner(&shared, cid.get()).await, id)
+                            .await
+                            .is_empty()
+                    );
+                }
+            }
+            stop_shared(shared).await;
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn restart_replays_busy_inputs_after_the_greeting_once_pg() {
     for codex in [false, true] {
         switch_busy_inputs(codex, false, false).await;
