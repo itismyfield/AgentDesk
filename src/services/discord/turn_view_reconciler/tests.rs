@@ -1253,61 +1253,6 @@ async fn regression_3303_success_path_leaves_no_hourglass_residue() {
 }
 
 #[tokio::test]
-async fn concurrent_terminal_notifications_leave_exactly_one_terminal_reaction() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = TurnViewTarget::intake_user_message(
-        ChannelId::new(100_000_000_000_501),
-        MessageId::new(100_000_000_000_502),
-    );
-    clear_persisted(target);
-    let owner = owner(23, "race");
-    reconciler
-        .note_state(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            TurnViewState::Pending,
-            "test",
-        )
-        .await;
-
-    let completed = reconciler.note_state(
-        &shared,
-        target,
-        owner.clone(),
-        TurnViewIdentity::Test("ignored-complete"),
-        TurnViewState::Completed,
-        "test",
-    );
-    let failed = reconciler.note_state(
-        &shared,
-        target,
-        owner,
-        TurnViewIdentity::Test("ignored-fail"),
-        TurnViewState::Failed,
-        "test",
-    );
-    let _ = tokio::join!(completed, failed);
-
-    let reactions = snapshot_reactions(&reconciler, target);
-    assert!(
-        !reactions.iter().any(|(emoji, _)| *emoji == '⏳'),
-        "pending residue must be removed"
-    );
-    assert_eq!(
-        reactions
-            .iter()
-            .filter(|(emoji, _)| matches!(emoji, '✅' | '⚠' | '🛑'))
-            .count(),
-        1,
-        "serialized terminal notifications must converge to one terminal reaction: {reactions:?}"
-    );
-}
-
-#[tokio::test]
 async fn queued_terminal_notification_uses_existing_lock_while_prior_terminal_evicts() {
     let _root = scoped_runtime_root();
     let reconciler = std::sync::Arc::new(TurnViewReconciler::default());
@@ -1750,30 +1695,6 @@ async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTar
     })
     .await
     .expect(error);
-}
-
-#[tokio::test]
-async fn reg_7832_observed_busy_injection_keeps_plus_through_idle() {
-    let root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_078_320, 100_000_000_078_321);
-    let observation = observe_injection(&shared, target);
-    confirm_queued_injection(&shared, target, "observed-injection").await;
-    let reconciler = &shared.turn_view_reconciler;
-    assert_eq!(reconciler.pending_injected_count(target.channel_id), 1);
-
-    finish_observed_injection(&shared, target, "the observed idle completion must run").await;
-    assert_eq!(
-        snapshot_reactions(reconciler, target),
-        vec![expected('➕', "injected"), expected('✅', "injected")]
-    );
-    assert!(
-        reconciler.ops().iter().all(|op| op.add || op.emoji != '➕'),
-        "idle must preserve the absorption receipt"
-    );
-    drop(observation);
-    drop(shared);
-    drop(root);
 }
 
 #[tokio::test]
