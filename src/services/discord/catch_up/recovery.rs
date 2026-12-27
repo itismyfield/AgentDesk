@@ -195,10 +195,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let mut settled =
         settled_ledger_consult::read(provider, channel_id).settle(&mailbox, &mut arms, &mut known);
     settled.extend(&history.delivered);
-    let injected = inject_disposition::scan_view(provider);
-    injected.merge(&mut arms, &mut known);
     scan.merge_dispatched(&mut arms, &mut known);
-    injected.log_hits(name, channel_id, messages.clone().map(|m| m.id.get()));
     let consumed = consumed_commands::read(provider, channel_id);
     let retry = if let Some(unanswered) = &mut pass.unanswered {
         let prior = catch_up_retry_prior(shared, channel_id, history.consumed_retry);

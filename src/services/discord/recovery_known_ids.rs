@@ -7,8 +7,6 @@ pub enum RecoveryKnownIdArm {
     ActiveTurn,
     Dispatched,
     V2Delivered,
-    InjectedObserved,
-    InjectedUnconfirmed,
 }
 
 fn recovery_known_id_arms(
