@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_input::human_frame::history::v2::native::Outcome;
+use crate::services::tui_input::human_frame::history::v2::native_support::Outcome;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 
 pub(crate) const MARK: &str = "[Request interrupted by user]";

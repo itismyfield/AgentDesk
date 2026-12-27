@@ -2090,7 +2090,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let namespace = format!("codex/{}", shared.token_hash);
-        let active = ActivationRoot::activate(&authority, &root, &namespace, || Ok(())).unwrap();
+        let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
         let owners = ChannelOwners::new(active)
             .unwrap()
             .with_clear_ports(clear_ports());
