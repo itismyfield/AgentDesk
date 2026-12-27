@@ -87,16 +87,16 @@ impl ResumeStart {
                 return Err("codex hosted resume: incomplete transcript at EOF".into());
             }
         }
-        use crate::services::session_host::terminal_choice::streamed_until;
-        if streamed_until(channel, &source.session_id, &source.path) == Some(start.offset) {
+        use crate::services::session_host::terminal_choice::handed_over_at;
+        let cursors = store.peek_cursors(channel).map_err(|e| format!("{e:?}"))?;
+        let mut same = cursors.iter().filter(|cursor| cursor.source == *source);
+        let cursor = same.next();
+        let read = cursor.map_or(0, |cursor| cursor.captured_through);
+        if handed_over_at(channel, &source.session_id, &source.path, read).is_some() {
             start.validate(source)?;
             return Ok(start);
         }
-        let cursors = store.peek_cursors(channel).map_err(|e| format!("{e:?}"))?;
-        let mut same = cursors.iter().filter(|cursor| cursor.source == *source);
-        let cursor = same
-            .next()
-            .ok_or("codex hosted resume: no matching O cursor")?;
+        let cursor = cursor.ok_or("codex hosted resume: no matching O cursor")?;
         if same.next().is_some()
             || cursor.captured_through != start.offset
             || (cursor.retired && !allow_retired)
