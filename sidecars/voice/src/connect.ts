@@ -20,7 +20,9 @@ interface Ports {
   models?: Parameters<typeof listen>[2]
 }
 type Pending = { ref: string; content: string; id: string; announced: boolean }
+type Instruction = Classified & { foreground?: string }
 type Decision = {
+  ok: boolean; multiple: boolean; expires_at?: string
   request_id: string; ref: string; agent_id: string; target_channel_id: string; logical_channel_id: string
   record_only: boolean; recipient?: string; context: string; publication: string; forum_thread_id?: string
   lifecycle: string; closed_at: string | null; selected_option: number | null; selected_options: number[] | null
@@ -40,11 +42,14 @@ export function connectVoice(input: Binding, ports: Ports) {
   const player = voicePlayer(call, () => undefined)
   const config = modelConfig()
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
-  const valid = () => joined && !left && scope.accepts(speaker) && ports.authorized(binding)
+  function valid() {
+    return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
+  }
   const work = results(binding, read, say)
   let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
   let joined = false, left = false, polling = false, clarifying = false
   let speech = Promise.resolve(), noticeAudio: Buffer | undefined
+  let conversation: AbortController | undefined
   db.exec(`CREATE TABLE IF NOT EXISTS voice_log(
     ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (unixepoch()));
     CREATE TABLE IF NOT EXISTS voice_requests(
@@ -55,14 +60,16 @@ export function connectVoice(input: Binding, ports: Ports) {
       DELETE FROM voice_log WHERE created <= unixepoch() - 2592000`)
   }
   prune()
-  const hourly = setInterval(prune, 3600000).unref()
+  const hourly = setInterval(() => {
+    try { prune() } catch { failed(); void leave() }
+  }, 3600000).unref()
 
   async function read<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-    if (!valid() && !path.endsWith('/close')) throw new Error('expired call')
+    if (!path.endsWith('/close') && !valid()) throw new Error('expired call')
     const headers = new Headers({ 'content-type': 'application/json' })
     if (path.startsWith('/api/decisions')) headers.set('x-agentdesk-decision-owner', capability)
     const response = await ports.api(path, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
-      redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(10_000), ...signal ? [signal] : []]) })
+      redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]) })
     if (!response.ok) {
       if (!body && response.status === 404) return null as T
       throw new Error('voice API unavailable')
@@ -113,7 +120,14 @@ export function connectVoice(input: Binding, ports: Ports) {
     const d = await read<Decision>('/api/decisions/' + p.id)
     if (!valid() || p !== pending || d?.request_id !== p.id || d.ref !== p.ref || d.context !== p.content ||
         d.agent_id !== agentId || d.target_channel_id !== channelId || d.logical_channel_id !== (parentId ?? channelId) ||
-        d.record_only !== true || d.recipient != null || d.options?.[0]?.label !== '승인' || d.publication !== 'disabled') return
+        !d.ok || d.record_only !== true || d.multiple !== false || d.recipient != null || d.expires_at != null ||
+        d.options?.length !== 2 || options.some((o, i) => d.options[i]?.label !== o.label)) return
+    if (d.publication === 'post_failed') {
+      pending = undefined
+      await close(p)
+      return say('확인 글을 게시하지 못했어요.')
+    }
+    if (d.publication !== 'disabled') return
     if (d.lifecycle === 'closed') {
       pending = undefined
       if (d.closed_at === null && d.selected_option === 1 && d.selected_options?.length === 1 && d.selected_options[0] === 1)
@@ -125,16 +139,19 @@ export function connectVoice(input: Binding, ports: Ports) {
       await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
     }
   }
-  async function accept(turn: Turn, result?: Classified) {
+  async function accept(turn: Turn, result?: Instruction) {
     if (!valid() || !result) return
-    player.classified('stop', generation, ownerId)
     const u = { ...turn, confidence: turn.confidence ?? 0 }
     if (!scope.accepts(u)) return
+    conversation?.abort()
+    player.classified('stop', generation, ownerId)
     clarifying = false
-    if (result.intent === 'stop' || result.intent === 'status') return work.control(result.intent === 'stop')
+    if (result.intent === 'stop' || result.intent === 'status') return work.control(result.intent === 'stop', result.foreground)
     if (pending) return
     if (result.route === 'conversation') {
-      await answer(scope, u, config, io, clip => { if (valid()) player.say(clip, generation, ownerId) }, true, undefined, player.history())
+      conversation = new AbortController()
+      await answer(scope, u, config, io, clip => { if (valid()) player.say(clip, generation, ownerId) },
+        true, conversation.signal, player.history())
       return
     }
     const draft = turnRequest(scope, u, result)
@@ -149,30 +166,40 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (direct) return deliver(p)
     pending = p
     try {
-      const d = await read<{ request_id: string }>('/api/decisions', { agent_id: agentId, target: { channel_id: channelId },
+      const d = await read<{ ok: boolean; request_id: string }>('/api/decisions', { agent_id: agentId, target: { channel_id: channelId },
         ref, record_only: true, title: '이 음성 요청을 실행할까요?', context: content, options })
-      if (!/^[a-f0-9-]{36}$/.test(d.request_id)) throw new Error('invalid decision')
+      if (!d.ok || !/^[a-f0-9-]{36}$/.test(d.request_id)) throw new Error('invalid decision')
       p.id = d.request_id
       db.prepare('UPDATE voice_requests SET decision=? WHERE ref=?').run(p.id, ref)
       if (!valid()) return close(p)
       await approval(p)
-    } catch (error) { if (!p.id) pending = undefined; throw error }
+    } catch (error) {
+      if (!p.id) {
+        pending = undefined
+        say('결정 글을 확인하지 못했어요. 요청을 보내지 않았어요.')
+      }
+      throw error
+    }
   }
   function clarify() {
     if (!clarifying && valid()) say('잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
     clarifying = true
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
-  const receiveAudio = listen<Classified | 'clarify' | undefined>(ownerId, {
+  const receiveAudio = listen<Instruction | 'clarify' | undefined>(ownerId, {
     playing: player.playing, speech() {}, failed,
     record(turn) {
       db.prepare('INSERT INTO voice_log(ref,speaker,transcript,confidence) VALUES(?,?,?,?)')
         .run(reference(turn), turn.userId, turn.text, turn.confidence)
     },
     async classify(_, turn) {
-      if (!valid() || pending || /^\s*(응|네|그래|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
+      if (!valid() || /^\s*(응|네|그래|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
       if ((turn.confidence ?? 0) < 0.9) return 'clarify' as const
-      return classify(scope, { ...turn, confidence: turn.confidence! }, io)
+      const awaitingApproval = !!pending
+      const active = work.watcher().catch(() => undefined)
+      const result = await classify(scope, { ...turn, confidence: turn.confidence! }, io)
+      if (result?.intent === 'stop' || result?.intent === 'status') return { ...result, foreground: await active }
+      if (!awaitingApproval) return result
     },
     clarify,
     accept(turn, intent) {
@@ -185,7 +212,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (polling || left || !joined) return
     if (!valid()) return leave()
     polling = true
-    try { await Promise.all([work.poll().catch(failed), pending && approval(pending).catch(failed)]) }
+    try { await Promise.all([work.poll(failed).catch(failed), pending && approval(pending).catch(failed)]) }
     finally { polling = false }
   }
   async function leave() {
@@ -200,7 +227,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (pending) await close(pending).catch(failed)
   }
   async function receive(event: VoiceEvent) {
-    if (event.generation !== generation || left) return
+    if (event.generation !== generation || left || (!joined && event.type !== 'joined')) return
     if (event.type === 'left' || event.type === 'reconnecting' || (event.type === 'error' && event.fatal)) return leave()
     if (event.type === 'joined' && !joined) {
       joined = true

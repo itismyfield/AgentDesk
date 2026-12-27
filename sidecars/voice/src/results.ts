@@ -26,11 +26,11 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     ignored.add(id)
   }
 
-  async function control(stop: boolean) {
-    const id = await watcher()
+  async function control(stop: boolean, id?: string) {
     if (!id) return say('확인된 전경 작업이 없어요.')
     if (!stop) return say('현재 작업이 실행 중이에요.')
     const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
+      .catch(() => ({ ok: false }))
     say(reply.ok ? '중단을 요청했어요.' : '중단 여부를 확인하지 못했어요.')
   }
 
@@ -52,8 +52,8 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
         ![channelId, parentId ?? channelId].includes(r.channel_id) || r.consumption !== 'consumed' || !r.terminal) return
     const t = r.terminal
     const primary = r.turn_id?.slice(prefix.length)
-    if (!r.turn_id?.startsWith(prefix) || !snowflake(primary) || ignored.has(primary)) return
     waiting.delete(id)
+    if (!r.turn_id?.startsWith(prefix) || !snowflake(primary) || ignored.has(primary)) return
     ignored.add(id)
     if (spoken.has(primary) || t.outcome !== 'completed' || ['failed', 'cancelled'].includes(t.status)
         || !t.final_answer_text?.trim() || t.final_answer_boundary?.turn_id !== r.turn_id) return
@@ -63,8 +63,8 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     say(Array.from(sentences, s => s.segment).slice(0, 2).join('').trim())
   }
 
-  async function poll() {
-    const id = await watcher()
+  async function poll(failed: () => void) {
+    const id = await watcher().catch(failed)
     if (id) {
       if (!ignored.has(id)) waiting.add(id)
       if (Date.now() >= nextStatus) {
@@ -72,8 +72,8 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
         say('현재 작업이 실행 중이에요.')
       }
     }
-    await discover()
-    for (const pending of waiting) if (!ignored.has(pending)) await check(pending)
+    await discover().catch(failed)
+    for (const pending of waiting) if (!ignored.has(pending)) await check(pending).catch(failed)
   }
-  return { control, poll, track(id: string) { waiting.add(id) } }
+  return { watcher, control, poll, track(id: string) { waiting.add(id) } }
 }

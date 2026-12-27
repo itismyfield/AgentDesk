@@ -23,7 +23,7 @@ async function room(t: TestContext) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: false, pending: false, approvals: 0,
-    results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = ''
   async function api(path: string, init: RequestInit) {
@@ -31,6 +31,7 @@ async function room(t: TestContext) {
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/decision') {
       classified.push(body.state)
+      if (state.changeDuringClassification) state.active = state.changeDuringClassification
       return Response.json({ answer: state.answer, confidence: state.confidence })
     }
     if (path === '/api/discord/send') {
@@ -44,7 +45,7 @@ async function room(t: TestContext) {
         assert.match(header!, /^[a-f0-9]{64}$/)
         key = header!
         state.approvals++
-        state.decision = { ...body, ok: true, created: true, request_id: randomUUID(), target_channel_id: body.target.channel_id,
+        state.decision = { ...body, multiple: false, ok: true, created: true, request_id: randomUUID(), target_channel_id: body.target.channel_id,
           logical_channel_id: parent, publication: state.pending ? 'posting' : 'disabled', lifecycle: 'open',
           forum_thread_id: snow(5), selected_option: null, closed_at: null }
       } else {
@@ -74,7 +75,7 @@ async function room(t: TestContext) {
     t.after(() => db.close())
     const session = connectVoice({ callId: randomUUID(), ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
-      api, db, budget: new VoiceBudget(new FileBudget(dir.path)), authorized: () => state.allowed,
+      api, db, budget: new VoiceBudget(new FileBudget(dir.path), {}, () => Date.UTC(2026, 11, 27)), authorized: () => state.allowed,
       failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {}, play(frame) { played.push(frame.pcm16.toString('utf16le')); return true } },
       async *interaction(_path, body) {
@@ -98,6 +99,12 @@ async function room(t: TestContext) {
       await setImmediate()
     },
     async poll() { await session.poll(); await setImmediate() },
+    async arrival() {
+      await session.receive({ type: 'participant', generation: 1, userId: snow(10), present: true })
+    },
+    async finishClip() {
+      await session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'finished' })
+    },
     async leave() { await session.receive({ type: 'left', generation: 1 }); await setImmediate() },
     async restart() { session = await start() },
     result(id: string, text: string, outcome = 'completed', target = parent) {
@@ -111,7 +118,10 @@ async function room(t: TestContext) {
 test('voice_request_authority', async t => {
   const f = await room(t)
   const before = f.spoken.length
-  await f.say(f.played[0])
+  await f.arrival()
+  await f.finishClip()
+  assert.match(f.played[1], /글로 기록/)
+  await f.say(f.played[1])
   await f.say('외부로 보내지 마', snow(8))
   assert.equal(f.spoken.length, before)
   f.state.asr = 0.5
@@ -148,9 +158,14 @@ test('voice_approval_once', async t => {
   await f.poll()
   assert.deepEqual(f.commands().map(x => x.content), [d.context])
   await f.say('결제해')
+  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 2, selected_options: [2] })
+  await f.poll()
+  await f.say('배포해')
+  assert.equal(f.state.approvals, 3)
   await f.leave()
   f.state.decision.lifecycle = 'closed'
   f.state.decision.selected_option = 1
+  f.state.decision.selected_options = [1]
   await f.poll()
   assert.equal(f.commands().length, 1)
   assert.ok(f.closed.includes(`/api/decisions/${f.state.decision.request_id}/close`))
@@ -186,11 +201,16 @@ test('voice_request_delivery and voice_departure_keeps_text', async t => {
   await f.poll()
   assert.equal(f.spoken.filter(x => x === '조회 완료.').length, 1)
   assert.equal(f.played.filter(x => x === '조회 완료.').length, 1)
+  const last = snow(14)
+  f.state.active = last
+  await f.poll()
   await f.leave()
+  f.result(last, '퇴장 뒤 완료.')
   const count = f.played.length
   await f.say('다른 작업')
   await f.poll()
   assert.equal(f.played.length, count)
+  assert.ok(!f.spoken.includes('퇴장 뒤 완료.'))
   assert.equal(f.commands().length, 1)
   assert.deepEqual(f.cancels, [])
 })
@@ -218,8 +238,8 @@ test('voice_stop_is_fenced', async t => {
   await f.say('멈춰')
   assert.deepEqual(f.cancels, [])
   f.state.background = false
+  f.state.changeDuringClassification = snow(8)
   await f.say('멈춰')
-  f.state.active = snow(8)
   await f.poll()
   assert.deepEqual(f.cancels, [{ expected_message_id: message }])
 })
