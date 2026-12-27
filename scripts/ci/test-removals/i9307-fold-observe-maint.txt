@@ -1,0 +1,3 @@
+adk-runtime services::observability::relay_signal_alert::tests::* | removed | #9307 #11789 안내 문구와 상태 목록, 사라진 다중 신호의 가상 기본값만 대조한다. 실제 경고 횟수와 이벤트, 이전 자료 집계는 남긴다.
+adk-runtime services::observability::turn_lifecycle::tests::* | removed | #9307 #11789 내부 표기 정규화 예시만 반복한다. 생명주기 저장과 조회는 남긴다.
+agentdesk services::discord::stall_recovery::ke_queue_tests::hang_forensics::* | removed | #9307 #11789 진단 문자열과 내부 시간 변환, 판정표 및 경계 시험의 개별 사례를 반복한다. 실제 연결 실패와 응답, 런타임 정지 판정표와 시간 경계는 남긴다.

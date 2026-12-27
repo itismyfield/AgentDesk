@@ -93,8 +93,6 @@ adk-runtime services::herdr_launch::clear_epoch::tests::* | removed | i7583-herd
 adk-runtime services::herdr_launch::retired_durability_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::runtime_marker::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::herdr_launch::unplaced::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-adk-runtime services::observability::relay_signal_alert::tests::* | removed | #9307 #11789 안내 문구와 상태 목록, 사라진 다중 신호의 가상 기본값만 대조한다. 실제 경고 횟수와 이벤트, 이전 자료 집계는 남긴다.
-adk-runtime services::observability::turn_lifecycle::tests::* | removed | #9307 #11789 내부 표기 정규화 예시만 반복한다. 생명주기 저장과 조회는 남긴다.
 adk-runtime services::provider::cancel_token_claude_interrupt::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::provider_auth_profile::instance_env_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::session_backend::stream_tail_guard_tests::done_only_window_forwards_done_but_counts_zero_harvest | removed | [platform=windows] #7651: 이 읽기 함수의 남은 호출자가 unix 전용 Herdr 턴뿐이라 함수와 시험을 함께 unix로 묶었다. Linux와 macOS에서는 그대로 실행한다.
@@ -201,7 +199,6 @@ agentdesk services::discord::runtime_bootstrap::gateway_runtime::slash_command_t
 agentdesk services::discord::runtime_bootstrap::missing_marker_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_halt_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_marker_turn_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
-agentdesk services::discord::stall_recovery::ke_queue_tests::hang_forensics::* | removed | #9307 #11789 진단 문자열과 내부 시간 변환, 판정표 및 경계 시험의 개별 사례를 반복한다. 실제 연결 실패와 응답, 런타임 정지 판정표와 시간 경계는 남긴다.
 agentdesk services::discord::tui_prompt_relay::herdr_source::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_stop_activation_http_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::tui_prompt_relay::relay_e2e::herdr_terminate_e2e::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
