@@ -40,6 +40,7 @@ export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approva
 export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' }
 const options = [['status', '상태 질문'], ['research', '읽기·조사·초안 작성만'], ['stop', '멈춤 요청'],
   ['work', '변경·착지·삭제·강제 정리·외부 전송·결제 등 실행 요청'], ['chat', '도구를 쓰지 않는 잡담'], ['approval', '권한이 필요한 요청 또는 승인 발화']]
+const minimum: Record<Intent, number> = { status: 0, chat: 0, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
 
 export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTransport): Promise<Classified | 'clarify' | undefined> {
   if (!scope.accepts(u)) return
@@ -51,7 +52,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
     if (signal.aborted || !scope.accepts(u)) return
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)
-      || !Number.isFinite(value.confidence) || value.confidence! < (value.answer === 'work' ? 0.8 : 0.9) || value.confidence! > 1) return 'clarify'
+      || !Number.isFinite(value.confidence) || value.confidence! < minimum[value.answer!] || value.confidence! > 1) return 'clarify'
     const intent = value.answer!
     return { intent, route: intent === 'chat' ? 'conversation' : ['status', 'research', 'stop'].includes(intent) ? 'direct' : 'approval-draft' }
   } catch { if (scope.accepts(u)) return 'clarify' }
