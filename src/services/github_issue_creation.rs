@@ -155,25 +155,26 @@ pub async fn create_github_issue_with_side_effects(
     if !github::gh_available() {
         return Err(IssueCreationError::GhUnavailable);
     }
-    let result = github::create_issue(&request.repo, &request.issue).await;
-    finish_creation(pool, request, result.map_err(IssueCreationError::GitHub)).await
+    let issue = github::create_issue(&request.repo, &request.issue)
+        .await
+        .map_err(IssueCreationError::GitHub)?;
+    Ok(finish_creation(pool, request, issue).await)
 }
 
 async fn finish_creation(
     pool: Option<&PgPool>,
     request: GitHubIssueCreateRequest,
-    issue: Result<CreatedIssue, IssueCreationError>,
-) -> Result<GitHubIssueCreationResult, IssueCreationError> {
-    let issue = issue?;
+    issue: CreatedIssue,
+) -> GitHubIssueCreationResult {
     let announcement = sync_issue_announcement(pool, &request, &issue).await;
 
-    Ok(GitHubIssueCreationResult {
+    GitHubIssueCreationResult {
         origin: request.origin,
         mode: request.mode,
         issue,
         applied_labels: request.issue.labels().to_vec(),
         announcement,
-    })
+    }
 }
 
 async fn sync_issue_announcement(
@@ -195,18 +196,10 @@ async fn sync_issue_announcement(
         }
     };
 
+    let agent_id = trim_non_empty(options.agent_id.as_deref());
+    let announcement_channel_id = trim_non_empty(options.announcement_channel_id.as_deref());
     let Some(pool) = pool else {
-        if options
-            .agent_id
-            .as_deref()
-            .and_then(trim_non_empty)
-            .is_some()
-            || options
-                .announcement_channel_id
-                .as_deref()
-                .and_then(trim_non_empty)
-                .is_some()
-        {
+        if agent_id.is_some() || announcement_channel_id.is_some() {
             return IssueAnnouncementSyncOutcome::failed(
                 "postgres pool unavailable for issue announcement",
             );
@@ -221,11 +214,8 @@ async fn sync_issue_announcement(
             issue_number: issue.number,
             issue_url: issue.url.clone(),
             title: request.issue.title().to_owned(),
-            agent_id: options.agent_id.as_deref().and_then(trim_non_empty),
-            announcement_channel_id: options
-                .announcement_channel_id
-                .as_deref()
-                .and_then(trim_non_empty),
+            agent_id,
+            announcement_channel_id,
         },
     )
     .await
@@ -277,7 +267,7 @@ pub async fn resolve_known_agent_id_pg(
     pool: &PgPool,
     agent_id: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let Some(agent_id) = agent_id.and_then(trim_non_empty) else {
+    let Some(agent_id) = trim_non_empty(agent_id) else {
         return Ok(None);
     };
 
@@ -294,8 +284,8 @@ pub async fn resolve_known_agent_id_pg(
     Ok(exists)
 }
 
-fn trim_non_empty(value: &str) -> Option<String> {
-    let trimmed = value.trim();
+fn trim_non_empty(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
@@ -316,12 +306,13 @@ mod tests {
         .unwrap()
     }
 
-    fn created() -> Result<CreatedIssue, IssueCreationError> {
-        Ok(CreatedIssue {
+    fn created() -> CreatedIssue {
+        CreatedIssue {
             number: 3742,
             url: "https://github.com/itismyfield/AgentDesk/issues/3742".into(),
-        })
+        }
     }
+
     #[tokio::test]
     async fn standard_creation_reports_enabled_sync_outcomes_without_live_github() {
         let request = GitHubIssueCreateRequest::new(
@@ -337,9 +328,7 @@ mod tests {
             },
         ));
 
-        let result = finish_creation(None, request, created())
-            .await
-            .expect("fake issue creation should succeed");
+        let result = finish_creation(None, request, created()).await;
 
         assert_eq!(result.mode, IssueCreationMode::Standard);
         assert_eq!(result.applied_labels, vec!["agent:td"]);
@@ -361,61 +350,11 @@ mod tests {
             reason,
         );
 
-        let result = finish_creation(None, request, created())
-            .await
-            .expect("fake issue creation should succeed");
+        let result = finish_creation(None, request, created()).await;
 
         assert_eq!(result.mode, IssueCreationMode::GithubOnly);
         assert!(result.applied_labels.is_empty());
         assert_eq!(result.announcement.enabled, false);
         assert_eq!(result.announcement.skipped_reason.as_deref(), Some(reason));
-    }
-
-    #[tokio::test]
-    async fn gh_unavailable_short_circuits_before_side_effects() {
-        let request = GitHubIssueCreateRequest::new(
-            "api_github_issues_create",
-            "itismyfield/AgentDesk",
-            prepared(vec![]),
-        )
-        .with_announcement(IssueAnnouncementSync::enabled(
-            IssueAnnouncementSyncOptions {
-                agent_id: None,
-                announcement_channel_id: Some("123".to_string()),
-                complete_if_closed: true,
-            },
-        ));
-
-        let error = finish_creation(None, request, Err(IssueCreationError::GhUnavailable))
-            .await
-            .expect_err("unavailable gh must fail before sync side effects");
-
-        assert_eq!(error, IssueCreationError::GhUnavailable);
-    }
-
-    #[tokio::test]
-    async fn gh_create_failure_is_reported_without_sync_side_effects() {
-        let request = GitHubIssueCreateRequest::new(
-            "api_github_issues_create",
-            "itismyfield/AgentDesk",
-            prepared(vec![]),
-        )
-        .with_announcement(IssueAnnouncementSync::enabled(
-            IssueAnnouncementSyncOptions {
-                agent_id: None,
-                announcement_channel_id: Some("123".to_string()),
-                complete_if_closed: true,
-            },
-        ));
-
-        let error = finish_creation(
-            None,
-            request,
-            Err(IssueCreationError::GitHub("boom".into())),
-        )
-        .await
-        .expect_err("gh create failure must map to the shared GitHub error");
-
-        assert_eq!(error, IssueCreationError::GitHub("boom".to_string()));
     }
 }

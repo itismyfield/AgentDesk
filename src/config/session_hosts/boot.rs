@@ -92,6 +92,7 @@ pub struct ChannelEndpoint {
 pub struct BootSessionHosts {
     pub(super) config: SessionHostsConfig,
     pub(super) cores: BTreeMap<u64, ChannelEndpoint>,
+    pub(super) held: BTreeMap<u64, String>,
     pub(super) local_node: Option<String>,
 }
 
@@ -139,8 +140,13 @@ pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     read(BOOT.get())
 }
 
+pub(crate) fn assignment_held(channel: u64) -> bool {
+    with_boot(|boot| boot.is_some_and(|boot| boot.held.contains_key(&channel)))
+}
+
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.core_endpoint(channel)).cloned())
+        .filter(|_| !assignment_held(channel))
 }
 
 pub fn local_cores() -> Vec<ChannelEndpoint> {

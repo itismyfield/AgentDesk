@@ -28,7 +28,8 @@ impl HostsBootSelection {
         &self.hosts
     }
 
-    fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
+    fn new(mut hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
+        hosts.held = candidate.held.clone();
         Self {
             hosts,
             candidate: candidate.clone(),

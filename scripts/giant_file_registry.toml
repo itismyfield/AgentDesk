@@ -321,7 +321,6 @@ decompose_issue = "#4712"
 "scripts/ci/nextest_ci.py" = 943
 "scripts/ci/pg_test_classifier.py" = 1258
 "scripts/ci/rust_test_sources.py" = 1092
-"scripts/crate_split/vistool.py" = 1835
 "scripts/deploy-release.sh" = 891
 "scripts/e2e/run_multi_provider_matrix.py" = 1759
 "scripts/e2e/run_tui_relay.py" = 5367

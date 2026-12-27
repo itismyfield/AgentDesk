@@ -7,7 +7,6 @@
   "scripts/ci/generated_artifact_report.py:F401:26ec7e55a53d4625bc21867c8b2720af0538d0ced23e149c7b5674f167a3727f",
   "scripts/ci/rust_test_sources.py:F401:a280c5643a6b569cb7bb5d14ee58b58a8e75f8404b0fb41b0ff5f78e31e90c76",
   "scripts/crate_split/equiv_check.py:F401:889fe8f9a11f993c9e52e4d8d11567ab2f1d9e227cce08dba32fa7403d73c512",
-  "scripts/crate_split/vis_replay.py:F401:a280c5643a6b569cb7bb5d14ee58b58a8e75f8404b0fb41b0ff5f78e31e90c76",
   "scripts/e2e/tui_relay/assertions.py:F401:90a794d2636ce95a37b9a20ae586041f7ada18da70f34eb65bbfc9ea2493ac4b",
   "scripts/e2e/tui_relay/assertions.py:F401:d9c4c62950e39960679da9d6059d5d7859911b25742de2d3b3502fecd889cd7b",
   "scripts/e2e/tui_relay/test_assertions.py:F401:69e36e00ac2036eaed8aeb9f264e9c27f73b35a7df28aad8b2014c318db95073",

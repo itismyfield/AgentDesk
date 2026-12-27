@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use super::source_admission::TurnBind;
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
@@ -94,42 +95,6 @@ async fn retain(handle: &ChannelMailboxHandle, unit: &'static [u64], queued: Vec
         .unwrap();
 }
 
-async fn read(handle: &ChannelMailboxHandle, channel: u64) -> (Vec<u64>, Vec<String>) {
-    let ids: Vec<u64> = (handle.v2_request(|slot| {
-        let owner = slot.as_ref().ok_or("no owner")?;
-        Ok(owner.snapshot.items.iter().map(|i| i.message_id).collect())
-    }))
-    .await
-    .unwrap();
-    let mut seen = Vec::new();
-    for id in &ids {
-        let original = item(channel, *id);
-        let (ticket, lookup) = (Ticket::new(&ticket(*id)).unwrap(), original.clone());
-        let bind = handle.v2_request(move |slot| {
-            Ok(format!(
-                "{:?}",
-                slot.as_ref()
-                    .ok_or("no owner")?
-                    .exact_turn(&ticket, &lookup)?
-            ))
-        });
-        let context = handle.v2_admission_context(original, ticket_name(*id));
-        let (bind, context) = (bind.await.unwrap(), context.await.unwrap());
-        seen.push(format!("{id}:{bind}:{}", context.unwrap_or_default()));
-    }
-    (ids, seen)
-}
-
-fn ticket_name(id: u64) -> String {
-    ticket(id)
-}
-
-fn standing(ids: &[u64]) -> Vec<String> {
-    ids.iter()
-        .map(|id| format!("{id}:NotArmed:{}", json!({"caller": id})))
-        .collect()
-}
-
 async fn requeue(handle: &ChannelMailboxHandle) -> usize {
     let moved = handle.v2_request(|slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
@@ -149,11 +114,14 @@ async fn only_an_untold_proven_unsent_input_requeues_and_a_told_one_stays() {
         for boot in 0..2 {
             let (registry, handle) = adopt(channel).await;
             let moved = requeue(&handle).await;
-            let (ids, seen) = read(&handle, channel).await;
-            let retained = (handle
-                .v2_request(|s| Ok(s.as_ref().unwrap().snapshot.retained_inputs.len())))
-            .await
-            .unwrap();
+            let (ids, retained) = handle
+                .v2_request(|slot| {
+                    let snapshot = &slot.as_ref().ok_or("no owner")?.snapshot;
+                    let ids: Vec<_> = snapshot.items.iter().map(|item| item.message_id).collect();
+                    Ok((ids, snapshot.retained_inputs.len()))
+                })
+                .await
+                .unwrap();
             match (told, boot) {
                 (true, _) => {
                     assert_eq!((moved, retained), (0, 1), "told stays: boot {boot}");
@@ -164,7 +132,21 @@ async fn only_an_untold_proven_unsent_input_requeues_and_a_told_one_stays() {
             }
             if !told {
                 assert_eq!(ids, [10, 11, 20], "boot {boot}");
-                assert_eq!(seen, standing(&[10, 11, 20]), "boot {boot}");
+            }
+            for id in ids {
+                let original = item(channel, id);
+                let bind = handle
+                    .v2_exact_turn(original.clone(), ticket(id))
+                    .await
+                    .unwrap();
+                let context = handle
+                    .v2_admission_context(original, ticket(id))
+                    .await
+                    .unwrap();
+                if !told {
+                    assert_eq!(bind, TurnBind::NotArmed, "boot {boot}");
+                    assert_eq!(context, Some(json!({"caller": id})), "boot {boot}");
+                }
             }
             drop((handle, registry));
         }

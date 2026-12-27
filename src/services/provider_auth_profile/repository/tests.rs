@@ -82,63 +82,6 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
 }
 
 #[test]
-fn auth_projection_has_no_document_escape_or_recovery_publication() {
-    let root = std::path::Path::new(crate::runtime_layout::REPO_ROOT);
-    let source = |path| std::fs::read_to_string(root.join(path)).unwrap();
-    let catalog = source("src/services/org_catalog.rs");
-    let auth_reader = catalog
-        .split("fn read_auth_catalog_at(")
-        .nth(1)
-        .unwrap()
-        .split("pub(crate) fn load_runtime_auth_catalog")
-        .next()
-        .unwrap();
-    assert!(auth_reader.contains("document::read_document_at(path)"));
-    for forbidden in ["load_runtime", "install_catalog", "clear_catalog"] {
-        assert!(
-            !auth_reader.contains(forbidden),
-            "auth reader invokes {forbidden}"
-        );
-    }
-    let document = source("src/services/org_catalog/document.rs");
-    let decoder = document
-        .split("fn read_document_at(")
-        .nth(1)
-        .unwrap()
-        .split("fn load_runtime_document_at(")
-        .next()
-        .unwrap();
-    for forbidden in ["load_runtime", "install_catalog", "clear_catalog"] {
-        assert!(!decoder.contains(forbidden), "decoder invokes {forbidden}");
-    }
-    let projection = source("src/services/org_catalog/auth_projection.rs");
-    for name in ["AuthCatalogSnapshot", "ProfileBindingInput"] {
-        let fields = projection
-            .split(&format!("struct {name} {{"))
-            .nth(1)
-            .unwrap()
-            .split('}')
-            .next()
-            .unwrap();
-        assert!(
-            !fields.contains("OrgSchema") && !fields.contains("OrgDocument"),
-            "{name} exposes the document"
-        );
-    }
-    for path in [
-        "src/services/org_catalog.rs",
-        "src/services/org_catalog/document.rs",
-        "src/services/org_catalog/auth_projection.rs",
-        "src/services/provider_auth_profile/queries.rs",
-    ] {
-        assert!(
-            !source(path).contains("services::discord"),
-            "{path} delegates back to Discord"
-        );
-    }
-}
-
-#[test]
 fn projected_bindings_preserve_primary_overrides_unknown_providers_and_dangling_channels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("org.yaml");

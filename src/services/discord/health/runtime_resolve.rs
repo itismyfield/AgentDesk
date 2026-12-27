@@ -124,16 +124,6 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     }
 }
 
-pub(super) async fn collect_provider_runtimes(
-    registry: &HealthRegistry,
-    provider_name: &str,
-) -> Vec<(usize, Arc<SharedData>)> {
-    let providers = registry.providers.lock().await;
-    named_entries(&providers, provider_name)
-        .map(|(index, entry)| (index, entry.shared.clone()))
-        .collect::<Vec<_>>()
-}
-
 pub(super) fn named_entries<'a>(
     entries: &'a [super::ProviderEntry],
     provider: &'a str,
@@ -145,7 +135,7 @@ pub(super) fn named_entries<'a>(
 }
 
 async fn find_direct_channel_shared(
-    shared_candidates: &[(usize, Arc<SharedData>)],
+    shared_candidates: &[Arc<SharedData>],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
 ) -> Result<Option<(Arc<SharedData>, bool)>, String> {
@@ -154,7 +144,7 @@ async fn find_direct_channel_shared(
     let mut matches = Vec::new();
     let parent = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
     let mut probes = Vec::new();
-    for (_, shared) in shared_candidates {
+    for shared in shared_candidates {
         let settings = shared.settings.read().await;
         if settings.allowed_channel_ids.contains(&channel_id.get()) {
             matches.push(shared);
@@ -190,9 +180,10 @@ async fn find_direct_channel_shared(
         return Ok(Some((shared.clone(), false)));
     }
 
-    if shared_candidates.len() == 1 && unbound_single_runtime_allowed(&shared_candidates[0].1).await
+    if let [shared] = shared_candidates
+        && unbound_single_runtime_allowed(shared).await
     {
-        return Ok(Some((shared_candidates[0].1.clone(), true)));
+        return Ok(Some((shared.clone(), true)));
     }
 
     Ok(None)
@@ -203,7 +194,7 @@ fn runtime_error(error: String) -> String {
 }
 
 pub(super) async fn select_direct_channel_shared(
-    shared_candidates: &[(usize, Arc<SharedData>)],
+    shared_candidates: &[Arc<SharedData>],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
 ) -> Result<(Arc<SharedData>, bool), String> {
@@ -225,7 +216,7 @@ pub(super) async fn resolve_direct_channel_runtime(
     owner_provider: &ProviderKind,
 ) -> Result<(Arc<serenity::Http>, Arc<SharedData>), String> {
     let provider_name = owner_provider.as_str();
-    let shared_candidates = collect_provider_runtimes(registry, provider_name).await;
+    let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
     let (shared, unbound_fallback) =
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
     let http = match shared.serenity_http_or_token_fallback() {
@@ -268,7 +259,7 @@ pub(super) async fn find_waiting_channel_shared(
     channel_id: ChannelId,
     provider: &ProviderKind,
 ) -> Result<Option<Arc<SharedData>>, String> {
-    let candidates = collect_provider_runtimes(registry, provider.as_str()).await;
+    let candidates = registry.all_shared_for_provider(provider).await;
     let selected = find_direct_channel_shared(&candidates, channel_id, provider).await?;
     Ok(selected.map(|(shared, _)| shared))
 }
@@ -279,19 +270,15 @@ pub(super) async fn resolve_confirmed_gateway_channel_shared(
     channel: ChannelId,
     provider: &ProviderKind,
 ) -> Option<Arc<SharedData>> {
-    let candidates = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.name.eq_ignore_ascii_case(provider.as_str()))
-        .map(|(index, entry)| (index, entry.shared.clone()))
-        .collect::<Vec<_>>();
-    let mut gateways = candidates
-        .iter()
-        .filter(|(index, _)| entries[*index].role.requires_gateway_connection());
-    let (_, gateway) = gateways.next()?;
-    if gateways.next().is_some() {
-        return None;
+    let mut candidates = Vec::new();
+    let mut gateway = None;
+    for (_, entry) in named_entries(entries, provider.as_str()) {
+        if entry.role.requires_gateway_connection() && gateway.replace(&entry.shared).is_some() {
+            return None;
+        }
+        candidates.push(entry.shared.clone());
     }
+    let gateway = gateway?;
     match find_direct_channel_shared(&candidates, channel, provider).await {
         Ok(Some((shared, false))) if Arc::ptr_eq(gateway, &shared) => Some(shared),
         _ => None,
@@ -303,7 +290,7 @@ pub(super) async fn resolve_direct_channel_shared(
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
 ) -> Result<Arc<SharedData>, String> {
-    let shared_candidates = collect_provider_runtimes(registry, owner_provider.as_str()).await;
+    let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
     select_direct_channel_shared(&shared_candidates, channel_id, owner_provider)
         .await
         .map(|(shared, _)| shared)
