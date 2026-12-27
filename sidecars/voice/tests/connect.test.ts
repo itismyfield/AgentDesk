@@ -20,7 +20,7 @@ async function room(t: TestContext) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
-    allowed: true, answer: 'research', confidence: 1, text: '', asr: 1, active: '', background: false,
+    allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, active: '', background: false,
     decision: {} as Record<string, unknown>, failedSend: false, pending: false, approvals: 0,
     changeDuringClassification: '', results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
@@ -82,7 +82,12 @@ async function room(t: TestContext) {
         yield { type: 'audio', pcm16: Buffer.from(body.input, 'utf16le') }
         yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } }
       },
-      models: () => ({ async end() { return true }, async transcribe() { return { text: state.text, confidence: state.asr } }, close() {} }),
+      models: () => ({
+        async detect(pcm: Buffer): Promise<[number, Buffer][]> { return [[1, pcm]] },
+        async end() { return true },
+        async transcribe() { return { text: state.text, confidence: state.asr } },
+        close() {},
+      }),
     })
     await session.receive({ type: 'joined', generation: 1 })
     await setImmediate()
@@ -94,7 +99,7 @@ async function room(t: TestContext) {
     async say(text: string, userId = owner) {
       state.text = text
       await session.receive({ type: 'frame', userId, generation: 1, pcm16: Buffer.alloc(640, 12) })
-      t.mock.timers.tick(310)
+      t.mock.timers.tick(1000)
       await setImmediate()
     },
     async poll() { await session.poll(); await setImmediate() },
@@ -116,6 +121,14 @@ async function room(t: TestContext) {
     },
   }
 }
+
+test('voice_missing_asr_confidence_allows_owner_request', async t => {
+  const f = await room(t)
+  f.state.asr = null
+  await f.say('보고서 찾아줘')
+  assert.deepEqual(f.classified, ['보고서 찾아줘'])
+  assert.equal(f.commands().length, 1)
+})
 
 test('voice_request_authority', async t => {
   const f = await room(t)
@@ -297,7 +310,7 @@ test('voice_transcript_expires', async t => {
   await f.say('보고서 확인해 줘')
   await f.leave()
   const read = (table: string) => f.db.prepare('SELECT * FROM ' + table).all()
-  const expiry = Date.UTC(2027, 0, 9)
+  const expiry = Date.now() + 30 * 86_400_000
   t.mock.timers.setTime(expiry - 1000)
   assert.deepEqual(read('recent_voice_log').map(r => r.transcript), ['보고서 확인해 줘'])
   assert.equal(read('recent_voice_requests').length, 1)

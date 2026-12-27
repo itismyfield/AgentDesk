@@ -28,6 +28,6 @@ def transcribe(pcm, submitted=None):
     finally:
         conn.close()
     confidence = result.get("confidence")
-    if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
-        confidence = None
+    if confidence is not None and (type(confidence) not in (float, int) or not 0 <= confidence <= 1):
+        raise ValueError("invalid transcription confidence")
     return {"text": result["text"].strip(), "confidence": confidence}
