@@ -921,16 +921,14 @@ fn scoped_facts(
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
-    match provider {
-        ShadowProvider::Claude => {
-            value["type"] == "user"
-                || ClaudeRecord::new(value).refusal()
-                || value["content"].to_string().contains("Compaction canceled")
+    let canceled = value["content"].to_string().contains("Compaction canceled");
+    canceled
+        || match provider {
+            ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
+            ShadowProvider::Codex => {
+                value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
+            }
         }
-        ShadowProvider::Codex => {
-            value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
-        }
-    }
 }
 
 #[cfg(test)]
