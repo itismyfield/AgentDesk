@@ -1128,6 +1128,39 @@ fn osc7501_permission_does_not_keep_a_finished_background_turn_busy_pg() {
 }
 
 #[test]
+fn osc7501_finished_background_turn_stays_idle_after_a_restart_pg() {
+    use crate::services::discord::turn_presence::activity::{
+        Reading, WATCHES, lock,
+        tests::{end, write},
+    };
+    let id = 71_341_850;
+    let core = FakeCore::start(crate::services::session_host::HostKind::HerdrCore);
+    presence_runtime(id).block_on(async {
+        let rig = Rig::new(id, true, false).await;
+        let (path, _held) = open_osc_thread(&rig, &core, id + 1).await;
+        let read = || Reading::supervised_for_tests(&rig.shared, rig.channel);
+        core.world().sessions[1].report("working");
+        assert_eq!(read().await.observed.activity, Activity::Busy);
+        write(&path, &[end()]);
+        assert_eq!(read().await.observed.activity, Activity::Idle);
+        lock(&WATCHES).remove(&id);
+        let mut restarted = read().await.observed;
+        for _ in 0..100 {
+            if restarted.activity == Activity::Idle {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            restarted = read().await.observed;
+        }
+        assert_eq!(restarted.activity, Activity::Idle, "{restarted:?}");
+        let next = serde_json::json!({"type":"user", "uuid":"b", "message":{"content":"next"}});
+        write(&path, &[next]);
+        assert_eq!(read().await.observed.activity, Activity::Busy);
+        rig.close().await;
+    });
+}
+
+#[test]
 fn reattached_source_keeps_the_osc_question_and_wakes_the_queue_once_pg() {
     use crate::services::discord::health::{HealthRegistry, runtime_registry};
     use crate::services::discord::tui_prompt_relay::rehydration::OBSERVER_BUSY_FOR_TESTS;
