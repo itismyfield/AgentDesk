@@ -592,7 +592,7 @@ pub async fn r3_authorized(shared: &Arc<SharedData>, channel: u64, id: &R3Attemp
         .await
         .unwrap();
     let owner = r3_channel(shared, channel).await;
-    let mut state = owner.lock().await;
+    let state = owner.lock().await;
     state.authorize_first_key(id).await.unwrap();
 }
 

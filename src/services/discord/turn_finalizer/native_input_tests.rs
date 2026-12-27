@@ -2,6 +2,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::TurnKey;
 use crate::services::discord::turn_finalizer::test_support::native_turn::*;
 use crate::services::provider::{CancelToken, ProviderKind};
+use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 

@@ -1257,9 +1257,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
     }
 }
 
-use crate::services::claude_tui::hook_server::observation_ingress::tests::uuid;
 use crate::services::session_host::session_fixture_tests::SessionFixture;
-use crate::services::tui_o::writer::host;
 use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 use std::sync::atomic::Ordering;
 
