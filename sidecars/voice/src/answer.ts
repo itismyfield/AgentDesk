@@ -56,10 +56,10 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   } catch {}
   if (!completed) generation.abort()
   const previous = first && await first
-  if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error, unspoken: completed && previous.unspoken ? text : undefined }
+  if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error, unspoken: completed ? text : undefined }
   if (!completed || !scope.accepts(u) || requestSignal?.aborted) return { text, completed, usage, ...timing, audio: 'cancelled' }
   const remaining = text.slice(prefix.length)
   if (!remaining.trim()) return { text, completed, usage, ...timing, audio: 'ready' }
   const result = await speak(remaining)
-  return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready', unspoken: 'error' in result && result.unspoken ? remaining : undefined }
+  return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready', unspoken: 'error' in result ? remaining : undefined }
 }

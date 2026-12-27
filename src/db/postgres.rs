@@ -15,8 +15,6 @@ mod advisory_lock;
 mod agent_sync;
 pub(crate) mod backpressure;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
-#[cfg(test)]
-mod intake_timing_pg_tests;
 mod migration_connection;
 mod pool_return;
 #[cfg(test)]

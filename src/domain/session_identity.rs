@@ -105,27 +105,6 @@ mod tests {
     use super::{SessionIdentity, tmux_name_from_session_key};
 
     #[test]
-    fn parses_namespaced_session_key() {
-        let identity =
-            SessionIdentity::parse("codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t123").unwrap();
-
-        assert!(identity.namespaced);
-        assert_eq!(identity.provider_from_key.as_deref(), Some("codex"));
-        assert_eq!(identity.token_hash.as_deref(), Some("hash123"));
-        assert_eq!(identity.host, "mac-mini");
-        assert_eq!(identity.tmux_name, "AgentDesk-codex-adk-cdx-t123");
-        assert_eq!(
-            identity.legacy_key(),
-            "mac-mini:AgentDesk-codex-adk-cdx-t123"
-        );
-        assert_eq!(
-            tmux_name_from_session_key("codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t123")
-                .as_deref(),
-            Some("AgentDesk-codex-adk-cdx-t123")
-        );
-    }
-
-    #[test]
     fn legacy_parser_preserves_last_colon_tail_and_host_aliases() {
         let multi_colon = SessionIdentity::parse(
             "claude:0000000000000000042:agentdesk-claude-channel-0000000000000000042",

@@ -1,9 +1,10 @@
 export type Effort = 'minimal' | 'low' | 'medium' | 'high'
+export const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const
 export interface ModelConfig {
   provider: 'gemini'
   model: 'gemini-helium' | 'gemini-3.5-flash-lite'
   effort: Effort
-  tts: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts'
+  tts: typeof ttsModels[number]
   voice: string
 }
 
@@ -12,7 +13,7 @@ export function modelConfig(input: Partial<ModelConfig> = {}): Readonly<ModelCon
     tts: 'gemini-3.8-flash-lite-tts', voice: 'Kore', ...input }
   if (value.provider !== 'gemini' || !['gemini-helium', 'gemini-3.5-flash-lite'].includes(value.model)
     || !['minimal', 'low', 'medium', 'high'].includes(value.effort)
-    || !['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'].includes(value.tts) || !/^[A-Za-z]{1,32}$/.test(value.voice)) {
+    || !ttsModels.includes(value.tts) || !/^[A-Za-z]{1,32}$/.test(value.voice)) {
     throw new Error('unsupported voice model configuration')
   }
   return Object.freeze(value)
@@ -68,7 +69,7 @@ export type InteractionEvent =
   | { type: 'text'; text: string }
   | { type: 'audio'; pcm16: Buffer }
   | { type: 'complete'; usage: unknown }
-  | { type: 'error'; status: number; rejected?: boolean }
+  | { type: 'error'; status: number; rejected?: boolean; dailyMs?: number }
 export interface VoiceTransport {
   decision(path: '/api/decision', body: unknown, signal: AbortSignal): Promise<{ status: number; body: unknown }>
   interaction(path: '/v1beta/interactions', body: InteractionRequest, signal: AbortSignal): AsyncIterable<InteractionEvent>
