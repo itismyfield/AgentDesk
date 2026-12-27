@@ -19,8 +19,7 @@ use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 #[cfg(unix)]
-use crate::services::herdr_launch::unset_herdr_env;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+use crate::services::hosted_launch::HostedLaunchEndpoint;
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
 use crate::services::process::reaping::CommandReapExt;
@@ -54,7 +53,7 @@ pub struct RelayLaunch {
 }
 
 pub struct CreateView<'a> {
-    pub endpoint: &'a HerdrLaunchEndpoint,
+    pub endpoint: &'a HostedLaunchEndpoint,
     pub label: &'a str,
     pub nonce: &'a str,
     pub cwd: &'a Path,
@@ -101,11 +100,10 @@ fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Re
     let environment = crate::config::test_instance::environment::relay_shell_environment()
         .map_err(io::Error::other)?;
     let child = format!(
-        "{} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
-        unset_herdr_env(false)
+        "unset {CONTEXT_ENV} {RELAY_ENV} HC_SOCKET REX_SERVER REX_RUNTIME_DIR && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
     );
     Ok(format!(
-        "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
+        "/bin/sh -c {} relay {} {} {}",
         crate::services::process::shell_escape(&child),
         quote(context),
         quote(spec_path),
@@ -198,12 +196,7 @@ impl RelayLaunch {
             args: provider.args.clone(),
             cwd: provider.cwd.clone(),
             env: resolved_env(provider),
-            unset_env: provider
-                .unset_env
-                .iter()
-                .cloned()
-                .chain(HERDR_PANE_ENV.map(str::to_owned))
-                .collect(),
+            unset_env: provider.unset_env.clone(),
         };
         let mut file = create_private(&spec_path, false)?;
         file.write_all(&serde_json::to_vec(&spec)?)?;
@@ -294,14 +287,7 @@ impl RelayLaunch {
                 "env",
                 !identity_env(&spec.env).eq(identity_env(&resolved_env(provider))),
             ),
-            (
-                "unset_env",
-                !spec.unset_env.iter().map(String::as_str).eq(provider
-                    .unset_env
-                    .iter()
-                    .map(String::as_str)
-                    .chain(HERDR_PANE_ENV)),
-            ),
+            ("unset_env", spec.unset_env != provider.unset_env),
             (
                 "destination",
                 header.destination.to_string() != plan.owner.channel_id,
@@ -440,8 +426,9 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     for key in &spec.unset_env {
         command.env_remove(key);
     }
+    let terminal_env = |key: &[u8]| key.starts_with(b"HC_") || key.starts_with(b"REX_");
     for (key, _) in std::env::vars_os() {
-        if key.as_encoded_bytes().starts_with(b"HERDR_") {
+        if terminal_env(key.as_encoded_bytes()) {
             command.env_remove(key);
         }
     }
@@ -450,7 +437,7 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     command.envs(
         spec.env
             .into_iter()
-            .filter(|(key, _)| !key.starts_with("HERDR_")),
+            .filter(|(key, _)| !terminal_env(key.as_bytes())),
     );
     #[cfg(windows)]
     {
@@ -516,7 +503,7 @@ mod recorded_tests {
     use crate::services::agy_acp::plan::RecordedStdio;
     use crate::services::agy_acp::relay::{Header, Relay};
     use crate::services::agy_acp::relay::{Prefix, Record, output};
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::provider::CancelToken;
     use crate::services::session_host::ServerWitness;
     #[cfg(unix)]
@@ -580,11 +567,11 @@ mod recorded_tests {
         pub(super) fn plan() -> RecordedStdio {
             RecordedStdio {
                 logical_channel: 41,
-                endpoint: HerdrLaunchEndpoint {
+                endpoint: HostedLaunchEndpoint {
                     execution_node: "test".into(),
                     config_key: "fixture".into(),
-                    socket_addr: "/tmp/herdr-test.sock".into(),
-                    herdr_session: "fixture".into(),
+                    socket_addr: "/tmp/hosted-test.sock".into(),
+                    session_name: "fixture".into(),
                 },
                 owner: HostedOwner {
                     provider: "antigravity".into(),

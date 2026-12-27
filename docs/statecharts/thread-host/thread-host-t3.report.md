@@ -82,3 +82,13 @@ the execution identity, and the idle evidence remain verifiable. A queued input 
 The implementation checks the idle threshold in `src/services/session_host/idle_cleanup.rs`
 and rechecks the mailbox under the termination fence in `src/services/discord/herdr_terminate.rs`.
 Rex closes the identified block and keeps any sibling blocks.
+
+### Thread recovery on hc and rex (Refs #7583)
+
+Both hosts can lose one create reply in this model. After that loss, `core.unheard`
+forces the next creation to reach `Placed`. The old tab recovery path could lose
+another reply and exhaust the two-session bound before submitting the input.
+
+In `ThreadHostS1bMutS2TabNoMarker.cfg`, skipping the key lookup still leaves the first
+session open and breaks `NoDuplicatePane`. The second session can take the queued
+input, so `EligibleInputResolves` must now hold.

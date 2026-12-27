@@ -469,10 +469,10 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     let mut record = HostedExecution::pending(owner, nonce.clone(), source);
     record.state = HostedState::Bound;
     record.location = Some(HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: node.into(),
         endpoint_config_key: "default".into(),
-        socket_addr: "/fixture-herdr.sock".into(),
+        socket_addr: "/fixture-hosted.sock".into(),
         named_session: "fixture".into(),
         pane_id: "pane".into(),
     });

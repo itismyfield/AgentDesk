@@ -289,13 +289,13 @@ fn a_session_start_whose_first_send_fails_is_retried_and_adopted() {
 }
 
 #[test]
-fn a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted() {
+fn a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted() {
     use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
+    use crate::services::tui_prompt_dedupe::{admit_hosted_execution, withhold_hosted_execution};
     use std::os::unix::fs::PermissionsExt;
-    const CHILD: &str = "ADK_TEST_WITHHELD_HERDR_RELAY_CHILD";
+    const CHILD: &str = "ADK_TEST_WITHHELD_HOSTED_RELAY_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let name = "a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted";
+        let name = "a_withheld_hosted_pane_switch_is_resent_through_the_relay_until_admitted";
         let exact = format!("{}::{name}", module_path!().split_once("::").unwrap().1);
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &exact, "--nocapture"])
@@ -348,10 +348,10 @@ fn a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted() {
         }
         current_thread().block_on(async {
             let rule: Rule = Arc::new(|_, _, _| Fate::Forward);
-            let tq = Retry::new(7_545, "herdr-p7s-relay", rule);
+            let tq = Retry::new(7_545, "hosted-p7s-relay", rule);
             let tmux = tq.tmux.clone();
             tq.receiver
-                .run(move || withhold_herdr_execution(&tmux, Some("n1")));
+                .run(move || withhold_hosted_execution(&tmux, Some("n1")));
             let b = uuid::Uuid::new_v4().to_string();
             tq.transcript(&b);
             tq.hook("UserPromptSubmit", &b, None);
@@ -360,7 +360,7 @@ fn a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted() {
             assert_eq!(tq.bound().as_deref(), Some(tq.a.as_str()), "{condition}");
 
             let tmux = tq.tmux.clone();
-            tq.receiver.run(move || admit_herdr_execution(&tmux, "n1"));
+            tq.receiver.run(move || admit_hosted_execution(&tmux, "n1"));
             tq.adopted(&b).await;
             let attempts = tq.attempts("UserPromptSubmit");
             let ids: std::collections::HashSet<_> = attempts.iter().map(|a| &a.0).collect();

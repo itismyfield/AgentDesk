@@ -181,3 +181,92 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
     }
     server.abort();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_missing_endpoint_keeps_the_original_and_queues_one_notice_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::discord::queue_io::retained_notice;
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let (_db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let channel = ChannelId::new(8212203);
+    let mut prior = test_support::owner(&channel.to_string());
+    prior.provider = provider.as_str().into();
+    prior.logical_key = format!("fixture-{channel}");
+    prior.discord_token_hash = shared.token_hash.clone();
+    prior.runtime_root = root.path().display().to_string();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(&prior.owner_node), &[]);
+    let mut bound = test_support::record(
+        &prior,
+        &uuid::Uuid::new_v4().simple().to_string(),
+        HostedState::Bound,
+    );
+    bound.location.as_mut().unwrap().host = "herdr".into();
+    bound.expected.as_mut().unwrap().binding_provider = prior.provider.clone();
+    test_support::insert_session(&pool, &bound).await;
+    let mailbox = shared.mailbox(channel);
+    mailbox
+        .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
+        .await
+        .unwrap();
+    let item: PendingQueueItem = serde_json::from_value(json!({
+        "author_id": 7, "message_id": 42, "channel_id": channel.get(),
+        "queued_generation": 1, "text": "previous conversation"
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(item, "agy-missing".into())
+        .await
+        .unwrap();
+    let (owner, _) = OwnerTurn::claimed_for_test(&shared, channel).await;
+    let key = format!(
+        "{}/{}/{}:fixture-{channel}",
+        prior.provider, prior.discord_token_hash, prior.owner_node
+    );
+    let refusal = crate::services::turn_host::intake_refusal_before_turn(
+        Some(&pool),
+        &provider,
+        channel.get(),
+        || async { Some(key) },
+    )
+    .await
+    .unwrap();
+    let kind = confirmed_front(&refusal, &shared, channel, InputOrigin::Discord)
+        .await
+        .unwrap();
+    Failure::owner(&owner)
+        .commit(kind, refusal.reason_code().into(), None, channel, None)
+        .await
+        .unwrap();
+    let kept = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().json()?["retained_inputs"].clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        kept[0]["input"]["original"]["text"],
+        "previous conversation"
+    );
+    for _ in 0..2 {
+        retained_notice::enqueue(
+            &pool,
+            provider.as_str(),
+            channel.get(),
+            "agy-missing",
+            &kept[0],
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let posted: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
+            .bind(format!("channel:{channel}"))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].contains("보관") && posted[0].contains("다시 보내 주세요"));
+}

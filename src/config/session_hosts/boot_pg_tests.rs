@@ -12,10 +12,9 @@ fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
         "cluster": {"instance_id": "test-node"},
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
-        }}], "session_hosts": {"herdr": {
-            "endpoints": {"herdr.default": {"execution_node": "test-node", "mode": "user_default", "socket_path": root.join(socket),
-                "herdr_home": root.join("herdr"), "herdr_session": "agentdesk"}},
-            "channels": {"41": "herdr.default", "42": "herdr.default"}
+        }}], "session_hosts": {"herdr_core": {
+            "endpoints": {"core": {"execution_node": "test-node", "socket_path": root.join(socket)}},
+            "channels": {"41": "core", "42": "core"}
         }}
     })).unwrap()
 }
@@ -36,11 +35,12 @@ async fn seed(
         row.location = None;
     }
     if let Some(location) = row.location.as_mut() {
-        location.socket_addr =
-            config(root, "old.sock").session_hosts.herdr.endpoints["herdr.default"]
-                .socket_path
-                .display()
-                .to_string();
+        location.host = "herdr_core".into();
+        location.endpoint_config_key = "core".into();
+        location.socket_addr = config(root, "old.sock").session_hosts.herdr_core.endpoints["core"]
+            .socket_path
+            .display()
+            .to_string();
     }
     sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)")
         .bind(format!("claude/discord_0123456789abcdef/test-node:fixture-{channel}"))
@@ -48,7 +48,7 @@ async fn seed(
         .execute(pool).await.unwrap();
 }
 
-async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> serde_json::Value {
+async fn hosts_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> serde_json::Value {
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
@@ -69,8 +69,8 @@ async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> se
         .await
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(body["herdr"].is_object(), "{body}");
-    body["herdr"].clone()
+    assert!(body["session_hosts"].is_object(), "{body}");
+    body["session_hosts"].clone()
 }
 
 async fn migration_run(pool: &sqlx::PgPool) -> String {
@@ -99,7 +99,7 @@ fn boot_entries_select_approved_hosts_pg() {
             let pool = template.connect_and_migrate().await;
             let mut runs = std::collections::BTreeSet::from([migration_run(&pool).await]);
             pool.close().await;
-            for entry in ["dcserver", "runserver", "cli"] {
+            for entry in ["dcserver", "runserver"] {
                 for scenario in [
                     "first",
                     "unchanged",
@@ -195,22 +195,22 @@ fn boot_entries_select_approved_hosts_pg() {
         .unwrap();
         let mut old_config = config(&root, "old.sock");
         if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
-            let herdr = &mut old_config.session_hosts.herdr;
-            herdr
+            let hc = &mut old_config.session_hosts.herdr_core;
+            hc
                 .endpoints
-                .get_mut("herdr.default")
+                .get_mut("core")
                 .unwrap()
                 .execution_node = " test-node ".into();
             if scenario == "first" {
-                herdr.channels.clear();
-                herdr.default_endpoint = Some("herdr.default".into());
+                hc.channels.clear();
+                hc.default_endpoint = Some("core".into());
                 let claude = old_config.agents[0].channels.get("claude").unwrap().clone();
                 old_config.agents[0].channels =
                     crate::config::AgentChannels::new().with("claude", claude);
             } else {
                 for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
-                    let endpoint = herdr.channels.remove(raw).unwrap();
-                    herdr.channels.insert(padded.into(), endpoint);
+                    let endpoint = hc.channels.remove(raw).unwrap();
+                    hc.channels.insert(padded.into(), endpoint);
                 }
             }
         }
@@ -240,16 +240,16 @@ fn boot_entries_select_approved_hosts_pg() {
             seed(&pool, &root, HostedState::Bound, true, 41).await;
         }
         if scenario == "refused" {
-            let herdr = &mut candidate.session_hosts.herdr;
-            herdr.channels.clear();
-            herdr.default_endpoint = Some("herdr.default".into());
+            let hc = &mut candidate.session_hosts.herdr_core;
+            hc.channels.clear();
+            hc.default_endpoint = Some("core".into());
             let claude = candidate.agents[0].channels.get("claude").unwrap().clone();
             candidate.agents[0].channels =
                 crate::config::AgentChannels::new().with("claude", claude);
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();
-            candidate.session_hosts.herdr.channels.clear();
+            candidate.session_hosts.herdr_core.channels.clear();
         }
         if scenario == "unreadable" {
             std::fs::create_dir_all(store.0.as_ref().unwrap()).unwrap();
@@ -297,11 +297,7 @@ fn boot_entries_select_approved_hosts_pg() {
             assert!(!account_footer().contains("5h"));
         }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
-        if entry == "cli" {
-            crate::cli::herdr::install_observation_hosts(&candidate, &pool)
-                .await
-                .unwrap();
-        } else if entry == "dcserver" && scenario != "no-pool" {
+        if entry == "dcserver" && scenario != "no-pool" {
             let _config_hot_reload_guard =
                 crate::bootstrap::prepare_dcserver_boot(&candidate, &pool).await;
         } else if entry == "runserver" {
@@ -327,7 +323,7 @@ fn boot_entries_select_approved_hosts_pg() {
             });
         }
         if scenario == "unreadable" {
-            use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
+            use crate::services::turn_host::{HostedRefusal, TurnHost, for_turn};
             let mut tmux = 0;
             let result = for_turn(
                 Some(&pool),
@@ -342,8 +338,8 @@ fn boot_entries_select_approved_hosts_pg() {
             assert!(
                 matches!(
                     result,
-                    TurnHost::Refused(HerdrRefusal::AdmissionStopped {
-                        cause: crate::services::herdr_admission::StopCause::ApprovalSnapshot
+                    TurnHost::Refused(HostedRefusal::AdmissionStopped {
+                        cause: crate::services::hosted_admission::StopCause::ApprovalSnapshot
                     })
                 ),
                 "{result:?}"
@@ -356,25 +352,14 @@ fn boot_entries_select_approved_hosts_pg() {
         session_hosts::with_boot(|boot| {
             let boot = boot.unwrap();
             assert_eq!(
-                boot.channels(),
-                old.channels(),
+                boot.channel_endpoints(),
+                old.channel_endpoints(),
                 "installed registry differs from the pre-change registry"
             );
             assert_eq!(boot.config(), old.config());
             assert_eq!(boot.local_node(), old.local_node());
-            #[cfg(unix)]
-            {
-                let before = crate::services::session_host::HerdrRegistry::build(&old);
-                let after = crate::services::session_host::HerdrRegistry::build(boot);
-                assert_eq!(before.is_empty(), after.is_empty());
-                let mut row = record(&owner("41"), "registry", HostedState::Bound);
-                row.location.as_mut().unwrap().socket_addr =
-                    root.join("old.sock").display().to_string();
-                assert!(before.view(&row).is_some());
-                assert!(after.view(&row).is_some());
-            }
         });
-        let health = herdr_health(&candidate, &pool).await;
+        let health = hosts_health(&candidate, &pool).await;
         assert_eq!(health["restart_required"], false);
         if scenario == "first" {
             use crate::services::provider::ProviderKind::{Claude, Codex};
@@ -390,7 +375,7 @@ fn boot_entries_select_approved_hosts_pg() {
             ));
             assert!(matches!(
                 for_observation(Some(&pool), &Codex, 42, vacant).await,
-                TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostUnconfigured)
+                TurnHost::Refused(crate::services::turn_host::HostedRefusal::HostUnconfigured)
             ));
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
@@ -401,7 +386,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 let Loaded::Known(approved, None) = store.load() else {
                     panic!("boot did not save the resolved default assignment");
                 };
-                assert_eq!(approved.channels(), old.channels());
+                assert_eq!(approved.channel_endpoints(), old.channel_endpoints());
             }
         }
         match scenario {
@@ -447,11 +432,11 @@ fn boot_entries_select_approved_hosts_pg() {
                     );
                     assert_eq!(
                         health["candidate_channels"],
-                        serde_json::json!({"41": "herdr.default"})
+                        serde_json::json!({"41": "core"})
                     );
                     let mut edited = candidate.clone();
                     edited.agents.clear();
-                    assert_eq!(herdr_health(&edited, &pool).await["restart_required"], true);
+                    assert_eq!(hosts_health(&edited, &pool).await["restart_required"], true);
                 } else {
                     assert_eq!(health["candidate_channels"], serde_json::json!({}));
                 }
@@ -466,8 +451,8 @@ fn boot_entries_select_approved_hosts_pg() {
                 .into_parts_for_test()
                 .0;
                 assert_eq!(
-                    cli.channels(),
-                    old.channels(),
+                    cli.channel_endpoints(),
+                    old.channel_endpoints(),
                     "read-only CLI must follow the approved endpoint"
                 );
                 assert_eq!(
@@ -476,14 +461,14 @@ fn boot_entries_select_approved_hosts_pg() {
                 );
                 candidate
                     .session_hosts
-                    .herdr
+                    .herdr_core
                     .endpoints
-                    .get_mut("herdr.default")
+                    .get_mut("core")
                     .unwrap()
-                    .herdr_session
-                    .push_str("-edited");
+                    .socket_path
+                    .push("edited");
                 assert_eq!(
-                    herdr_health(&candidate, &pool).await["restart_required"],
+                    hosts_health(&candidate, &pool).await["restart_required"],
                     true
                 );
             }
@@ -568,12 +553,11 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         "an internally valid Retired payload with a different row owner must remain protected"
     );
     let moved = session_hosts::ChannelEndpoint {
-        host: crate::domain::host_observation::HostKind::Herdr,
-        key: "herdr.default".into(),
+        host: crate::domain::host_observation::HostKind::HerdrCore,
+        key: "core".into(),
         execution_node: "remote-node".into(),
         socket_path: Default::default(),
-        herdr_home: Default::default(),
-        herdr_session: String::new(),
+        session_name: String::new(),
     };
     let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;
     let placed: Vec<_> = placed.unwrap().iter().map(|row| row.channel).collect();

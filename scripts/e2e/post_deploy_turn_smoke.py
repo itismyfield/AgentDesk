@@ -395,15 +395,15 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
     after = str(sent.get("message_id") or sent.get("id") or "")
     if not after.isdecimal() or int(after) <= 0:
         raise ValueError("!clear send identity unavailable")
-    prefixes = ("세션을 초기화했어요", *cell_driver.herdr.CLEAR_REFUSAL_PREFIXES)
+    prefixes = ("세션을 초기화했어요", *cell_driver.clear_fresh_session.CLEAR_REFUSAL_PREFIXES)
     reply, _ = client.wait_for_message(
         channel_id, after_id=after, timeout_s=30, poll_interval_s=1,
         predicate=lambda row: (not cell_driver.assertions.is_our_send(row)
-                               and cell_driver.herdr.clear_reply(row, prefixes, after=int(after), channel=channel_id)),
+                               and cell_driver.clear_fresh_session.clear_reply(row, prefixes, after=int(after), channel=channel_id)),
     )
     if reply is None:
         raise ValueError("!clear ack unavailable; reset unconfirmed")
-    if cell_driver.herdr.clear_refusal([reply], after=int(after), channel=channel_id):
+    if cell_driver.clear_fresh_session.clear_refusal([reply], after=int(after), channel=channel_id):
         raise ValueError("!clear refused; reset unconfirmed")
     log("!clear ack confirmed: session reset completed")
 

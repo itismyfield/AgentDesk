@@ -17,7 +17,7 @@ async fn insert_receipt(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn admitted_herdr_first_create_refuses_stale_nonce_and_receipt_witnesses_pg() {
+async fn admitted_hosted_first_create_refuses_stale_nonce_and_receipt_witnesses_pg() {
     use crate::services::discord::adk_session;
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;

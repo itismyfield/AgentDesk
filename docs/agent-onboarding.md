@@ -196,7 +196,7 @@ failure.
    the entry under `agents:` whose `id:` matches the new agent. (Validated
    by `agentdesk config validate config/agentdesk.yaml`.)
    The validator also checks TUI host coverage: every remaining Claude or Codex TUI
-   channel needs an assigned endpoint. See the [Herdr host selection runbook](agent-maintenance/herdr-runbook.md#11-실행-선택).
+   channel needs an assigned endpoint. See the [session host guide](agent-maintenance/session-hosts.md).
 3. **Remove the prompt destination**:
    `rm -rf config/agents/<agent_id>/`
 4. **Remove the workspace seed**:

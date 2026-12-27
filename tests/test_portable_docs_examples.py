@@ -138,7 +138,7 @@ class PortableDocsExamplesTests(unittest.TestCase):
                     r"(?i)\b(?:can use|falls back to)\s+`?ProcessBackend\b"
                     r"|\bwithout either,?\s+a backend process mode\b", text
                 ), "A missing session host does not enable a process fallback")
-                self.assertRegex(text, r"(?i)\bHerdr\b[^.\n]*\bendpoint")
+                self.assertRegex(text, r"(?i)\bhc\b[^.\n]*\brex\b")
                 self.assertRegex(text, r"(?i)\bheadless\b")
                 self.assertRegex(text, r"(?i)\breattach\w*\b")
         with self.subTest(path="agentdesk.example.yaml"):
