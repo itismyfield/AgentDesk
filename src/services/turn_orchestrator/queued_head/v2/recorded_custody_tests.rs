@@ -54,8 +54,8 @@ async fn recorded_queue_survives_controller_exit_on_either_side_of_accept() {
         std::process::exit(72);
     }
     for stop in ["before", "after"] {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let dir = root.path();
         let input: PendingQueueItem = serde_json::from_value(json!({
             "author_id":7,"message_id":100,"channel_id":41,"source_message_ids":[100],
             "queued_generation":5,"text":"once"
