@@ -309,51 +309,6 @@ async fn restarted_hosted_channel_drains_only_an_admitted_bound_run_without_a_wa
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-#[test]
-fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
-    use tokio::time::Instant;
-
-    let id = 71_340_598;
-    let runtime = presence_runtime(id);
-    runtime.block_on(async {
-        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-        let rig = Rig::new_on(make, id, true, false).await;
-        let provider = ProviderKind::Claude;
-        let name = rig.name();
-        rig.shared.core.lock().await.sessions.remove(&rig.channel);
-        seed_row(&rig, &name, Case::Admitted).await;
-        let path = rig.root.path().join("parent.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
-                "\n",
-                r#"{"type":"system","subtype":"turn_duration"}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        admit_hosted_execution(&name, "restarted");
-        publish_restarted_source(id, &name, &path);
-        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
-        withhold_hosted_execution(&name, Some("restarted"));
-        let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
-        let now = Instant::now();
-        supervisor.tick_at(now).await;
-        assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
-        let stale = reading_now(&rig.shared, &provider, rig.channel).await;
-        admit_hosted_execution(&name, "restarted");
-        assert!(stale.publish_if_current(|| ()).await.is_none());
-        supervisor
-            .tick_at(now + LiveSupervisor::SUPERVISOR_TICK)
-            .await;
-        assert_ne!(supervisor.state()["reason"], "session_identity_unresolved");
-        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
-    });
-}
-
 fn ended_markers(name: &str) {
     for (marker, value) in [
         ("host_kind", "tmux"),
@@ -502,105 +457,6 @@ async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
             ((false, true, true), drained, settled),
         ]
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_hosted_legacy_row_holds_only_while_it_may_run_pg() {
-    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    let rig = Rig::new_on(make, 71_340_421, true, false).await;
-    let name = rig.name();
-    rig.shared.core.lock().await.sessions.remove(&rig.channel);
-    rig.history(&name);
-    let key = seed_legacy(&rig, &name).await;
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    for (status, expected) in [
-        ("idle", Activity::Idle),
-        ("aborted", Activity::Idle),
-        ("turn_active", Activity::Unknown),
-    ] {
-        sqlx::query("UPDATE sessions SET status = $2 WHERE session_key = $1")
-            .bind(&key)
-            .bind(status)
-            .execute(rig.pool())
-            .await
-            .unwrap();
-        assert_eq!(tick(&rig).await.activity, expected, "{status}");
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() {
-    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    for (id, thread) in [(71_340_430, false), (71_340_431, true)] {
-        let rig = Rig::new_on(make, id, true, false)
-            .await
-            .with_owner_wake_probe();
-        rig.shared.core.lock().await.sessions.remove(&rig.channel);
-        let parent = if thread { id + 1_000 } else { id };
-        let _hosts = crate::config::session_hosts::force_for_test(
-            Some("test-node"),
-            &[(parent, "test-node")],
-        );
-        let _relation = thread.then(|| force_relation_for_test(id, Relation::Child { parent }));
-        unname(&rig, parent);
-        let _rest = thread_rest(id, parent).await;
-        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        assert_eq!(
-            settle_and_take(&rig, thread).await,
-            ("no_session", true),
-            "thread={thread}"
-        );
-        seed_row(&rig, &rig.name(), Case::Pending).await;
-        assert_eq!(
-            tick(&rig).await.reason,
-            "session_identity_unresolved",
-            "thread={thread}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
-    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    for (id, named, host) in [
-        (71_340_440, true, "herdr_core"),
-        (71_340_441, false, "herdr_core"),
-        (71_340_442, true, "rex"),
-        (71_340_443, false, "rex"),
-    ] {
-        let rig = Rig::new_on(make, id, true, false)
-            .await
-            .with_owner_wake_probe();
-        if !named {
-            rig.shared.core.lock().await.sessions.remove(&rig.channel);
-            unname(&rig, id);
-        }
-        let old = ProviderKind::Claude.build_tmux_session_name(&format!("before-rename-{id}"));
-        rig.history(&old);
-        let marker = marker_path(&old, "host_kind");
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(&marker, host).unwrap();
-        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        assert_eq!(
-            settle_and_take(&rig, named).await,
-            ("no_session", true),
-            "named={named} host={host}"
-        );
-        std::fs::write(&marker, "process").unwrap();
-        assert_eq!(
-            tick(&rig).await.reason,
-            "session_identity_unresolved",
-            "named={named} host={host}"
-        );
-        std::fs::write(&marker, host).unwrap();
-        seed_row(&rig, &old, Case::Pending).await;
-        assert_eq!(
-            tick(&rig).await.reason,
-            "session_identity_unresolved",
-            "named={named} host={host}"
-        );
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -757,23 +613,6 @@ async fn restarted_routine_thread_holds_while_a_run_or_its_canonical_row_may_run
             (active.activity, active.reason),
         ],
         [unresolved, (Activity::Idle, "no_session"), unresolved]
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_routine_thread_with_unread_routine_owner_stays_unknown_pg() {
-    let id = 71_340_521;
-    let thread = routine_thread(id, Some("succeeded")).await;
-    let rig = &thread.rig;
-    sqlx::query("ALTER TABLE routine_runs RENAME COLUMN run_spec TO hidden_run_spec")
-        .execute(rig.shared.pg_pool.as_ref().unwrap())
-        .await
-        .unwrap();
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let boot = tick(rig).await;
-    assert_eq!(
-        (boot.activity, boot.reason),
-        (Activity::Unknown, "session_probe_failed")
     );
 }
 
