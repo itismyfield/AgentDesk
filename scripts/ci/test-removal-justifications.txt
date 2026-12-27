@@ -1621,6 +1621,7 @@ adk-runtime db::replay_disposition::write_tests::exact_retry_moves_session_off_s
 adk-runtime db::replay_disposition::write_tests::intake_exact_retry_binds_terminal_actor_without_session_key_pg | removed | #7651: 옛 중계만 쓰던 재시도 시작·분류 기록을 삭제했다. 같은 요청의 재등록 거절은 a_source_of_a_started_request_is_not_registered_again_pg가 지킨다.
 adk-runtime db::replay_disposition::write_tests::live_evidence_requires_a_complete_observation_and_one_provider_terminal_pg | removed | #7651: 옛 중계만 쓰던 재시도 시작·분류 기록을 삭제했다. 같은 요청의 재등록 거절은 a_source_of_a_started_request_is_not_registered_again_pg가 지킨다.
 adk-runtime db::replay_disposition::write_tests::same_receipt_new_nonce_rejects_old_terminal_and_no_effect_evidence_pg | removed | #7651: 옛 중계만 쓰던 재시도 시작·분류 기록을 삭제했다. 같은 요청의 재등록 거절은 a_source_of_a_started_request_is_not_registered_again_pg가 지킨다.
+adk-runtime domain::pipeline::tests::simulation::a_voice_longer_than_its_scene_rewrites_that_scene_before_any_clip_of_it | removed | i7438-example-parallel (landing train): test removed by the item, justification row restored at assembly
 adk-runtime domain::pipeline::tests::simulation::the_final_approval_never_cuts_a_long_list_of_scenes | removed | #11634: 서버의 장면 목록 줄임을 없애고 긴 결정 글은 게시 전에 거절한다.
 adk-runtime domain::process_incarnation::tests::every_caller_in_one_process_reads_the_same_uuid | removed | #7651: 전송 임대만 쓰던 프로세스 구분값을 삭제했다.
 adk-runtime domain::provider_error::tests::classify_provider_limits_without_generic_quota_false_positives | removed | #7651: is_provider_outage served only the deleted bridge error reply
