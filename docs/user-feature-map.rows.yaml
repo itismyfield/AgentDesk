@@ -187,7 +187,7 @@ features:
   needs_live: true
   test_names:
   - src/services/discord/commands/control/clear_end_tests.rs::a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg
-  - src/services/discord/commands/control/retired_clear_tests.rs::live_clear_forgets_the_retired_selector_pg
+  - src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg
   applicable:
   - host: hc
     provider: claude

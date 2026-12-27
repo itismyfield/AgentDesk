@@ -565,7 +565,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/agy_acp/relay/tests/streams.rs`
-- `src/services/claude/hosted_turn/handoff.rs`
 - `src/services/discord/commands/restart/hosted.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`

@@ -208,5 +208,3 @@ Regression tests for the surviving behavior:
 
 Any change to the cancel boundary must update this ADR and the
 corresponding tests in the same change.
-
-<!-- doc-path-refs: removed rollout_tail/parser/herdr_terminal_tests.rs -->
