@@ -94,6 +94,14 @@ async fn observed_shape(length: usize, phantom: bool) {
     for readers in [false, true] {
         for absent in [false, true] {
             let (h, path, source, bindings) = fixture(&bytes);
+            if phantom {
+                for segment in recovery_tests::segments(&h) {
+                    recovery_tests::header_version(
+                        &segment,
+                        Some(CODEX_ASYNC_QUESTION_VERSION - 1),
+                    );
+                }
+            }
             compress_missing(&path, &bytes);
             let before = h.channel().cursor(&source).unwrap().clone();
             let mut writer = h.writer();

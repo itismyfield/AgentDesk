@@ -605,17 +605,48 @@ mod tests {
         assert_eq!(classify(ShadowProvider::Codex, &row), [announced]);
         row["payload"]["item"]["phase"] = json!("final_answer");
         row["payload"]["item"]["content"][0]["type"] = json!("Reasoning");
-        let excluded = body(UnitContent::Excluded("codex_async_question_unsafe"));
-        assert_eq!(classify(ShadowProvider::Codex, &row), [excluded.clone()]);
-        row["payload"]["item"]["content"][0] = json!({"type":"Text", "text":"\u{0}"});
+        let excluded = body(UnitContent::Excluded("empty_payload"));
         assert_eq!(classify(ShadowProvider::Codex, &row), [excluded]);
-        row["payload"]["item"]["content"][0]["text"] = json!("Choice? @everyone");
-        assert_eq!(
-            classify(ShadowProvider::Codex, &row),
-            [body(UnitContent::Payload(
-                "Choice? @\u{200b}everyone".into()
-            ))]
-        );
+    }
+
+    #[test]
+    fn codex_async_question_keeps_developer_text_and_free_form_questions() {
+        use super::{RecordFact, UnitContent, classify};
+        use crate::services::tui_o::shadow::UnitKind;
+
+        let key = "`API_KEY` 저장 방식을 고르세요\n- 환경변수\n- gh auth status";
+        let paths = "어느 파일?\n- src/services/tui_o/shadow/identity.rs\n- src/services/tui_o/writer/pieces.rs";
+        let options = json!([
+            "src/services/tui_o/shadow/identity.rs",
+            "src/services/tui_o/writer/pieces.rs"
+        ]);
+        for (questions, content, expected) in [
+            (
+                json!([{"title":"unused"}]),
+                json!([{"type":"Text", "text":key}]),
+                key,
+            ),
+            (
+                json!([{"title":"어느 파일?", "options":options}]),
+                json!(null),
+                paths,
+            ),
+            (
+                json!([{"title":"Which scope?"}, {"title":"Why?", "options":null}]),
+                json!(null),
+                "Which scope?\n\nWhy?",
+            ),
+        ] {
+            let row = json!({"type":"event_msg", "payload":{"type":"item_completed", "item":{
+                "type":"AgentMessage", "id":"call_q", "phase":"final_answer", "delivery":"async",
+                "questions":questions, "content":content
+            }}});
+            let body = UnitContent::Payload(expected.into());
+            assert_eq!(
+                classify(ShadowProvider::Codex, &row),
+                [RecordFact::Unit("call_q".into(), UnitKind::Body, body)]
+            );
+        }
     }
 
     #[test]
