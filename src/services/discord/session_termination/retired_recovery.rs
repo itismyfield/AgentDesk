@@ -45,7 +45,7 @@ fn report(row: &HostedObservation, result: Recovery) -> Recovery {
             tracing::info!(
                 row_id = row.session_id(),
                 ?result,
-                "retired_session_recovery"
+                "herdr_root_replaced_recovery"
             );
         }
         entries.insert(

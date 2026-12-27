@@ -357,7 +357,7 @@ fn reconnect_pass(
             shared.clone(),
             provider,
             crate::services::discord::ChannelId::new(channel),
-            "hosted_session_retired",
+            "herdr_root_replaced",
         );
     }
 }
