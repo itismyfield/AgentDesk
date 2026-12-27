@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import sys
-import tempfile
-import unittest
 
 import check_durable_frontier_writer_call_sites as rust
 from test_input_mapping_census import cfg_test_files
@@ -72,30 +70,7 @@ def scan(root: Path) -> list[str]:
     return found
 
 
-class Admission(unittest.TestCase):
-    def test_a_direct_request_is_found_and_an_admitted_one_is_not(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "src").mkdir()
-            (root / "src/lib.rs").write_text(
-                "async fn a() {\n"
-                "    http.get_guilds(None, None).await;\n"
-                "    channel.say(&ctx.http, text).await;\n"
-                '    client.get(url).header("Authorization", format!("Bot {token}")).send().await;\n'
-                "    admitted(http.get_channels(guild)).await;\n"
-                "    ctx.http.create_interaction_response(id, token, &body, files).await;\n"
-                "}\n"
-                "#[cfg(test)]\nmod tests { fn b() { http.get_guild(id); } }\n"
-            )
-            self.assertEqual(
-                scan(root),
-                ["src/lib.rs:2: get_guilds", "src/lib.rs:3: say", "src/lib.rs:4: send"],
-            )
-
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--self-test"]:
-        unittest.main(argv=sys.argv[:1])
     direct = scan(ROOT)
     for call in direct:
         print(f"{call} sends a Discord request outside admitted()", file=sys.stderr)

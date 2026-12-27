@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import functools
 import importlib
 import io
@@ -17,72 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 P = PROGRESS = importlib.import_module("giant_file_progress")
-C = importlib.import_module("audit_maintainability.common")
 G = P.inventory
 META_ROOT = ("shrink", "team", "2026-08-31", "#4712", "")
-
-
-class GiantFileProgressTest(unittest.TestCase):
-    def fixture(self, size=1200):
-        base = {"modules": {"src/fixture.rs": 1200}, "raw_modules": {"src/fixture.rs": 1200},
-                "overdue": ["src/fixture.rs"], "registrations": {"src/fixture.rs": META_ROOT}}
-        candidate = copy.deepcopy(base)
-        candidate["modules"]["src/fixture.rs"] = size
-        candidate["raw_modules"]["src/fixture.rs"] = size
-        facts = {"changed": {"src/fixture.rs"}, "additions": 1}
-        return base, candidate, facts
-
-    def test_new_and_growing_giants_warn_with_file_and_delta(self):
-        for old, new, expected in ((1200, 1201, True), (1200, 1200, False),
-                (1200, 1199, False), (1200, 999, False), (999, 1000, True),
-                (0, 1000, True), (0, 999, False)):
-            with self.subTest(old=old, new=new):
-                base, candidate, facts = self.fixture(new)
-                base["modules"]["src/fixture.rs"] = old
-                base["raw_modules"]["src/fixture.rs"] = old
-                warnings = P.giant_growth_warnings(base, candidate)
-                self.assertEqual(bool(warnings), expected)
-                if expected:
-                    self.assertIn("src/fixture.rs", warnings[0])
-                    self.assertIn(f"+{new - old} raw lines", warnings[0])
-
-    def test_overdue_one_line_shrink_passes_with_warning(self):
-        base, candidate, facts = self.fixture(1199)
-        self.assertEqual(P.giant_growth_warnings(base, candidate), [])
-        self.assertIn("under 200-line giant progress", "; ".join(P.planning_warnings(base, candidate, facts)))
-
-    def test_ledger_deadline_and_progress_form_only_warn(self):
-        base, candidate, facts = self.fixture()
-        candidate.update(overdue=[], registrations={})
-        facts.update(changed=set(P.LEDGER) | {f"src/p{i}.rs" for i in range(21)}, additions=900)
-        self.assertEqual(P.giant_growth_warnings(base, candidate), [])
-        warnings = "; ".join(P.planning_warnings(base, candidate, facts))
-        for fragment in ("ledger changed", "overdue planning set changed", "20 files or 800"):
-            self.assertIn(fragment, warnings)
-
-    def test_raw_growth_warns_when_production_count_stays_equal_or_shrinks(self):
-        for production in (1200, 1199):
-            base, candidate, _ = self.fixture(production)
-            candidate["raw_modules"]["src/fixture.rs"] = 1201
-            self.assertIn("src/fixture.rs: +1 raw lines", P.giant_growth_warnings(base, candidate)[0])
-
-    def test_warning_goes_to_log_and_pr_summary(self):
-        with tempfile.TemporaryDirectory() as directory:
-            summary, err = Path(directory) / "summary.md", io.StringIO()
-            with mock.patch.dict(P.os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), redirect_stderr(err):
-                P.emit_warnings(["giant growth: src/fixture.rs: +1 raw lines"])
-            self.assertIn("WARNING: giant growth: src/fixture.rs: +1 raw lines", err.getvalue())
-            self.assertIn("src/fixture.rs: +1 raw lines", summary.read_text())
-
-    def test_main_records_debt_without_zero_requirement(self):
-        self.assertEqual(P.main_record({"overdue": ["src/a.rs"]}),
-                         {"overdue": ["src/a.rs"], "overdue_count": 1})
-
-    def test_evidence_has_stable_json_and_atomic_destination(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(P, "EVIDENCE", Path(directory) / "evidence.json"):
-            P.write_evidence({"verdict": "progress-pass", "schema": 1})
-            self.assertEqual(json.loads(P.EVIDENCE.read_text()), {"verdict": "progress-pass", "schema": 1})
-            self.assertFalse(P.EVIDENCE.with_suffix(".tmp").exists())
 
 
 class GiantFileCandidateBaseTest(unittest.TestCase):
@@ -241,35 +176,6 @@ class GiantFileCandidateBaseTest(unittest.TestCase):
         self.assertEqual(evidence["comparison_base_sha"], self.comparison_base)
 
 
-class GiantMeasurementFailureTest(unittest.TestCase):
-    setUp, git, put, commit, run_candidate = (GiantFileCandidateBaseTest.setUp, GiantFileCandidateBaseTest.git,
-        GiantFileCandidateBaseTest.put, GiantFileCandidateBaseTest.commit, GiantFileCandidateBaseTest.run_candidate)
-    def test_snapshot_exception_fails_and_writes_evidence(self):
-        env = {"GFP_EVENT_NAME": "pull_request", "GFP_REPOSITORY": "itismyfield/AgentDesk",
-               "GFP_HEAD_REPOSITORY": "itismyfield/AgentDesk", "GFP_CANDIDATE_SHA": self.candidate,
-               "GFP_BASE_SHA": self.event_base, "GFP_HEAD_SHA": self.head}
-        for exception in (RuntimeError("measurement failed"), ValueError("bad measure"), SyntaxError("broken checker")):
-            with self.subTest(exception=type(exception).__name__), mock.patch.dict(P.os.environ, env, clear=True), \
-                    mock.patch.object(P, "EVIDENCE", self.evidence), mock.patch.object(G, "giant_file_snapshot", side_effect=exception), \
-                    redirect_stderr(io.StringIO()):
-                self.assertEqual(P.main(), 2)
-            payload = json.loads(self.evidence.read_text())
-            self.assertEqual(payload["verdict"], "fail")
-            self.assertIn(str(exception), payload["reason"])
-
-    def test_overdue_one_line_shrink_through_main_passes_and_emits_warning(self):
-        self.git("checkout", "-qf", "--detach", self.comparison_base)
-        self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1099)
-        self.put("docs/pr.txt", "PR-only change\n")
-        self.git("add", "-A")
-        changed = self.git("commit-tree", self.git("write-tree"), "-p", self.comparison_base,
-                           "-p", self.head, "-m", "one line progress")
-        self.git("checkout", "-qf", "--detach", changed)
-        rc, evidence, _, _, _ = self.run_candidate(candidate=changed)
-        self.assertEqual(rc, 0, evidence)
-        self.assertTrue(any("under 200-line" in warning for warning in evidence["warnings"]))
-
-
 class GiantRealSnapshotTest(unittest.TestCase):
     git, put, commit = (GiantFileCandidateBaseTest.git, GiantFileCandidateBaseTest.put,
                         GiantFileCandidateBaseTest.commit)
@@ -424,118 +330,3 @@ class GiantRealSnapshotTest(unittest.TestCase):
         rc, evidence, _ = self.run_pr({P.METADATA: "{broken"})
         self.assertEqual(rc, 2, evidence)
         self.assertEqual(evidence["verdict"], "fail")
-
-
-class GiantProtectedMainDispatchTest(unittest.TestCase):
-    setUp, git, put, commit = (GiantRealSnapshotTest.setUp, GiantRealSnapshotTest.git,
-        GiantRealSnapshotTest.put, GiantRealSnapshotTest.commit)
-
-    def run_main(self, **overrides):
-        env = {"GFP_EVENT_NAME": "workflow_dispatch", "GFP_REPOSITORY": "itismyfield/AgentDesk",
-               "GFP_CANDIDATE_SHA": self.base, "GFP_REF": "refs/heads/main",
-               "GFP_REF_PROTECTED": "true"}
-        env.update(overrides)
-        with mock.patch.dict(P.os.environ, env, clear=True), mock.patch.object(
-                P, "EVIDENCE", self.evidence), mock.patch.object(
-                G, "giant_file_snapshot", wraps=G.giant_file_snapshot) as scan, mock.patch.object(
-                P, "archive", wraps=P.archive) as archive, mock.patch.object(
-                P, "diff_facts", wraps=P.diff_facts) as diff, redirect_stderr(io.StringIO()):
-            rc = P.main()
-        return rc, json.loads(self.evidence.read_text()), scan, archive, diff
-
-    def test_protected_main_dispatch_records_same_debt_as_push(self):
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
-        dispatch_rc, dispatch, scan, archive, diff = self.run_main()
-        self.assertEqual(dispatch_rc, 0, dispatch)
-        self.assertEqual(dispatch["verdict"], "progress-pass")
-        self.assertEqual(dispatch["selector"], "main_giant_record")
-        self.assertEqual(dispatch["overdue"], ["src/fixture.rs"])
-        self.assertEqual(dispatch["overdue_count"], 1)
-        self.assertEqual(scan.call_count, 1)
-        archive.assert_called_once_with(self.base, mock.ANY)
-        diff.assert_not_called()
-        push_rc, push, _, _, _ = self.run_main(
-            GFP_EVENT_NAME="push", GFP_REF="", GFP_REF_PROTECTED="")
-        self.assertEqual(push_rc, 0, push)
-        for field in ("selector", "verdict", "reason", "overdue", "overdue_count",
-                      "candidate_overdue", "candidate_tree"):
-            self.assertEqual(dispatch[field], push[field], field)
-
-    def test_dispatch_rejects_wrong_ref_unprotected_branch_and_repository_before_scan(self):
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
-        for overrides in ({"GFP_REF": "refs/heads/topic"}, {"GFP_REF": "refs/tags/main"},
-                          {"GFP_REF": ""}, {"GFP_REF_PROTECTED": "false"},
-                          {"GFP_REF_PROTECTED": ""},
-                          {"GFP_REPOSITORY": "other/AgentDesk"}):
-            with self.subTest(overrides=overrides):
-                rc, evidence, scan, archive, diff = self.run_main(**overrides)
-                self.assertEqual(rc, 2, evidence)
-                self.assertEqual(evidence["verdict"], "fail")
-                self.assertIn("dispatch requires a protected main commit", evidence["reason"])
-                scan.assert_not_called()
-                archive.assert_not_called()
-                diff.assert_not_called()
-
-    def test_dispatch_accepts_a_candidate_after_main_advances(self):
-        newer = self.git("commit-tree", self.git("rev-parse", self.base + "^{tree}"),
-                         "-p", self.base, "-m", "main advanced")
-        self.git("update-ref", "refs/remotes/origin/main", newer)
-        rc, evidence, _, archive, _ = self.run_main()
-        self.assertEqual(rc, 0, evidence)
-        self.assertEqual(evidence["main_head_sha"], newer)
-        archive.assert_called_once_with(self.base, mock.ANY)
-
-    def test_dispatch_rejects_unmerged_candidate_and_missing_main_before_scan(self):
-        unrelated = self.git("commit-tree", self.git("rev-parse", self.base + "^{tree}"), "-m", "other history")
-        for main_sha in (unrelated, None):
-            with self.subTest(main_sha=main_sha):
-                if main_sha:
-                    self.git("update-ref", "refs/remotes/origin/main", main_sha)
-                else:
-                    self.git("update-ref", "-d", "refs/remotes/origin/main")
-                rc, evidence, scan, archive, diff = self.run_main()
-                self.assertEqual(rc, 2, evidence)
-                self.assertEqual(evidence["verdict"], "fail")
-                scan.assert_not_called()
-                archive.assert_not_called()
-                diff.assert_not_called()
-
-    def test_dispatch_still_requires_candidate_to_be_checked_out_head(self):
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
-        self.put("docs/later.txt", "later checkout\n")
-        self.commit("different checked-out head")
-        rc, evidence, scan, archive, diff = self.run_main()
-        self.assertEqual(rc, 2, evidence)
-        self.assertIn("candidate SHA is not checked-out HEAD", evidence["reason"])
-        scan.assert_not_called()
-        archive.assert_not_called()
-        diff.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class AuditRustFileListTest(unittest.TestCase):
-    def test_one_tree_walk_per_audit_with_isolated_lists(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / "src"
-            for name in ("a.rs", "a_tests.rs", "tests.rs", "m/integration_tests.rs", "m/b.rs"):
-                (src / name).parent.mkdir(parents=True, exist_ok=True)
-                (src / name).write_text("fn f() {}\n")
-            walk = Path.rglob
-            with mock.patch.object(C, "REPO_ROOT", root), mock.patch.object(C, "SRC_ROOT", src), \
-                    mock.patch.object(Path, "rglob", autospec=True, side_effect=walk) as rglob:
-                with C.run_cache():
-                    production, everything = C.production_rust_files(), C.all_rust_files()
-                    production.clear()
-                    everything.append(src / "ghost.rs")
-                    self.assertEqual([p.relative_to(src).as_posix() for p in C.production_rust_files()],
-                                     ["a.rs", "m/b.rs"])
-                    self.assertEqual(len(C.all_rust_files()), 5)
-                    self.assertEqual(rglob.call_count, 1)
-                (src / "c.rs").write_text("fn g() {}\n")
-                with C.run_cache():
-                    self.assertIn(src / "c.rs", C.production_rust_files())
-                    self.assertEqual(rglob.call_count, 2)

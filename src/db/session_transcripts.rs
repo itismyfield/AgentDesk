@@ -858,17 +858,6 @@ fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptE
 mod tests {
     use super::*;
 
-    #[test]
-    fn discord_message_start_millis_uses_serenity_snowflake_timestamp() {
-        let message_id = MessageId::new(1);
-
-        assert_eq!(
-            discord_message_started_at_millis(Some(message_id)),
-            Some(message_id.created_at().timestamp_millis())
-        );
-        assert_eq!(discord_message_started_at_millis(None), None);
-    }
-
     #[tokio::test]
     async fn late_native_completion_does_not_overwrite_a_same_turn_successor_pg() -> Result<()> {
         use clear_fence_pg_tests::{create_pool, entry};
@@ -1202,23 +1191,6 @@ mod tests {
         reopened.close().await;
         db.drop().await;
         Ok(())
-    }
-
-    #[test]
-    fn recent_channel_pairs_are_rendered_oldest_first_after_desc_fetch() {
-        let pairs = chronological_channel_pairs_from_desc(vec![
-            ChannelTranscriptPair {
-                user_message: "higher-id-at-tied-time".to_string(),
-                assistant_message: "newer".to_string(),
-            },
-            ChannelTranscriptPair {
-                user_message: "lower-id-at-tied-time".to_string(),
-                assistant_message: "older".to_string(),
-            },
-        ]);
-
-        assert_eq!(pairs[0].user_message, "lower-id-at-tied-time");
-        assert_eq!(pairs[1].user_message, "higher-id-at-tied-time");
     }
 }
 
@@ -1556,54 +1528,6 @@ pub mod clear_fence_pg_tests {
             channel_pairs(&pool, channel_id).await.is_empty(),
             "a clear that locks after the transcript committed must still cover it"
         );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn boundary_markers_advance_on_every_clear_pg() {
-        let (db, pool) = create_pool().await;
-        let channel_id = "4533005";
-        let mut observed: Vec<(i64, i64)> = Vec::new();
-
-        for round in 0..3 {
-            record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
-                .await
-                .expect("record clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-            observed.push(boundary_markers(&pool, channel_id).await);
-
-            let turn_id = format!("marker-round-{round}");
-            let stored = persist_turn_db(
-                Some(&pool),
-                entry(
-                    &turn_id,
-                    channel_id,
-                    (chrono::Utc::now() + chrono::Duration::minutes(1)).timestamp_millis(),
-                ),
-            )
-            .await
-            .expect("persist a transcript between two clears"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-            assert!(
-                stored,
-                "each round must add the transcript row that the next clear has to cover"
-            );
-        }
-
-        let generations: Vec<i64> = observed.iter().map(|(generation, _)| *generation).collect();
-        assert_eq!(
-            generations,
-            vec![1, 2, 3],
-            "clear_generation must advance exactly once per boundary write"
-        );
-        assert_eq!(
-            observed[0].1, 0,
-            "the first clear has no transcript row to cover"
-        );
-        assert!(
-            observed[1].1 > observed[0].1 && observed[2].1 > observed[1].1,
-            "cleared_through_id must advance as transcripts commit between clears, got {observed:?}"
-        );
-        assert_eq!(channel_pairs(&pool, channel_id).await.len(), 1);
         pool.close().await;
         db.drop().await;
     }

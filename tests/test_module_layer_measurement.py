@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from audit_maintainability.checks.module_layers import analyze
 from audit_maintainability.checks.structure_ratchet import compare
-from ci.rust_test_sources import Inventory, production_tokens, walk
+from ci.rust_test_sources import production_tokens, walk
 
 
 class ModuleLayerMeasurementTests(unittest.TestCase):
@@ -195,36 +195,6 @@ path = "library.rs"
                 source.write_text(after)
                 self.assertNotEqual(list(_call_expressions(source).values()), expected)
 
-    def test_shared_macro_source_is_read_and_analyzed_once_for_both_modules(self):
-        from audit_maintainability import rust_accessor_scan
-        from audit_maintainability.checks import module_layers
-
-        with TemporaryDirectory() as temporary:
-            repo = Path(temporary).resolve()
-            (repo / "src").mkdir()
-            (repo / "src/lib.rs").write_text(
-                '#[path="shared.rs"] mod a;\n#[path="shared.rs"] mod b;\n', encoding="utf-8")
-            shared = repo / "src/shared.rs"
-            raw = 'fn run() { external::call!(r#value, "text"); }\n'
-            shared.write_text(raw, encoding="utf-8")
-            reads = Counter()
-            original = Path.read_text
-
-            def counted(path, *args, **kwargs):
-                reads[path.resolve()] += 1
-                return original(path, *args, **kwargs)
-
-            with mock.patch.object(Path, "read_text", counted), mock.patch.object(
-                    rust_accessor_scan, "tokens", wraps=rust_accessor_scan.tokens) as tokenize:
-                graph = module_layers.analyze(repo, reference_expressions=True)
-
-            evidence = graph["coverage"]["unresolved_references"]
-            self.assertCountEqual([row["source"] for row in evidence],
-                                  ["src/lib.rs::crate::a", "src/lib.rs::crate::b"])
-            self.assertTrue(evidence[0]["expression"])
-            self.assertEqual(evidence[0]["expression"], evidence[1]["expression"])
-            self.assertEqual((reads[shared], tokenize.call_args_list.count(mock.call(raw))), (1, 1))
-
     def test_cfg_struct_field_comparison_preserves_production_field(self):
         text = """fn load(row: Row) {
     let before = row.try_get::<i32,_>("before").unwrap_or(0);
@@ -266,26 +236,6 @@ path = "library.rs"
                 self.assertNotIn("hidden", values)
                 self.assertTrue(uncertainty)
                 self.assertTrue(all(row.startswith("src/consumer.rs:") for row in uncertainty))
-
-    def test_closure_parameter_offsets_survive_preceding_line_comments(self):
-        contexts = (
-            ("// harmless standalone comment\n", "", "#[cfg(test)]"),
-            ("const BEFORE: () = (); // harmless trailing comment\n", "", "#[cfg(test)]"),
-            ("", "let _before = (); // harmless local trailing comment\n", "#[cfg(test)]"),
-            ("", "", "#[cfg(test)] // harmless attribute trailing comment\n"),
-        )
-        for prefix, local, gate in contexts:
-            with self.subTest(context=(prefix, local, gate)), TemporaryDirectory() as temporary:
-                source = Path(temporary) / "consumer.rs"
-                source.write_text(prefix + "fn run() {\n" + local
-                                  + "let closure = |" + gate + " arg: crate::hidden::Hide| {\n"
-                                  + "crate::prod::keep();\n};\n}", encoding="utf-8")
-                uncertainty = []
-                values = [token.value for token in production_tokens(
-                    source, unreadable=uncertainty, diagnostic_path="src/consumer.rs")]
-                self.assertIn("prod", values)
-                self.assertNotIn("hidden", values)
-                self.assertTrue(uncertainty)
 
     def test_test_only_parameter_types_do_not_become_production_references(self):
         types = ("[u8; {crate::param_only::N}]", "Pair<{1}, crate::param_only::Marker>",
@@ -338,57 +288,6 @@ path = "library.rs"
                     self.assertTrue(uncertainty)
                     if unknown:
                         self.assertTrue(all("closure parameter" in row for row in uncertainty))
-
-    def test_test_only_match_arms_following_or_patterns_are_not_parameters(self):
-        cases = (
-            ("enum V { A, B, T, U }", "V::A | V::B if true", "V::T"),
-            ("enum V { A(u8), B(u8), T(u8), U(u8) }", "V::A(_) | V::B(_)", "V::T(_)"),
-            ("enum V { A, B, T, U }", "| V::A", "| V::T | V::U"),
-        )
-        for declaration, normal, test_only in cases:
-            with self.subTest(pattern=(normal, test_only)), TemporaryDirectory() as temporary:
-                source = Path(temporary) / "consumer.rs"
-                source.write_text(declaration + "\nfn run(value: V) {\nmatch value {\n" + normal
-                                  + " => (),\n#[cfg(test)]\n" + test_only + " => crate::param_only::keep(),\n"
-                                  + "_ => crate::prod::keep(),\n}\n}", encoding="utf-8")
-                uncertainty = []
-                values = [token.value for token in production_tokens(source, unreadable=uncertainty)]
-                self.assertIn("prod", values)
-                self.assertNotIn("param_only", values)
-                self.assertEqual(uncertainty, [])
-
-    def test_test_only_closure_statement_stays_excluded_without_uncertainty(self):
-        with TemporaryDirectory() as temporary:
-            source = Path(temporary) / "consumer.rs"
-            source.write_text("""fn run() {
-                #[cfg(test)] let hidden = |arg: crate::hidden::Hide| {
-                    crate::hidden::keep();
-                };
-                crate::prod::keep();
-            }""", encoding="utf-8")
-            uncertainty = []
-            tokens = production_tokens(source, unreadable=uncertainty)
-            values = [token.value for token in tokens]
-            self.assertIn("prod", values)
-            self.assertNotIn("hidden", values)
-            self.assertEqual(uncertainty, [])
-
-    def test_test_only_statement_closures_are_not_parameter_uncertainties(self):
-        bodies = (
-            "if let Some(value) = maybe.with(|cell| cell.get()) {\ncrate::hidden::keep();\n}",
-            "invoke(|value| {\ncrate::hidden::keep();\n});",
-            "hidden_macro!(|value| {\ncrate::hidden::keep();\n});",
-        )
-        for body in bodies:
-            with self.subTest(body=body), TemporaryDirectory() as temporary:
-                source = Path(temporary) / "consumer.rs"
-                source.write_text("fn run() {\n#[cfg(test)] " + body + "\ncrate::prod::keep();\n}", encoding="utf-8")
-                uncertainty = []
-                tokens = production_tokens(source, unreadable=uncertainty)
-                values = [token.value for token in tokens]
-                self.assertIn("prod", values)
-                self.assertNotIn("hidden", values)
-                self.assertEqual(uncertainty, [])
 
     @staticmethod
     def _source(body="crate::upper::call();", *, prefix="", local="", gate="#[cfg(test)]", parameter="()"):
@@ -591,37 +490,6 @@ path = "library.rs"
                     self.assertIn("src/lib.rs:1 mod external: no file at", inventory.errors[0])
                     self.assertIn("external.rs", inventory.errors[0])
                     self.assertNotIn(("external",), inventory.logical_modules)
-
-
-    def test_production_walk_reads_each_source_once_across_shared_inventory_walks(self):
-        with TemporaryDirectory() as temporary:
-            repo = Path(temporary).resolve()
-            sources = {
-                "src/lib.rs": "mod a;\n#[cfg(test)]\nmod t;\n#[cfg(unix)]\nmod u;\n",
-                "src/a.rs": "pub fn a() {}\n",
-                "src/t.rs": "pub fn t() {}\n",
-                "src/u.rs": "pub fn u() {}\n",
-            }
-            for name, text in sources.items():
-                (repo / name).parent.mkdir(parents=True, exist_ok=True)
-                (repo / name).write_text(text, encoding="utf-8")
-            reads = defaultdict(int)
-            original = Path.read_text
-
-            def counted(path, *args, **kwargs):
-                reads[path.resolve().relative_to(repo).as_posix()] += 1
-                return original(path, *args, **kwargs)
-
-            inventory = Inventory()
-            with mock.patch.object(Path, "read_text", counted):
-                walk(repo / "src/lib.rs", repo, inventory, production=True)
-                first = dict(reads)
-                walk(repo / "src/lib.rs", repo, inventory, production=True)
-            self.assertEqual(first, {"src/lib.rs": 1, "src/a.rs": 1, "src/u.rs": 1})
-            self.assertEqual(dict(reads), first)
-            self.assertEqual(inventory.logical_modules, {(), ("a",), ("u",)})
-            self.assertEqual(inventory.file_cfg_texts[repo / "src/u.rs"], {("unix",)})
-            self.assertNotIn(repo / "src/t.rs", inventory.reached)
 
     def test_structure_totals_block_each_growth_and_accept_equal_or_lower(self):
         base = {

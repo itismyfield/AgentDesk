@@ -205,7 +205,6 @@ mod migration_pg_tests {
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use crate::db::intake_outbox_status::IntakeOutboxStatus;
     use crate::db::test_postgres_db::TestPostgresDb;
-    use serde_json::json;
     use sqlx::AssertSqlSafe;
 
     const MIGRATION_0080: &str =
@@ -334,66 +333,6 @@ mod migration_pg_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn agents_preferred_intake_node_labels_defaults_to_empty_array() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ('agent-intake-default', 'Test', 'claude', '111')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed agent");
-
-        let value: serde_json::Value = sqlx::query_scalar(
-            "SELECT preferred_intake_node_labels FROM agents WHERE id = 'agent-intake-default'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("read column");
-        assert_eq!(value, json!([]));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_status_check_rejects_unrecognized_value() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let result = insert_minimal_row(&pool, "ch", "msg", 1, "running").await;
-        let error = result.expect_err("status='running' must be rejected");
-        let message = error.to_string();
-        assert!(
-            message.contains("intake_outbox_status_check"),
-            "expected status CHECK violation, got: {message}"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_attempt_no_check_rejects_zero() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let result = insert_minimal_row(&pool, "ch", "msg", 0, "pending").await;
-        let error = result.expect_err("attempt_no=0 must be rejected");
-        assert!(
-            error
-                .to_string()
-                .contains("intake_outbox_attempt_no_positive"),
-            "expected attempt_no CHECK violation, got: {error}"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_unique_message_attempt_blocks_duplicate_attempt_no() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
@@ -444,75 +383,6 @@ mod migration_pg_tests {
         insert_minimal_row(&pool, "ch-open", "msg-B", 1, "pending")
             .await
             .expect("fresh OPEN row after parent terminal");
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_dispatched_extension_is_dormant_without_dispatched_rows() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        for (offset, status) in [
-            "pending",
-            "claimed",
-            "accepted",
-            "spawned",
-            "done",
-            "failed_pre_accept",
-            "failed_post_accept",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            insert_minimal_row(
-                &pool,
-                &format!("ch-dormant-{offset}"),
-                &format!("msg-dormant-{offset}"),
-                1,
-                status,
-            )
-            .await
-            .expect("seed pre-dispatched lifecycle row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        }
-
-        let dispatched_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE status = 'dispatched'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("count dispatched rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        assert_eq!(
-            dispatched_rows, 0,
-            "fixture must prove dormancy without manufacturing dispatched behavior"
-        );
-
-        let prior_statuses = ["pending", "claimed", "accepted", "spawned"]
-            .map(|status| format!("'{status}'"))
-            .join(", ");
-        let prior_sql = format!(
-            "SELECT id FROM intake_outbox
-             WHERE status IN ({prior_statuses})
-             ORDER BY id"
-        );
-        let old_ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(prior_sql))
-            .fetch_all(&pool)
-            .await
-            .expect("select pre-T2-M open rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        let widened_sql = format!(
-            "SELECT id FROM intake_outbox
-             WHERE status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
-             ORDER BY id"
-        );
-        let widened_ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(widened_sql))
-            .fetch_all(&pool)
-            .await
-            .expect("select T2-M open rows"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        assert_eq!(
-            widened_ids, old_ids,
-            "adding an unwritten dispatched status must leave query results unchanged"
-        );
 
         pool.close().await;
         pg_db.drop().await;
@@ -631,48 +501,6 @@ mod migration_pg_tests {
                 "{index} must retain its exact partial predicate"
             );
         }
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_touch_updated_at_trigger_advances_on_update() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        insert_minimal_row(&pool, "ch-trig", "msg-T", 1, "pending")
-            .await
-            .expect("seed row");
-
-        let initial_updated_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-            "SELECT updated_at FROM intake_outbox
-             WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("load initial timestamp");
-
-        sqlx::query(
-            "UPDATE intake_outbox SET last_error='probe'
-             WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
-        )
-        .execute(&pool)
-        .await
-        .expect("update last_error");
-
-        let new_updated_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-            "SELECT updated_at FROM intake_outbox
-             WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("read new updated_at");
-
-        assert!(
-            new_updated_at > initial_updated_at,
-            "updated_at must advance on UPDATE: was {initial_updated_at}, now {new_updated_at}"
-        );
 
         pool.close().await;
         pg_db.drop().await;

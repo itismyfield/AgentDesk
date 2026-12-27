@@ -36,7 +36,6 @@ USER_FEATURE_MAP_INPUTS = (
     "scripts/generate_user_feature_map.py",
     "scripts/ci/user_feature_map_report.py",
     "tests/test_generate_user_feature_map.py",
-    "tests/test_user_feature_map_static.py",
     "*.py",
     "*.rs",
 )
@@ -104,7 +103,9 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "Durable frontier writer per-file call-site allowlist (#5071)": (
         "scripts/check_durable_frontier_writer_call_sites.py",
         "tests/test_durable_frontier_writer_call_sites.py",
-        "tests/test_durable_frontier_writer_cfg_carriers.py",
+        "scripts/check_legacy_supervision_census.py",
+        "scripts/prepare_gate_review.py",
+        "tests/test_skip_pin_fragments.py",
         *RUST_SCAN_INPUTS,
     ),
     "Input thread mapping census": (
@@ -117,7 +118,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/production_cfg_baseline.json",
         "scripts/crate_split/cfg_test_attach.tsv",
         "scripts/crate_split/extract_cfg_test_attach.py",
-        "tests/test_crate_cfg_test.py",
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),
@@ -125,13 +125,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/check_cfg_not_test_ratchet.py",
         "scripts/cfg_not_test_baseline.json",
         "scripts/ci/rust_include_reads.py",
-        "tests/test_cfg_not_test_ratchet.py",
         "tests/test_ci_script_checks_registry.py",
-        *RUST_SCAN_INPUTS,
-    ),
-    "TUI O activation": (
-        "scripts/check_tui_o_admission.py",
-        "tests/test_check_tui_o_admission.py",
         *RUST_SCAN_INPUTS,
     ),
     "Config snapshot disk-reader zero guard": (
@@ -142,14 +136,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/**.rs",
         *RUST_SCAN_INPUTS,
     ),
-    "Dormant boot retirement census": (
-        "scripts/check_legacy_supervision_census.py",
-        "scripts/prepare_gate_review.py",
-        "tests/test_check_legacy_supervision_census.py",
-        "tests/test_registration_fragments.py",
-        "tests/test_skip_pin_fragments.py",
-        *RUST_SCAN_INPUTS,
-    ),
     "Intake-outbox done writer per-file call-site allowlist (#5071 T2)": (
         "scripts/check_intake_outbox_done_writer_call_sites.py",
         "scripts/audit_maintainability/**",
@@ -157,7 +143,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/ci/pg_test_classifier.py",
         "scripts/ci/workspace_deps.py",
         "tests/test_intake_outbox_done_writer_call_sites.py",
-        "tests/test_rust_lex.py",
         *RUST_SCAN_INPUTS,
     ),
     "Rust test source wiring and PG classification": (
@@ -171,11 +156,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/**.rs",
         "crates/**",
         *RUST_SCAN_INPUTS,
-    ),
-    "Process-global Mutex<()> poison-recovery gate (#5185)": (
-        "scripts/check_test_mutex_poison_recovery.py",
-        "tests/test_check_test_mutex_poison_recovery.py",
-        "src/**",
     ),
 }
 

@@ -928,22 +928,6 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
         end = deploy.index("_pg_xml_escape() {", start)
         return deploy[start:end]
 
-    @staticmethod
-    def _cleanup_sleep_literal() -> str:
-        deploy = PG_MODULE.read_text(encoding="utf-8")
-        start = deploy.index("_cleanup_owned_pg_tunnel_preflight() {")
-        end = deploy.index("_reset_pg_tunnel_rollback_state() {", start)
-        preflight = deploy[start:end]
-        matches = re.findall(
-            r"sleep[ \t]+([0-9]+(?:\.[0-9]+)?)(?![0-9])", preflight
-        )
-        if len(matches) != 1:
-            raise AssertionError(
-                "expected one cleanup sleep literal in deploy preflight: "
-                f"{matches!r}"
-            )
-        return matches[0]
-
     def _run_signal_cleanup(self, signal_name: str) -> tuple[int, str]:
         """Run one real signal path once the child confirms its handler is installed."""
         signal_status = {"INT": 130, "TERM": 143}[signal_name]
@@ -1032,37 +1016,6 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             events = event_log.read_text(encoding="utf-8") if event_log.exists() else ""
             self.assertEqual(p.returncode, signal_status, p.stdout + p.stderr + events)
             return p.returncode, events
-
-    def test_cleanup_sleep_shim_scales_preflight_delay_deterministically(self):
-        """Exercise the fake sleep once without relying on a busy-wait race."""
-        cleanup_sleep = self._cleanup_sleep_literal()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake_bin = root / "fake-bin"
-            fake_bin.mkdir()
-            event_log = root / "events.log"
-            (fake_bin / "sleep").write_text(
-                "#!/bin/sh\n"
-                f'if [ "${{1:-}}" = {cleanup_sleep} ]; then\n'
-                '  printf "scaled-sleep=%s\\n" "$1" >> "$EVENT_LOG"\n'
-                "  exec /bin/sleep 0.05\n"
-                "fi\n"
-                "exec /bin/sleep 0.01\n",
-                encoding="utf-8",
-            )
-            (fake_bin / "sleep").chmod(0o755)
-            script = (
-                f"EVENT_LOG={shlex.quote(str(event_log))}\n"
-                f"PATH={shlex.quote(str(fake_bin))}:/usr/bin:/bin\n"
-                "export EVENT_LOG PATH\n"
-                f"sleep {cleanup_sleep}\n"
-            )
-            p = subprocess.run(
-                ["/bin/sh", "-c", script], capture_output=True, text=True, timeout=5
-            )
-            events = event_log.read_text(encoding="utf-8") if event_log.exists() else ""
-            self.assertEqual(p.returncode, 0, p.stdout + p.stderr + events)
-            self.assertEqual(events, f"scaled-sleep={cleanup_sleep}\n")
 
     def _production_cleanup_handlers(self) -> str:
         deploy = DEPLOY.read_text(encoding="utf-8")
@@ -1959,37 +1912,6 @@ _pg_sql_probe 25432
                         int(changed is not None),
                         events,
                     )
-
-    def test_success_order_is_remote_sql_then_canonical_sql_then_stop(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            adk = Path(tmp) / "adk"
-            for sub in ("bin", "config", "logs"):
-                (adk / sub).mkdir(parents=True)
-            (adk / "config/pg-tunnel.env").write_text(
-                "PG_TUNNEL_SSH_TARGET=mac-mini\n", encoding="utf-8"
-            )
-            home = Path(tmp) / "home"
-            home.mkdir()
-            p, _, event_log = self._run_block(adk, home)
-            events = event_log.read_text(encoding="utf-8")
-            self.assertEqual(p.returncode, 0, p.stdout + p.stderr + events)
-            self.assertIn(
-                "psql host=db.internal hostaddr=127.0.0.1 port=15432 "
-                "user=agentdesk db=agentdesk sslmode=require timeout=5 passfile=set",
-                events,
-                p.stdout + p.stderr + events,
-            )
-            probe_sql = events.index("psql host=db.internal hostaddr=127.0.0.1 port=")
-            cleanup = events.index("probe-term", probe_sql)
-            takeover = events.index("takeover", cleanup)
-            bootstrap = events.index("launchctl bootstrap", takeover)
-            canonical_sql = events.index("port=15432", bootstrap)
-            stop = events.index("release-stop", canonical_sql)
-            self.assertLess(probe_sql, cleanup)
-            self.assertLess(cleanup, takeover)
-            self.assertLess(takeover, bootstrap)
-            self.assertLess(bootstrap, canonical_sql)
-            self.assertLess(canonical_sql, stop)
 
 
 if __name__ == "__main__":

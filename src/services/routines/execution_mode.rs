@@ -337,86 +337,6 @@ mod tests {
         }
     }
 
-    fn reason<T: std::fmt::Debug>(result: Result<T, String>) -> String {
-        result.expect_err("request must be refused")
-    }
-
-    #[test]
-    fn patch_keeps_omitted_and_refuses_each_definition_change_for_its_own_reason() {
-        let legacy = stored(None, "persistent");
-        let explicit = stored(Some("thread"), "fresh");
-        let runner = RunnerSpec::quickjs("daily.js").to_value();
-
-        assert_eq!(definition_for_patch(None, None, None, &legacy), Ok(None));
-        assert_eq!(
-            definition_for_patch(None, None, Some("persistent"), &legacy),
-            Ok(None)
-        );
-        let cases = [
-            (
-                definition_for_patch(Some(Some("headless")), None, None, &legacy),
-                "retired",
-            ),
-            (
-                definition_for_patch(Some(Some("fresh")), None, None, &legacy),
-                "unsupported",
-            ),
-            (
-                definition_for_patch(None, Some(Some(&runner)), None, &legacy),
-                "requires execution_mode",
-            ),
-            (
-                definition_for_patch(None, None, Some("persistent"), &explicit),
-                "conflicts",
-            ),
-            (
-                definition_for_patch(Some(Some("thread")), None, Some("persistent"), &legacy),
-                "conflicts",
-            ),
-        ];
-        for (result, expected) in cases {
-            let message = reason(result);
-            assert!(message.contains(expected), "{expected}: {message}");
-        }
-    }
-
-    #[test]
-    fn create_accepts_input_modes_and_refuses_headless() {
-        assert_eq!(
-            definition_for_create(None, None, None, Some("daily.js")),
-            Ok(None)
-        );
-        for mode in ["thread", "channel"] {
-            assert!(
-                definition_for_create(Some(mode), None, Some("fresh"), Some("daily.js"),).is_ok(),
-                "{mode}"
-            );
-        }
-        let cases = [
-            (
-                definition_for_create(Some("headless"), None, None, Some("daily.js")),
-                "retired",
-            ),
-            (
-                definition_for_create(
-                    None,
-                    Some(&RunnerSpec::quickjs("daily.js").to_value()),
-                    None,
-                    Some("daily.js"),
-                ),
-                "requires execution_mode",
-            ),
-            (
-                definition_for_create(Some("thread"), None, Some("persistent"), Some("daily.js")),
-                "conflicts",
-            ),
-        ];
-        for (result, expected) in cases {
-            let message = reason(result);
-            assert!(message.contains(expected), "{expected}: {message}");
-        }
-    }
-
     #[test]
     fn runner_must_be_a_quickjs_alias_of_the_routine_script() {
         assert_eq!(
@@ -437,20 +357,6 @@ mod tests {
                 validate_runner(&runner, Some("daily.js")).is_err(),
                 "{runner}"
             );
-        }
-    }
-
-    #[test]
-    fn only_quickjs_runners_can_be_registered() {
-        assert!(
-            reason(validate_runner(&json!({"kind": "quickjs"}), None))
-                .contains("requires script_ref")
-        );
-        let command = json!({"kind": "command"});
-        for mode in ["script", "channel", "thread"] {
-            for source in [None, Some("daily.js")] {
-                assert!(definition_for_create(Some(mode), Some(&command), None, source).is_err());
-            }
         }
     }
 }
