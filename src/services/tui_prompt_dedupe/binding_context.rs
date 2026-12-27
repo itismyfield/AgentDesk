@@ -11,11 +11,11 @@ use std::{
 };
 
 pub(crate) const UNSET_CONTEXT: &str = "unset AGENTDESK_BINDING_CONTEXT\n";
-pub(crate) mod herdr_resume;
+pub(crate) mod hosted_resume;
 mod inventory;
-pub use herdr_resume::ResumeStart;
+pub use hosted_resume::ResumeStart;
 #[cfg(unix)]
-pub use herdr_resume::current_transcript_pin;
+pub use hosted_resume::current_transcript_pin;
 use inventory::read_hook_context;
 pub use inventory::verified_codex_execution_root;
 

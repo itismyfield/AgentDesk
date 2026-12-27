@@ -196,7 +196,7 @@ from pathlib import Path
 sys.modules['yaml'] = types.ModuleType('yaml')
 sys.path.insert(0, 'scripts/e2e')
 from tui_relay.test_channel_reset import ResetServer, driver
-with ResetServer(sys.argv[2], herdr=True) as api:
+with ResetServer(sys.argv[2], hosted=True) as api:
     driver.reset_channel_state(base_url=api.base_url, channel_id=api.channel,
                                runtime_root=Path(sys.argv[1]), provider='claude')
 "#,

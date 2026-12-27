@@ -470,7 +470,7 @@ async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded() {
+async fn hosted_superseded_codex_sources_retire_after_one_hour_and_clear_degraded() {
     use super::super::retire_tests::reader_tend;
     use std::time::{Duration, SystemTime};
 

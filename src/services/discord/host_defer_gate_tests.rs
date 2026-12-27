@@ -41,7 +41,7 @@ async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
 }
 
 #[tokio::test]
-async fn the_promote_gate_leaves_a_herdr_channel_to_its_turn_host_pg() {
+async fn the_promote_gate_leaves_a_hosted_channel_to_its_turn_host_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let configured = ChannelId::new(1_479_671_300_002_000_000);
     let unmapped = ChannelId::new(configured.get() + 1);
