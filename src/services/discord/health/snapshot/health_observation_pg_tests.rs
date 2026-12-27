@@ -113,7 +113,6 @@ pub(in crate::services::discord::health) async fn gateway(
 
 #[test]
 fn health_handler_actor_and_db_share_one_deadline() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let main = runtime();
     let registry = Arc::new(HealthRegistry::new());
     let claude = main.block_on(gateway(&registry));
@@ -203,7 +202,6 @@ fn deploy_ready(body: &Value, jq: bool) -> bool {
 
 #[test]
 fn health_timeout_consumers_keep_existing_gates() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let main = runtime();
     let (parked, slow_parked) = (parked_runtime(), parked_runtime());
     let stalled_registry = Arc::new(HealthRegistry::new());

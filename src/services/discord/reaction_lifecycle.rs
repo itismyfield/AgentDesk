@@ -270,7 +270,6 @@ mod tests {
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use std::sync::{Arc, Mutex};
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = make_shared_data_for_tests();
         let parent = ChannelId::new(940_000_000_009_106);
         let thread = ChannelId::new(parent.get() + 1);

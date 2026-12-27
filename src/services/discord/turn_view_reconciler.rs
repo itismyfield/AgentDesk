@@ -796,7 +796,6 @@ mod intake_tests {
 
     #[tokio::test]
     async fn intake_completion_replaces_hourglass_once_for_started_generation() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let reconciler = &shared.turn_view_reconciler;
         let channel_id = ChannelId::new(100_000_000_000_001);
