@@ -83,7 +83,7 @@ fn measure(name: &str, stages: &[Value], tool: &str) -> Value {
 
 fn model(by: Value) -> (String, Value) {
     let text = |field: &str, missing| by[field].as_str().unwrap_or(missing);
-    let fields = ["agent", "lane", "provider", "model", "effort"];
+    let fields = ["agent", "provider", "model", "effort"];
     let value = fields.map(|field| text(field, "")).join("/");
     let provider = match text("provider", "") {
         "claude" => "Claude",
@@ -92,7 +92,7 @@ fn model(by: Value) -> (String, Value) {
         name => name,
     };
     let (model, effort) = (text("model", "기본 모델"), text("effort", "기본 강도"));
-    let place = text("agent", text("lane", ""));
+    let place = text("agent", "");
     let label = [provider, model, effort, place].join(" · ");
     let description = format!("{place}에서 {provider}가 작업해요.");
     let mut option = choice(&value, &label, &description);
@@ -101,16 +101,15 @@ fn model(by: Value) -> (String, Value) {
     (value, option)
 }
 
-fn models(tools: &BTreeMap<String, Tool>, saved: &[Value]) -> Vec<Value> {
-    let threads = saved.iter().filter(|by| by["lane"].is_null());
-    let mut offered: Vec<_> = threads.cloned().collect();
-    for (lane, tool) in tools {
-        for provider in &tool.lane {
-            let here = |by: &&Value| by["lane"] == *lane && by["provider"] == *provider;
-            offered.extend(saved.iter().filter(here).cloned());
-            offered.push(json!({"lane": lane, "provider": provider}));
+fn models(threads: &[Value], sized: bool) -> Vec<Value> {
+    let mut offered = Vec::new();
+    for by in threads {
+        let (agent, provider) = (&by["agent"], by["provider"].as_str().unwrap_or_default());
+        offered.push(json!({"agent": agent, "provider": provider}));
+        if sized {
+            offered.push(by.clone());
             for known in known_models(&ProviderKind::from_str_or_unsupported(provider)) {
-                offered.push(json!({"lane": lane, "provider": provider, "model": known.value}));
+                offered.push(json!({"agent": agent, "provider": provider, "model": known.value}));
             }
         }
     }
@@ -118,15 +117,16 @@ fn models(tools: &BTreeMap<String, Tool>, saved: &[Value]) -> Vec<Value> {
     options.into_values().collect()
 }
 
-pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, saved: &[Value]) -> Value {
+pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, threads: &[Value]) -> Value {
     let stages = source["stages"].as_array().map_or(&[][..], Vec::as_slice);
-    let models = models(tools, saved);
+    let definition = Definition::parse(source).ok();
     let mut roles = Vec::new();
     for (id, candidates) in source["roles"].as_object().into_iter().flatten() {
         if candidates[0].is_object() {
             let (label, description) = role(id);
             let mut item = choice(id, label, description);
-            item["models"] = json!(models);
+            let sized = definition.as_ref().is_some_and(|by| by.takes_model(id));
+            item["models"] = json!(models(threads, sized));
             roles.push(item);
         }
     }
@@ -138,7 +138,7 @@ pub(super) fn list(tools: &BTreeMap<String, Tool>, source: &Value, saved: &[Valu
             "정해진 역할과 지시문에 따라 작업해요.",
         ));
     }
-    for (id, tool) in tools.iter().filter(|(_, t)| t.lane.is_empty()) {
+    for (id, tool) in tools {
         let (label, description) = work(id);
         let mut item = choice(id, label, description);
         let measures: Vec<_> = tool

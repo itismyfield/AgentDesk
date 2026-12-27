@@ -1,4 +1,4 @@
-use super::world::{Turn, World, decision, headless};
+use super::world::{Turn, World, decision, thread};
 use super::*;
 use crate::db::decisions::requests::{
     PublicationOutcome, begin_publication, load, settle_publication,
@@ -22,12 +22,7 @@ async fn setup(numeric: bool, approval: bool) -> World {
 }
 
 async fn setup_with_writers(world: &World, numeric: bool, approval: bool, others: &[Value]) {
-    let writer = if !numeric && approval {
-        world::thread()
-    } else {
-        headless()
-    };
-    world.shaped("code",writer,|body|{
+    world.shaped("code",thread(),|body|{
         body["pipeline"]["roles"]["writer"].as_array_mut().unwrap().extend_from_slice(others);
         let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
         stages.truncate(2);
@@ -522,7 +517,7 @@ async fn compare_brief(world: &mut World, samples: usize) -> Vec<String> {
 
 #[tokio::test]
 async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
-    let mut other = headless();
+    let mut other = thread();
     other["level"] = json!("top");
     let mut world = World::open().await;
     setup_with_writers(&world, false, true, &[other]).await;
@@ -541,7 +536,9 @@ async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
     world.site.close().await;
 }
 
-async fn compare_with_one_seat(mut world: World, other: Value) {
+async fn compare_with_one_seat(mut world: World) {
+    let other = json!({"agent":"lab-agent","provider":"codex"});
+    world.channels(json!({"codex":"4343"})).await;
     setup_with_writers(&world, false, true, &[other]).await;
     for (id, choice) in [("bad", "no"), ("good", "yes")] {
         world.add("code", id, id).await;
@@ -557,17 +554,16 @@ async fn compare_with_one_seat(mut world: World, other: Value) {
 
 #[tokio::test]
 async fn self_rule_brief_waits_for_a_free_seat_with_two_judges_pg() {
-    compare_with_one_seat(World::open().await, headless()).await;
+    compare_with_one_seat(World::open().await).await;
 }
 
 #[tokio::test]
 async fn self_rule_brief_waits_for_a_seat_while_another_judge_is_paused_pg() {
     let world = World::with(|source| {
-        world::also_codex(source);
         source["projects"]["paused_providers"] = json!(["codex"]);
     })
     .await;
-    compare_with_one_seat(world, world::codex()).await;
+    compare_with_one_seat(world).await;
 }
 
 #[tokio::test]

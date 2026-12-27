@@ -293,7 +293,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 16] = [
     ),
     worker_spec!(
         ProjectRunner => "project-runner", "services::project_engine::planner::runner_loop", 58;
-        "Consume reserved project runs on this node and call their registered tools and lanes";
+        "Consume reserved project runs on this node and call their registered tools";
         "stage_runs row state and tracing logs";
         "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback";
         execution_scope: WorkerExecutionScope::WorkerLocal,

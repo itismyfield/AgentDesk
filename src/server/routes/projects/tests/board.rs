@@ -1861,17 +1861,24 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
     use super::world::{SOON, World, headless, pending};
     for mode in ["finish", "immediate"] {
         for field in ["unknown", "external"] {
-            let world = World::open().await;
-            let (tool, answer) = if field == "unknown" {
-                ("lane-fix", Value::Null)
+            let mut world = World::open().await;
+            world.project("code", headless()).await;
+            world.add("code", "fix", "초안").await;
+            if field == "unknown" {
+                world.flag("land-fix.hold");
+                world.node = "there";
+                let lost = world.serve(SOON);
+                world.called("land-fix", 1).await;
+                drop(lost);
+                world.node = "here";
+                let gone = "INSERT INTO worker_nodes (instance_id, last_heartbeat_at)
+                            VALUES ('there', NOW() - INTERVAL '1 hour')";
+                sqlx::query(gone).execute(&world.site.pool).await.unwrap();
             } else {
                 let mut answer = pending(json!({"deployment":73}));
                 answer["check_after_s"] = json!(3600);
-                ("land-fix", answer)
-            };
-            world.answers(tool, &answer);
-            world.project("code", headless()).await;
-            world.add("code", "fix", "초안").await;
+                world.answers("land-fix", &answer);
+            }
             let server = world.serve(SOON);
             world
                 .until("/project-runs", "runs", |rs| {
@@ -1985,10 +1992,10 @@ async fn preparing_retry_keeps_the_failure_limit_until_resume_and_one_grant_pg()
         .await;
     let again = world.question("code", "a").await;
     assert_ne!(again["id"], question["id"]);
-    world.called("lane-a", 1).await;
+    world.called("write-a", 1).await;
     world.decide(&again, Some("retry")).await;
     world.status("code", "a", "done").await;
-    world.called("lane-a", 2).await;
+    world.called("write-a", 2).await;
     world.close(server).await;
 }
 

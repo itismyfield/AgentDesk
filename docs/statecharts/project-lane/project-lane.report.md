@@ -115,4 +115,4 @@ The separate PauseInit/PauseNext configuration uses two unclaimed reservations i
 
 Normal run: 36 generated / 16 distinct states, 0 remaining, exit 0. The mutation removing the claim-time project limit violates PauseCapacity (39 generated / 17 distinct, exit 12). Lane resource locks, actual process liveness and per-provider execution are not simulated by this admission model.
 
-<!-- doc-path-refs: removed tools/ci_status.sh tools/code-small-project.yaml -->
+<!-- doc-path-refs: removed tools/ci_status.sh tools/code-small-project.yaml src/services/project_engine/lane.rs scripts/lane_run.sh scripts/lane_session.py scripts/lane_accounts.py scripts/lane_host_adapter.py scripts/lane_quota.py -->

@@ -1,12 +1,12 @@
 projects:
-  resources: {lane: 1}
+  resources: {write: 1}
 workspaces:
   lab:
     name: Lab
     decision_agent: lab-agent
     tools_dir: /nonexistent
     tools:
-      lane: {argv: [worker.py], lane: [claude], resource: lane}
+      write: {argv: [worker.py], resource: write}
       check: {params: {word: []}, argv: [worker.py], measures: [score]}
       skip: {params: {item: []}, argv: [worker.py], measures: [skip]}
       land: {argv: [worker.py]}
