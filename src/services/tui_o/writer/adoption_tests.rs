@@ -365,7 +365,7 @@ impl Channel {
             channel,
             facts,
             || Ok(false),
-            &self.candidate,
+            &self.candidate.clone().with_fixture_scope(channel),
             sources,
         )
     }

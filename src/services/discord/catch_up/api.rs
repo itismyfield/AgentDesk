@@ -57,6 +57,35 @@ impl CatchUpFetchRequest {
     }
 }
 
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{detail}")]
+pub(super) struct FetchError {
+    pub(super) channel_unavailable: bool,
+    detail: String,
+}
+
+impl From<serenity::Error> for FetchError {
+    fn from(error: serenity::Error) -> Self {
+        let channel_unavailable = matches!(&error,
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+                if matches!((response.status_code.as_u16(), response.error.code), (403, 50001) | (404, 10003)));
+        Self {
+            channel_unavailable,
+            detail: error.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<String> for FetchError {
+    fn from(detail: String) -> Self {
+        Self {
+            channel_unavailable: false,
+            detail,
+        }
+    }
+}
+
 pub(super) trait CatchUpDiscordApi: Sync {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         None
@@ -74,7 +103,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>>;
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>>;
 
     fn cleanup_recovered_catch_up_hourglass(
         &self,
@@ -191,11 +220,11 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             admitted(channel_id.messages(self.http, request.into_get_messages()))
                 .await
-                .map_err(|err| err.to_string())
+                .map_err(FetchError::from)
         })
     }
 }

@@ -1,0 +1,1 @@
+agentdesk services::discord::runtime_bootstrap::framework_setup::slash_command_registration_tests::only_production_registers_the_full_slash_command_list | removed | #11788 명령 등록을 명령 폴더로 옮기면서 운영에서만 전체 목록을 등록하는 시험을 services::discord::commands::registration::slash_command_registration_tests::only_production_registers_the_full_slash_command_list로 이동했다.

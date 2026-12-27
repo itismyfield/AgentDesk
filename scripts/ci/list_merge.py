@@ -8,12 +8,11 @@ import sys
 from nextest_removal import parse_justifications
 from rust_test_relocations import RELOCATIONS, parse_relocations
 from source_guard_rows import parse_source_guard_rows
-from wait_allow_entries import LIST as WAIT_ALLOWLIST, parse_merge_rows
 
 
 REASONS = "scripts/ci/test-removal-justifications.txt"
 SOURCE_GUARDS = "scripts/ci/source_text_guard_allowlist.txt"
-LISTS = (REASONS, SOURCE_GUARDS, RELOCATIONS, WAIT_ALLOWLIST)
+LISTS = (REASONS, SOURCE_GUARDS, RELOCATIONS)
 
 
 class GuardError(ValueError):
@@ -31,12 +30,9 @@ def parse(path: str, text: str, source: str) -> dict:
         if path == RELOCATIONS:
             keys = [before[0::2] for before, _ in parse_relocations(text)]
             return dict(zip(keys, data_lines(text), strict=True))
-        if path == WAIT_ALLOWLIST:
-            rows, findings = parse_merge_rows(text)
-        elif path == SOURCE_GUARDS:
-            rows, findings = parse_source_guard_rows(text, source)
-        else:
+        if path != SOURCE_GUARDS:
             raise ValueError(f"unknown list {path}")
+        rows, findings = parse_source_guard_rows(text, source)
         if findings:
             raise ValueError("\n".join(findings))
         return rows

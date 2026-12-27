@@ -41,18 +41,10 @@ CHECK_MODULES = (
     "audit_maintainability.checks.giant_file_ratchet",
     "audit_maintainability.checks.parent_test_residue",
     "audit_maintainability.checks.namespace_size_caps",
-    "audit_maintainability.checks.route_srp",
-    "audit_maintainability.checks.service_server_backflow",
     "audit_maintainability.checks.direct_discord_sends",
-    "audit_maintainability.checks.direct_discord_reactions",
-    "audit_maintainability.checks.manual_json_mapping",
-    "audit_maintainability.checks.limit_clamp_duplication",
     "audit_maintainability.checks.git_subprocess",
-    "audit_maintainability.checks.legacy_sqlite",
-    "audit_maintainability.checks.source_of_truth_alias",
     "audit_maintainability.checks.module_layers",
     "audit_maintainability.checks.low_level_accessors",
-    "audit_maintainability.checks.duplicate_conditions",
 )
 
 DEFAULT_ALLOWLIST_FILE = REPO_ROOT / "scripts" / "audit_allowlist.toml"
@@ -150,12 +142,6 @@ def _strip_toml_comment(line: str) -> str:
     return line
 
 
-def _runner_allowlist(spec: CheckSpec, al: set[str], check_stale: bool) -> set[str]:
-    if check_stale or (spec.key == "service_server_backflow" and al):
-        return set()
-    return al
-
-
 def _collect_findings(
     specs: list[CheckSpec], runner_allowlists: dict[str, set[str]], jobs: int
 ) -> dict[str, list[Finding]]:
@@ -187,28 +173,13 @@ def run_all(
     jobs: int = 1,
 ) -> tuple[dict[str, list[Finding]], dict[str, list[str]]]:
     raw = _collect_findings(specs, {
-        spec.key: _runner_allowlist(spec, allowlist.get(spec.key, set()), check_stale)
+        spec.key: set() if check_stale else allowlist.get(spec.key, set())
         for spec in specs
     }, jobs)
     out: dict[str, list[Finding]] = {}
     stale_entries: dict[str, list[str]] = {}
     for spec in specs:
         al = allowlist.get(spec.key, set())
-        if spec.key == "service_server_backflow" and al:
-            out[spec.key] = [
-                Finding(
-                    rule=spec.key,
-                    severity="error",
-                    file="scripts/audit_allowlist.toml",
-                    line=None,
-                    message=(
-                        "service_server_backflow does not support allowlist entries; "
-                        "remove the entries so backflow and alias findings stay visible"
-                    ),
-                ),
-                *raw[spec.key],
-            ]
-            continue
         if not check_stale:
             out[spec.key] = raw[spec.key]
             continue

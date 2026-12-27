@@ -1,0 +1,1 @@
+agentdesk services::discord::tui_prompt_relay::claude_idle_runtime::tests::* | removed | #9307 옛 tmux 복구기가 세션 이름으로 채널을 추론하던 전용 시험 두 개다. 해당 복구기의 마지막 호출부는 #10482에서 삭제됐다.

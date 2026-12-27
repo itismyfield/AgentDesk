@@ -184,6 +184,7 @@ impl<'a> ClearAudit<'a> {
             detail["reason"] = serde_json::json!(reason);
         }
         discord_audit::stage(
+            crate::config::runtime_root,
             self.pool,
             Event {
                 key: &self.key,
@@ -240,7 +241,10 @@ impl<'a> ClearAudit<'a> {
                 }
             }
         }
-        if let Err(error) = discord_audit::publish_pending(self.pool, Some(&self.key)).await {
+        if let Err(error) =
+            discord_audit::publish_pending(crate::config::runtime_root, self.pool, Some(&self.key))
+                .await
+        {
             tracing::warn!(audit_key = self.key, %error, "clear audit publication deferred");
         }
     }

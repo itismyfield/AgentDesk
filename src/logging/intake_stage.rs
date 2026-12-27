@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::services::tui_input::input_key::is_discord_key;
+use crate::domain::human_input::is_discord_key;
 
 pub(super) const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 

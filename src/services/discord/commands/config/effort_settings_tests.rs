@@ -191,8 +191,10 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
             let launch = turn_launch_settings(shared, channel, binding.as_ref()).await;
             let model = launch.model_for_turn(&provider);
             codex_channel(channel, ASTRA, "ultra");
-            let reload =
-                crate::config_live_reload::reload_from_path(&crate::config::resolved_config_path());
+            let reload = crate::config_live_reload::reload_from_path(
+                &crate::config::resolved_config_path(),
+                crate::services::tui_o::channel_policy::writer_boot,
+            );
             assert!(
                 matches!(
                     reload,
@@ -531,8 +533,10 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
             .await;
             assert!(pending, "the settings writer must be waiting for its lock");
             codex_channel(channel, LUNA, "low");
-            let reload =
-                crate::config_live_reload::reload_from_path(&crate::config::resolved_config_path());
+            let reload = crate::config_live_reload::reload_from_path(
+                &crate::config::resolved_config_path(),
+                crate::services::tui_o::channel_policy::writer_boot,
+            );
             assert!(
                 matches!(
                     reload,

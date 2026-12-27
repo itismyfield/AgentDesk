@@ -119,40 +119,7 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   stored, in the same order and with the same `SeqCst` ordering.
 - non_guarantees: #5485 S2a preserves behaviour and does NOT close #5485.
   `legacy_*` is convention, not owner enforcement — the raw fields stay
-  `pub(in crate::services)` and ownerless rollback remains until S2b. Its only
-  enforcement is `TransportLegacyInventoryTests` in
-  `tests/test_intake_outbox_done_writer_call_sites.py` (#5485).
-
-### `writer_gate_ci_wiring`
-
-- canonical_modules: `scripts/check_writer_gate_ci_wiring.py` owns the exact
-  aggregate-command inventory in `REQUIRED_INVOCATIONS`; its `CI_SCRIPT`
-  constant points at `scripts/ci-script-checks.sh`. If the aggregate moves to a
-  different script, update `CI_SCRIPT` as part of the same change.
-- invariants: the seven command lines in `REQUIRED_INVOCATIONS` are pinned
-  byte-for-byte as complete, unindented lines. Intentional spelling changes
-  such as `"$PYTHON"` to `"${PYTHON}"`, line-continuation refactors, or trailing
-  comments require synchronized updates to `REQUIRED_INVOCATIONS` and
-  `tests/test_writer_gate_ci_wiring.py` fixtures. The external `Script checks runner`
-  protection step pins those aggregate lines. The aggregate hardening and
-  fast-wiring unittest lines inspect the external step. The static invocation
-  chain ends if one diff removes that external step and both aggregate
-  self-protection lines together; it does not extend to branch protection.
-  Every `tests/test_*.py` and `scripts/**/test_*.py` file that defines a
-  `unittest.TestCase` subclass must be named, as a dotted module or a path,
-  outside comments in `scripts/ci-script-checks.sh`, `.github/workflows/*.yml`
-  or `tests/*.sh`; there is no exception list.
-- non_guarantees: the checker is not a shell parser. A required line kept at
-  column zero inside an `if` or function still satisfies the textual contract,
-  so unconditional execution is not established. The hardening guard owns the
-  workflow execution contract; this checker only byte-pins its two assertion
-  blocks. The test-module wiring check is a text match: a module named in an
-  `echo`, or wired for one class only, counts as wired.
-- tests: `tests/test_writer_gate_ci_wiring.py` builds temporary aggregate
-  fixtures and requires a nonzero process exit for deletion of each aggregate
-  self-protection line. `tests/test_fast_check_ci_wiring.py` mutation-tests the
-  external workflow-step contract.
-- related_issues: #5308.
+  `pub(in crate::services)` and ownerless rollback remains until S2b (#5485).
 
 ### `script_checks_effective_execution_contract`
 
@@ -185,9 +152,8 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   `check-runs` API.
   The wiring table below is the single statement of the recursive `needs`
   closure of the judge and of each member's `needs` and job-level `if`;
-  `tests/test_fast_check_ci_wiring.py` requires it to equal `ci-pr.yml`
-  exactly. The test expands `scripts_*` to every non-cargo shard registered in
-  `scripts/ci/checks.d/` and checks each job separately. Every member must
+  `scripts/ci/sync-required-gate-wiring.py` writes it from `ci-pr.yml`.
+  `scripts_*` stands for every non-cargo script shard. Every member must
   exist and omit `continue-on-error`. Changes to the closure require review.
   <!-- required-gate-wiring -->
   | job | needs | job-level `if` |
@@ -220,13 +186,7 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   `relay-authority-contract` sub-verdicts fail until the matching `pin` line in
   the `required_contexts` pin step holds the new `shasum -a 256` digest. A gate edit that
   changes a pinned job also needs the in-gate semantic or source-range digest
-  the failure message prints. Then rerun the gate and
-  `python3 -m unittest tests.test_fast_check_ci_wiring`.
-- tests: `tests/test_fast_check_ci_wiring.py` mutation-tests the judge surface,
-  the closure `if`s, the required-check uniqueness rule and both digest
-  backstops; `tests/test_nextest_required.py` drives `required-gate`;
-  `tests/test_comment_only_ci_gate.py` replays the job-level `if` and the judge
-  over simulated runs.
+  the failure message prints. Then rerun the gate.
 - threat model — not covered: branch protection and hosted-runner policy;
   compromise of the runner, checkout action, or hashing tool; a coordinated
   edit of repository-local guards and their pins; or successful-but-different
@@ -533,8 +493,7 @@ For new HTTP route logic that paginates over Postgres-backed lists, prefer the
 shared helper `crate::utils::api::clamp_api_limit` (in `src/utils/api.rs`) over
 inline `limit.clamp(1, 2000)` calls. The helper applies the standard API-limit
 shape (default 50, clamped to 1..=2000) and is the single canonical site for
-that bound — `scripts/audit_maintainability/checks/limit_clamp_duplication.py`
-flags any new inline `clamp(1, 2000)` outside the helper definition (#1698).
+that bound (#1698).
 For non-standard bounds, extend `clamp_limit(limit, default, max)` rather than
 reintroducing bespoke clamp expressions.
 

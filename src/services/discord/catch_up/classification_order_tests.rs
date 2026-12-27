@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
-use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
+use super::api::{CatchUpFetchCursor, CatchUpFetchRequest, FetchError};
 #[path = "i7441_tests.rs"]
 pub(in crate::services::discord) mod i7441_tests;
 use super::{
@@ -353,7 +353,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             if self.http.is_some() {
                 return Ok(self
@@ -377,7 +377,8 @@ impl CatchUpDiscordApi for TestCatchUpApi {
                     .lock()
                     .expect("scripted fetch lock")
                     .pop_front()
-                    .expect("scripted fetch response");
+                    .expect("scripted fetch response")
+                    .map_err(Into::into);
             }
             Ok(if call > 0 {
                 self.phase2_messages
@@ -1521,4 +1522,30 @@ async fn forwarded_inputs_recovered_once_pg() {
     assert!(rows[1].text.contains("사진"));
     assert_eq!(rows[1].pending_uploads.len(), 1);
     assert!(rows[2].text.contains("읽을 수 없"));
+}
+
+#[tokio::test]
+async fn fetch_classifies_only_confirmed_discord_channel_unavailable_codes() {
+    use super::api::SerenityCatchUpDiscordApi;
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    for (status, code, message, unavailable) in [
+        (403, 50001, "Missing Access", true),
+        (404, 10003, "Unknown Channel", true),
+        (403, 50013, "Missing Access", false),
+        (500, 10003, "Unknown Channel", false),
+    ] {
+        let mock = MockDiscord::start_with(Arc::new(move |_, _| {
+            Some((
+                status,
+                serde_json::json!({"code": code, "message": message}),
+            ))
+        }))
+        .await;
+        let api = SerenityCatchUpDiscordApi { http: &mock.http };
+        let error = api
+            .fetch_messages(ChannelId::new(42), CatchUpFetchRequest::new(1))
+            .await
+            .unwrap_err();
+        assert_eq!(error.channel_unavailable, unavailable, "{error}");
+    }
 }

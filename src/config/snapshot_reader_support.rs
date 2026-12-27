@@ -91,7 +91,10 @@ impl Fixture {
 
     pub fn reload(&self) {
         assert!(matches!(
-            crate::config_live_reload::reload_from_path(&self.path),
+            crate::config_live_reload::reload_from_path(
+                &self.path,
+                crate::services::tui_o::channel_policy::writer_boot
+            ),
             crate::config_live_reload::ReloadOutcome::Applied { .. }
         ));
     }

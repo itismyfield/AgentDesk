@@ -317,7 +317,7 @@ export function roundtrip(env: NodeJS.ProcessEnv, report: (result: RoundtripRepo
       if (clip.userId === event.userId) length += event.pcm16.copy(clip.pcm16, length)
     } else if (event.type === 'speechEnd' && clip?.userId === event.userId) {
       clearTimeout(timeout)
-      playing = call!.play({ ...clip, pcm16: clip.pcm16.subarray(0, length) })
+      playing = call!.play({ ...clip, pcm16: clip.pcm16.subarray(0, length), microphone: true })
       clip = undefined
       if (!playing) { errors.send++; finish() }
     } else if (event.type === 'sent') {

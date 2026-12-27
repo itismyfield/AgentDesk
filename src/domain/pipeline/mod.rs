@@ -12,8 +12,8 @@ mod verdict;
 
 pub use board::{Board, Case};
 pub use definition::{
-    BUDGET_STAGE, Candidate, Catalog, Criteria, Criterion, Definition, OutputKind, Part, Price,
-    Problem, Stage, Tool, ToolCall, Work, digest,
+    BUDGET_STAGE, Candidate, Catalog, Criteria, Criterion, Definition, LandingRules, OutputKind,
+    Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
 };
 pub use plan::{Desk, Plan, StageView, Waiting};
 pub use run::{

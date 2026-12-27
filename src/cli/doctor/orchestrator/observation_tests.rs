@@ -18,6 +18,7 @@ fn snapshot(body: Value) -> HealthSnapshot {
         base: "injected".into(),
         body: Some(body),
         error: None,
+        failure: None,
     }
 }
 
@@ -87,6 +88,36 @@ fn unavailable_cases() -> Vec<(Value, String)> {
     replace(&mut body["mailboxes"][0], "tmux_present", None);
     cases.push((body, "tmux_present".into()));
     cases
+}
+
+#[test]
+fn server_check_classifies_failure_by_status_not_error_text() {
+    for (failure, detail, expected) in [
+        (
+            Some(HealthFailure::Status(401)),
+            "Request failed (401)",
+            "unauthorized",
+        ),
+        (
+            Some(HealthFailure::Status(403)),
+            "Request failed (403)",
+            "unauthorized",
+        ),
+        (None, "transport detail (401) --allow-remote", "unreachable"),
+        (
+            Some(HealthFailure::RemoteBlocked),
+            "non-loopback URL",
+            "blocked_remote_token",
+        ),
+    ] {
+        let check = runtime_checks::check_server_running(&HealthSnapshot {
+            base: "http://127.0.0.1:1234".into(),
+            body: None,
+            error: Some(detail.into()),
+            failure,
+        });
+        assert!(check.detail.starts_with(expected), "{}", check.detail);
+    }
 }
 
 #[test]
@@ -165,7 +196,8 @@ fn observations_gate_stale_mailbox_posts() {
                 &HealthSnapshot {
                     base: "injected".into(),
                     body: None,
-                    error: Some("offline".into())
+                    error: Some("offline".into()),
+                    failure: None,
                 },
                 &options,
                 |_, _| panic!("unavailable snapshot must not POST")

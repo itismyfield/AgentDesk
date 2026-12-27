@@ -103,7 +103,7 @@ async fn takeover() {
         let FencedFacts { hold, facts, .. } = fenced(&host, channel, provider).await;
         hold.release().await.unwrap();
         assert_eq!(facts.open_intake, 1);
-        let candidate = Candidate::new(Adoption::Deferred);
+        let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(channel);
         let custody = || Ok(host.local_custody(channel, provider)?.active());
         let strict = activate_with(&store, channel, Ok(facts), custody, &candidate, || {
             Ok(Vec::new())
@@ -125,7 +125,7 @@ async fn takeover() {
             queued_bodies,
         } = fenced(&host, channel, Codex).await;
         hold.release().await.unwrap();
-        let candidate = Candidate::new(Adoption::Deferred);
+        let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(channel);
         let codex_entry = activate_codex_takeover(
             &store,
             channel,
@@ -148,7 +148,7 @@ async fn takeover() {
         queued_bodies,
     } = fenced(&host, codex, Codex).await;
     hold.release().await.unwrap();
-    let candidate = Candidate::new(Adoption::Deferred);
+    let candidate = Candidate::new(Adoption::Deferred).with_fixture_scope(codex);
     let codex_entry = activate_codex_takeover(
         &store,
         codex,

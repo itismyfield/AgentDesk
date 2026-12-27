@@ -9,7 +9,7 @@ async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
     crate::services::process_boot::schedule_memory_sample();
     let crate::bootstrap::BootstrapState { mut config } = state;
 
-    let pg_pool = crate::db::postgres::connect(&config)
+    let pg_pool = crate::services::settings::startup::connect(&config)
         .await
         .map_err(anyhow::Error::msg)
         .context("Failed to init PostgreSQL")?;
@@ -69,6 +69,7 @@ where
     let _config_hot_reload_guard = crate::config_live_reload::start(
         crate::config::resolved_config_path(),
         config.config_hot_reload,
+        crate::services::tui_o::channel_policy::writer_boot,
     );
     serve().await
 }

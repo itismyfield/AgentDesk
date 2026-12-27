@@ -102,8 +102,7 @@ YAML의 timeout 합이나 약 3.3시간이라는 과거 명세 합
 
 기계 판독 정본은 [묶음 manifest](e2e-continuous/bundles.schema1.json)다. 이것은 `NOT_RUN` 계획이며
 YAML hash·live 목록·P의 실제 host·공백·off/null 비용을 함께 고정한다.
-`python3 -m unittest -v tests.test_e2e_continuous_manifest`는 P 구성 변경·fixture 혼입·거짓 PASS·
-미실측 비용 0·배포 hold 뮤턴트를 거부한다. manifest 자체는 실행/coverage 증거가 아니다.
+manifest 자체는 실행/coverage 증거가 아니다.
 
 YAML 카탈로그는 `python3 scripts/e2e/generate_continuous_catalog.py --write`로 재생성한다.
 이 명령은 `scenario_catalog`만 갱신하며, landing 재생성 목록에도 등록한다. 나머지 witness/P 계약은

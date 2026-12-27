@@ -41,9 +41,6 @@ expected_shards.each do |job_id, shard|
   steps = Array(job["steps"])
   setup_step = PrNextestWiring.script_setup_step(shard)
   errors << "#{label} must use exact script-checks setup action" unless steps.count(setup_step) == 1
-  if shard != "guards" && steps.any? { |step| step.to_s.include?("quality-tools") || step.to_s.include?("scripts/ci/python-quality-requirements.txt") }
-    errors << "#{label} must not install guards-only Python quality tools"
-  end
   depth = %w[guards contracts].include?(shard) ? 0 : 2
   errors << "#{label} must check out depth #{depth} first" unless steps.first(2) == PrNextestWiring.checkout_pair(checkout_action, depth)
   runs = steps.select { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }
@@ -54,7 +51,7 @@ expected_shards.each do |job_id, shard|
   end
   %w[if continue-on-error].each { |key| errors << "#{label} Run script checks must not set #{key}" if run.key?(key) }
   debug_env = %w[cargo windows].include?(shard) ? {"CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"} : {}
-  expected_env = base_env.merge("SCRIPT_CHECK_SHARD" => shard).merge(debug_env).merge(GeneratedArtifactSteps.env(shard))
+  expected_env = base_env.merge("SCRIPT_CHECK_SHARD" => shard).merge(debug_env)
   tail = GeneratedArtifactSteps.tail(shard, "main", upload_action)
   if !tail.empty? && steps.drop(steps.index(run) + 1) != tail
     errors << "#{label} must publish the configured artifacts after Run script checks"

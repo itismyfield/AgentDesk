@@ -4,11 +4,15 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::config::{AgentChannelConfig, Config, RuntimeMode};
+use crate::config::Config;
+pub use crate::config::runtime_validation::tui_o_of;
+use crate::config::runtime_validation::{
+    SelectedChannelKind, ValidatedWriter, agent_bindings, normalized_id, registered_kinds,
+    validate_writer,
+};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::ownership::execution::{OwnerPermit, ReadError, View};
-use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::writer::WriterAlarm;
 
 mod adoption;
@@ -71,189 +75,6 @@ impl PartialEq for BootChannels {
 
 static BOOT: OnceLock<BootChannels> = OnceLock::new();
 
-pub fn tui_o_of(config: &Config) -> &TuiOConfig {
-    TuiOConfig::or_default(config.tui_o.as_ref())
-}
-
-pub(crate) fn configured_channels(config: &Config) -> BTreeSet<u64> {
-    let writer = &tui_o_of(config).writer;
-    if !writer.all_tui() {
-        return writer.channels.clone();
-    }
-    selected_kinds(config, false)
-        .map(|kinds| kinds.into_keys().collect())
-        .unwrap_or_default()
-}
-
-pub(crate) fn configured_dormant_channels(config: &Config) -> BTreeSet<u64> {
-    tui_o_of(config).writer.dormant_channels.clone()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SelectedChannelKind {
-    Tui(RuntimeHandoffKind),
-    Agy,
-}
-
-fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedChannelKind>> {
-    let writer = &tui_o_of(config).writer;
-    if writer.all_tui.is_none() && writer.all_tui() {
-        let kinds = all_tui_kinds(config).and_then(|kinds| {
-            sites(config, &kinds.keys().copied().collect())?;
-            Ok(kinds)
-        });
-        return Ok(kinds.unwrap_or_else(|error| {
-            if warn {
-                tracing::warn!(%error, "[tui_o] default writer selection is off on this node");
-            }
-            BTreeMap::new()
-        }));
-    }
-    if writer.all_tui() {
-        ensure!(
-            writer.channels.is_empty(),
-            "tui_o.writer.all_tui cannot be combined with a non-empty tui_o.writer.channels"
-        );
-        return all_tui_kinds(config);
-    }
-    ensure!(
-        !writer.channels.contains(&0),
-        "tui_o.writer.channels rejects channel 0"
-    );
-    listed_kinds(config, "tui_o.writer.channels", &writer.channels)
-}
-
-fn tui_kind(
-    config: &Config,
-    key: &str,
-    id: u64,
-    channel_provider: &str,
-    channel: &AgentChannelConfig,
-) -> Result<std::result::Result<SelectedChannelKind, String>> {
-    let provider = channel
-        .provider()
-        .unwrap_or_else(|| channel_provider.to_owned());
-    let provider = provider.trim().to_ascii_lowercase();
-    let kind = match provider.as_str() {
-        "claude" => RuntimeHandoffKind::ClaudeTui,
-        "codex" => RuntimeHandoffKind::CodexTui,
-        "antigravity" | "agy" => return Ok(Ok(SelectedChannelKind::Agy)),
-        _ => {
-            return Ok(Err(format!(
-                "{key}: channel {id} has non-TUI provider {provider}"
-            )));
-        }
-    };
-    let mut provider_configs = config
-        .providers
-        .iter()
-        .filter(|(key, _)| key.trim().eq_ignore_ascii_case(&provider));
-    let provider_config = provider_configs.next().map(|(_, value)| value);
-    ensure!(
-        provider_configs.next().is_none(),
-        "{key}: channel {id} has ambiguous provider settings"
-    );
-    let channel_runtime = channel.runtime_mode_raw();
-    let raw_runtime = channel_runtime
-        .as_deref()
-        .or_else(|| provider_config.and_then(|config| config.runtime.as_deref()));
-    let tui = match raw_runtime {
-        Some(raw) => {
-            let mode = RuntimeMode::parse(raw)
-                .ok_or_else(|| anyhow::anyhow!("{key}: channel {id} has invalid runtime {raw}"))?;
-            mode == RuntimeMode::Tui
-        }
-        None => channel
-            .tui_hosting()
-            .or_else(|| provider_config.and_then(|config| config.tui_hosting))
-            .unwrap_or_else(|| crate::config::default_provider_tui_hosting(&provider)),
-    };
-    Ok(if tui {
-        Ok(SelectedChannelKind::Tui(kind))
-    } else {
-        Err(format!("{key}: channel {id} is not TUI"))
-    })
-}
-
-fn agent_bindings(
-    config: &Config,
-) -> impl Iterator<Item = (u64, &str, &AgentChannelConfig, Option<&str>)> {
-    config.agents.iter().flat_map(|agent| {
-        agent
-            .channels
-            .iter()
-            .filter_map(move |(provider, channel)| {
-                let id = channel.channel_id()?.parse::<u64>().ok()?;
-                let home = normalized_id(channel.o_home.as_deref())
-                    .or_else(|| normalized_id(agent.o_home.as_deref()));
-                Some((id, provider, channel, home))
-            })
-    })
-}
-
-fn normalized_id(id: Option<&str>) -> Option<&str> {
-    id.map(str::trim).filter(|id| !id.is_empty())
-}
-
-fn listed_kinds(
-    config: &Config,
-    key: &str,
-    channels: &BTreeSet<u64>,
-) -> Result<BTreeMap<u64, SelectedChannelKind>> {
-    let kinds = registered_kinds(config, key, channels)?;
-    for id in channels {
-        ensure!(
-            kinds.contains_key(id),
-            "{key}: channel {id} is not registered"
-        );
-    }
-    Ok(kinds)
-}
-
-fn registered_kinds(
-    config: &Config,
-    key: &str,
-    channels: &BTreeSet<u64>,
-) -> Result<BTreeMap<u64, SelectedChannelKind>> {
-    let mut kinds = BTreeMap::new();
-    for (id, channel_provider, channel, _) in agent_bindings(config) {
-        if !channels.contains(&id) {
-            continue;
-        }
-        let kind =
-            tui_kind(config, key, id, channel_provider, channel)?.map_err(anyhow::Error::msg)?;
-        if let Some(previous) = kinds.insert(id, kind) {
-            ensure!(
-                previous == kind,
-                "{key}: channel {id} has conflicting providers"
-            );
-        }
-    }
-    Ok(kinds)
-}
-
-fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> {
-    const KEY: &str = "tui_o.writer.all_tui";
-    let (mut kinds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
-    for (id, channel_provider, channel, _) in agent_bindings(config) {
-        let Ok(kind) = tui_kind(config, KEY, id, channel_provider, channel)? else {
-            skipped.insert(id);
-            continue;
-        };
-        if let Some(previous) = kinds.insert(id, kind) {
-            ensure!(
-                previous == kind,
-                "{KEY}: channel {id} has conflicting providers"
-            );
-        }
-    }
-    if let Some(id) = skipped.iter().find(|id| kinds.contains_key(id)) {
-        anyhow::bail!("{KEY}: channel {id} has conflicting providers");
-    }
-    ensure!(!kinds.contains_key(&0), "{KEY} rejects channel 0");
-    Ok(kinds)
-}
-
 impl View {
     fn active(permit: Arc<OwnerPermit>, candidate: Candidate) -> Self {
         Self {
@@ -277,48 +98,17 @@ impl View {
 }
 
 impl BootChannels {
-    pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
-        let remote = &config.remote_agents;
-        remote.validate(config.cluster.enabled)?;
-        for caller in remote.callers.values().flatten() {
-            ensure!(
-                config.agents.iter().any(|agent| agent.id == *caller),
-                "remote_agents caller {caller} is not a configured agent"
-            );
-        }
-        for binding in &remote.bindings {
-            let channel = binding.channel_id;
-            let id = channel.to_string();
-            ensure!(
-                !config.session_hosts.tmux_channels.contains(&id)
-                    && self.kind(channel).is_none()
-                    && !config
-                        .agents
-                        .iter()
-                        .flat_map(|agent| agent.channels.iter())
-                        .any(|(_, role)| role.channel_id().as_deref() == Some(id.as_str())),
-                "remote_agents channel {id} overlaps a local role, host or O writer"
-            );
-        }
-        Ok(())
-    }
-
     pub fn validate(config: &Config) -> Result<Self> {
         let tui_o = tui_o_of(config);
-        let kinds = selected_kinds(config, true)?;
-        let all_selected: BTreeSet<u64> = kinds.keys().copied().collect();
+        let ValidatedWriter {
+            kinds,
+            dormant_channels,
+            site,
+            configured_id,
+            sites,
+        } = validate_writer(config)?;
         let (agy, kinds) = agy::AgySelection::project(kinds);
         let channels = kinds.keys().copied().collect::<BTreeSet<_>>();
-        let dormant_channels = configured_dormant_channels(config);
-        ensure!(
-            !dormant_channels.contains(&0),
-            "tui_o.writer.dormant_channels rejects channel 0"
-        );
-        ensure!(
-            dormant_channels.is_subset(&all_selected),
-            "tui_o.writer.dormant_channels must be a subset of the selected O writer channels"
-        );
-        let (site, configured_id, sites) = sites(config, &all_selected)?;
         Ok(Self {
             selected: channels.clone(),
             agy,
@@ -753,61 +543,6 @@ impl BootChannels {
     }
 }
 
-fn sites(
-    config: &Config,
-    selected: &BTreeSet<u64>,
-) -> Result<(Site, Option<String>, BTreeMap<u64, Site>)> {
-    let cluster = &config.cluster;
-    if !cluster.enabled {
-        return Ok(Default::default());
-    }
-    let preferred = normalized_id(cluster.gateway_preferred_instance_id.as_deref());
-    let local = normalized_id(cluster.instance_id.as_deref());
-    let judge = |home: &str| {
-        if Some(home) == local {
-            Site::Home
-        } else {
-            Site::Foreign {
-                home: home.to_owned(),
-            }
-        }
-    };
-    let mut sites = BTreeMap::new();
-    for (id, provider, channel, home) in agent_bindings(config) {
-        if home.is_some() && home != preferred {
-            let provider = channel.provider().unwrap_or_else(|| provider.to_owned());
-            ensure!(
-                !matches!(
-                    provider.trim().to_ascii_lowercase().as_str(),
-                    "antigravity" | "agy"
-                ),
-                "agy channel {id} does not support non-preferred o_home"
-            );
-        }
-        if !selected.contains(&id) {
-            continue;
-        }
-        let Some(home) = home.or(preferred) else {
-            anyhow::bail!(
-                "tui_o.writer.channels needs cluster.gateway_preferred_instance_id or o_home for channel {id}"
-            );
-        };
-        let site = judge(home);
-        if let Some(previous) = sites.insert(id, site.clone()) {
-            ensure!(previous == site, "channel {id} has conflicting O homes");
-        }
-    }
-    ensure!(
-        selected.is_empty() || local.is_some(),
-        "tui_o.writer.channels needs cluster.instance_id"
-    );
-    Ok((
-        preferred.map(judge).unwrap_or(Site::Unassigned),
-        local.map(str::to_owned),
-        sites,
-    ))
-}
-
 pub fn install(config: &Config) -> Result<()> {
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
     let candidate = BootChannels::validate(config)?;
@@ -826,6 +561,15 @@ pub fn install(config: &Config) -> Result<()> {
         "tui_o.writer.channels or tui_o.writer.dormant_channels requires a process restart"
     );
     Ok(())
+}
+
+pub fn writer_boot() -> Option<crate::config::runtime_settings::BootWriter> {
+    let boot = boot()?;
+    Some(crate::config::runtime_settings::BootWriter {
+        selected: boot.selected(),
+        dormant: boot.dormant_channels(),
+        late_adopt: boot.late_adopt_capable(),
+    })
 }
 
 pub fn boot() -> Option<&'static BootChannels> {

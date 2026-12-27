@@ -1,11 +1,12 @@
 use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
-use crate::config::session_hosts::migration::{self, PgRows, RowSource};
+use crate::config::session_hosts::migration::{self, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::db::postgres;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::host_observation::HostKind;
+use crate::services::settings::startup::PgRows;
 
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
@@ -217,7 +218,7 @@ fn boot_entries_select_approved_hosts_pg() {
         }
         let mut candidate = old_config.clone();
         let old = BootSessionHosts::from_config(&old_config).unwrap();
-        let store = FileApprovalStore::runtime();
+        let store = FileApprovalStore::runtime(crate::services::discord::runtime_store::atomic_write);
         if matches!(scenario, "unchanged" | "unchanged-not-durable") {
             store.save(&old).unwrap();
         }

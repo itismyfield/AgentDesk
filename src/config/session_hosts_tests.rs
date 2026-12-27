@@ -52,7 +52,12 @@ fn retired_host_settings_are_ignored_without_accepting_unknown_engines() {
         "nothing is written for an empty section"
     );
     let changed = |old: &Config, new: &Config| {
-        crate::config_live_reload::restart_required_changes(old, new).contains(&"session_hosts")
+        crate::config_live_reload::restart_required_changes(
+            old,
+            new,
+            crate::services::tui_o::channel_policy::writer_boot,
+        )
+        .contains(&"session_hosts")
     };
     assert!(!changed(&empty, &empty.clone()));
     assert!(!changed(&empty, &config));
@@ -203,7 +208,11 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
 
     let alone = load(hc.clone()).unwrap();
     assert!(audit_tui_hosts(&alone).is_err(), "42 has no host");
-    let changed = crate::config_live_reload::restart_required_changes(&alone, &config);
+    let changed = crate::config_live_reload::restart_required_changes(
+        &alone,
+        &config,
+        crate::services::tui_o::channel_policy::writer_boot,
+    );
     assert!(changed.contains(&"session_hosts"));
 
     let twice = core("mac-mini", &socket);

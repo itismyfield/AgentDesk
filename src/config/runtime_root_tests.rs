@@ -34,7 +34,9 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                     }}
                 })).unwrap();
                 let hosts = super::session_hosts::BootSessionHosts::from_config(&config).unwrap();
-                let store = FileApprovalStore::runtime();
+                let store = FileApprovalStore::runtime(
+                    crate::services::discord::runtime_store::atomic_write,
+                );
                 assert_eq!(
                     store.0.as_ref().unwrap(),
                     &root.join("runtime/session_hosts_approval")

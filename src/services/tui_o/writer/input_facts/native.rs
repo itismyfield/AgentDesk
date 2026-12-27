@@ -683,10 +683,16 @@ mod projection {
         pub(crate) fn through(&self) -> u64 {
             self.through
         }
+        fn streamed(&self, start: u64) -> bool {
+            use crate::services::session_host::terminal_choice::streamed;
+            let (channel, source) = (self.binding.channel_id, &self.binding.source);
+            let session_meta = self.binding.provider == ShadowProvider::Codex && start == 0;
+            !session_meta && streamed(channel, &source.session_id, &source.path, start)
+        }
         fn read(&mut self, line: &[u8]) -> Result<(), String> {
             let range = (self.through, self.through + line.len() as u64 + 1);
             self.through = range.1;
-            if line.iter().all(u8::is_ascii_whitespace) {
+            if line.iter().all(u8::is_ascii_whitespace) || self.streamed(range.0) {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
