@@ -128,7 +128,7 @@ describe("AppShell skip-to-content link", () => {
                 initialSessions={[]}
                 pushNotification={() => ""}
               >
-                <SettingsProvider initialSettings={settings} initialStats={null}>
+                <SettingsProvider initialSettings={settings}>
                   <AppShell
                     wsConnected={true}
                     notifications={[]}
