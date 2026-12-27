@@ -1,6 +1,7 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::*;
+use crate::services::tui_o::store::OStore;
 
 pub(in crate::services::discord) fn footer_background_marker_session_key(
     channel_id: ChannelId,
@@ -33,7 +34,7 @@ impl TaskCardEvent {
         raw_prompt: &str,
         source_event_id: Option<&str>,
     ) -> Self {
-        let note = super::super::tui_task_card::parse_task_notification(raw_prompt);
+        let mut note = super::super::tui_task_card::parse_task_notification(raw_prompt);
         let task_id = note.task_id.clone().and_then(clean_owned);
         let tool_use_id = note.tool_use_id.clone().and_then(clean_owned);
         let normalized_payload = normalized_task_payload_fingerprint(
@@ -42,6 +43,10 @@ impl TaskCardEvent {
             note.status.as_deref().unwrap_or(""),
             note.summary.as_deref().unwrap_or(""),
         );
+        super::super::tui_task_card::name_command(&mut note, |raw| {
+            let store = OStore::existing(&crate::config::runtime_root()?)?;
+            store.command_name(channel_id, tool_use_id.as_deref()?, raw)
+        });
         let terminal_delivery_fingerprint = source_event_id
             .map(str::trim)
             .filter(|source_event_id| !source_event_id.is_empty())
