@@ -1,6 +1,5 @@
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
-use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateMessage};
@@ -23,7 +22,7 @@ use crate::services::discord::outbound::message::DiscordOutboundMessage;
 use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
 use crate::services::discord::outbound::{
     DISCORD_HARD_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
-    OutboundDedupWait, OutboundDeduper, outbound_fingerprint,
+    OutboundDeduper, outbound_fingerprint,
 };
 
 #[cfg(test)]
@@ -299,34 +298,19 @@ async fn reserve_manual_delivery(
     if let Some(image) = attachment {
         digest.update(image.data);
     }
-    let plan = digest.finalize().into();
-    let message_id = loop {
-        let Some(claim) = dedup.reserve_plan(&key, Some(plan)) else {
-            return Break(ManualDeliveryOutcome::Conflict {
-                detail: "delivery ID already bound to another plan".into(),
-            });
-        };
-        let status = match claim {
-            OutboundDedupClaim::Reserved(reservation) => return Continue(Some(reservation)),
-            OutboundDedupClaim::Duplicate(message_id) => OutboundDedupWait::Delivered(message_id),
-            OutboundDedupClaim::InFlight(in_flight) => {
-                in_flight.wait_for_delivery(Duration::from_secs(5)).await
-            }
-        };
-        match status {
-            OutboundDedupWait::Delivered(message_id) => break message_id,
-            OutboundDedupWait::Released => continue,
-            OutboundDedupWait::TimedOut => {
-                return Break(ManualDeliveryOutcome::Failed {
-                    detail: "delivery in_flight without a confirmed receipt".into(),
-                });
-            }
-        }
-    };
-    Break(ManualDeliveryOutcome::Sent {
-        message_id,
-        delivery: Some("duplicate"),
-    })
+    match dedup.reserve(&key, Some(digest.finalize().into())).await {
+        OutboundDedupClaim::Reserved(reservation) => Continue(Some(reservation)),
+        OutboundDedupClaim::Duplicate(message_id) => Break(ManualDeliveryOutcome::Sent {
+            message_id,
+            delivery: Some("duplicate"),
+        }),
+        OutboundDedupClaim::Conflict => Break(ManualDeliveryOutcome::Conflict {
+            detail: "delivery ID already bound to another plan".into(),
+        }),
+        OutboundDedupClaim::TimedOut => Break(ManualDeliveryOutcome::Failed {
+            detail: "delivery in_flight without a confirmed receipt".into(),
+        }),
+    }
 }
 
 pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
