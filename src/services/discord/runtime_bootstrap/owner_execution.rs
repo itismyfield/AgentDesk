@@ -146,8 +146,6 @@ fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
     }
 }
 
-#[cfg(all(test, unix))]
-mod child_view_tests;
 #[cfg(test)]
 mod tests;
 

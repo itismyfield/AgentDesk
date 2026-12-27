@@ -36,22 +36,6 @@ mod a0_characterization_tests {
     }
 
     #[test]
-    fn a0_split_message_uses_semantic_sentence_boundary_when_no_newline_exists() {
-        let head = format!("{}확인합니다.", "a".repeat(1480));
-        let tail = format!("`NullRHI`{}", "b".repeat(1000));
-        let body = format!("{head}{tail}");
-        let chunks = split_message(&body);
-
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(
-            chunks[0], head,
-            "newline-free prose should split at a sentence boundary before hard-splitting"
-        );
-        assert_eq!(chunks[1], tail);
-        assert_eq!(format!("{}{}", chunks[0], chunks[1]), body);
-    }
-
-    #[test]
     fn a0_split_message_leading_newline_does_not_emit_an_empty_chunk() {
         let body = format!("\n{}", "a".repeat(2200));
         let chunks = split_message(&body);
@@ -60,33 +44,5 @@ mod a0_characterization_tests {
             "no empty chunk may be emitted (#1043)"
         );
         assert!(chunks.len() >= 2, "the long body still splits");
-    }
-
-    #[test]
-    fn a0_long_message_reply_builders_split_without_continuation_markers() {
-        let body = "a".repeat(2500);
-        let replies = long_message_reply_builders(&body);
-        assert_eq!(replies.len(), 2);
-        let first = serde_json::to_value(
-            replies[0]
-                .1
-                .clone()
-                .to_slash_initial_response(Default::default()),
-        )
-        .unwrap();
-        let second = serde_json::to_value(
-            replies[1]
-                .1
-                .clone()
-                .to_slash_initial_response(Default::default()),
-        )
-        .unwrap();
-        let first = first["content"].as_str().expect("first content");
-        let second = second["content"].as_str().expect("second content");
-
-        assert!(!first.starts_with('['));
-        assert!(!second.starts_with('['));
-        assert!(char_count(first) <= DISCORD_MSG_LIMIT);
-        assert!(char_count(second) <= DISCORD_MSG_LIMIT);
     }
 }

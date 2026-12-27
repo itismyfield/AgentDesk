@@ -47,6 +47,12 @@ pub struct Observed {
     pub reason: &'static str,
 }
 
+impl Default for Observed {
+    fn default() -> Self {
+        observed(Activity::Unknown, "not_observed")
+    }
+}
+
 pub const fn observed(activity: Activity, reason: &'static str) -> Observed {
     Observed { activity, reason }
 }

@@ -75,11 +75,6 @@ impl RecoveryDoneSignal {
         self.latch.reset();
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn is_latched_for_tests(&self) -> bool {
-        self.latch.is_latched()
-    }
-
     pub async fn wait(&self) {
         self.latch.wait().await;
     }

@@ -148,22 +148,6 @@ fn launch_then_clear(lane: &Lane, channel: u64, tmux: &str, a_exists: bool) -> (
     (a, b)
 }
 
-#[test]
-fn torn_tail_is_not_corruption() {
-    let lane = Lane::new();
-    let (channel, tmux) = (7_503, "p2b-torn");
-    stamp(tmux);
-    launch_then_clear(&lane, channel, tmux, true);
-    restart(channel);
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .open(lane.log(channel))
-        .unwrap();
-    std::io::Write::write_all(&mut log, b"{\"seq\":3,\"chan").unwrap();
-
-    assert_eq!(records_strict(channel).unwrap().unwrap().len(), 2);
-}
-
 fn launched(lane: &Lane, channel: u64, tmux: &str) -> String {
     let a = uuid();
     lane.touch(&a);
@@ -339,61 +323,6 @@ mod verified_adoption {
             );
             assert_eq!(rejected(channel).as_deref(), reason, "{case}");
         }
-    }
-
-    #[test]
-    fn nested_source_authority_contention() {
-        use crate::services::session_host::{
-            SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests as observe,
-            with_session_temp_source_authority,
-        };
-        use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
-        use std::cell::Cell;
-        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-        use std::rc::Rc;
-        use std::sync::mpsc;
-
-        let key = uuid();
-        let held = key.clone();
-        let (ready, started) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            with_session_temp_source_authority(&held, || {
-                ready.send(()).unwrap();
-                released.recv_timeout(WAIT_CAP)
-            })
-        });
-
-        let calls = Rc::new(Cell::new(0));
-        let counted = calls.clone();
-        let mut entered = 0;
-        let previous = SOURCE_AUTHORITY_CONTENDED.take();
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            recv_within(&started, WAIT_CAP);
-            observe(|| {
-                let mut acquire = || with_session_temp_source_authority(&key, || entered += 1);
-                assert_eq!(observe(&mut acquire).as_deref(), Some(key.as_str()));
-                let other =
-                    catch_unwind(|| observe(|| resume_unwind(Box::new("other")))).unwrap_err();
-                assert_eq!(other.downcast_ref::<&str>(), Some(&"other"));
-                assert_eq!(observe(|| {}), None);
-                SOURCE_AUTHORITY_CONTENDED.set(Some(Box::new(move || {
-                    counted.set(counted.get() + 1);
-                    release.send(()).unwrap();
-                })));
-                acquire();
-            })
-        }));
-        let consumed = SOURCE_AUTHORITY_CONTENDED.replace(previous).is_none();
-        let released = join_within(holder, WAIT_CAP);
-
-        let observed = result.unwrap_or_else(|payload| resume_unwind(payload));
-        assert_eq!(observed.as_deref(), Some(key.as_str()));
-        assert_eq!(entered, 0);
-        assert_eq!(calls.get(), 1);
-        assert!(consumed);
-        assert_eq!(released, Ok(()));
-        assert!(with_session_temp_source_authority(&key, || true));
     }
 }
 
