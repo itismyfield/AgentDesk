@@ -136,6 +136,23 @@ it("allows setup without a terminal engine only where the server requires none",
   expect(container.querySelector('[data-testid="required-ready"]')!.textContent).toBe("false");
 });
 
+it("requires Windows communications programs without offering an automatic adapter installation", async () => {
+  const programs: OnboardingProgram[] = [pg, ...["node", "claude-acp", "codex-acp", "acp-initialize"].map((id): OnboardingProgram => ({
+    id, name: id, note: "통신 프로그램 확인", state: id === "node" ? "missing" : id === "codex-acp" ? "unavailable" : "ready",
+    install: { kind: "open", value: "https://example.test/guide" }, manual: "설치와 초기화를 확인하세요.", required: true,
+  }))];
+  const found = { engines: [], selected: null, step: "not_required" as const, programs };
+  const ready = () => container.querySelector('[data-testid="required-ready"]')!.textContent;
+  await showEngines(found);
+  expect(ready()).toBe("false");
+  expect(container.textContent).toContain("codex-acp");
+  expect(container.textContent).not.toContain("터미널 엔진");
+  expect(container.textContent).not.toContain("이 명령으로 설치");
+  await showEngines({ ...found, programs: programs.map((item) => ({ ...item, state: "ready" as const })) }, "manual-install-complete");
+  expect(ready()).toBe("true");
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual([]);
+});
+
 it("requires a ready database and a usable selected engine even when all optional programs are skipped", async () => {
   const found = { engines: [engine("hc", { state: "usable" })], selected: "hc" as const, step: "chosen" as const };
   const ready = () => container.querySelector('[data-testid="required-ready"]')!.textContent;

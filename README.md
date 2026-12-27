@@ -83,6 +83,8 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Has
 2. Start every AgentDesk command below and in the guide with `./agentdesk` on Linux or `.\agentdesk.exe` in PowerShell. Run `guide onboarding` to open the guide and `onboarding` to check status. Follow the guide to validate and apply [private JSON input](docs/onboarding.md) and choose a memory option.
 3. Register and start the service as directed or run `dcserver` in the foreground in a second shell set up as in step 1. Once ready, rerun `onboarding`, verify the first reply as directed, and run `doctor` to check the host runtime. To allow a service restart, use `doctor --fix --allow-restart`.
 
+For a native Windows runner joining an existing cluster, follow [Windows ACP and runner join](docs/onboarding.md#windows-acp-and-runner-join) before selecting a test channel.
+
 Installing the native binary does not configure an interactive session host. For a managed Claude or Codex terminal on Unix, see [Hosted Terminal Sessions](#hosted-terminal-sessions). A turn that requires a managed terminal does not switch to a headless provider CLI when its host is unavailable.
 
 ### Build from Source
