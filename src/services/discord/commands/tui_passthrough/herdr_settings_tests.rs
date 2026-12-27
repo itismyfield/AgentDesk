@@ -480,3 +480,79 @@ fn verified_compact(provider: ProviderKind) {
         fx.finish().await;
     });
 }
+
+#[test]
+fn settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let _settings = SettingsFixture::new(false);
+    for case in ["channel", "cwd", "agent", "pane-cwd", "pending"] {
+        let (rig, core) = (
+            SessionFixture::start(),
+            FakeCore::start(HostKind::HerdrCore),
+        );
+        let threads =
+            core.thread_installer((NODE, &CHANNEL.to_string(), &ProviderKind::Claude), &[]);
+        runtime_with(&rig, threads).block_on(async {
+            let state = if case == "pending" {
+                HostedState::Pending
+            } else {
+                HostedState::Bound
+            };
+            let fx = Fixture::new(&rig, state).await;
+            let mut record = fx.execution.clone();
+            let pool = fx.shared.pg_pool.as_ref().unwrap();
+            let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+            {
+                let session = &mut core.world().sessions[0];
+                session.cwd = json!(if case == "pane-cwd" {
+                    "/other"
+                } else {
+                    "/work"
+                });
+                session.report("idle");
+            }
+            match case {
+                "channel" => {
+                    record.owner.channel_id = (CHANNEL + 1).to_string();
+                    record.source_ref.channel = record.owner.channel_id.clone();
+                    sqlx::query("UPDATE sessions SET hosted_execution=$1")
+                        .bind(serde_json::to_value(&record).unwrap())
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                "cwd" => {
+                    sqlx::query("UPDATE sessions SET cwd='/other'")
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                "agent" => {
+                    sqlx::query("UPDATE sessions SET agent_id='other-agent'")
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let notice = short_wait(fx.command()).await;
+            {
+                let session = &core.world().sessions[0];
+                assert!(
+                    session.typed.is_empty() && session.keys.is_empty(),
+                    "{case}: {notice}"
+                );
+            }
+            assert!(!notice.contains("적용했습니다"), "{case}: {notice}");
+            assert!(
+                notice.to_ascii_lowercase().contains("pane")
+                    || notice.contains("cwd")
+                    || notice.contains("agent")
+                    || notice.contains("입력")
+                    || notice.contains("refused"),
+                "{case}: {notice}"
+            );
+            fx.finish().await;
+        });
+    }
+}
