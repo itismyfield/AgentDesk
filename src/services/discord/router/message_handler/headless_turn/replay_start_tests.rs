@@ -79,7 +79,7 @@ impl Host {
             cluster_instance_id: None,
         };
         let router = axum::Router::new();
-        let router = if provider == ProviderKind::Antigravity {
+        let router = if matches!(provider, ProviderKind::Antigravity | ProviderKind::Claude) {
             router.route(
                 "/api/dispatched-sessions/claude-session-id",
                 axum::routing::get(
@@ -514,7 +514,7 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             .await
             .unwrap();
         let http = shared.http.cached_serenity_ctx.get().unwrap().http.clone();
-        let session = Selection::settle(
+        let mut session = Selection::settle(
             (&http, shared, &provider),
             (channel, None),
             None,
@@ -523,7 +523,18 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             None,
         )
         .await;
+        let guard = shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        session
+            .resume((shared, &provider, channel), &guard, None)
+            .await
+            .unwrap();
+        drop(guard);
         assert_eq!(session.key.as_deref(), Some(new.as_str()));
+        assert_eq!(session.session_id.as_deref(), Some("saved-conversation"));
         session_status_hook::post_channel_turn(
             shared,
             channel,

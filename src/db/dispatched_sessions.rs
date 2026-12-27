@@ -580,16 +580,6 @@ pub struct DeleteSessionResult {
     pub deleted: u64,
 }
 
-pub async fn upsert_hook_session_pg(
-    pool: &PgPool,
-    params: HookSessionUpsert<'_>,
-) -> Result<bool, String> {
-    crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg(pool, params)
-        .await
-        .map(|outcome| outcome.inserted)
-        .map_err(|error| format!("upsert postgres session: {error:?}"))
-}
-
 pub async fn apply_session_delete_pg(
     pool: &PgPool,
     session_key: &str,
