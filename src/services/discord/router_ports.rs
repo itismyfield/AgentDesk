@@ -1,8 +1,6 @@
-#[cfg(unix)]
-use std::collections::HashSet;
 use std::future::Future;
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -64,12 +62,6 @@ pub struct RouterPorts {
     pub attach_restarted_hosted_source: AttachRestartedHostedSource,
     #[cfg(unix)]
     pub rehydrate_codex_rollout: fn(&str, &Path, Option<String>) -> Option<TuiRuntimeBinding>,
-    #[cfg(unix)]
-    pub other_session_claimed_claude_transcripts: fn(&Arc<SharedData>, &str) -> HashSet<PathBuf>,
-    #[cfg(unix)]
-    pub resolve_rehydrated_claude_channel: fn(&str) -> Option<u64>,
-    #[cfg(unix)]
-    pub claude_tui_launch_context: fn(&str) -> Option<(PathBuf, std::time::SystemTime)>,
     #[cfg(unix)]
     pub owner_start_session_key: for<'a> fn(
         &'a Arc<SharedData>,

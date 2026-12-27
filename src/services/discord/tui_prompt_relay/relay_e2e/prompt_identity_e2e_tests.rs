@@ -82,7 +82,7 @@ fn observe_hooks(
     let shared = harness.shared.clone();
     let relayed = Arc::new(AtomicUsize::new(0));
     let counter = relayed.clone();
-    super::super::spawn_tui_prompt_relay_observer_inner(
+    super::super::spawn_tui_prompt_relay_observer(
         PROVIDER_KEY.to_string(),
         hooks,
         move |prompt| {

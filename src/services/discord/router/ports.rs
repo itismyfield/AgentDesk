@@ -27,12 +27,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     rehydrate_codex_rollout: crate::services::discord::tui_prompt_relay::rehydration::codex_tui_rehydrated_binding_from_rollout_path,
     #[cfg(unix)]
-    other_session_claimed_claude_transcripts: crate::services::discord::tui_prompt_relay::other_session_claimed_transcripts,
-    #[cfg(unix)]
-    resolve_rehydrated_claude_channel: crate::services::discord::tui_prompt_relay::resolve_rehydrated_claude_tmux_channel_id,
-    #[cfg(unix)]
-    claude_tui_launch_context: crate::services::discord::tui_prompt_relay::claude_tui_launch_context,
-    #[cfg(unix)]
     owner_start_session_key,
 };
 
