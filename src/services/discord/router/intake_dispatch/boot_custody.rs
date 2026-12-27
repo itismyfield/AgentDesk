@@ -631,6 +631,7 @@ mod retry {
 
         impl Fixture {
             async fn new(provider: ProviderKind, id: u64, thread: bool) -> Self {
+                use crate::services::turn_orchestrator::test_support::queue_item;
                 let runtime = TestRuntimeRootGuard::with_isolated_config();
                 let mut shared = make_shared_data_for_tests();
                 let data = Arc::get_mut(&mut shared).unwrap();
@@ -638,11 +639,7 @@ mod retry {
                 data.restart.current_generation = 1;
                 let channel = ChannelId::new(id);
                 let input = MessageId::new(940_487_400_000_000 + id % 10);
-                let item: PendingQueueItem = serde_json::from_value(json!({
-                    "author_id": 7, "message_id": input.get(), "channel_id": id,
-                    "source_message_ids": [input.get()], "text": FRAME, "queued_generation": 1
-                }))
-                .unwrap();
+                let item: PendingQueueItem = queue_item(id, input.get(), 7, 1, FRAME);
                 let persistence = crate::services::discord::queue_dispatch::persistence_context(
                     &shared, &provider, channel,
                 );

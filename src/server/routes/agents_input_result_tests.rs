@@ -123,11 +123,8 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
 
 #[cfg(unix)]
 fn queued_input(channel: u64, id: u64) -> crate::services::turn_orchestrator::PendingQueueItem {
-    serde_json::from_value(
-        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
-        "channel_id":channel,"queued_generation":5,"text":"start"}),
-    )
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel, id, 1, 5, "start")
 }
 
 #[cfg(unix)]
@@ -439,14 +436,11 @@ async fn check_retained_cap(
     use crate::db::turns::TerminalOutcome;
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     use crate::services::queue::settle_v2_drops;
+    use crate::services::turn_orchestrator::test_support::queue_item;
     use poise::serenity_prelude::ChannelId;
     let _switch = force_pre_key_hold_for_test(channel);
     let id = 8_000_000_000_000_340_602_u64;
-    let original = serde_json::from_value(
-        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
-        "channel_id":channel,"queued_generation":6,"text":"waiting"}),
-    )
-    .unwrap();
+    let original = queue_item(channel, id, 1, 6, "waiting");
     let origin = "G-retained";
     let context = json!({"origin":"headless","source":"wake-watch","metadata":{"human_input":{"origin_id":origin}}});
     handle
@@ -521,12 +515,9 @@ async fn check_rejected_start(
     channel: u64,
 ) {
     use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let id = 8_000_000_000_000_340_603_u64;
-    let original = serde_json::from_value(
-        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
-        "channel_id":channel,"queued_generation":7,"text":"rejected"}),
-    )
-    .unwrap();
+    let original = queue_item(channel, id, 1, 7, "rejected");
     let context =
         json!({"origin":"headless","metadata":{"human_input":{"origin_id":"G-rejected"}}});
     handle

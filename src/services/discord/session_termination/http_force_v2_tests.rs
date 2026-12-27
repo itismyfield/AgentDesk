@@ -8,6 +8,7 @@ pub(super) async fn owner_queue(
     context: Option<QueuePersistenceContext>,
     items: &[(u64, &str)],
 ) -> ChannelMailboxHandle {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let handle = node.shared.mailbox(channel());
     let persistence = context.unwrap_or_else(|| {
         crate::services::discord::queue_persistence_context(
@@ -19,10 +20,7 @@ pub(super) async fn owner_queue(
     let (path, namespace) = v2_queue(&persistence, channel()).unwrap();
     handle.v2_adopt(path, namespace).await.unwrap();
     for &(id, text) in items {
-        let queued: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-            "message_id":id,"channel_id":CHANNEL,"source_message_ids":[id],
-            "queued_generation":1,"text":text}))
-        .unwrap();
+        let queued: PendingQueueItem = queue_item(CHANNEL, id, 7, 1, text.to_string());
         let enqueued = handle.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no owner")?;
             owner
