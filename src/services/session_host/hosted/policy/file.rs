@@ -1,16 +1,13 @@
 use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 #[cfg(unix)]
-use std::time::UNIX_EPOCH;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use super::Unverified;
-
-const LIMIT: u64 = 256 * 1024;
-const START_MARGIN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(unix, derive(serde::Serialize))]
@@ -44,27 +41,13 @@ pub struct FileToken {
     limit: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FileSnapshot {
-    pub token: FileToken,
-    pub bytes: Vec<u8>,
-}
-
 impl FileToken {
     pub fn digest(&self) -> [u8; 32] {
         self.hash
     }
 
-    pub(crate) fn logical_path(&self) -> &Path {
-        &self.logical_path
-    }
-
     pub(crate) fn dev_ino(&self) -> (u64, u64) {
         (self.identity.dev, self.identity.ino)
-    }
-
-    pub(crate) fn parent_identity(&self) -> Result<(u64, u64), Unverified> {
-        directory_identity(self.resolved_path.parent().ok_or(Unverified::File)?)
     }
 
     pub(crate) fn fast_unchanged(&self) -> Result<(), Unverified> {
@@ -75,25 +58,6 @@ impl FileToken {
         } else {
             Err(Unverified::Changed)
         }
-    }
-
-    pub(crate) fn unchanged(&self) -> Result<(), Unverified> {
-        let now = snapshot(&self.logical_path, self.limit, false, || {})?;
-        if now.token == *self {
-            Ok(())
-        } else {
-            Err(Unverified::Changed)
-        }
-    }
-
-    pub(crate) fn predates(&self, started: SystemTime) -> bool {
-        let older = |time: SystemTime| {
-            time.checked_add(START_MARGIN)
-                .is_some_and(|time| time < started)
-        };
-        std::iter::once(&self.identity)
-            .chain(self.symlink_chain.iter().map(|link| &link.identity))
-            .all(|identity| older(identity.modified) && older(identity.changed))
     }
 }
 
@@ -106,20 +70,11 @@ pub fn directory_identity(path: &Path) -> Result<(u64, u64), Unverified> {
     Ok((identity.dev, identity.ino))
 }
 
-pub(crate) fn read(path: &Path) -> Result<FileSnapshot, Unverified> {
-    snapshot(path, Some(LIMIT), true, || {})
-}
-
 pub fn image(path: &Path) -> Result<FileToken, Unverified> {
-    snapshot(path, None, false, || {}).map(|snapshot| snapshot.token)
+    snapshot(path, || {})
 }
 
-fn snapshot(
-    path: &Path,
-    limit: Option<u64>,
-    keep: bool,
-    between: impl FnOnce(),
-) -> Result<FileSnapshot, Unverified> {
+fn snapshot(path: &Path, between: impl FnOnce()) -> Result<FileToken, Unverified> {
     let (resolved_path, symlink_chain) = resolve(path)?;
     let at_open = std::fs::metadata(&resolved_path).map_err(|_| Unverified::File)?;
     if !at_open.is_file() {
@@ -128,10 +83,9 @@ fn snapshot(
     let mut file = File::open(&resolved_path).map_err(|_| Unverified::File)?;
     let metadata = file.metadata().map_err(|_| Unverified::File)?;
     let before = identity(&metadata)?;
-    if !metadata.is_file() || limit.is_some_and(|limit| before.size > limit) {
+    if !metadata.is_file() {
         return Err(Unverified::File);
     }
-    let mut bytes = Vec::new();
     let mut hash = Sha256::new();
     let mut size = 0_u64;
     let mut chunk = [0_u8; 16 * 1024];
@@ -146,16 +100,10 @@ fn snapshot(
             break;
         }
         size = size.checked_add(read as u64).ok_or(Unverified::File)?;
-        if limit.is_some_and(|limit| size > limit) {
-            return Err(Unverified::File);
-        }
         if size > before.size {
             return Err(Unverified::Changed);
         }
         hash.update(&chunk[..read]);
-        if keep {
-            bytes.extend_from_slice(&chunk[..read]);
-        }
     }
     between();
     let after = identity(&file.metadata().map_err(|_| Unverified::File)?)?;
@@ -169,16 +117,13 @@ fn snapshot(
     {
         return Err(Unverified::Changed);
     }
-    Ok(FileSnapshot {
-        token: FileToken {
-            logical_path: path.to_owned(),
-            resolved_path,
-            identity: before,
-            hash: hash.finalize().into(),
-            symlink_chain,
-            limit,
-        },
-        bytes,
+    Ok(FileToken {
+        logical_path: path.to_owned(),
+        resolved_path,
+        identity: before,
+        hash: hash.finalize().into(),
+        symlink_chain,
+        limit: None,
     })
 }
 

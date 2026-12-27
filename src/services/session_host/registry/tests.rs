@@ -272,7 +272,7 @@ fn install_reports_the_scripts_own_reason() {
     let wait = Duration::from_secs(5);
     assert_eq!(run_install("exit 0", wait), Ok(()));
     for host in &HOSTS {
-        if let Some((_, EngineInstall::Run(script))) = host.onboarding {
+        if let (_, EngineInstall::Run(script)) = host.onboarding {
             let failed = format!("curl() {{ echo offline >&2; return 6; }}; {script}");
             assert_eq!(run_install(&failed, wait), Err("offline\n".into()));
         }
@@ -299,8 +299,7 @@ case "$2" in "$TMPDIR"/*) exec /usr/bin/mktemp "$@" ;; *) exit 1 ;; esac
     )
     .unwrap();
     std::fs::set_permissions(mktemp, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (_, EngineInstall::Run(script)) =
-        registered(HostKind::HerdrCore).unwrap().onboarding.unwrap()
+    let (_, EngineInstall::Run(script)) = registered(HostKind::HerdrCore).unwrap().onboarding
     else {
         panic!("hc needs an installer")
     };
