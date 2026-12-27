@@ -6,7 +6,7 @@ export interface SpokenClip { text: string; pcm16: Buffer }
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
 interface Clip extends SpokenClip { userId: string; offset: number; filler: boolean }
 
-export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500) {
+export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string) => void) {
   const history = spokenHistory()
   const pick = fillerCycle()
   const pending = new Map<string, number>()
@@ -45,7 +45,9 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   function finish(clip: Clip) {
-    if (!clip.filler && clip.offset === clip.pcm16.length) history.confirm(clip.text)
+    if (clip.filler || clip.offset !== clip.pcm16.length) return
+    history.confirm(clip.text)
+    heard?.(clip.text)
   }
 
   function pump() {

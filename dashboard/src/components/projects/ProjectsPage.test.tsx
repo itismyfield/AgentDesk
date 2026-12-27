@@ -40,7 +40,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
+const server = { graphDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -48,7 +48,11 @@ let container: HTMLDivElement;
 function project(): Project {
   const count = (stage: string) => server.items.filter((item) => item.board_stage === stage).length;
   const board = [{ id: "$todo", name: "시작 전", kind: "todo" }, ...server.stages.map(({ id, name }) => ({ id: String(id), name: String(name), kind: "active" })), { id: "$done", name: "끝남", kind: "done" }];
-  return projectFixture({ board, pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })) });
+  return projectFixture({
+    board, pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })),
+    controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: null, graph_denied: server.graphDenied,
+      can_resume: false, can_start: false, stop_modes: [], tasks: [] },
+  });
 }
 
 async function respond({ method, path, body }: Call): Promise<Reply> {
@@ -102,18 +106,18 @@ const change = (topic: string, id: string, revision: number, hint: unknown = nul
 function Shell({ connected }: { connected: boolean }) {
   useProjectLive();
   useOfflineRecheck(connected);
-  return <><ProjectsPage language="ko" /><output>{useLocation().search}</output></>;
+  return <><ProjectsPage language="ko" wsConnected={connected} /><output>{useLocation().search}</output></>;
 }
 
 let client: QueryClient;
-const show = (connected = true) => act(async () => root.render(
-  <QueryClientProvider client={client}><MemoryRouter initialEntries={["/projects?id=p1"]}><Shell connected={connected} /></MemoryRouter></QueryClientProvider>,
+const show = (connected = true, entry = "/projects?id=p1") => act(async () => root.render(
+  <QueryClientProvider client={client}><MemoryRouter key={entry} initialEntries={[entry]}><Shell connected={connected} /></MemoryRouter></QueryClientProvider>,
 ));
 
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
+  Object.assign(server, { graphDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -131,6 +135,16 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.useRealTimers();
+});
+
+it("opens a legacy campaign bookmark at the list without taking control of a same-named project", async () => {
+  calls = [];
+  await show(true, "/projects?mode=legacy&campaign=p1&node=a");
+  await settle();
+  expect(container.querySelector('[data-project-id="p1"]')?.textContent).toContain("새 대시보드");
+  expect(container.textContent).not.toContain("프로젝트 제어");
+  expect(document.querySelector('[data-testid="project-item"]')).toBeNull();
+  expect(calls.every(({ method, path }) => method === "GET" && !path.startsWith("/api/projects/p1"))).toBe(true);
 });
 
 it("shows the issue and line when only part of a project synced", async () => {
@@ -301,7 +315,7 @@ it("draws both branches from the storyboard and joins them without an edge betwe
     .toEqual(["audio:join", "story:audio", "story:video", "video:join"]);
 });
 
-it("shows the new definition when someone else saved first", async () => {
+it("keeps the draft next to the new definition when someone else saved first", async () => {
   await tab("파이프라인");
   await settle();
   await click(card("implement"));
@@ -311,9 +325,40 @@ it("shows the new definition when someone else saved first", async () => {
   server.put = [409, { error: "conflict", context: { reason: "pipeline_revision_conflict", current_revision: 4 } }];
   await act(async () => button("저장").click());
   await settle();
-  expect(field("표시 이름").value).toBe("다른 사람이 바꾼 이름");
+  expect(field("표시 이름").value).toBe("수정 중");
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("저장하지 않았어요");
+  expect([...container.querySelectorAll('[data-testid="pipeline-editor"] dd')].map(el => el.textContent)).toContain("다른 사람이 바꾼 이름");
   expect(button("저장").disabled).toBe(true);
+  await click(button("되돌리기"));
+  expect(field("표시 이름").value).toBe("다른 사람이 바꾼 이름");
+  expect(button("저장").disabled).toBe(true);
+});
+
+it("keeps the pipeline draft locked across disconnect and a failed refresh until a fresh read", async () => {
+  await openGraph();
+  await click(card("implement"));
+  await fill("표시 이름", "내 단계");
+  expect(button("저장").disabled).toBe(false);
+  await show(false);
+  expect(button("저장").disabled).toBe(true);
+  await click(button("저장"));
+  server.graphDenied = "project_session_live";
+  server.fails = "/pipeline";
+  await act(async () => { window.dispatchEvent(new Event("pcd-ws-reconnected")); });
+  await show();
+  await settle();
+  expect(container.textContent).toContain("파이프라인을 불러오지 못했어요.");
+  expect(button("저장").disabled).toBe(true);
+  expect(savedDefinition()).toBeUndefined();
+  server.fails = "";
+  await click(button("다시 시도"));
+  expect(button("저장").disabled).toBe(true);
+  server.graphDenied = null;
+  await act(async () => client.invalidateQueries({ queryKey: projectKey("p1") }));
+  await settle();
+  expect(field("표시 이름").value).toBe("내 단계");
+  await click(button("저장"));
+  expect(savedDefinition().stages[0].name).toBe("내 단계");
 });
 
 it("compares only changed text by stage id with the immediately preceding revision", async () => {
@@ -385,6 +430,7 @@ const phase = (kind: string, stage = "implement", round = 1) => ({ kind, stage, 
 it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, string | null, string?]>([
   ["고치는 중 (2번째)", "fixing", {}, [step("implement", "started", 2), step("review", "waiting", 0)], "리뷰", null, "단계0/2"],
   ["심사 중", "reviewing", { board_stage: "review" }, [step("implement", "passed"), step("review", "started")], "끝남", null, "단계1/2"],
+  ["준비됨 · 배정 기다림", "seat", { status: "ready", board_stage: "$todo", pending: { reason: "seat", stage: null, text: "배정을 기다려요" } }, [], "시작 전", "배정을 기다려요", null],
   ["자리 기다림", "seat", { pending: { reason: "seat", stage: "review", text: "시작할 자리가 나기를 기다려요" } }, [step("implement", "passed"), step("review", "reserved", 0)],
     "리뷰", "시작할 자리가 나기를 기다려요", "단계1/2"],
   ["앞선 일감 기다림", "needs", { status: "waiting", board_stage: "$todo", pending: { reason: "needs", stage: null, text: "앞선 일감을 기다려요 · #1" } }, [],
@@ -413,6 +459,22 @@ it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, 
   expect(container.querySelector('[data-board-card="a"] time')?.textContent).toBe(time);
   expect(["item-title", "item-now", "item-next", "item-why"].map(shown)).toEqual(["#11376 설계 리뷰: 대시보드", label + time, next, why]);
   expect(folds().map((fold) => fold.textContent)).toEqual(summary ? [summary] : []);
+});
+
+it("rejects late completion and evidence after a newer live item reaches the open board", async () => {
+  await openItem({ revision: 2 }, { stages: [step("implement", "started")] });
+  server.items = [projectItemFixture({ revision: 3, title: "다시 심사", board_stage: "review", phases: [phase("reviewing", "review")] })];
+  server.detail = { stages: [step("implement", "passed"), step("review", "started")] };
+  await change("project_item", "a", 3);
+  await settle();
+  expect(folds()[0].textContent).toBe("단계1/2");
+  server.items = [projectItemFixture({ revision: 1, status: "done", board_stage: "$done", phases: [phase("done")] })];
+  server.detail = { stages: [step("implement", "passed")], acceptance: [{ id: "old", text: "예전 기준" }] };
+  await change("project_item", "a", 1);
+  await settle();
+  expect(columns()).toEqual({ 리뷰: ["a"] });
+  expect(shown("item-title")).toBe("다시 심사");
+  expect(folds().map(fold => fold.textContent)).toEqual(["단계1/2"]);
 });
 
 it("keeps parallel review and CI on the server clock and shows elapsed times for completed stages", async () => {
