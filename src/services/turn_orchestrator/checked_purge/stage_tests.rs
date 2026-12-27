@@ -7,7 +7,6 @@ use crate::services::cluster::attachment_transfer::uploads::Upload;
 use std::time::SystemTime;
 
 const TOKEN: &str = "checked-purge";
-const GENERATION: u64 = 5;
 
 const CHANGES: [&str; 12] = [
     "unchanged",
@@ -30,23 +29,8 @@ fn ctx(token: &str) -> QueuePersistenceContext {
 
 fn human(id: u64, text: &str) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: GENERATION,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: vec![SourceMessageQueuedGeneration::user_instruction(
-            MessageId::new(id),
-            GENERATION,
-        )],
-        source_text_segments: Vec::new(),
-        text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..crate::services::turn_orchestrator::queued_head::root_test_support::human(id, 7, text)
     }
 }
 

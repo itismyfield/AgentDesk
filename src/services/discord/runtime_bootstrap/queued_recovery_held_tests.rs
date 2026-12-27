@@ -42,15 +42,12 @@ fn queue_path(shared: &SharedData, channel: ChannelId, ext: &str) -> std::path::
 }
 
 async fn save_queue(shared: &SharedData, channel: ChannelId, source: u64) {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let handle = ChannelMailboxRegistry::default().handle(channel);
     let (path, namespace) =
         crate::services::turn_orchestrator::v2_queue(&context(shared, channel), channel).unwrap();
     handle.v2_adopt(path, namespace).await.unwrap();
-    let original = serde_json::from_value(serde_json::json!({
-        "author_id": 7, "message_id": source, "source_message_ids": [source],
-        "channel_id": channel.get(), "queued_generation": 5, "text": format!("input {source}"),
-    }))
-    .unwrap();
+    let original = queue_item(channel.get(), source, 7, 5, format!("input {source}"));
     handle
         .v2_admit_ticket(original, format!("t-{source}"))
         .await

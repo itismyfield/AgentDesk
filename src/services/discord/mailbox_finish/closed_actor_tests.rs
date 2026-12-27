@@ -63,11 +63,8 @@ async fn refused_wrapper_request_runs_no_follow_up() {
 }
 
 fn original(channel: ChannelId, id: u64) -> PendingQueueItem {
-    serde_json::from_value(serde_json::json!({
-        "author_id":7,"message_id":id,"channel_id":channel.get(),
-        "source_message_ids":[id],"queued_generation":1,"text":format!("original {id}")
-    }))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel.get(), id, 7, 1, format!("original {id}"))
 }
 
 #[tokio::test]

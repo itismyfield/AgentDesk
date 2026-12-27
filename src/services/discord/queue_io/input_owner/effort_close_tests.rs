@@ -35,9 +35,8 @@ async fn waiting(
 }
 
 async fn user(handle: &ChannelMailboxHandle, channel: u64, id: u64) {
-    let user = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
-        "source_message_ids":[id],"queued_generation":7,"text":format!("user-{id}")}))
-    .unwrap();
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    let user = queue_item(channel, id, 7, 7, format!("user-{id}"));
     handle
         .v2_admit_ticket(user, format!("user-{id}"))
         .await

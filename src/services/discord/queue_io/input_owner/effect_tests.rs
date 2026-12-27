@@ -143,6 +143,7 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
 
     const TEXT: &str = "앞에 남을 첫 질문";
     async fn check(kind: HostKind, provider: ProviderKind, channel: u64, enabled: bool) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
         let case = format!("{kind:?} {provider:?} hold={enabled}");
         let parent = enabled.then_some(9_307_099);
         let rig = Rig::open(kind, provider.clone(), channel, parent).await;
@@ -159,11 +160,7 @@ async fn owned_first_prompt_without_delivery_keeps_the_same_front() {
             .await
             .unwrap();
         let message = channel + 100;
-        let original = serde_json::from_value(json!({
-            "author_id":7,"channel_id":channel,"message_id":message,
-            "source_message_ids":[message],"queued_generation":1,"text":TEXT
-        }))
-        .unwrap();
+        let original = queue_item(channel, message, 7, 1, TEXT);
         mailbox
             .v2_admit_ticket(original, "original".into())
             .await
