@@ -91,7 +91,9 @@ def say(text, kind="agent_message_chunk"):
     update(kind, content={"type": "text", "text": text})
 
 def answer(text):
-    if text.startswith("pauses"):
+    if text.startswith("recall"):
+        say("previous: " + (order(session) or "empty"))
+    elif text.startswith("pauses"):
         say("before the pause")
         update("tool_call", toolCallId="call", title="pwd", kind="execute", status="in_progress")
         while order("hold"):
@@ -131,6 +133,8 @@ while line := stdin.readline():
         with open(at("prompts"), "a") as prompts:
             prompts.write(text[:20] + "\n")
         answer(text)
+        with open(at(session), "w") as memory:
+            memory.write(text)
         result = {"stopReason": "end_turn"}
     elif "id" not in frame:
         continue
@@ -191,20 +195,28 @@ impl Rig {
     }
 
     async fn prepare(&self, request: &ProviderTurnRequest) -> Result<Placement, ProduceFailure> {
+        let resume = self.selector().await.is_some();
+        self.prepare_with(request, Some(resume)).await
+    }
+
+    async fn prepare_with(
+        &self,
+        request: &ProviderTurnRequest,
+        resume: Option<bool>,
+    ) -> Result<Placement, ProduceFailure> {
         let transition =
             UnplacedLease::try_acquire(&self.transition, ChannelId::new(self.channel)).unwrap();
-        let resume = self.selector().await.is_some();
         let (placement, _) = prepare_recorded(
             &self.root,
             &self.pool,
             (self.channel, self.channel),
             (&self.session_key(), &self.owner.discord_token_hash),
-            (request, Some(resume)),
+            (request, resume),
             ProviderExecutionContext::default(),
             (&transition, (&self.gate, self.epoch)),
         )
         .await?;
-        assert_eq!(placement.resumes(), resume);
+        assert_eq!(placement.resumes(), resume == Some(true));
         Ok(placement)
     }
 
@@ -388,7 +400,7 @@ impl Log {
 }
 
 fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
-    settled_turn(Dialect::Agy, first, async |rig: &Rig, log: Log| {
+    settled_turn(Dialect::Agy, first, async |rig: &mut Rig, log: Log| {
         check(rig, log).await;
         assert_eq!(rig.world.lock().unwrap().sessions.len(), 1);
     });
@@ -396,13 +408,13 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
 
 fn official_turns(check: impl AsyncFn(&Rig, Log)) {
     for dialect in [Dialect::Claude, Dialect::Codex] {
-        settled_turn(dialect, "one", async |rig: &Rig, log: Log| {
+        settled_turn(dialect, "one", async |rig: &mut Rig, log: Log| {
             check(rig, log).await
         });
     }
 }
 
-fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
+fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&mut Rig, Log)) {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
     let root = runtime_root.path().to_owned();
     let _enabled = steering_tests::enable();
@@ -467,7 +479,7 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&Rig, Log
             owner.provider = dialect.id().into();
             owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
             owner.runtime_root = root.display().to_string();
-            let rig = Rig {
+            let mut rig = Rig {
                 dialect,
                 channel,
                 epoch: gate.acquired(),
@@ -524,7 +536,7 @@ fn settled_turn(dialect: Dialect, first: &str, check: impl AsyncFnOnce(&Rig, Log
             };
             assert_eq!(rig.texts(), [answer]);
             record_custody_scan(&root, [channel]);
-            check(&rig, log).await;
+            check(&mut rig, log).await;
             running.abort();
         };
         await_within(turns, WAIT_CAP).await;
@@ -647,6 +659,82 @@ fn prepare_recorded_still_refuses_an_open_foreground_journal_pg() {
         assert!(matches!(refused, Err(ProduceFailure::Unsent(reason))
             if reason == "agy recorded execution is still unsettled"));
         assert_eq!(log.sent(), (0, 1));
+    });
+}
+
+#[test]
+fn claude_clear_unconfirmed_before_restart_starts_fresh_only_after_exit_pg() {
+    use crate::db::dispatched_sessions::{
+        hosted_execution::HostedLookupKey, provider_resume_fence,
+    };
+    use crate::services::agy_acp::relay::SOCKET;
+
+    settled_turn(Dialect::Claude, "one", async |rig: &mut Rig, log: Log| {
+        let old = rig.selector().await.unwrap();
+        let HostedLookupKey::Canonical { provider, identity } =
+            lookup(&rig.owner, SessionIdentityKind::DiscordChannel)
+        else {
+            unreachable!()
+        };
+        let fence = provider_resume_fence::set_for_channel_pg(
+            &rig.pool,
+            provider,
+            identity,
+            &rig.session_key(),
+        )
+        .await
+        .unwrap();
+        let bound = stored(&rig.pool, &rig.owner).await;
+        let socket = log.0.join(SOCKET);
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let close = agy_acp::close_relay(&bound).await;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(close.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+
+        rig.gate.lost();
+        rig.epoch = rig.gate.acquired();
+        boot_recovery::scan_journal_custody(&ProviderKind::Claude).unwrap();
+        rig.recover().await;
+        let saved = provider_resume_fence::load_for_owner_pg(&rig.pool, &rig.owner)
+            .await
+            .unwrap();
+        assert_eq!(saved, Some(fence));
+        let resume = saved.is_none().then_some(rig.selector().await.is_some());
+        let first = rig.request("recall");
+        for down in [true, false] {
+            rig.world.lock().unwrap().down = down;
+            let held = rig.prepare_with(&first, resume).await;
+            assert!(matches!(held, Err(ProduceFailure::Unsent(_))));
+            assert_eq!(rig.received(), ["one"]);
+        }
+        rig.end(&log).await;
+        assert_eq!(
+            stored(&rig.pool, &rig.owner).await.state,
+            HostedState::Bound
+        );
+        assert!(registry::agy_process_ended(&bound));
+        let placement = rig
+            .prepare_with(&first, resume)
+            .await
+            .expect("first input after clear must start once the old execution is gone");
+        let fresh = rig.serve(&placement);
+        rig.deliver(&first, placement, rig.channel + 11).await;
+        let new = rig.selector().await.unwrap();
+        assert_ne!(new, old);
+        assert!(
+            provider_resume_fence::load_for_owner_pg(&rig.pool, &rig.owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        rig.send("recall again", rig.channel + 12).await.1.unwrap();
+        assert_eq!(rig.selector().await.as_deref(), Some(new.as_str()));
+        assert_eq!(rig.received(), ["one", "recall", "recall again"]);
+        assert_eq!(
+            rig.texts(),
+            ["answer to one", "previous: empty", "previous: recall"]
+        );
+        rig.end(&fresh).await;
     });
 }
 

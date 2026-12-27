@@ -9,8 +9,6 @@ mod owner_input;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
 use crate::services::turn_host::recheck_cold_dispatch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) use owner_input::hand_busy;
 #[cfg(unix)]
 pub(in crate::services::discord) use owner_input::{
     OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
@@ -169,14 +167,6 @@ fn execute_inner(
     #[cfg(not(unix))]
     if let Some(owner) = owner {
         match owner {}
-    }
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    match owner_input::take(&turn) {
-        Some(owner_input::Taken::Done(result)) => return result,
-        Some(owner_input::Taken::Launch(launch)) => {
-            return launch.finish(|| drive(turn, sender)).0;
-        }
-        None => {}
     }
     drive(turn, sender).map_err(Into::into)
 }

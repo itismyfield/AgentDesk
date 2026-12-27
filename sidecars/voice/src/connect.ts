@@ -52,7 +52,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   const work = results(binding, read, say)
   let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
-  let joined = false, left = false, polling = false, clarifying = false
+  let joined = false, left = false, polling = false, clarifying = 0
   let speech = Promise.resolve(), noticeAudio: Buffer | undefined
   let conversation: AbortController | undefined
   function request(path: string, body?: unknown, signal?: AbortSignal) {
@@ -82,10 +82,13 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (!valid()) return
       const play = player.stream(generation, ownerId)
       try {
-        const result = await synthesize(scope, speaker, config, text, io, undefined, clip => { if (valid()) play(clip) })
+        const result = await synthesize(scope, speaker, config, text, io, undefined, clip => { if (valid()) play(clip) }, () => valid() && play.current())
         if ('clip' in result && valid()) {
           if (text === notice) noticeAudio = result.clip.pcm16
-        } else if (valid()) failed()
+        } else if ('error' in result && valid() && play.current()) {
+          failed()
+          if (result.unspoken) await send('notify', text).catch(() => {})
+        }
       } finally { if (valid()) play.close() }
     }).catch(failed)
   }
@@ -104,6 +107,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const id = await send('command', p.content)
       db.prepare("UPDATE voice_requests SET state='sent', message=? WHERE ref=?").run(id, p.ref)
       work.track(id)
+      if (!p.id) say('찾아볼게요.')
     } catch { say(unknown); failed() }
   }
   async function close(p: Pending) {
@@ -144,8 +148,11 @@ export function connectVoice(input: Binding, ports: Ports) {
       const play = player.stream(generation, ownerId)
       try {
         const result = await answer(scope, u, config, io, clip => { if (valid()) play(clip) },
-          ports.split, request.signal, player.history())
-        if (valid() && !request.signal.aborted && result.audio !== 'ready') failed()
+          ports.split, request.signal, player.history(), valid)
+        if (valid() && !request.signal.aborted && result.audio !== 'ready') {
+          failed()
+          if (result.unspoken) await send('notify', result.unspoken).catch(() => {})
+        }
       } finally { if (valid()) play.close() }
       return
     }
@@ -181,9 +188,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     player.classified('stop', generation, ownerId)
   }
   function clarify() {
-    if (!valid()) return
-    say(clarifying ? '이번에도 확실하지 않아서 아무것도 하지 않았어요.' : '잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
-    clarifying = !clarifying
+    if (!valid() || clarifying >= 2) return
+    say(clarifying++ ? '이번에도 확실하지 않아서 아무것도 하지 않았어요.' : '잘 못 들었어요. 한 번만 다시 말씀해 주세요.')
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
   const receiveAudio = listen<Instruction | 'clarify' | undefined>(ownerId, {
@@ -213,7 +219,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     clarify,
     accept(turn, intent) {
       if (intent === 'clarify') { hush(); return clarify() }
-      clarifying = false
+      if (intent && valid()) clarifying = 0
       void accept(turn, intent).catch(failed)
     },
   }, ports.models)

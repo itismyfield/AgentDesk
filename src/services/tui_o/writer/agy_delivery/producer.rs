@@ -367,8 +367,8 @@ pub async fn prepare_recorded(
     let mut source = None;
     let mut selector = None;
     if let HostedRecord::Known(record) = &current.record {
-        let recorded = record.source_ref.initial_source.is_some();
-        if (dialect.streams() && resume.is_some()) || (!dialect.streams() && recorded) {
+        let initial = &record.source_ref.initial_source;
+        if (dialect.streams() && resume.is_some()) || (!dialect.streams() && initial.is_some()) {
             selector = current
                 .provider_session_ids(pool)
                 .await?
@@ -377,40 +377,36 @@ pub async fn prepare_recorded(
         }
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
-            if !record
+            let unsettled = "agy recorded execution is still unsettled";
+            record
                 .location
                 .as_ref()
-                .is_some_and(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
-                || !can_reattach(root, channel, nonce, selector.is_none(), record)
-            {
-                return Err("agy recorded execution is still unsettled".into());
-            }
+                .filter(|at| at.is_at(endpoint.location_fields(), &endpoint.session_name))
+                .ok_or(unsettled)?;
             let expected = record.clone();
-            match tokio::task::spawn_blocking(move || {
+            let live = match tokio::task::spawn_blocking(move || {
                 registry::CoreExecution::of(&expected).map(|core| core.liveness())
             })
             .await
             .map_err(problem)?
             {
-                Some(HostLiveness::Live) => {
-                    execution_nonce = nonce;
-                    source = Some(
-                        record
-                            .source_ref
-                            .initial_source
-                            .clone()
-                            .ok_or("agy relay source is missing")?,
-                    );
-                }
-                Some(HostLiveness::DeadOrAbsent) => {
-                    if let Some(spec) = relay_spec(record) {
-                        spec.report_ended(selector.as_deref());
-                    }
-                    current = retire(pool, &current, record).await?;
-                }
+                Some(HostLiveness::Live) => true,
+                Some(HostLiveness::DeadOrAbsent) => false,
                 Some(HostLiveness::ProbeError) | None => {
                     return Err("agy recorded server or process is unverified".into());
                 }
+            };
+            if !can_reattach(root, channel, nonce, live && selector.is_none(), record) {
+                return Err(unsettled.into());
+            }
+            if live {
+                execution_nonce = nonce;
+                source = Some(initial.clone().ok_or("agy relay source is missing")?);
+            } else {
+                if let Some(spec) = relay_spec(record) {
+                    spec.report_ended(selector.as_deref());
+                }
+                current = retire(pool, &current, record).await?;
             }
         }
     } else if !matches!(current.record, HostedRecord::Legacy) {

@@ -130,7 +130,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
         enqueue(clip)
         open = clip.stream !== 'end'
         if (!open) id = ++serial
-      }, { close() { if (open) enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); open = false; closed = true } })
+      }, { current: () => !closed && current === revision, close() { if (open) enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); open = false; closed = true } })
     },
     playing: () => current()?.text ?? '',
     speechDecision(source: number, userId: string, id: number, decision: SpeechDecision) {

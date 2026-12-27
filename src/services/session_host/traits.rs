@@ -30,17 +30,6 @@ impl SessionProcesses {
     }
 }
 
-pub trait RecordedExecution: Send {
-    #[cfg(unix)]
-    fn retired_ended(&self) -> bool;
-    fn working_dir(&self) -> Option<PathBuf>;
-    fn presence(&self) -> Option<HostPresence>;
-    fn kept_dir(&self) -> Option<Option<PathBuf>>;
-    #[cfg(unix)]
-    fn keeps_turn_target(&self) -> bool;
-    fn capture(&self, history_lines: u32) -> Option<Captured>;
-}
-
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", content = "error", rename_all = "snake_case")]

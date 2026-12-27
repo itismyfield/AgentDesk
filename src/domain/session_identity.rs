@@ -14,6 +14,19 @@ pub struct PaneEpoch {
     pub physical: [String; 5],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingCause {
+    Startup,
+    Resume,
+    Clear,
+    Compact,
+    Continuation,
+    Fork,
+    SameSessionVerified,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionIdentity {
     pub provider_from_key: Option<String>,

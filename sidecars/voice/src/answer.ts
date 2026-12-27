@@ -2,7 +2,7 @@ import { answerOutputLimit, measuredUsage, modelConfig, type InteractionRequest,
 import type { VoiceScope, Utterance } from './classify.ts'
 import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 
-export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number }
+export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; unspoken?: string }
 const segmenter = new Intl.Segmenter('ko', { granularity: 'sentence' })
 
 function firstSentence(text: string): string | undefined {
@@ -12,7 +12,7 @@ function firstSentence(text: string): string | undefined {
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, heard = ''): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, heard = '', canRetry = () => true): Promise<AnswerResult> {
   const config = modelConfig(settings)
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
@@ -24,7 +24,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
       if (!scope.accepts(u) || cancellation.aborted) return
       timing.firstClipMs ??= performance.now() - start
       play(clip)
-    })
+    }, canRetry)
   }
   try {
     const request: InteractionRequest = {
@@ -35,7 +35,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
     }
     const { signal, settle } = scope.begin(u, config.model, request, cancellation)
     for await (const evt of io.interaction('/v1beta/interactions', request, signal)) {
-      if (evt.type === 'error') { settle(undefined, evt.status); break }
+      if (evt.type === 'error') { settle(undefined, evt.status, evt.rejected === true && !text); break }
       if (signal.aborted || !scope.accepts(u)) break
       if (evt.type === 'text') {
         if (evt.text) timing.firstTextMs ??= performance.now() - start
@@ -56,10 +56,10 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   } catch {}
   if (!completed) generation.abort()
   const previous = first && await first
-  if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error }
+  if (previous && 'error' in previous) return { text, completed, usage, ...timing, audio: previous.error, unspoken: completed && previous.unspoken ? text : undefined }
   if (!completed || !scope.accepts(u) || requestSignal?.aborted) return { text, completed, usage, ...timing, audio: 'cancelled' }
   const remaining = text.slice(prefix.length)
   if (!remaining.trim()) return { text, completed, usage, ...timing, audio: 'ready' }
   const result = await speak(remaining)
-  return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready' }
+  return { text, completed, usage, ...timing, audio: 'error' in result ? result.error : 'ready', unspoken: 'error' in result && result.unspoken ? remaining : undefined }
 }

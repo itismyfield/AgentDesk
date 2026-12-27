@@ -697,8 +697,8 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.flag("land-two.hold");
     let server = world.serve(world::SOON);
     world.project("code", world::headless()).await;
-    for id in ["one", "two"] {
-        world.add("code", id, "초안").await;
+    for (id, title) in [("one", "첫 준비"), ("two", "A 완료 일감")] {
+        world.add("code", id, title).await;
     }
     world.steps("code", "one").await;
     world.called("land-two", 1).await;
@@ -707,10 +707,35 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.told(&[("4242", "code")]).await;
     drop(server);
     let server = world.serve(world::SOON);
+    let hidden = ["fixture", "value"].join("-");
+    let next = format!("B 완료 일감 <@42> password={hidden} {}", "가".repeat(120));
+    world.add("code", "again", &next).await;
+    world.steps("code", "again").await;
+    world.told(&[("4242", "code"), ("4242", "code")]).await;
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT content, session_key FROM message_outbox WHERE reason_code = 'project_done' ORDER BY id",
+    )
+    .fetch_all(&world.site.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].0.ends_with("마지막으로 끝난 일감: A 완료 일감"));
+    let title = rows[1].0.split_once("마지막으로 끝난 일감: ").unwrap().1;
+    assert!(title.starts_with("B 완료 일감"));
+    assert_eq!(title.chars().count(), 100);
+    assert!(!title.contains("<@42>"));
+    assert!(!title.contains(hidden.as_str()));
+    assert!(
+        rows.iter()
+            .all(|(_, key)| key.starts_with("project:code:done:"))
+    );
+    assert_ne!(rows[0].1, rows[1].1);
     world.project("followup", world::headless()).await;
     world.add("followup", "three", "초안").await;
     world.steps("followup", "three").await;
-    world.told(&[("4242", "code"), ("4242", "followup")]).await;
+    world
+        .told(&[("4242", "code"), ("4242", "code"), ("4242", "followup")])
+        .await;
     world.close(server).await;
 }
 

@@ -174,13 +174,8 @@ async fn ended(
     let HostedRecord::Known(record) = found.record else {
         return Err(unconfirmed());
     };
-    let at = record.location.as_ref().ok_or_else(unconfirmed)?;
-    if target["execution_nonce"] != record.execution_nonce
-        || target["owner"] != record.owner.logical_key
-        || target["root"] != at.socket_addr
-        || target["host"] != at.host
-        || record.owner.provider != "claude"
-    {
+    record.location.as_ref().ok_or_else(unconfirmed)?;
+    if !record.holds_target(target) || record.owner.provider != "claude" {
         return Err("native terminal execution superseded".into());
     }
     match execution_end(*record).await {

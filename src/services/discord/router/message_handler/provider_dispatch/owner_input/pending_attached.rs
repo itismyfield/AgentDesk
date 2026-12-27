@@ -1,7 +1,7 @@
 use crate::services::claude_tui::owner_input::Lineage;
 use serde_json::Value;
 
-pub(in crate::services::discord::router::message_handler::provider_dispatch) fn admits(
+pub(super) fn admits(
     wanted: &Lineage,
     lineage: &Lineage,
     attempt: &Value,

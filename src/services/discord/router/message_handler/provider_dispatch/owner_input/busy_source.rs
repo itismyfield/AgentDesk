@@ -5,7 +5,7 @@ pub(super) fn bound_codex_hosted(
     provider: &ProviderKind,
     host: &TurnHost,
     session: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<(String, String)> {
     let TurnHost::Hosted(plan) = host else {
         return None;
     };
@@ -18,7 +18,7 @@ pub(super) fn bound_codex_hosted(
     let native = binding
         .session_id
         .filter(|native| !native.trim().is_empty())?;
-    Some((binding.output_path, Some(native)))
+    Some((binding.output_path, native))
 }
 
 pub(super) async fn survived_restart(

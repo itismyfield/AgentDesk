@@ -14,7 +14,7 @@ use super::model::{
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 pub use super::traits::CoreEngineUsability;
-use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
+use super::traits::{Captured, InteractiveSessionHost};
 #[cfg(unix)]
 use super::{
     HostedEndpointId, HostedExecutionReader, HostedPaneEvidence, HostedPaneReading, ServerWitness,
@@ -45,7 +45,6 @@ pub(super) struct Registered {
     default_socket: fn() -> Option<PathBuf>,
     #[cfg(unix)]
     open: fn(&Path) -> Opened,
-    choice_windows: bool,
     pub(super) codex_args: &'static [&'static str],
     list_args: &'static [&'static str],
     #[cfg(unix)]
@@ -104,7 +103,6 @@ const HOSTS: &[Registered] = &[
             let hc = |at: &Path| core_binary("hc", at);
             Ok(Some(Box::new(HerdrCoreHost::new(socket.into(), hc))))
         },
-        choice_windows: true,
         codex_args: &["-c", "tui.animations=false"],
         list_args: &["ls"],
         #[cfg(unix)]
@@ -124,7 +122,6 @@ const HOSTS: &[Registered] = &[
             let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
             Ok(Some(Box::new(RexHost::new(binary, socket.into()))))
         },
-        choice_windows: true,
         codex_args: &[],
         list_args: &["--autostart=false", "ls"],
         #[cfg(unix)]
@@ -275,7 +272,7 @@ fn run_install(_: &str, _: Duration) -> Result<(), String> {
 }
 
 pub fn reports_choice_windows(kind: HostKind) -> bool {
-    registered(kind).is_some_and(|host| host.choice_windows)
+    registered(kind).is_some()
 }
 
 pub fn takes_turns(kind: HostKind, _: &ProviderKind) -> bool {
@@ -431,20 +428,16 @@ pub struct CoreExecution {
     pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
-pub fn recorded(record: &HostedExecution) -> Option<Box<dyn RecordedExecution>> {
-    Some(Box::new(CoreExecution::of(record)?))
-}
-
 #[cfg(unix)]
 pub async fn retired_ended(record: &HostedExecution) -> bool {
     if record.on_retired_host() {
         return true;
     }
 
-    let Some(execution) = recorded(record) else {
+    let Some(execution) = execution_host(record) else {
         return false;
     };
-    let ended = tokio::task::spawn_blocking(move || execution.retired_ended()).await;
+    let ended = tokio::task::spawn_blocking(move || execution.gone()).await;
     ended.unwrap_or(false)
 }
 
@@ -698,20 +691,13 @@ impl CoreExecution {
     pub fn gone(&self) -> bool {
         self.liveness() == HostLiveness::DeadOrAbsent
     }
-}
 
-impl RecordedExecution for CoreExecution {
-    #[cfg(unix)]
-    fn retired_ended(&self) -> bool {
-        self.gone()
-    }
-
-    fn working_dir(&self) -> Option<PathBuf> {
+    pub fn working_dir(&self) -> Option<PathBuf> {
         let cwd = self.host().current_working_dir(self.session());
         cwd.ok().flatten().filter(|_| !self.gone())
     }
 
-    fn presence(&self) -> Option<HostPresence> {
+    pub fn presence(&self) -> Option<HostPresence> {
         Some(self.liveness().into())
     }
 
@@ -720,11 +706,6 @@ impl RecordedExecution for CoreExecution {
             true => Some(None),
             false => self.working_dir().map(Some),
         }
-    }
-
-    #[cfg(unix)]
-    fn keeps_turn_target(&self) -> bool {
-        true
     }
 
     fn capture(&self, history_lines: u32) -> Option<Captured> {
@@ -743,23 +724,23 @@ pub fn agy_process_ended(record: &HostedExecution) -> bool {
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
-    recorded(record)?.working_dir()
+    execution_host(record)?.working_dir()
 }
 
 pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
-    recorded(record)?.kept_dir()
+    execution_host(record)?.kept_dir()
 }
 
 #[cfg(unix)]
 pub fn keeps_turn_target(record: &HostedExecution) -> bool {
-    recorded(record).is_some_and(|execution| execution.keeps_turn_target())
+    execution_host(record).is_some()
 }
 
 pub fn capture_execution(
     record: &HostedExecution,
     history_lines: u32,
 ) -> Option<(&'static str, Result<String, HostError>)> {
-    recorded(record)?.capture(history_lines)
+    execution_host(record)?.capture(history_lines)
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {

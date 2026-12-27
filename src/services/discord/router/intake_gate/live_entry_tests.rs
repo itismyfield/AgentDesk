@@ -337,7 +337,7 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
         let task = tokio::spawn(async move { read(&background, None, channel).await });
         assert!(task.await.unwrap().0.is_none());
         assert_eq!(
-            route::validate_live_channel_routing(ctx, provider, &settings, channel).await,
+            route::validate_rest_channel_routing_with_parent(&ctx.http, provider, &settings, channel, None).await.map(|_| ()),
             Err(crate::services::discord::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
         );
         assert!(!route::provider_handles_channel(ctx, provider, &settings, channel).await);
