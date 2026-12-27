@@ -398,6 +398,42 @@ async fn native_clear_marks(shared: &SharedData) {
 }
 
 #[tokio::test]
+async fn queued_states_are_marker_only() {
+    let _root = scoped_runtime_root();
+
+    for (index, state, emoji) in [
+        (0, TurnViewState::Queued, '📬'),
+        (1, TurnViewState::QueuedMerged, '📬'),
+        (2, TurnViewState::QueuedReconcile, '🔄'),
+    ] {
+        let reconciler = TurnViewReconciler::default();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let target = target_with(100_000_000_000_121 + index, 100_000_000_000_125 + index);
+        clear_persisted(target);
+        let notifications = if state == TurnViewState::Queued { 2 } else { 1 };
+        for _ in 0..notifications {
+            reconciler
+                .note_state(
+                    &shared,
+                    target,
+                    owner(34, "marker-only"),
+                    TurnViewIdentity::Test("intake-a"),
+                    state,
+                    "test_marker_only_queue_state",
+                )
+                .await;
+        }
+        assert_eq!(
+            snapshot_reactions(&reconciler, target),
+            vec![expected(emoji, "intake-a")]
+        );
+        let ops = reconciler.ops();
+        assert_eq!(ops.len(), 1, "queued state {state:?} is applied only once");
+        assert_eq!((ops[0].emoji, ops[0].add), (emoji, true));
+    }
+}
+
+#[tokio::test]
 async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original() {
     use axum::http::{Method, StatusCode, Uri};
     use axum::response::IntoResponse;
