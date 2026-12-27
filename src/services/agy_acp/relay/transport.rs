@@ -53,6 +53,7 @@ enum Request {
         header: Header,
         end: u64,
     },
+    Close(Header),
     Intent(Value),
     Accept(Action),
     Frontier,
@@ -213,6 +214,10 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
+    if let Request::Close(header) = first {
+        let closing = shared.with(move |state| state.close(&header)).await?;
+        return write(&mut socket, &Reply::Retiring(closing)).await;
+    }
     if let Request::FenceSteering {
         header,
         epoch,
@@ -285,6 +290,7 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
                     | Request::Steer(_)
                     | Request::RetireQuiet { .. }
                     | Request::Retire { .. }
+                    | Request::Close(_)
                     | Request::After(_) => Err(invalid("connection already attached")),
                 })
                 .await;
@@ -449,6 +455,10 @@ pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Res
 
 pub(crate) async fn retire_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
     retire(dir, Request::RetireQuiet { header, end }).await
+}
+
+pub(crate) async fn close(dir: &Path, header: Header) -> io::Result<bool> {
+    retire(dir, Request::Close(header)).await
 }
 
 async fn retire(dir: &Path, request: Request) -> io::Result<bool> {

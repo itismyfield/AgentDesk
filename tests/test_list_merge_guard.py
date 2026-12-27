@@ -50,7 +50,7 @@ def production_body():
 def install_guard(repo):
     scripts = repo.root / "scripts/ci"
     scripts.mkdir(exist_ok=True, parents=True)
-    for name in ("list_merge_guard.py", "list_merge.py", "statecharts_tlc.py", "rust_test_sources.py",
+    for name in ("list_merge_guard.py", "list_merge.py", "rust_test_sources.py",
                  "rust_test_relocations.py", "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py",
                  "wait_allow_entries.py"):
         source = ROOT / "scripts/ci" / name
@@ -172,39 +172,6 @@ class UnionMergeGuardTest(unittest.TestCase):
                         {REASONS: SEED[REASONS].replace("original", "theirs")})
         self.assertEqual(self.repo.merged.returncode, 0)
         self.assert_rejected("listed twice")
-
-    def test_missing_row(self):
-        path = "docs/statecharts/expected/New.tsv"
-        self.repo.merge(theirs={path: "New.cfg\tNew\t-\n"})
-        self.assertEqual(self.repo.merged.returncode, 0)
-        (self.repo.root / path).unlink()
-        self.assert_rejected("missing keys")
-
-    def test_expectations_batch_per_ref_preserves_merge_and_missing_rows(self):
-        repo = self.repo
-        directory = "docs/statecharts/expected"
-        repo.write(f"{directory}/A.tsv", "# 설명\r\nA.cfg\tA\t-\r\n")
-        repo.write(f"{directory}/nested/B.tsv", "B.cfg\tB\t-")
-        repo.base = repo.commit("two expectation files")
-        path = f"{directory}/D.tsv"
-        repo.merge({f"{directory}/C.tsv": "C.cfg\tC\t-\n"}, {path: "D.cfg\tD\t-\nE.cfg\tE\t-\n"})
-        self.assertEqual(repo.merged.returncode, 0, repo.merged.stderr)
-
-        trace = repo.root / ".git" / "trace.jsonl"
-        with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
-            result = repo.guard("--result", "HEAD")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        repo.write(path, "E.cfg\tE\t-\n")
-        missing = repo.guard()
-        self.assertEqual(missing.returncode, 1, missing.stderr)
-        self.assertIn(f"{directory}: missing keys=['D.cfg']", missing.stderr)
-
-        calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
-                 if event["event"] == "start"]
-        self.assertEqual([args[-1] for args in calls if "show" in args], [])
-        reads = ["batch" if "cat-file" in args else "expectations" for args in calls
-                 if ("cat-file" in args and "--batch" in args) or ("ls-tree" in args and args[-1] == directory)]
-        self.assertEqual(reads, ["batch"] + ["expectations", "batch"] * 4)
 
     def test_duplicate_wait_allowlist_row(self):
         wait = "scripts/ci/test_wait_allowlist.txt"
@@ -453,7 +420,7 @@ class RequiredListGuardWiringTest(unittest.TestCase):
         title = "Union list merge guard and required CI contract"
         body = production_body()
         from scripts.ci.script_check_inputs import skipped_checks
-        for paths in ('["README.md"]', '["docs/statecharts/expected/Model.tsv"]', '[".gitattributes"]'):
+        for paths in ('["README.md"]', '[".gitattributes"]'):
             self.assertNotIn(title, skipped_checks({"GITHUB_EVENT_NAME": "pull_request",
                               "SCRIPT_CHECK_CHANGES_RESULT": "success", "SCRIPT_CHECK_CHANGED_FILES": paths}))
         with tempfile.TemporaryDirectory(prefix="list-wiring-") as directory:

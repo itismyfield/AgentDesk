@@ -77,6 +77,24 @@ pub(super) fn codex_hosted_home(
     }
 }
 
+#[cfg(unix)]
+pub fn official_env(
+    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
+    channel: u64,
+    compact_token_limit: Option<u64>,
+) -> Result<Vec<(String, String)>, String> {
+    let home = codex_hosted_home(overlay).ok_or("no Codex home")?;
+    let home = ("CODEX_HOME".to_owned(), home.to_string_lossy().into_owned());
+    let compact = compact_token_limit.filter(|limit| *limit > 0).map(|limit| {
+        let config = serde_json::json!({"model_auto_compact_token_limit": limit});
+        ("CODEX_CONFIG".to_owned(), config.to_string())
+    });
+    Ok(deploy_report_env(Some(channel), Some(ProviderKind::Codex))
+        .chain([home])
+        .chain(compact)
+        .collect())
+}
+
 fn codex_resume_help(
     codex_bin: &str,
     resolution: &crate::services::platform::BinaryResolution,

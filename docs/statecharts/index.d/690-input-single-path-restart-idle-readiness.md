@@ -1,2 +1,0 @@
-key: 690-input-single-path-restart-idle-readiness
-| input-single-path / restart idle readiness (#8161 3rd leg, implementation; #8081) | `9b42e532974b4fec350b1aa7c3f59cf7b6dc8fb5` (base), `a546434370` | IdleBefore liveness and the incarnation guard mutant are expected RED | Before RED (incident), IdleAfter, LateAfter, HandoffAfter GREEN, HandoffIgnoreIncarnation RED. #8081 removed the pane check and its three configs. [Report](input-single-path/restart-idle-readiness.report.md), [design](input-single-path/restart-idle-readiness.design.md) |

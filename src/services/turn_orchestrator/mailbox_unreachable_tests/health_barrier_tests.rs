@@ -143,34 +143,6 @@ impl ChannelMailboxRegistry {
         self.insert_fixture(channel_id, handle);
     }
 
-    pub fn insert_snapshot_until_finish_for_test(
-        &self,
-        channel: ChannelId,
-        snapshot: super::ChannelMailboxSnapshot,
-    ) {
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(message) = receiver.recv().await {
-                match message {
-                    super::ChannelMailboxMsg::Snapshot { reply } => {
-                        let _ = reply.send(snapshot.clone());
-                    }
-                    super::ChannelMailboxMsg::FinishTurnIfMatches { reply, .. } => {
-                        receiver.close();
-                        drop(reply);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        });
-        let handle = ChannelMailboxHandle {
-            sender,
-            recovery_done: Arc::new(RecoveryDoneSignal::new()),
-        };
-        self.insert_fixture(channel, handle);
-    }
-
     #[cfg(unix)]
     pub fn insert_silent_for_test(&self, channel_id: ChannelId) {
         let (sender, mut receiver) = mpsc::unbounded_channel();

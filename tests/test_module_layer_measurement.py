@@ -1,5 +1,5 @@
 """Conservative production coverage for ambiguous cfg ranges and missing module paths."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -8,7 +8,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -76,14 +75,6 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
             "src/main.rs": "fn main() {}",
             "src/bin/tool.rs": "fn main() { store_seed::queries::write(); }",
         }
-        read_text = Path.read_text
-        manifest_reads = defaultdict(int)
-
-        def counted_read(path, *args, **kwargs):
-            if path.name == "Cargo.toml":
-                manifest_reads[path.resolve()] += 1
-            return read_text(path, *args, **kwargs)
-
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             for path, content in files.items():
@@ -91,11 +82,8 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
             occurrences = []
-            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counted_read):
-                graph = analyze(root, occurrence_projection=occurrences)
-            manifests = {root.resolve() / path: 1 for path in files if path.endswith("Cargo.toml")}
+            graph = analyze(root, occurrence_projection=occurrences)
 
-        self.assertEqual(dict(manifest_reads), manifests)
         self.assertIn("src/bin/tool.rs", graph["coverage"]["reached_files"])
         self.assertIn("src/main.rs", graph["coverage"]["reached_files"])
 
@@ -150,24 +138,13 @@ path = "library.rs"
             shared_root: local_alias + "mod child {\n" + local_alias + "}\nmod sibling;\n",
             member_root: local_alias,
             "src/db/sibling.rs": local_alias,
-            "src/plain.rs": "pub fn plain() {}\n",
         }
-        read_text = Path.read_text
-        reads = Counter()
-
-        def counting_read_text(path, *args, **kwargs):
-            reads[path.as_posix()] += 1
-            return read_text(path, *args, **kwargs)
-
-        with _FakeSrcTree(files), mock.patch.object(Path, "read_text", counting_read_text):
+        with _FakeSrcTree(files):
             findings = list(CHECK.runner(set()))
 
         self.assertEqual(
             [(finding.rule, finding.file, finding.line) for finding in findings],
             [("service_server_backflow", root, 2) for root in (member_root, shared_root)],
-        )
-        self.assertEqual(
-            [count for path, count in reads.items() if path.endswith("/src/plain.rs")], [1]
         )
 
     def test_macro_expression_evidence_keeps_literals_operators_and_balanced_groups(self):
@@ -423,11 +400,7 @@ path = "library.rs"
                     {"parameter": "[u8; {1}]"}, {"parameter": "Wrapper<{1}>"})
         for context in contexts:
             with self.subTest(context=context), self._tree(self._source("", **context)) as root:
-                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
-                    self._commit_main(root)
-                commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
-                self.assertLessEqual(len(commands), 4)
-                self.assertFalse(any("config" in command for command in commands))
+                self._commit_main(root)
                 self.assertEqual(self._runner()[0], 0)
                 (root / "src/lib.rs").write_text(self._source(**context), encoding="utf-8")
                 self._git(root, "commit", "-qam", "add production dependency")

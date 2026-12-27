@@ -4,7 +4,7 @@ use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
 async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
-    use super::super::config::update_channel_fast_mode;
+    use super::super::config::{update_channel_fast_mode, update_channel_model_override};
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let discord = Recorder::start().await;
@@ -14,13 +14,15 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     let channel = ChannelId::new(868801);
     let provider = ProviderKind::Codex;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+    let _unhosted = crate::config::session_hosts::force_for_test(None, &[]);
     update_channel_fast_mode(&shared, token, channel, &provider, true, channel)
         .await
         .unwrap();
-    shared.overrides.model_session_reset_pending.insert(channel);
-    sync_session_reset_pending(&shared, channel);
+    update_channel_model_override(&shared, token, channel, &provider, Some("gpt-5.5".into()))
+        .await
+        .unwrap();
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
 
     for _ in 0..3 {
         reset_provider_session_if_pending(
@@ -39,7 +41,6 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     let notice = &notices[0];
     assert!(notice.contains("다음 세션"), "{notice}");
     assert!(!notice.contains("reset pending"), "{notice}");
-    assert!(!shared.overrides.session_reset_pending.contains(&channel));
     let saved = crate::services::discord::settings::load_bot_settings(token);
     assert!(saved.channel_fast_mode_reset_pending.is_empty());
     assert!(saved.channel_fast_modes[&channel.to_string()]);

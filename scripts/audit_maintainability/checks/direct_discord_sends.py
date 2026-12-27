@@ -26,7 +26,6 @@ ALLOWED_PARENTS = (
     "src/services/discord/outbound",
     "src/services/message_outbox.rs",
     "src/services/discord/http",
-    "src/services/discord/http.rs",
 )
 
 _METHOD_NAMES = ("send_message", "send_files", "edit_message", "create_message")

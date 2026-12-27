@@ -29,7 +29,7 @@ mod pane_state;
 #[cfg(unix)]
 mod recover;
 pub mod surface_policy;
-pub(crate) mod terminal_choice;
+pub mod terminal_choice;
 pub mod thread_host;
 pub mod thread_launch;
 #[cfg(unix)]

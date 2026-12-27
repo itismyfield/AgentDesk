@@ -40,8 +40,14 @@ pub(super) fn resume_offset(channel: u64, source: &SourceId) -> Result<Option<u6
     let path = source.path.display();
     let cursors =
         (store.peek_cursors(channel)).map_err(|error| format!("O cursors of {path}: {error:?}"))?;
-    crate::services::tui_o::writer::claude_resume_offset(&cursors, source)
-        .map_err(|error| format!("O cursor of {path}: {error}"))
+    let read = crate::services::tui_o::writer::claude_resume_offset(&cursors, source)
+        .map_err(|error| format!("O cursor of {path}: {error}"))?;
+    Ok(read.or_else(|| {
+        use crate::services::session_host::terminal_choice::streamed_until;
+        let ended = streamed_until(channel, &source.session_id, &source.path)?;
+        let length = std::fs::metadata(&source.path).ok()?.len();
+        (length == ended).then_some(ended)
+    }))
 }
 
 pub(crate) fn resumed_start(
