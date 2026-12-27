@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::tui_o::shadow::identity::record_is_compact_summary;
+use crate::services::tui_prompt_dedupe::is_codex_context_record;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -14,6 +15,19 @@ pub struct MembershipReceipt {
     row_digest: String,
 }
 impl MembershipReceipt {
+    pub fn codex_user(value: &Value) -> bool {
+        let p = &value["payload"];
+        value["type"] == "response_item"
+            && p["type"] == "message"
+            && p["role"] == "user"
+            && !is_codex_context_record(p)
+    }
+
+    pub fn codex_row(start: u64, line: &[u8]) -> (String, String) {
+        let digest = line_digest(line);
+        (format!("{start}:{digest}"), digest)
+    }
+
     pub fn identity(&self) -> (&str, &Ticket) {
         (&self.namespace, &self.ticket)
     }
@@ -36,6 +50,10 @@ pub fn exact_hashes(body: &str) -> Vec<String> {
     }
     hashes
 }
+fn line_digest(line: &[u8]) -> String {
+    let digest = Sha256::new().chain_update(line).chain_update(b"\n");
+    format!("{:x}", digest.finalize())
+}
 pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
     if record_is_compact_summary(value) {
         return None;
@@ -47,22 +65,15 @@ pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact
         kind: kind.into(),
         range,
         hashes,
-        digest: row_digest(line),
+        digest: line_digest(line),
     })
-}
-
-fn row_digest(line: &[u8]) -> String {
-    let mut digest = Sha256::new();
-    digest.update(line);
-    digest.update(b"\n");
-    format!("{:x}", digest.finalize())
 }
 
 impl Fact {
     pub(super) fn rollout(line: &[u8], range: (u64, u64), hash: String) -> Self {
-        let digest = row_digest(line);
+        let (row, digest) = MembershipReceipt::codex_row(range.0, line);
         Self {
-            row: format!("{}:{digest}", range.0),
+            row,
             kind: "user".into(),
             range,
             hashes: vec![hash],

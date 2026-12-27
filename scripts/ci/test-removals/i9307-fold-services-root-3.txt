@@ -1,0 +1,5 @@
+adk-engine services::turn_cancel_finalizer::tests::text_stop_finalizer_uses_stable_surface_labels | removed | #9307 #11789 중단 명령 라벨을 반복 대조한다. 실제 취소 이벤트의 필드와 무효 취소 판정은 남긴다.
+adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::cancel_if_user_message_* | removed | #9307 #11789 제품에서 사라진 메시지 ID 취소 분기를 시험 전용 호출로만 실행한다. 현재 토큰과 동시 취소 회귀는 남긴다.
+adk-runtime services::tui_prompt_control::tests::splitting_the_primitive_leaves_the_claude_lowercasing_contract_intact | removed | #9307 #11789 사라진 내부 분리 함수가 버릴 인자까지 반환하는지 확인했다. 명령 분류와 Codex 인자 보존은 남긴다.
+adk-runtime services::tui_turn_state::tests::* | removed | #9307 #11789 모드 이름과 닫는 괄호를 내부 함수로 반복 대조한다. 잘린 JSONL과 입력 가능 여부는 실제 파일로 확인한다.
+adk-runtime services::turn_summary_line::tests::* | removed | #9307 #11789 푸터의 경과 시간과 날짜, 백분율 문구를 값만 바꾸어 대조하거나 시험용 정규식 자체를 검증한다. 모델 필드 삽입 방지와 공급자 오류 판정은 남긴다.

@@ -29,11 +29,10 @@ impl From<String> for RelayFailure {
 }
 
 pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool {
-    let transport = match error {
-        RelayFailure::Status(425) => return true,
-        RelayFailure::Status(502..=504) | RelayFailure::Transport(_) => true,
-        RelayFailure::Status(_) | RelayFailure::Other(_) => false,
-    };
+    let transport = matches!(
+        error,
+        RelayFailure::Status(502..=504) | RelayFailure::Transport(_)
+    );
     let evidence = matches!(
         HookEventKind::from_path(event),
         HookEventKind::SessionStart | HookEventKind::SessionState | HookEventKind::StopFailure
