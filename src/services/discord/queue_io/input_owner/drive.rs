@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
@@ -43,7 +42,17 @@ pub async fn claim_turn(
     let claimed = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
         let claimed = owner.claim_turn(message, &front);
-        Ok(claimed.map(|front| FrontClaim(front, owner.followers(), owner.claim_number())))
+        Ok(claimed.map(|front| {
+            FrontClaim(
+                front,
+                if cfg!(windows) {
+                    Vec::new()
+                } else {
+                    owner.followers()
+                },
+                owner.claim_number(),
+            )
+        }))
     });
     claimed.await
 }
@@ -852,7 +861,7 @@ pub async fn withdraw_on_shutdown(
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "drive_tests.rs"]
 mod tests;
 

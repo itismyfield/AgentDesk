@@ -2,13 +2,10 @@
 pub mod autonomous;
 #[cfg(unix)]
 pub mod boot_recovery;
-#[cfg(unix)]
 mod live;
 pub(crate) mod plan;
-#[cfg(unix)]
 mod translate;
 
-#[cfg(unix)]
 pub use live::{LatePort, LiveReplay, LiveTransport};
 
 #[cfg(unix)]
@@ -20,9 +17,11 @@ pub use producer::{
     recorded_resume_selector, replace_quiet,
 };
 
-#[cfg(unix)]
 mod recovery;
-#[cfg(unix)]
+#[cfg(windows)]
+pub use recovery::scan_recorded_custody;
+#[cfg(test)]
+mod recorded_exit_tests;
 pub use recovery::{
     SettledInput, Unfinished, close_for_clear, custody_open, finish_live_recorded, finish_recorded,
     has_clear_work, idle_clear, idle_scan_complete, record_custody_scan, recover_custody,
@@ -248,11 +247,9 @@ pub enum Entry {
     Fresh,
 }
 
-#[cfg(unix)]
 pub type EntryPlace<'a> = (&'a std::path::Path, Option<&'a std::path::Path>);
 
 pub trait Projection {
-    #[cfg(unix)]
     fn enter_conversation(
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
@@ -263,7 +260,6 @@ pub trait Projection {
         std::future::ready(Ok(()))
     }
 
-    #[cfg(unix)]
     fn conversation_ready(
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
@@ -277,7 +273,6 @@ pub trait Projection {
 
     fn recorded_prompt_ended(&self, _: TurnLease) {}
 
-    #[cfg(unix)]
     fn steering(
         &self,
         _: &crate::services::agy_acp::relay::output::RecordedPrompt,
@@ -352,7 +347,6 @@ impl<'a> Replay<'a> {
         })
     }
 
-    #[cfg(unix)]
     pub(super) fn recover_recorded(
         root: &std::path::Path,
         gate: &'a OwnershipGate,

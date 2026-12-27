@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;

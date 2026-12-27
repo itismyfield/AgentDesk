@@ -81,12 +81,6 @@ impl ChannelStop {
         };
         let name = token.tmux_session_name();
         let stop = Self::judge_token(shared, provider, channel, handle, token, approved, name);
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        let stop = match super::judged_stop_test_support::NEXT_TARGET.with_borrow_mut(Option::take)
-        {
-            Some(target) => Self { target, ..stop },
-            None => stop,
-        };
         Ok(Some(stop))
     }
 
