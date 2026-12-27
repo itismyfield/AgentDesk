@@ -130,7 +130,7 @@ fn arrival(message: u64, author: u64, bot: bool, merge: bool) -> Intervention {
             author,
             977,
             format!("failover probe {message}"),
-            Instant::now,
+            std::time::Instant::now,
         )
     }
 }

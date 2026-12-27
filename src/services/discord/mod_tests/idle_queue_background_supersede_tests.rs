@@ -20,7 +20,7 @@ async fn add(shared: &SharedData, channel: ChannelId, ids: &[u64]) -> ChannelMai
         )
         .await
         .unwrap();
-    for id in ids {
+    for &id in ids {
         let item: PendingQueueItem = queue_item(channel.get(), id, 7, 1, format!("original {id}"));
         mailbox
             .v2_admit_ticket(item, format!("ticket-{id}"))
