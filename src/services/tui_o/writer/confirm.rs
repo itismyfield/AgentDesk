@@ -191,13 +191,12 @@ pub(super) async fn settle_notice<P: DiscordPort>(
     proof_ids: &[u64],
     notices: &NoticeState,
 ) -> (Verdict, bool) {
-    if !matches!(
-        notices.migration.as_ref().map(|snapshot| &snapshot.history),
-        Some(MigrationHistory::Fixed { .. })
-    ) {
+    let Some(MigrationHistory::Fixed { lower, upper }) =
+        notices.migration.as_ref().map(|snapshot| &snapshot.history)
+    else {
         let reason = "legacy notice history is unavailable".into();
         return (Verdict::Unresolved(reason), true);
-    }
+    };
     settle_filtered(
         port,
         channel,
@@ -209,10 +208,7 @@ pub(super) async fn settle_notice<P: DiscordPort>(
             let id = message.id;
             notices.reserved_ids.contains(&id)
                 || notices.imported.values().any(|reserved| *reserved == id)
-                || matches!(
-                    notices.migration.as_ref().map(|snapshot| &snapshot.history),
-                    Some(MigrationHistory::Fixed { lower, upper }) if *lower < id && id <= *upper
-                )
+                || (*lower < id && id <= *upper)
         },
     )
     .await

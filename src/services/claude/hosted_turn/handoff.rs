@@ -73,6 +73,7 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
+#[path = "handoff/resume.rs"]
 mod resume;
 use crate::services::claude_tui::transcript_tail::previous_transcript_path;
 use resume::{Decision, operator_claude_cwd};
@@ -817,7 +818,7 @@ impl PriorExecution<'_> {
         if nonce.is_some_and(|nonce| self.retired(nonce))
             || self.resumed_by_retired(logical, session)
         {
-            Some("herdr_retired")
+            Some("hosted_retired")
         } else if reboot_handoff && self.marked_before_boot(logical, nonce) {
             Some("host_rebooted")
         } else {
@@ -1753,7 +1754,7 @@ mod tests {
         };
         assert_eq!(
             prior.end_reason(log.logical, (Some("old-execution"), &session), true),
-            Some("herdr_retired")
+            Some("hosted_retired")
         );
         assert_eq!(
             select_session(log.channel, log.logical, None, &mut prior)

@@ -94,7 +94,6 @@ pub(super) struct Candidate<'a> {
     pub tmux_session: &'a str,
     pub bound: &'a TuiRuntimeBinding,
     pub root: &'a Path,
-    pub command_session_id: &'a str,
     pub payload_session_id: &'a str,
     pub hook: &'a HookSignal,
     pub opened: &'a io::Result<OpenedTranscript>,
@@ -121,7 +120,7 @@ impl Candidate<'_> {
         {
             return Ok(());
         }
-        let (Checked::Verified(source), _) = self.check()? else {
+        let (Checked::Verified(source), _) = self.check_path(false)? else {
             return Ok(());
         };
         if source != registered {
@@ -301,7 +300,9 @@ impl Candidate<'_> {
     }
 
     pub(super) fn reclaim(&self) -> bool {
-        let (Some(proposal), Ok((checked, true))) = (self.proposal.as_ref(), self.check()) else {
+        let (Some(proposal), Ok((checked, true))) =
+            (self.proposal.as_ref(), self.check_path(false))
+        else {
             return false;
         };
         match checked {
@@ -323,10 +324,6 @@ impl Candidate<'_> {
         let waiting =
             (history.awaiting.as_ref()).is_some_and(|w| w.session != self.payload_session_id);
         prompt && complete && waiting
-    }
-
-    fn check(&self) -> io::Result<(Checked, bool)> {
-        self.check_path(false)
     }
 
     fn check_path(&self, refresh: bool) -> io::Result<(Checked, bool)> {
@@ -443,8 +440,7 @@ pub(crate) fn observe_current_claude_hook_with(
         return Ok(false);
     };
     let opened = source_verify::observe_transcript(&payload_path);
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     let key = PromptKey::new("claude", session_id);
     let Some((tmux, binding)) = AdoptSkip::bound_pane(&state, &key, skip) else {
         return Ok(false);
@@ -489,7 +485,6 @@ pub(crate) fn observe_current_claude_hook_with(
         tmux_session: &tmux,
         bound: &bound,
         root,
-        command_session_id: session_id,
         payload_session_id: session_id,
         hook,
         opened: &opened,

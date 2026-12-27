@@ -1040,33 +1040,8 @@ pub mod io_trace {
     thread_local! {
         static READS: RefCell<Vec<(u64, u64, bool)>> = const { RefCell::new(Vec::new()) };
     }
-    struct ReadHook {
-        at: u64,
-        action: Box<dyn FnOnce()>,
-    }
-    thread_local! {
-        static HOOK: RefCell<Option<ReadHook>> = const { RefCell::new(None) };
-    }
-    pub(crate) fn after_read_at(at: u64, action: impl FnOnce() + 'static) {
-        HOOK.with_borrow_mut(|hook| {
-            *hook = Some(ReadHook {
-                at,
-                action: Box::new(action),
-            })
-        });
-    }
     pub(crate) fn record(start: u64, len: u64, hash: bool) {
         READS.with_borrow_mut(|reads| reads.push((start, start + len, hash)));
-        let action = HOOK.with_borrow_mut(|hook| {
-            if len > 0 && hook.as_ref().is_some_and(|h| h.at == start) {
-                hook.take()
-            } else {
-                None
-            }
-        });
-        if let Some(hook) = action {
-            (hook.action)();
-        }
     }
     pub fn take() -> Vec<(u64, u64, bool)> {
         READS.with_borrow_mut(std::mem::take)

@@ -133,16 +133,6 @@ pub(crate) fn post_local_with(
     local_request(base, path, Sent::Json(body), read_timeout, header)
 }
 
-pub(crate) fn put_local_with(
-    base: &str,
-    path: &str,
-    body: &Value,
-    read_timeout: std::time::Duration,
-    header: (&str, &str),
-) -> Result<(u16, Value), LocalPostError> {
-    local_request(base, path, Sent::Put(body), read_timeout, Some(header))
-}
-
 pub(crate) fn get_local_with(
     base: &str,
     path: &str,
@@ -152,23 +142,7 @@ pub(crate) fn get_local_with(
     local_request(base, path, Sent::Nothing, read_timeout, Some(header))
 }
 
-pub(crate) fn put_local_file(
-    base: &str,
-    path: &str,
-    (file, media): (std::fs::File, &str),
-    read_timeout: std::time::Duration,
-    header: (&str, &str),
-) -> Result<(u16, Value), LocalPostError> {
-    local_request(
-        base,
-        path,
-        Sent::File(file, media),
-        read_timeout,
-        Some(header),
-    )
-}
-
-enum Sent<'a> {
+pub(in crate::cli) enum Sent<'a> {
     Nothing,
     Json(&'a Value),
     Put(&'a Value),
@@ -193,7 +167,7 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
             "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
         }
     };
-    let (status, reply) = post_local(&base, path, &body, LOCAL_POST_READ).map_err(failure)?;
+    let (status, reply) = post_json_local_at(&base, path, &body).map_err(failure)?;
     if !(200..300).contains(&status) {
         if action == "discord-sendcard"
             && let Some(detail) = reply["detail"].as_str()
@@ -211,7 +185,7 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
     Ok(())
 }
 
-fn local_request(
+pub(in crate::cli) fn local_request(
     base: &str,
     path: &str,
     body: Sent<'_>,

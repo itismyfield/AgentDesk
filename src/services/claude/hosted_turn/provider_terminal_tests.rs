@@ -1,4 +1,3 @@
-use super::terminal_replay::read_ended;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use std::sync::mpsc;
@@ -218,20 +217,28 @@ fn a_task_notification_turn_never_settles_a_hosted_claude_input() {
             }
             let lines = [turn, own()].concat();
             let read = read_and_replay(&path, &lines);
-            let mut file = std::fs::File::open(&path).unwrap();
-            let len = file.metadata().unwrap().len();
+            let len = std::fs::metadata(&path).unwrap().len();
             let expected = Some((0, NativeTerminalKind::Completed, len));
             if read != (expected, expected) {
                 wrong.push(format!(
                     "{name} meta={meta} then the waiting input: {read:?}"
                 ));
             }
-            let submitted = chrono::DateTime::UNIX_EPOCH;
-            let ended = read_ended(&mut file, submitted, len, true).unwrap();
-            if !matches!(&ended, TurnRead::Terminal(ended)
-                if ended.output == [TurnOutput::Text("own answer".into())])
-            {
-                wrong.push(format!("{name} meta={meta} output: {ended:?}"));
+            let (tx, rx) = mpsc::channel();
+            read_to_provider_terminal(path.to_str().unwrap(), 0, &tx, &hosted_token(), |_| {
+                Some(String::new())
+            })
+            .unwrap();
+            let output: Vec<_> = rx
+                .try_iter()
+                .filter_map(|frame| match frame {
+                    StreamMessage::Text { content } => Some(content),
+                    StreamMessage::ToolUse { .. } => panic!("unexpected tool output"),
+                    _ => None,
+                })
+                .collect();
+            if output != ["own answer"] {
+                wrong.push(format!("{name} meta={meta} output: {output:?}"));
             }
         }
         let rows = [
@@ -330,11 +337,10 @@ fn claude_replay_requires_the_sampled_extent() {
         Some((0, NativeTerminalKind::Completed, len))
     );
     assert_eq!(replay_hosted_turn(&mut file, submitted, len + 1), None);
-    let TurnRead::Terminal(ended) = read_ended(&mut file, submitted, len, true).unwrap() else {
-        panic!("a complete terminal JSON record is accepted after the writer exits");
-    };
-    assert_eq!(ended.end, len);
-    assert_eq!(ended.output, [TurnOutput::Text("partial".into())]);
+    assert_eq!(
+        ended_turn(&mut file, submitted, len),
+        Ok(EndedTurn::Terminal)
+    );
 }
 
 #[test]

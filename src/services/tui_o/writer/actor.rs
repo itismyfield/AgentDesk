@@ -362,18 +362,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn refilter_after_open(&mut self) -> bool {
-        let summary =
-            if super::replay::after_open(&mut self.replay_deferred, self.writer.store().ledger()) {
-                Some(self.owed.finish_replay(self.writer.store().ledger()))
-            } else {
-                None
-            };
-        if let Some(summary) = summary {
-            self.deriver.retain_owed_coords(&self.owed);
-            self.writer.boot.replay("refilter", 0, summary, 0);
-            return true;
+        let ledger = self.writer.store().ledger();
+        if !super::replay::after_open(&mut self.replay_deferred, ledger) {
+            return false;
         }
-        false
+        let summary = self.owed.finish_replay(ledger);
+        self.deriver.retain_owed_coords(&self.owed);
+        self.writer.boot.replay("refilter", 0, summary, 0);
+        true
     }
 
     async fn deliver_owed(&mut self, progress: &super::progress::Publisher, first_drain: bool) {
@@ -387,15 +383,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.owed.make_contiguous().sort_by_key(undecided);
         let visits = self.owed.partition_point(|item| !undecided(item));
         for _ in 0..visits {
-            let refusal = if self.writer.stopping() {
-                Some("writer_stopping")
-            } else {
-                None
-            };
-            if let Some(branch) = refusal {
+            if self.writer.stopping() {
                 if first_drain {
                     for piece in self.owed.iter().filter_map(diagnostics::piece) {
-                        diagnostics::drain_piece(piece, branch, None);
+                        diagnostics::drain_piece(piece, "writer_stopping", None);
                     }
                 }
                 return;
@@ -576,10 +567,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if !freed && let Some(source) = self.sources.stalled(&self.deriver) {
             self.writer.stop(WriterAlarm::RotationStalled { source });
         }
-    }
-
-    fn unsettled(&mut self) -> Option<usize> {
-        self.unsettled_with_cache(&mut UnsettledCache::default())
     }
 
     fn unsettled_with_cache(&mut self, cache: &mut UnsettledCache) -> Option<usize> {

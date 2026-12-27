@@ -137,7 +137,11 @@ fn core_check_reads_provider_keys_as_the_installed_resolver_does() {
             hosting::install_provider_hosting_config(&Config::default());
             selection.requested_tui_hosting
         };
-        let validated = validate(&config).is_ok();
+        validate(&config).unwrap();
+        let validated = BootSessionHosts::from_config(&config)
+            .unwrap()
+            .core_endpoint(channel)
+            .is_some();
         if (validated, installed) != (tui, tui) {
             mismatched.push(format!(
                 "{providers}: validated={validated} installed={installed}"
@@ -205,16 +209,16 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
     let twice = core("mac-mini", &socket);
     for (case, hosts) in [
         (
-            "two cores for a channel",
-            format!("{hc}, rex: {{endpoints: {here}, channels: {{'41': here}}}}"),
-        ),
-        (
             "two defaults",
             format!("{rex}, herdr_core: {{endpoints: {here}, default_endpoint: here}}"),
         ),
         (
             "an unknown endpoint",
             format!("rex: {{endpoints: {here}, channels: {{'41': there}}}}"),
+        ),
+        (
+            "unknown endpoint on an unregistered channel",
+            format!("rex: {{endpoints: {here}, channels: {{'41': here, '99': there}}}}"),
         ),
         (
             "an unknown default",
@@ -236,14 +240,6 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
             format!("rex: {{endpoints: {{here: {}}}}}", core("' '", &socket)),
         ),
         (
-            "an unregistered channel",
-            format!("rex: {{endpoints: {here}, channels: {{'99': here}}}}"),
-        ),
-        (
-            "a channel without a TUI",
-            format!("rex: {{endpoints: {here}, channels: {{'43': here}}}}"),
-        ),
-        (
             "not a channel id",
             format!("rex: {{endpoints: {here}, channels: {{dash: here}}}}"),
         ),
@@ -255,4 +251,82 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
     ] {
         assert!(load(hosts).is_err(), "{case} must refuse boot");
     }
+}
+
+#[test]
+fn a_bad_channel_assignment_holds_only_that_channel() {
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_host::{self, PolicyHost};
+    let root = tempfile::tempdir().unwrap();
+    let socket = serde_json::to_string(&root.path().join("host.sock")).unwrap();
+    let endpoint = format!("{{here: {{execution_node: test-node, socket_path: {socket}}}}}");
+    let hosts = |assignments: &str| {
+        load(root.path(), &format!("session_hosts: {{{assignments}}}")).unwrap()
+    };
+    let hc = format!("herdr_core: {{endpoints: {endpoint}, channels: {{'41': here}}}}");
+    let cases = [
+        (
+            format!("{hc}, rex: {{endpoints: {endpoint}, channels: {{'42': here, '99': here}}}}"),
+            99,
+            vec![41, 42],
+            "is not registered",
+        ),
+        (
+            format!(
+                "herdr_core: {{endpoints: {endpoint}, channels: {{'41': here, ' 41 ': here}}}}, rex: {{endpoints: {endpoint}, default_endpoint: here, channels: {{'41': here}}}}"
+            ),
+            41,
+            vec![42],
+            "is listed twice",
+        ),
+        (
+            format!(
+                "{hc}, rex: {{endpoints: {endpoint}, default_endpoint: here, channels: {{'43': here}}}}"
+            ),
+            43,
+            vec![41, 42],
+            "cannot use this session host",
+        ),
+    ];
+    for (raw, held_id, good, reason) in cases {
+        let mut config = hosts(&raw);
+        config.cluster.instance_id = Some("test-node".into());
+        let boot = BootSessionHosts::from_config(&config).unwrap();
+        assert_eq!(boot.cores.keys().copied().collect::<Vec<_>>(), good);
+        assert_eq!(boot.held.keys().copied().collect::<Vec<_>>(), [held_id]);
+        assert!(boot.held[&held_id].contains(reason));
+        assert!(
+            audit_tui_hosts(&config)
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+        let _forced = force_config_for_test(&config);
+        for id in good {
+            assert!(core_endpoint(id).is_some());
+        }
+        let _relation = force_relation_for_test(held_id, Relation::NotChild);
+        assert!(core_endpoint(held_id).is_none());
+        assert!(matches!(
+            thread_host::parent_policy(held_id),
+            PolicyHost::Unknown(_)
+        ));
+        let child = 9_800_758_303;
+        let _child = force_relation_for_test(child, Relation::Child { parent: held_id });
+        thread_host::begin_switch(child, HostKind::Rex, None);
+        let child_policy = thread_host::parent_policy(child);
+        thread_host::end_switch(child, false);
+        assert!(matches!(child_policy, PolicyHost::Unknown(_)));
+    }
+    let duplicate = hosts(&format!(
+        "{hc}, rex: {{endpoints: {endpoint}, channels: {{'41': here}}}}"
+    ));
+    assert!(
+        super::projection::Projection {
+            hosts: duplicate.session_hosts,
+            local_node: None
+        }
+        .into_hosts()
+        .is_err()
+    );
 }

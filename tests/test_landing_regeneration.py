@@ -198,7 +198,14 @@ p.write_text(json.dumps(data)+'\\n')
         name = "scripts/cfg_not_test_baseline.json"
         checker = "scripts/check_cfg_not_test_ratchet.py"
         self.assertIn(name, REGEN.WHOLE_FILES)
-        for script in (checker, "scripts/ci/rust_include_reads.py", "scripts/rust_lex.py"):
+        for script in (
+            checker,
+            "scripts/ci/clippy_diff.py",
+            "scripts/ci/rust_include_reads.py",
+            "scripts/ci/rust_test_sources.py",
+            "scripts/rust_cfg.py",
+            "scripts/rust_lex.py",
+        ):
             self.write(script, (ROOT / script).read_text())
         self.write(name, json.dumps({"src/test.rs": 1}))
         self.write("src/test.rs", "#[cfg(not(test))] fn production() {}")

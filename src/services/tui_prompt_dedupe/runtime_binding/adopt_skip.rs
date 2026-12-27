@@ -110,8 +110,6 @@ impl HostedRegistry {
         if !self.ever_listed() {
             return false;
         }
-        #[cfg(test)]
-        HOSTED_HOLD_LOOKUPS.set(HOSTED_HOLD_LOOKUPS.get() + 1);
         self.lock()
             .get(logical)
             .is_some_and(|(_, admitted)| !admitted)
@@ -127,7 +125,11 @@ tokio::task_local! {
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn with_empty_hosted_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
-    HOOK_REGISTRY.sync_scope(HostedRegistry::new(), hook)
+    let registry = HostedRegistry {
+        executions: LazyLock::new(|| panic!("unexpected hold lookup on an empty registry")),
+        ..HostedRegistry::new()
+    };
+    HOOK_REGISTRY.sync_scope(registry, hook)
 }
 
 static LISTING_ORDER: LazyLock<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>> =
@@ -158,8 +160,6 @@ fn change_hold(logical: &str, change: impl FnOnce(&mut HostedExecutions)) {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    #[cfg(test)]
-    pub(crate) static HOSTED_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static HOLD_CONTENDED: std::cell::RefCell<Option<std::sync::mpsc::Sender<&'static str>>> =
         const { std::cell::RefCell::new(None) };
     pub static ADMISSION_PAUSE: std::cell::RefCell<
@@ -307,13 +307,7 @@ fn recorded_hosted_source(
 ) -> Option<binding_events::SourceId> {
     use binding_events::BindingTarget;
 
-    let event = binding_events::binding_events_since(channel, 0)
-        .ok()?
-        .into_iter()
-        .rev()
-        .find(|event| {
-            event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
-        })?;
+    let event = binding_events::latest_logged_read(channel, logical).ok()??;
     let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = event.new else {
         return None;
     };

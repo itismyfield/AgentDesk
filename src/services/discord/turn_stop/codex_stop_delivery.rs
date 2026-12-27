@@ -181,6 +181,10 @@ pub(super) async fn stop_restarted(
         ControlTurn::Restarted {
             execution: &record,
             turn_nonce: turn_nonce.as_deref(),
+            codex_opener: match &identity {
+                TurnIdentity::Codex(turn) if expected.is_none() => turn.opener.as_deref(),
+                _ => None,
+            },
         },
         NativeControlKind::Stop,
         || shared.mailbox_peek(channel),
@@ -197,10 +201,9 @@ pub(super) async fn stop_restarted(
             return Refused("authority");
         }
     };
-    let recorded = claim.is_some();
-    let receipt = match &claim {
-        Some(claim) => claim.user_receipt().await,
-        None => None,
+    let (recorded, receipt) = match &claim {
+        Some(c) => (c.fence().episode().is_some(), c.user_receipt().await),
+        None => (false, None),
     };
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
@@ -261,7 +264,14 @@ pub(super) async fn stop_restarted(
             turn.unasked(&nonce, &*target)
                 .map_err(|_| Refused("codex_approval"))?;
             if !recorded {
-                return Err(Refused("no_claim"));
+                let (row, input) = receipt.as_ref().ok_or(Refused("no_claim"))?;
+                if now.opener.as_ref() != Some(row)
+                    || input.source.path != path
+                    || input.source.ino != source.ino
+                    || !target.working()
+                {
+                    return Err(Refused("foreign_prompt"));
+                }
             }
             Ok(None)
         };
@@ -405,7 +415,7 @@ pub(super) async fn hosted_command_stop_on_row(
     if let Err(refusal) = eligible {
         let observed = HostedStop::Refused(refusal).observation();
         tracing::info!(
-            event = "herdr_stop_result",
+            event = "hosted_stop_result",
             channel_id = channel.get(),
             provider = provider.as_str(),
             turn_nonce = token.turn_nonce(),
@@ -488,7 +498,7 @@ pub(super) async fn hosted_command_stop_on_row(
     let observed = stop.observation();
     let owner = token.hosted_interrupt_state();
     tracing::info!(
-        event = "herdr_stop_result",
+        event = "hosted_stop_result",
         channel_id = channel.get(),
         provider = provider.as_str(),
         logical = owner.as_ref().map(|state| state.owner.logical_key.as_str()),
@@ -928,7 +938,7 @@ fn deliver(
     let result = attempt();
     if result == Err(Unobserved) {
         tracing::info!(
-            event = "herdr_stop_unobserved",
+            event = "hosted_stop_unobserved",
             channel_id = channel,
             provider = provider.as_str(),
             unread = unread.get(),

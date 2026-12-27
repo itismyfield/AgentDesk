@@ -289,6 +289,14 @@ pub(crate) fn judge_snapshot(
     }
 }
 
+pub(crate) fn skips_approvals(tmux_session_name: &str, nonce: &str) -> bool {
+    stored_digest(tmux_session_name, nonce)
+        .ok()
+        .and_then(|digest| stored_launch_options_snapshot(tmux_session_name, &digest).ok())
+        .and_then(|mut stored| stored.fields.remove("readonly_mode"))
+        .is_some_and(|readonly| readonly == ["false"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

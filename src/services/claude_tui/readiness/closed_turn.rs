@@ -1,4 +1,4 @@
-use super::evidence::Stamp;
+use super::evidence::{Stamp, timestamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -31,8 +31,8 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
     for record in rest {
         if record.kind == Kind::Assistant {
             return relay == 1
-                && at(record.raw).is_some_and(|seen| seen >= since)
-                && at(summary.raw) >= Some(since);
+                && timestamp(record.raw).is_some_and(|seen| seen >= since)
+                && timestamp(summary.raw) >= Some(since);
         }
         if record.kind != Kind::Attachment {
             return false;
@@ -56,12 +56,6 @@ pub(super) fn quiet_relay_stop(output: &Value, native: &str) -> bool {
         && command.contains("claude-hook-relay")
         && command.contains(&format!("--session-id {native}"))
         && output["stdout"].as_str().map(str::trim) == Some(QUIET_STOP)
-}
-
-fn at(record: &Value) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(record["timestamp"].as_str()?)
-        .ok()
-        .map(|seen| seen.to_utc())
 }
 
 fn tail(path: &Path, stamp: &Stamp) -> Option<Vec<Value>> {

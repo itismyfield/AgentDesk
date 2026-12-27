@@ -1,0 +1,1 @@
+adk-runtime config::disk_write::tests::an_unchanged_injected_mcp_server_is_not_written | removed | Refs #9307 주입 서버 제거 도우미를 없애고, 자동 주입·명시·편집 값 보존은 실제 파일 저장 시험에서 확인한다.

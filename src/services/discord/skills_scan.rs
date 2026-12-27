@@ -16,49 +16,54 @@ fn scan_project_skills<'a>(
         let _ = crate::runtime_layout::sync_managed_skills(&root);
     }
 
-    let mut skills: Vec<(String, String)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    let roots = collect_provider_skill_roots(provider, paths);
-    match provider {
-        ProviderKind::Claude => {
-            for (name, desc) in BUILTIN_SKILLS {
-                seen.insert(name.to_string());
-                skills.push((name.to_string(), desc.to_string()));
-            }
-
-            for dir in roots {
-                if !dir.is_dir() {
-                    continue;
-                }
-                let Ok(entries) = fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.filter_map(|e| e.ok()) {
-                    let path = entry.path();
-                    if path.extension().map(|e| e == "md").unwrap_or(false) {
-                        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            let name = stem.to_string();
-                            if seen.insert(name.clone()) {
-                                let desc = fs::read_to_string(&path)
-                                    .ok()
-                                    .map(|content| extract_skill_description(&content))
-                                    .unwrap_or_else(|| format!("Skill: {}", name));
-                                skills.push((name, desc));
-                            }
-                        }
-                    }
-                }
-            }
+    let mut skills = std::collections::BTreeMap::new();
+    if matches!(provider, ProviderKind::Claude) {
+        for &(name, desc) in BUILTIN_SKILLS {
+            skills.insert(name.to_owned(), desc.to_owned());
         }
-        ProviderKind::Codex | ProviderKind::Antigravity => {
-            scan_directory_skills(roots, &mut seen, &mut skills);
-        }
-        ProviderKind::Unsupported(_) => {}
     }
 
-    skills.sort_by(|a, b| a.0.cmp(&b.0));
-    skills
+    let mut collect = |path: &Path| {
+        let (name, file) = match provider {
+            ProviderKind::Claude if path.extension().is_some_and(|ext| ext == "md") => {
+                (path.file_stem(), path.to_owned())
+            }
+            ProviderKind::Codex | ProviderKind::Antigravity => {
+                let file = path.join("SKILL.md");
+                if !file.is_file() {
+                    return;
+                }
+                (path.file_name(), file)
+            }
+            _ => return,
+        };
+        if let Some(name) = name.and_then(|s| s.to_str()) {
+            skills.entry(name.to_owned()).or_insert_with(|| {
+                fs::read_to_string(file)
+                    .ok()
+                    .map(|content| extract_skill_description(&content))
+                    .unwrap_or_else(|| format!("Skill: {name}"))
+            });
+        }
+    };
+    for root in collect_provider_skill_roots(provider, paths) {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            collect(&path);
+            if matches!(provider, ProviderKind::Codex | ProviderKind::Antigravity)
+                && path.is_dir()
+                && let Ok(nested) = fs::read_dir(&path)
+            {
+                for child in nested.flatten() {
+                    collect(&child.path());
+                }
+            }
+        }
+    }
+    skills.into_iter().collect()
 }
 
 pub struct SkillSnapshot {
@@ -194,71 +199,6 @@ fn collect_provider_skill_roots<'a>(
         .into_iter()
         .filter_map(|path| provider_skill_dir(provider, Path::new(path)));
     home.into_iter().chain(projects).collect()
-}
-
-fn scan_directory_skills(
-    roots: Vec<PathBuf>,
-    seen: &mut std::collections::HashSet<String>,
-    skills: &mut Vec<(String, String)>,
-) {
-    for root in roots {
-        if !root.is_dir() {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.filter_map(|e| e.ok()) {
-            let path = entry.path();
-            collect_directory_skill(&path, seen, skills);
-
-            if !path.is_dir() {
-                continue;
-            }
-            let Ok(nested) = fs::read_dir(&path) else {
-                continue;
-            };
-            for child in nested.filter_map(|e| e.ok()) {
-                collect_directory_skill(&child.path(), seen, skills);
-            }
-        }
-    }
-}
-
-fn collect_directory_skill(
-    path: &Path,
-    seen: &mut std::collections::HashSet<String>,
-    skills: &mut Vec<(String, String)>,
-) {
-    let Some(skill_path) = directory_skill_file(path) else {
-        return;
-    };
-    let Some(name) = skill_path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-    else {
-        return;
-    };
-    let name = name.to_string();
-    if !seen.insert(name.clone()) {
-        return;
-    }
-    let desc = fs::read_to_string(&skill_path)
-        .ok()
-        .map(|content| extract_skill_description(&content))
-        .unwrap_or_else(|| format!("Skill: {}", name));
-    skills.push((name, desc));
-}
-
-fn directory_skill_file(path: &Path) -> Option<std::path::PathBuf> {
-    if path.is_dir() {
-        let skill_path = path.join("SKILL.md");
-        if skill_path.is_file() {
-            return Some(skill_path);
-        }
-    }
-    None
 }
 
 #[cfg(test)]

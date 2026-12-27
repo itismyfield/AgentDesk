@@ -110,9 +110,7 @@ impl Intervention {
     }
 
     pub(crate) fn merges_with(&self, incoming: &Intervention) -> bool {
-        self.mode == InterventionMode::Soft
-            && incoming.mode == InterventionMode::Soft
-            && self.merge_consecutive
+        self.merge_consecutive
             && incoming.merge_consecutive
             && self.author_id == incoming.author_id
             && !self.has_reply_boundary
@@ -129,92 +127,54 @@ impl Intervention {
             .any(|source| source.preserve_on_cancel)
     }
 
+    pub(super) fn source_ids(&self) -> &[MessageId] {
+        match self.source_message_ids.as_slice() {
+            [] => std::slice::from_ref(&self.message_id),
+            ids => ids,
+        }
+    }
+
     pub fn source_message_queued_generations(&self) -> Vec<SourceMessageQueuedGeneration> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = SOURCE_CLOCK_SAMPLE_HOOK.with(|slot| slot.borrow_mut().take()) {
             hook();
         }
-        let source_message_ids = if self.source_message_ids.is_empty() {
-            vec![self.message_id]
-        } else {
-            self.source_message_ids.clone()
-        };
-        let mut owners = if self.source_message_queued_generations.is_empty() {
-            source_message_ids
-                .iter()
-                .copied()
-                .map(|message_id| {
-                    SourceMessageQueuedGeneration::new(message_id, self.queued_generation)
-                })
-                .collect()
-        } else {
-            self.source_message_queued_generations.clone()
-        };
-        for message_id in source_message_ids {
-            if !owners.iter().any(|owner| owner.message_id == message_id) {
-                owners.push(SourceMessageQueuedGeneration::new(
-                    message_id,
-                    self.queued_generation,
-                ));
+        let ids = self.source_ids();
+        let new_owner = |&id| SourceMessageQueuedGeneration::new(id, self.queued_generation);
+        if self.source_message_queued_generations.is_empty() {
+            return ids.iter().map(new_owner).collect();
+        }
+        let mut owners = self.source_message_queued_generations.clone();
+        for id in ids {
+            if !owners.iter().any(|owner| owner.message_id == *id) {
+                owners.push(new_owner(id));
             }
         }
         owners
     }
 
     pub fn source_text_segments(&self) -> Vec<SourceMessageTextSegment> {
-        let source_message_ids = if self.source_message_ids.is_empty() {
-            vec![self.message_id]
-        } else {
-            self.source_message_ids.clone()
-        };
+        let ids = self.source_ids();
         if self.source_text_segments.is_empty() {
-            return split_text_segments_for_sources(&source_message_ids, &self.text);
-        }
-
-        let mut segments = Vec::new();
-        for message_id in source_message_ids {
-            if let Some(segment) = self
-                .source_text_segments
-                .iter()
-                .find(|segment| segment.message_id == message_id)
-            {
-                segments.push(segment.clone());
+            let count = if ids.len() > 1 && self.text.matches('\n').count() + 1 == ids.len() {
+                ids.len()
             } else {
-                segments.push(SourceMessageTextSegment::new(message_id, String::new()));
-            }
+                1
+            };
+            let mut pieces = self.text.splitn(count, '\n');
+            return ids
+                .iter()
+                .map(|&id| SourceMessageTextSegment::new(id, pieces.next().unwrap_or_default()))
+                .collect();
         }
-        segments
-    }
-}
-
-fn split_text_segments_for_sources(
-    source_message_ids: &[MessageId],
-    text: &str,
-) -> Vec<SourceMessageTextSegment> {
-    if source_message_ids.is_empty() {
-        return Vec::new();
-    }
-    if source_message_ids.len() == 1 {
-        return vec![SourceMessageTextSegment::new(source_message_ids[0], text)];
-    }
-
-    if text.matches('\n').count() + 1 != source_message_ids.len() {
-        return source_message_ids
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(index, message_id)| {
-                SourceMessageTextSegment::new(message_id, if index == 0 { text } else { "" })
+        ids.iter()
+            .map(|&id| {
+                self.source_text_segments
+                    .iter()
+                    .find(|segment| segment.message_id == id)
+                    .cloned()
+                    .unwrap_or_else(|| SourceMessageTextSegment::new(id, String::new()))
             })
-            .collect();
+            .collect()
     }
-
-    let mut pieces = text.splitn(source_message_ids.len(), '\n');
-    source_message_ids
-        .iter()
-        .copied()
-        .map(|message_id| {
-            SourceMessageTextSegment::new(message_id, pieces.next().unwrap_or_default())
-        })
-        .collect()
 }

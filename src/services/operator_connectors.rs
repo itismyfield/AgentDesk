@@ -385,32 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn connector_lookup_resolves_known_connector() {
-        let status = optional_connector_status_by_id("obsidian_skill_root")
-            .expect("known connector should resolve");
-        assert_eq!(status.id, "obsidian_skill_root");
-    }
-
-    #[test]
-    fn connector_state_labels_are_api_stable() {
-        assert_eq!(OptionalConnectorState::Ready.as_str(), "ready");
-        assert_eq!(OptionalConnectorState::Skipped.as_str(), "skipped");
-        assert_eq!(
-            OptionalConnectorState::MissingConfig.as_str(),
-            "missing_config"
-        );
-        assert_eq!(OptionalConnectorState::MissingPath.as_str(), "missing_path");
-        assert_eq!(
-            OptionalConnectorState::MissingProvider.as_str(),
-            "missing_provider"
-        );
-        assert_eq!(
-            OptionalConnectorState::InvalidConfig.as_str(),
-            "invalid_config"
-        );
-    }
-
-    #[test]
     fn implicit_missing_connector_reports_missing_config() {
         with_connector_env(|| {
             let temp = tempfile::tempdir().unwrap();

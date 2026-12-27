@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { BarChart3, Check, ChevronDown, CircleSlash, Clock3, Eye, Inbox, Square, SquareCheck, X } from 'lucide-react';
+import { BarChart3, Check, ChevronDown, X } from 'lucide-react';
 
 // Clean-room implementation from the supplied v2 specification and PNG comparisons.
 export type BreakdownRecord = Record<string, string | number | null | undefined>;
@@ -10,7 +10,6 @@ export interface BreakdownMeasure {
   id: string;
   label: string;
   unit?: string;
-  /** Omit or leave empty to count records. Numeric strings are accepted. */
   field?: string;
 }
 export interface BreakdownChartLabels {
@@ -62,9 +61,7 @@ export interface BreakdownChartProps {
   title?: string;
   defaultMeasure?: string;
   defaultSlice?: string;
-  /** null or an empty string selects the unsegmented view. */
   defaultSegment?: string | null;
-  /** Visible and spoken UI strings; missing keys keep the Korean defaults. */
   labels?: Partial<BreakdownChartLabels>;
   className?: string;
   style?: CSSProperties;
@@ -73,7 +70,6 @@ const palette = ['#4fb0fe', '#a651f0', '#ee3e9e', '#7bc4fe', '#d7bcf6', '#a3a3a3
 const oneDecimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const format = (value: number) => value > 0 && value < 0.05 ? '<0.1' : value > 100_000 ? shortScale.format(value) : oneDecimal.format(value);
 const shortScale = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
-/** Right-hand ticks only: K/M/B with at most one decimal. */
 const formatTick = (value: number) => shortScale.format(value);
 const keyOf = (value: string | number | null | undefined) => value === null || value === undefined ? null : String(value);
 function axisMaximum(maximum: number) {
@@ -81,7 +77,6 @@ function axisMaximum(maximum: number) {
   const raw = maximum / 5, power = 10 ** Math.floor(Math.log10(raw));
   return 5 * ([1, 2, 2.5, 5, 10].find(value => value * power >= raw) ?? 10) * power;
 }
-/** Freeze small pieces at 2px; sums below one deliberately leave unused space. */
 function segmentHeights(amounts: number[], height: number) {
   const room = Math.max(0, height - Math.max(0, amounts.length - 1));
   const frozen = new Set<number>();
@@ -110,7 +105,6 @@ function Picker({ label, value, options, onChange, disabled, unconfiguredLabel, 
       const rect = trigger.current?.getBoundingClientRect();
       if (rect) setPosition({ left: rect.left, top: rect.bottom + 6, width: rect.width });
       setMobile(window.matchMedia('(max-width: 899px)').matches);
-      // Portals retain tokens and nested dark themes from the adopting panel.
       const scope = trigger.current?.closest('.aui-breakdown-chart');
       if (scope) {
         const computed = getComputedStyle(scope), tokens: Record<string, string> = {};
@@ -169,7 +163,6 @@ function Picker({ label, value, options, onChange, disabled, unconfiguredLabel, 
 }
 
 export function BreakdownChart(props: BreakdownChartProps) {
-  // Without at least one dimension and one measure there is nothing to explore, so nothing renders.
   if (!props.dimensions.length || !props.measures.length) return null;
   return <BreakdownChartBody {...props} />;
 }
@@ -188,7 +181,6 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
   const [tableHeight, setTableHeight] = useState<number>(), [heightReady, setHeightReady] = useState(false);
   const measure = measures.find(item => item.id === measureId) ?? measures[0];
   const slice = dimensions.find(item => item.id === sliceId) ?? dimensions[0];
-  // An unknown segment, or one equal to the slice, means the unsegmented view.
   const segment = dimensions.find(item => item.id === segmentId && item.id !== slice?.id);
   const configured = !!measure && !!slice;
   const aggregation = useMemo(() => {
@@ -197,7 +189,6 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
     if (!configured) return { segments, rows: [] };
     const rowMap = new Map(rows.map(row => [row.id, row]));
     for (const record of records) {
-      // Categories compare as strings, so the number 1 and the string "1" share a row.
       const sliceKey = keyOf(record[slice.field ?? slice.id]);
       const row = sliceKey === null ? undefined : rowMap.get(sliceKey);
       if (!row) continue;
@@ -209,7 +200,6 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
     }
     return { segments, rows };
   }, [records, slice, segment, measure, configured]);
-  // Cross-check hidden ids against the current segment values: ids retired by an external definition change no longer count as hidden.
   const segmentKey = aggregation.segments.map(value => value.id).join('\u0000');
   const hidden = excluded.filter(id => aggregation.segments.some(value => value.id === id));
   useEffect(() => {
@@ -242,7 +232,6 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
     observer.observe(content);
     return () => { observer.disconnect(); cancelAnimationFrame(ready); };
   }, [configured, rows.length]);
-  // Keep the tooltip and highlighted axis pill 4px inside the card after their side or centre placement.
   useLayoutEffect(() => {
     const place = () => {
       const frame = card.current?.getBoundingClientRect(), area = plot.current?.getBoundingClientRect();
@@ -461,65 +450,3 @@ const styles = `
 @keyframes aui-breakdown-chart-pill-in { from { opacity:0; scale:.92; } to { opacity:1; scale:1; } }
 @media (prefers-reduced-motion:reduce) { .aui-breakdown-chart *, .aui-breakdown-chart *::before, .aui-breakdown-chart *::after { transition:none!important; animation:none!important; } }
 `;
-
-type DemoState = 'default' | 'empty' | 'long' | 'classification' | 'filtered' | 'monochrome' | 'icons' | 'decimals' | 'empty-values' | 'setup' | 'mobile-320' | 'mobile-400' | 'numeric-negative' | 'retired-legend';
-export function BreakdownChartDemo({ state = 'default' }: { state?: DemoState }) {
-  const host = useRef<HTMLDivElement>(null);
-  const filteredInitialized = useRef(false);
-  const [axisCase, setAxisCase] = useState('mixed');
-  const [retired, setRetired] = useState(false);
-  const long = state === 'long';
-  const steps = ['대기열', '시작 전', '실행 중', '검토 중', '완료', '취소'];
-  const icons = [<Inbox />, <Square />, <Clock3 />, <Eye />, <SquareCheck fill="#4fb0fe" color="#fff" />, <CircleSlash />];
-  const agents = long ? Array.from({ length: 14 }, (_, index) => 'agent_' + (index + 1) + '_relay_delivery_verification_campaign_identifier') : ['Codex', 'Claude', 'Gemini', 'Relay'];
-  const channels = ['개발 작업', '긴 한국어 채널 이름 · 배포 준비와 실행 결과를 함께 확인하는 공간', '운영 알림'];
-  const dimensions: BreakdownDimension[] = [
-    { id:'agent', label:'에이전트', values:agents.map(value => ({ id:value, label:value })) },
-    { id:'step', label:'작업 단계', values:(long ? [...steps, '릴레이 재검수', '보관 대기'] : steps).map((value, index) => ({ id:value, label:value, icon:icons[index] })) },
-    { id:'channel', label:'Discord 채널', values:channels.map(value => ({ id:value, label:value })) },
-  ];
-  let records: BreakdownRecord[] = state === 'empty' ? [] : Array.from({ length:long ? 176 : 96 }, (_, index) => ({ agent:agents[index % agents.length], step:steps[(Math.floor(index / agents.length) + index) % 6], channel:channels[index % 3], duration:String(2.5 + (index * 7) % 31) }));
-  if (state === 'decimals') {
-    const values = axisCase === 'mixed' ? [.025, 2.5, 12.5, 12480.25] : [Number(axisCase), 0, 0, 0];
-    records = values.flatMap((value, index) => value === 0 && index > 0 ? [] : [{ agent:agents[index], step:steps[0], duration:String(value) }, ...(index === 3 && axisCase === 'mixed' ? [{ agent:agents[index], step:steps[1], duration:'.001' }] : [])]);
-    records.push({ agent:'undeclared-agent', step:steps[0], duration:'10000' }, { agent:agents[0], step:steps[0], duration:'invalid' }, { agent:agents[0], step:steps[0], duration:'' }, { agent:agents[0], step:steps[0] }, { agent:agents[0], step:'undeclared-step', duration:'10000' });
-  }
-  if (state === 'empty-values') dimensions[0] = { ...dimensions[0], values:[] };
-  if (state === 'numeric-negative') {
-    // Numeric record categories land on the declared string values; bad amounts count as 0 and negatives stay in the table.
-    dimensions[0] = { id:'shard', label:'실행 샤드', values:['1', '2', '3'].map(value => ({ id:value, label:'샤드 ' + value })) };
-    records = [
-      { shard:1, step:steps[0], duration:12 }, { shard:'1', step:steps[2], duration:8 }, { shard:2, step:steps[2], duration:-15 },
-      { shard:2, step:steps[4], duration:6 }, { shard:3, step:steps[4], duration:'Infinity' }, { shard:3, step:steps[0], duration:'not-a-number' },
-      { shard:3, step:steps[2], duration:4.25 }, { shard:null, step:steps[0], duration:99 }, { shard:1, step:null, duration:99 },
-    ];
-  }
-  if (state === 'default') {
-    const teams = ['알파', '베타', '감마'];
-    const kinds = ['계획', '작성', '검토'];
-    const grid: Record<string, Record<string, number>> = { 알파: { 계획: 8, 작성: 12, 검토: 0 }, 베타: { 계획: 0, 작성: 7, 검토: 5 }, 감마: { 계획: 3, 작성: 0, 검토: 9 } };
-    dimensions[0] = { id: 'team', label: '팀', values: teams.map((value) => ({ id: value, label: value })) };
-    dimensions[1] = { id: 'kind', label: '구분', values: kinds.map((value) => ({ id: value, label: value })) };
-    records = teams.flatMap((team) => kinds.flatMap((kind) => Array.from({ length: grid[team][kind] }, () => ({ team, kind }))));
-  }
-  if (state === 'retired-legend') {
-    // The host swaps the stage list in place under the same segment id: '구현' leaves both the definition and the records.
-    const stages = retired ? ['리뷰', '배포'] : ['구현', '리뷰', '배포'];
-    dimensions[1] = { id:'step', label:'작업 단계', values:stages.map(value => ({ id:value, label:value })) };
-    records = Array.from({ length:24 }, (_, index) => ({ agent:agents[index % agents.length], step:stages[index % stages.length], channel:channels[index % 3] }));
-  }
-  useEffect(() => {
-    if ((state !== 'filtered' && state !== 'retired-legend') || filteredInitialized.current) return;
-    if (state === 'retired-legend') { filteredInitialized.current = true; host.current?.querySelector<HTMLButtonElement>('.aui-breakdown-chart-legend button')?.click(); return; }
-    filteredInitialized.current = true;
-    const buttons = host.current?.querySelectorAll<HTMLButtonElement>('.aui-breakdown-chart-legend button');
-    buttons?.[0]?.click(); buttons?.[1]?.click();
-  }, [state]);
-  return <div ref={host} style={{ width:'100%', maxWidth:state === 'mobile-320' ? 320 : state === 'mobile-400' ? 400 : 560 }}>
-    {state === 'decimals' && <label style={{ display:'flex', flexWrap:'wrap', alignItems:'center', gap:8, marginBottom:12 }}>축 경계 입력<select aria-label="축 경계 입력" value={axisCase} onChange={event => setAxisCase(event.target.value)} style={{ minHeight:44, minWidth:100, fontSize:16 }}><option value="mixed">소수·극소 조각</option>{['0','0.5','26','51','125','12500000'].map(value => <option key={value} value={value}>최댓값 {value}</option>)}</select></label>}
-    {state === 'classification' && <p style={{ fontSize:13 }}>구분을 감춘 뒤 가로축을 ‘Discord 채널’, 이어 ‘작업 단계’로 바꾸면 단색 전환과 복원을 확인할 수 있습니다.</p>}
-    {state === 'retired-legend' && <div style={{ display:'flex', flexWrap:'wrap', alignItems:'center', gap:8, marginBottom:12, fontSize:13 }}><button type="button" aria-pressed={retired} onClick={() => setRetired(current => !current)} style={{ minHeight:44, padding:'8px 12px', borderRadius:8, border:'1px solid currentColor', background:'transparent', color:'inherit', font:'inherit', cursor:'pointer' }}>{retired ? '구현 단계 다시 추가' : '구현 단계 정의에서 제거'}</button><span>처음에는 ‘구현’을 감춘 상태입니다. 정의에서 제거하면 남은 두 단계가 모두 보이고 전체 복원이 사라집니다.</span></div>}
-    {state === 'setup' && <p role="status" style={{ margin: '0 0 12px', fontSize: 13 }}>분류·집계 정의가 비어 차트를 그리지 않았습니다. 호스트가 정의를 연결하면 아래 자리에 차트가 나타납니다.</p>}
-    <BreakdownChart records={records} dimensions={state === 'setup' ? [] : dimensions} measures={state === 'setup' ? [] : [{ id:'count', label:'실행 건수', unit:'건' }, { id:'duration', label:'누적 실행 시간', unit:'분', field:'duration' }]} title={state === 'default' ? '작업량' : long ? '장기 실행 에이전트와 Discord 릴레이의 채널별 실행 분포' : '에이전트 실행 분포'} defaultSlice={state === 'default' ? 'team' : state === 'icons' ? 'step' : state === 'numeric-negative' ? 'shard' : 'agent'} defaultSegment={state === 'default' ? 'kind' : state === 'monochrome' ? null : state === 'icons' ? 'agent' : 'step'} defaultMeasure={state === 'decimals' || state === 'numeric-negative' ? 'duration' : 'count'} />
-  </div>;
-}

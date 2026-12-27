@@ -193,15 +193,6 @@ def cmd_comparison_base(ci, args):
     if args.github_output:
         with open(args.github_output, "a") as out:
             out.write(f"base_sha={base}\nmode={mode}\n")
-    if args.baseline is None:
-        return 0
-    if not Path(args.baseline).is_file():
-        print(f"ERROR no baseline plan; regenerate it at {base}")
-        return 2
-    plan = ci.load_plan(args.baseline)
-    if (plan["identity"]["sha"], plan["identity"]["scope"]) != (base, args.scope):
-        print(f"ERROR baseline is {plan['identity']['sha']} {plan['identity']['scope']}, need {base} {args.scope}")
-        return 2
     return 0
 
 
@@ -316,8 +307,6 @@ def register(sub):
     c.add_argument("--head", default="HEAD", help="the commit under test")
     c.add_argument("--pr-head-sha", required=True)
     c.add_argument("--base-ref", default="origin/main")
-    c.add_argument("--baseline", help="plan.json that must belong to the comparison base and --scope")
-    c.add_argument("--scope")
     c.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT"))
     w = sub.add_parser("classify-worker")
     w.add_argument("--plan", required=True)

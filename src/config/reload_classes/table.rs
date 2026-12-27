@@ -105,8 +105,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("runtime.queue_owner_pre_key_hold_enabled", Live, "`src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry)"),
     row("runtime.dispatch_rate_limit_gate_enabled", SeededAtBoot, "`src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled"),
     row("runtime.dispatch_rate_limit_gate_danger_pct", SeededAtBoot, "`src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct"),
-    row("runtime.herdr_turn_enabled", Live, "`src/config.rs` ignore_retired (retired, ignored with one warning)"),
-    row("runtime.herdr_codex_turn_enabled", Live, "`src/config.rs` ignore_retired (retired, ignored with one warning)"),
     row("runtime.herdr_cancel_enabled", Live, "`src/config/runtime_settings.rs` read (false unless session_cancel_enabled is set)"),
     row("runtime.herdr_terminate_enabled", Live, "`src/config/runtime_settings.rs` read (false unless session_terminate_enabled is set)"),
     row("runtime.session_cancel_enabled", Live, "`src/services/provider/cancel_token_claude_interrupt.rs` session_cancel_enabled (current())"),

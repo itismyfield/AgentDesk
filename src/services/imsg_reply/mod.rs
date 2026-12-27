@@ -126,11 +126,6 @@ fn enabled_from_env() -> bool {
     crate::utils::env_flag("ADK_IMSG_OBLIGATIONS", false)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn parse_enabled(raw: Option<&str>) -> bool {
-    crate::utils::parse_env_flag_for_test("ADK_IMSG_OBLIGATIONS", raw, false)
-}
-
 pub fn is_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(enabled_from_env)

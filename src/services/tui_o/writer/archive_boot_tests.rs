@@ -362,23 +362,6 @@ async fn changed_regular_call_body_must_block() {
     assert_eq!(message_posts(&h), ["first text"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_announcement_that_may_still_be_mirrored_keeps_the_writer_awake() {
-    for (id, delivery) in [("call_example", None), ("msg_example", Some("async"))] {
-        let (h, _, _, bindings) = fixture(&async_message(id, "pending", delivery));
-        let log = IdleLog::start();
-        let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
-        let awake = log.after_settling().await;
-        halt(stop, task).await;
-        assert!(!awake.is_empty(), "{id}");
-        assert!(
-            awake.iter().all(|line| line.contains("\"unsealed\"")),
-            "{awake:?}"
-        );
-        assert_eq!(message_posts(&h), Vec::<String>::new());
-    }
-}
-
 #[tokio::test]
 async fn restored_retired_sources_wait_for_a_proven_growing_prefix_in_both_reader_policies() {
     let initial = codex_body("before", "already captured");

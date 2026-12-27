@@ -199,11 +199,7 @@ impl<B: BindingEvents> Sources<B> {
             self.lineage.get(&source_key(parent))?;
         }
         if self.rotation.links.values().any(|link| {
-            (link.parent.as_ref() == Some(source)
-                || link
-                    .hot_candidate
-                    .as_ref()
-                    .is_some_and(|hot| &hot.parent == source))
+            link.spool_parents().any(|parent| parent == source)
                 && !store.is_some_and(|s| self.retired_fork_certified(s, link))
         }) {
             return None;
@@ -286,12 +282,7 @@ impl<B: BindingEvents> Sources<B> {
         }
         match self.rotation.links.get(key) {
             None => Some((0, 0)),
-            Some(link) if link.parent.is_none() && link.hot_candidate.is_none() => {
-                match link.boundary {
-                    Boundary::Owed { from } => Some((link.seq, from)),
-                    _ => None,
-                }
-            }
+            Some(link) if link.parent.is_none() => link.spool_gc_start(),
             _ => None,
         }
     }

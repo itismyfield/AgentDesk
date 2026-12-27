@@ -344,30 +344,24 @@ pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
             .get_envs()
             .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.to_owned())))
             .collect();
-        let marked = |marker: &str| {
-            extras
-                .iter()
-                .any(|(key, value)| key == marker && value == "1")
-        };
+        let marked = extras
+            .iter()
+            .any(|(key, value)| key == "AGENTDESK_TEST_CLAUDE_LOGIN" && value == "1");
         let provider = snapshot
             .claude_login
             .as_ref()
-            .filter(|_| marked("AGENTDESK_TEST_CLAUDE_LOGIN"))
+            .filter(|_| marked)
             .map(ClaudeLogin::provider_env);
-        if extras.iter().any(|(key, value)| {
-            forbidden(&key.to_string_lossy())
-                || snapshot
-                    .required
-                    .get(key.to_string_lossy().as_ref())
-                    .is_some_and(|expected| {
-                        value != expected.as_str()
-                            && provider
-                                .as_ref()
-                                .and_then(|v| v.get(&key.to_string_lossy().to_string()))
-                                .is_none_or(|allowed| value != allowed.as_str())
-                    })
-        }) {
-            return Err(rejected("configure_child_command.env"));
+        for (key, value) in &extras {
+            let key = key.to_string_lossy();
+            let allowed = provider.as_ref().and_then(|env| env.get(key.as_ref()));
+            if forbidden(&key)
+                || snapshot.required.get(key.as_ref()).is_some_and(|expected| {
+                    value != expected.as_str() && allowed.is_none_or(|v| value != v.as_str())
+                })
+            {
+                return Err(rejected("configure_child_command.env"));
+            }
         }
         command
             .env_clear()
@@ -386,10 +380,7 @@ pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
 }
 
 pub fn shell_environment() -> Result<String, String> {
-    let Some(snapshot) = scope()? else {
-        return Ok(String::new());
-    };
-    Ok(snapshot.shell_script("\n"))
+    Ok(scope()?.map_or_else(String::new, |snapshot| snapshot.shell_script("\n")))
 }
 
 impl Environment {
@@ -468,8 +459,8 @@ pub(crate) fn validate_config(config: &crate::config::Config) -> Result<(), Stri
 }
 
 pub fn validate_path(path: &Path) -> Result<(), String> {
-    if scope()?.is_some() {
-        let instance = current()?.ok_or_else(|| rejected("validate_path.instance"))?;
+    if let Some(instance) = current()? {
+        instance.environment.verify()?;
         if !path.starts_with(&instance.root) {
             return Err(rejected("validate_path.root"));
         }
@@ -502,7 +493,7 @@ fn claude_login() -> Result<Option<&'static ClaudeLogin>, String> {
 }
 
 pub fn claude_login_enabled() -> bool {
-    claude_login().is_ok_and(|login| login.is_some())
+    claude_login_enabled_checked().unwrap_or(false)
 }
 
 pub fn resolve_profile(
@@ -537,7 +528,7 @@ pub fn provider_shell_environment(overlay: &ProviderAuthOverlay) -> Result<Strin
     let mut script = shell_environment()?;
     let provider = &overlay.provider;
     let codex = *provider == ProviderKind::Codex && codex_login_enabled_checked()?;
-    let claude = *provider == ProviderKind::Claude && claude_login()?.is_some();
+    let claude = *provider == ProviderKind::Claude && claude_login_enabled_checked()?;
     if claude {
         claude_launch_admission()?;
     }
@@ -833,11 +824,13 @@ impl ClaudeLogin {
         let Some(value) = manifest.get("claude_login") else {
             return Ok(None);
         };
+        let Some(account_slot @ (2 | 3)) = value["account_slot"].as_u64() else {
+            return Err(rejected("claude_login.schema"));
+        };
         if !require_exact_keys(
             value,
             &["mode", "account_slot", "login_home", "config_dir", "cli"],
         ) || !matches!(value["mode"].as_str(), Some("default_active" | slots::MODE))
-            || !matches!(value["account_slot"].as_u64(), Some(2 | 3))
         {
             return Err(rejected("claude_login.schema"));
         }
@@ -845,9 +838,6 @@ impl ClaudeLogin {
         let home = path("login_home")?;
         let config_dir = path("config_dir")?;
         let cli = path("cli")?;
-        let account_slot = value["account_slot"]
-            .as_u64()
-            .ok_or_else(|| rejected("claude_login.slot"))?;
         if root.parent() != Some(home.join(".adk/dev/instances").as_path())
             || config_dir != home_at(root, "claude")?
             || !cli.starts_with(home.join(".local"))

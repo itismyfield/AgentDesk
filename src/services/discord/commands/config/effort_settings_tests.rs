@@ -160,7 +160,6 @@ fn capability_false_or_unknown_has_zero_save_stop() {
                         .channel_relaunch_pending
                         .contains(&channel.to_string())
                 );
-                assert!(!shared.overrides.session_reset_pending.contains(&channel));
             }
             assert!(
                 !crate::services::discord::runtime_store::bot_settings_path()
@@ -474,12 +473,6 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
                 .await;
                 if supported {
                     assert!(result.unwrap().is_some(), "{level} on {model}");
-                    assert!(
-                        shared
-                            .overrides
-                            .model_session_reset_pending
-                            .contains(&channel)
-                    );
                 } else {
                     let error = result.expect_err("unsupported effort must prevent a model change");
                     if level == "ultra" {
@@ -504,12 +497,11 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
                         assert!(!settings.channel_model_overrides.contains_key(&key));
                     }
                 }
-                if level != "high" {
-                    assert_eq!(
-                        shared.overrides.session_reset_pending.contains(&channel),
-                        supported
-                    );
-                }
+                let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+                assert_eq!(
+                    saved.channel_model_overrides.get(&key).map(String::as_str),
+                    supported.then_some(model)
+                );
             })
         });
     }
@@ -568,7 +560,8 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
                     .channel_effort_levels
                     .contains_key(&channel.to_string())
             );
-            assert!(!shared.overrides.session_reset_pending.contains(&channel));
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            assert!(saved.channel_effort_levels.is_empty());
         })
     });
 }
@@ -709,6 +702,8 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
         codex_channel(parent, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
+            let fast =
+                |id, enabled| update_channel_fast_mode(shared, TOKEN, id, &provider, enabled, id);
             let binding = direct_role_binding(parent, None);
             let launched = || async {
                 let turn = turn_launch_settings(shared, thread, binding.as_ref()).await;
@@ -726,6 +721,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
 
             {
                 let _parent = on_hosted(parent);
+                assert!(fast(parent, true).await.unwrap());
                 update_channel_model_override(shared, TOKEN, parent, &provider, Some(ASTRA.into()))
                     .await
                     .unwrap()
@@ -735,6 +731,10 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                     .unwrap();
             }
             assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
+            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(true));
+            assert!(fast(thread, false).await.unwrap());
+            assert_eq!(channel_fast_mode_setting(shared, thread).await, Some(false));
+            assert_eq!(channel_fast_mode_setting(shared, parent).await, Some(true));
             let picker = effective_model_snapshot(shared, thread).await;
             assert_eq!(picker.override_model, None);
             assert_eq!(picker.default_model, ASTRA);

@@ -42,7 +42,33 @@ impl Default for DiscordBotSettings {
     }
 }
 
+fn matches_fast_reset(entry: &str, channel: ChannelId, provider: Option<&ProviderKind>) -> bool {
+    let id = match entry.split_once(':') {
+        Some((name, id)) if provider.is_none_or(|p| name.eq_ignore_ascii_case(p.as_str())) => id,
+        Some(_) => return false,
+        None => entry,
+    };
+    id.parse::<u64>() == Ok(channel.get())
+}
+
 impl DiscordBotSettings {
+    pub fn fast_reset_pending(&self, channel: ChannelId, provider: Option<&ProviderKind>) -> bool {
+        self.channel_fast_mode_reset_pending
+            .iter()
+            .any(|entry| matches_fast_reset(entry, channel, provider))
+    }
+
+    pub fn clear_fast_reset(
+        &mut self,
+        channel: ChannelId,
+        provider: Option<&ProviderKind>,
+    ) -> bool {
+        let pending = &mut self.channel_fast_mode_reset_pending;
+        let before = pending.len();
+        pending.retain(|entry| !matches_fast_reset(entry, channel, provider));
+        pending.len() != before
+    }
+
     pub fn allows_human_input(&self, author_id: u64) -> bool {
         author_id != 0
             && self.owner_user_id.is_some()
@@ -69,22 +95,12 @@ pub struct UserRecord {
 impl UserRecord {
     pub(in crate::services) fn new(id: UserId, name: &str) -> Self {
         let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let base = if collapsed.is_empty() {
+        let name = if collapsed.is_empty() {
             format!("user {}", id.get())
         } else {
             collapsed
         };
-        let sanitized = base
-            .chars()
-            .map(|ch| match ch {
-                '\r' | '\n' => ' ',
-                _ => ch,
-            })
-            .collect::<String>();
-        Self {
-            id,
-            name: sanitized.split_whitespace().collect::<Vec<_>>().join(" "),
-        }
+        Self { id, name }
     }
 
     pub(in crate::services) fn label(&self) -> String {
