@@ -626,6 +626,27 @@ mod yaml_write_back_secret_tests {
     }
 
     #[test]
+    fn runtime_model_save_does_not_request_a_restart() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, FIXTURE.replace("claude", "Claude")).unwrap();
+        let boot = crate::config::load_from_path(&path).unwrap();
+        let mut settings = load_bot_settings(BOT_TOKEN);
+        settings
+            .channel_model_overrides
+            .insert("42".into(), "sonnet".into());
+        settings.try_save_bot_settings(BOT_TOKEN).unwrap();
+        let (_, axum::Json(status)) =
+            futures::executor::block_on(adk_engine::services::onboarding::status(None, &boot))
+                .unwrap();
+        assert_eq!(
+            serde_json::json!(status)["bot_restart_required"],
+            serde_json::json!(false)
+        );
+    }
+
+    #[test]
     fn bot_settings_write_back_preserves_unowned_document_keys() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("agentdesk.yaml");
