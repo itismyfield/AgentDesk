@@ -82,38 +82,21 @@ impl PromptSection {
 }
 
 pub fn strip_leading_tui_response_chrome(input: &str) -> String {
-    let mut stripped = input;
-    let mut changed = false;
-    loop {
-        let trimmed = stripped.trim_start();
-        if let Some(prefix) = TUI_IDLE_RESPONSE_CHROME_PREFIXES
-            .iter()
-            .find(|prefix| leading_tui_chrome_prefix_matches(trimmed, prefix))
-        {
-            changed = true;
-            stripped = &trimmed[prefix.len()..];
-            continue;
+    let mut text = input;
+    while let Some(rest) = TUI_IDLE_RESPONSE_CHROME_PREFIXES
+        .iter()
+        .find_map(|prefix| text.trim_start().strip_prefix(prefix))
+    {
+        if rest.starts_with(char::is_whitespace) && !rest.starts_with(['\n', '\r']) {
+            break;
         }
-        return if changed {
-            trimmed.to_string()
-        } else {
-            input.to_string()
-        };
+        text = rest.trim_start();
     }
+    text.to_owned()
 }
 
 pub(crate) fn is_standalone_tui_response_chrome(text: &str) -> bool {
     TUI_IDLE_RESPONSE_CHROME_PREFIXES.contains(&text.trim())
-}
-
-fn leading_tui_chrome_prefix_matches(trimmed: &str, prefix: &str) -> bool {
-    let Some(rest) = trimmed.strip_prefix(prefix) else {
-        return false;
-    };
-    rest.is_empty()
-        || rest.starts_with('\n')
-        || rest.starts_with('\r')
-        || rest.chars().next().is_some_and(|ch| !ch.is_whitespace())
 }
 
 #[cfg(test)]
