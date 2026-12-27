@@ -149,20 +149,20 @@ class Attribute:
     raw: str
 
 
+def attribute_args(attrs: list[Attribute], name: str) -> dict[str, str | bool]:
+    merged: dict[str, str | bool] = {}
+    for attribute in attrs:
+        if attribute.name == name:
+            merged.update(attribute.args)
+    return merged
+
+
 @dataclass
 class Field:
     name: str
     type_text: str
     docs: list[str]
     attrs: list[Attribute]
-    line: int
-
-    def attr(self, name: str) -> dict[str, str | bool]:
-        merged: dict[str, str | bool] = {}
-        for attribute in self.attrs:
-            if attribute.name == name:
-                merged.update(attribute.args)
-        return merged
 
 
 @dataclass
@@ -172,34 +172,16 @@ class Variant:
     attrs: list[Attribute]
     tuple_type: str | None
     fields: list[Field]
-    line: int
-
-    def attr(self, name: str) -> dict[str, str | bool]:
-        merged: dict[str, str | bool] = {}
-        for attribute in self.attrs:
-            if attribute.name == name:
-                merged.update(attribute.args)
-        return merged
 
 
 @dataclass
 class Item:
-    kind: str  # enum | struct
     name: str
     derives: set[str]
-    docs: list[str]
     attrs: list[Attribute]
     path: str
-    line: int
     variants: list[Variant] = field(default_factory=list)
     fields: list[Field] = field(default_factory=list)
-
-    def attr(self, name: str) -> dict[str, str | bool]:
-        merged: dict[str, str | bool] = {}
-        for attribute in self.attrs:
-            if attribute.name == name:
-                merged.update(attribute.args)
-        return merged
 
 
 class Cursor:
@@ -207,16 +189,13 @@ class Cursor:
 
     def __init__(self, text: str, base_line: int, doc_lines: set[int] | None = None, start: int = 0) -> None:
         self.text = text
-        self.index = self.start = start
+        self.index = start
         self._line_index = start
         self._newlines = 0
         self.base_line = base_line
         self.doc_lines = doc_lines
 
     def line(self) -> int:
-        if self.index < self._line_index:
-            self._line_index = self.start
-            self._newlines = 0
         if self.index > self._line_index:
             self._newlines += self.text.count("\n", self._line_index, self.index)
             self._line_index = self.index
@@ -324,7 +303,7 @@ def parse_fields(body: str, base_line: int, doc_lines: set[int] | None = None) -
         cursor.index += 1
         type_text = cursor.take_type()
         cursor.take_comma()
-        fields.append(Field(name, type_text, docs, attrs, line))
+        fields.append(Field(name, type_text, docs, attrs))
     return fields
 
 
@@ -335,7 +314,6 @@ def parse_variants(body: str, base_line: int, doc_lines: set[int] | None = None)
         docs, attrs = cursor.take_docs_and_attrs()
         if cursor.at_end():
             break
-        line = cursor.line()
         name = cursor.take_ident()
         tuple_type: str | None = None
         fields: list[Field] = []
@@ -346,7 +324,7 @@ def parse_variants(body: str, base_line: int, doc_lines: set[int] | None = None)
             field_line = cursor.line()
             fields = parse_fields(cursor.take_balanced("{", "}"), field_line, doc_lines)
         cursor.take_comma()
-        variants.append(Variant(name, docs, attrs, tuple_type, fields, line))
+        variants.append(Variant(name, docs, attrs, tuple_type, fields))
     return variants
 
 
@@ -389,7 +367,7 @@ def source_items(text: str, path: str, doc_lines: set[int] | None = None):
         head = _ITEM_HEAD_RE.match(text, head_cursor.index)
         if head is None:
             continue
-        docs, attrs_before = _docs_and_attrs_before(lines, match.start(), doc_lines)
+        attrs_before = _docs_and_attrs_before(lines, match.start(), doc_lines)
         attrs = attrs_before + attrs_after
         kind = head.group("kind")
         name = head.group("name")
@@ -399,13 +377,10 @@ def source_items(text: str, path: str, doc_lines: set[int] | None = None):
         body, _after = scan_balanced(text, body_open, "{", "}")
         body_line = lines.line_number(body_open)
         item = Item(
-            kind=kind,
             name=name,
             derives=derives & set(CLAP_DERIVES),
-            docs=docs,
             attrs=attrs,
             path=path,
-            line=lines.line_number(head.start()),
         )
         if kind == "enum":
             item.variants = parse_variants(body, body_line, doc_lines)
@@ -459,17 +434,15 @@ def collect_sources() -> tuple[dict[str, Item], dict[str, str]]:
 
 def _docs_and_attrs_before(
     lines: _SourceLines, offset: int, doc_lines: set[int] | None = None
-) -> tuple[list[str], list[Attribute]]:
+) -> list[Attribute]:
     """Collect ``///`` docs and ``#[...]`` attributes directly above ``offset``."""
 
-    docs: list[str] = []
     attrs: list[Attribute] = []
     for number, line in lines.before(offset):
         stripped = line.strip()
         if stripped.startswith("///"):
             if doc_lines is not None:
                 doc_lines.add(number)
-            docs.append(stripped[3:].strip())
         elif stripped.startswith("#[") and stripped.endswith("]"):
             inner = stripped[2:-1]
             match = _IDENT_RE.match(inner)
@@ -482,9 +455,8 @@ def _docs_and_attrs_before(
             pass
         else:
             break
-    docs.reverse()
     attrs.reverse()
-    return docs, attrs
+    return attrs
 
 
 # --------------------------------------------------------------------------- #
@@ -512,7 +484,6 @@ class CommandSpec:
     args: list[ArgSpec]
     subcommands: list["CommandSpec"]
     subcommand_optional: bool
-    source: str
 
 
 def strip_generic(type_text: str, wrapper: str) -> str | None:
@@ -552,7 +523,7 @@ class Renderer:
             return None
         choices: list[str] = []
         for variant in item.variants:
-            value_attr = variant.attr("value")
+            value_attr = attribute_args(variant.attrs, "value")
             if value_attr.get("skip"):
                 continue
             name = value_attr.get("name")
@@ -571,7 +542,7 @@ class Renderer:
         subcommand_type: str | None = None
         subcommand_optional = False
         for field_ in fields:
-            command_attr = field_.attr("command")
+            command_attr = attribute_args(field_.attrs, "command")
             if command_attr.get("subcommand"):
                 inner = strip_generic(field_.type_text, "Option")
                 subcommand_optional = inner is not None
@@ -589,7 +560,7 @@ class Renderer:
         return subcommand_type, subcommand_optional
 
     def arg_spec(self, field_: Field) -> ArgSpec:
-        arg = field_.attr("arg")
+        arg = attribute_args(field_.attrs, "arg")
         type_text = field_.type_text
         optional = False
         repeatable = False
@@ -696,7 +667,7 @@ class Renderer:
         for attribute in variant.attrs:
             if attribute.name == "cfg" and "test" in attribute.raw:
                 return None
-        command_attr = variant.attr("command")
+        command_attr = attribute_args(variant.attrs, "command")
         name = str(command_attr["name"]) if isinstance(command_attr.get("name"), str) else kebab_case(variant.name)
         summary, long_about = doc_summary(variant.docs)
         if isinstance(command_attr.get("about"), str):
@@ -737,7 +708,6 @@ class Renderer:
             args=args,
             subcommands=subcommands,
             subcommand_optional=subcommand_optional,
-            source=f"{self.items[last_segment(variant.tuple_type)].path if variant.tuple_type else ''}",
         )
 
     def commands_from_enum(self, type_name: str, parent: list[str]) -> list[CommandSpec]:
@@ -748,7 +718,6 @@ class Renderer:
         for variant in item.variants:
             command = self.command_from_variant(variant, parent)
             if command is not None:
-                command.source = f"{item.path}:{variant.line}"
                 commands.append(command)
         return commands
 
@@ -839,7 +808,7 @@ def render_command(command: CommandSpec) -> list[str]:
 
 
 def render(parser: Item, global_args: list[ArgSpec], commands: list[CommandSpec]) -> str:
-    command_attr = parser.attr("command")
+    command_attr = attribute_args(parser.attrs, "command")
     about = str(command_attr.get("about", "")) if isinstance(command_attr.get("about"), str) else ""
     all_commands = flatten(commands)
     lines = [

@@ -37,6 +37,7 @@ adk-discord services::discord::krx_tui_o_test_host::host_start::late_host::late_
 adk-discord services::discord::krx_tui_o_test_host::host_start::reclaim::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::krx_tui_o_test_host::ledger_input_notices::* | removed | #11789 끝난 입력 안내 이전의 가져오기·후보 예약·범위 판정을 반복한다. 저장된 원장 재생은 남긴다.
 adk-discord services::discord::krx_tui_o_test_host::runner_tests::* | removed | #11789 영수증 처리 뒤 내부 테이블 조회와 판독 호출 횟수를 고정한다.
+adk-discord services::discord::outbound::completed_turn_ledger::tests::prune_drops_entries_past_the_retention_window | removed | #9307 #11789 만료한 취소 기록만 제거하는 조건은 prune_only_removes_evidence_t_s6_6035가 별칭 상한과 함께 확인한다.
 adk-discord services::discord::previous_provider_session::expiry_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::prompt_builder::channel_recent_context::tests::scheduled_snapshot_disables_injection_without_forcing_channel_severance | removed | #9307 #11789 내부 함수의 사유 문자열과 None을 대조한다. 예약 스냅샷의 복원 차단은 a_late_fresh_launch_cannot_override_a_gate_or_repeat_a_reference에서 확인한다.
 adk-discord services::discord::queue_io::input_owner::effect::codex::herdr_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
@@ -178,6 +179,7 @@ adk-runtime services::tui_prompt_dedupe::* | removed | #11789 읽기·복사 횟
 adk-runtime services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
 adk-runtime services::turn_host::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
+adk-runtime services::turn_summary_line::quota::* | removed | #9307 #11789 푸터 문구와 시각 배치만 대조하는 세 시험을 지운다. 세션별 사용량 전달, 계정 분리, 만료와 재시작 검증은 남긴다.
 adk-runtime utils::wip_detect::tests::* | removed | #9307 Git 상태별 시험 3개에서 반복한 파일 분류를 기존 혼합 상태 시험에서 각 목록의 파일명까지 확인한다.
 agentdesk cli::doctor::orchestrator::health_snapshot::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk cli::doctor::orchestrator::herdr_policy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
