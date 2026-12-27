@@ -2,7 +2,7 @@ use super::super::pending_queue_persistence::{
     pending_queue_file_path, pending_queue_item_from_intervention,
 };
 use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
-use super::hosted::{CheckedPurge, PurgeStage};
+use super::herdr::{CheckedPurge, PurgeStage};
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use std::time::SystemTime;
