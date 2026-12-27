@@ -44,6 +44,8 @@ adk-engine services::routines::execution_mode::tests::* | removed | #11789 모�
 adk-engine services::routines::loader::tests::* | removed | #11789 같은 로드 경로의 입력 변형, 예외·추천 문구, 내부 해시와 끝난 별칭 이전을 반복한다.
 adk-engine services::routines::runtime* | removed | #11789 내부 목록 순서와 상한, 설명 문구와 설정 검증 순서를 고정한다.
 adk-engine services::routines::store::tests::* | removed | #11789 상수와 조립한 문자열, 내부 크기 계산을 다시 비교한다.
+adk-engine services::turn_cancel_finalizer::tests::text_stop_finalizer_uses_stable_surface_labels | removed | #9307 #11789 중단 명령 라벨을 반복 대조한다. 실제 취소 이벤트의 필드와 무효 취소 판정은 남긴다.
+adk-engine services::turn_orchestrator::actor_hydrate_regression_tests::cancel_if_user_message_* | removed | #9307 #11789 제품에서 사라진 메시지 ID 취소 분기를 시험 전용 호출로만 실행한다. 현재 토큰과 동시 취소 회귀는 남긴다.
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime db::agents::tests::* | removed | #11789 폐기한 공급자의 오류 문구와 같은 채널 선택 경로의 값만 바꿔 확인한다.
 adk-runtime db::campaigns::tests::* | removed | #11789 검증 순서와 오류 문구, 선택 필드 정규화만 고정한다.
@@ -95,7 +97,10 @@ adk-runtime services::tui_o::writer::input_facts::native::tests::native_8487_an_
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::codex_* | removed | #7819: codex_pending_counts_only_readers_of_the_current_execution 표의 ended·current 행에서 판독기 수 1과 2를 확인한다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
+adk-runtime services::tui_prompt_control::tests::splitting_the_primitive_leaves_the_claude_lowercasing_contract_intact | removed | #9307 #11789 사라진 내부 분리 함수가 버릴 인자까지 반환하는지 확인했다. 명령 분류와 Codex 인자 보존은 남긴다.
 adk-runtime services::tui_turn_state::tests::* | removed | #7819: latest_jsonl_records_decide_the_observed_turn_state와 codex_tail_events_decide_the_turn_state_and_drain 표에서 각 턴 상태와 drain 여부를 확인한다.
+adk-runtime services::tui_turn_state::tests::* | removed | #9307 #11789 모드 이름과 닫는 괄호를 내부 함수로 반복 대조한다. 잘린 JSONL과 입력 가능 여부는 실제 파일로 확인한다.
+adk-runtime services::turn_summary_line::tests::* | removed | #9307 #11789 푸터의 경과 시간과 날짜, 백분율 문구를 값만 바꾸어 대조하거나 시험용 정규식 자체를 검증한다. 모델 필드 삽입 방지와 공급자 오류 판정은 남긴다.
 agentdesk ke_routines_tests::reliability_pg::* | removed | #11789 이미 다루는 실행 기록 조회를 최신값만 바꿔 반복한다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_heads_never_promote_plan_less_custody_pg | removed | #9307 계획 없는 보관 행을 직접 만들던 시험을 계획 저장 실패 시 롤백과 같은 글의 단일 재배정을 검증하는 시험으로 교체했다.
 agentdesk krx_tui_o_unix_tests::store_thread_children::* | removed | #11789 스레드 저장 전환 때 쓰던 빌드 표지와 초기화 성공 여부만 대조한다.
