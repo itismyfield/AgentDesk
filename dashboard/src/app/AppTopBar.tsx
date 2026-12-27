@@ -1,5 +1,5 @@
 import { Bell, Moon, Palette, Search, Sun, WifiOff, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type MouseEvent, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type MouseEvent, type SetStateAction } from "react";
 import { Cap, CardNote, CountBadge, Row, StatusDot } from "../components/common/KitPrimitives";
 import { useProjectScope } from "../components/projects/workspaces";
 import type { Notification } from "../components/NotificationCenter";
@@ -115,7 +115,7 @@ export function AppTopBar({
   showNotificationPanel,
   toggleShellTheme,
 }: AppTopBarProps) {
-  const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const { t } = useI18n();
   const agentLoadFailure = t({ ko: "에이전트 목록을 불러오지 못했어요", en: "Could not load agents", ja: "エージェント一覧を読み込めませんでした", zh: "无法加载代理列表" });
   const routeLabel = currentRoute ? (isKo ? currentRoute.labelKo : currentRoute.labelEn) : tr("홈", "Home");
@@ -232,7 +232,7 @@ export function AppTopBar({
       close: tr("닫기", "Close"),
       steps: (done, total) => tr(`단계 ${done}/${total} 완료`, `Step ${done}/${total} done`),
     }),
-    [currentRoute?.id, isKo, isMobileViewport, agentsFailed, agentLoadFailure, t],
+    [currentRoute?.id, isMobileViewport, tr, agentsFailed, agentLoadFailure, t],
   );
 
   const openCommandPalette = (event: MouseEvent<HTMLButtonElement>) => {
