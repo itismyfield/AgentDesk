@@ -497,6 +497,13 @@ mod host_guard_tests {
     }
 }
 
+#[cfg(test)]
+mod seed_tests;
+
+#[cfg(all(test, unix))]
+#[path = "restart/host_hold_tests.rs"]
+mod host_hold_tests;
+
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use hosted::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,

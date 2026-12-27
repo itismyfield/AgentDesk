@@ -611,6 +611,10 @@ mod allowall_tests;
 
 #[cfg(test)]
 mod session_override_cluster_characterization_tests {
+    use super::*;
+
+    use crate::services::discord::make_shared_data_for_tests;
+
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
     const AGENTDESK_CONFIG_ENV: &str = "AGENTDESK_CONFIG";
 
@@ -636,13 +640,42 @@ mod session_override_cluster_characterization_tests {
         EnvGuard
     }
 
-    pub(super) fn test_rt() -> tokio::runtime::Runtime {
+    pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
     }
+
+    #[test]
+    fn truthful_foreign_owner_cannot_publish_a_setting() {
+        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = isolate_persistence(tmp.path());
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
+        let shared = make_shared_data_for_tests();
+        let channel = serenity::ChannelId::new(6487);
+        let rt = test_rt();
+        let result = rt.block_on(update_channel_fast_mode(
+            &shared,
+            "test-token",
+            channel,
+            &ProviderKind::Codex,
+            true,
+            channel,
+        ));
+        assert!(result.is_err());
+        let current = channel_fast_mode_setting(&shared, channel);
+        assert!(rt.block_on(current).is_none());
+        let saved = crate::services::discord::settings::load_bot_settings("test-token");
+        assert!(saved.channel_fast_modes.is_empty());
+        assert!(saved.channel_fast_mode_reset_pending.is_empty());
+    }
 }
+
+#[cfg(test)]
+pub(in crate::services::discord::commands) use session_override_cluster_characterization_tests::test_rt;
 
 #[cfg(test)]
 mod effort_settings_tests;

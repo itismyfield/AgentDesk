@@ -435,3 +435,11 @@ mod truthful_tests {
 
 #[cfg(test)]
 mod revision_tests;
+
+#[cfg(test)]
+#[path = "provider_settings_snapshot_tests.rs"]
+mod snapshot_tests;
+
+#[cfg(test)]
+#[path = "provider_settings_thread_owner_tests.rs"]
+mod thread_owner_tests;

@@ -60,3 +60,34 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn truthful_active_intake_owner_without_session_is_refused_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
+    let scratch = tempfile::tempdir().unwrap();
+    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CONFIG",
+        &scratch.path().join("missing.yaml"),
+    );
+    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation) VALUES ('codex', '648671', 'intake-only-owner', 0)")
+        .execute(&pool).await.unwrap();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = serenity::ChannelId::new(648671);
+    let error = refused_fast_save(&shared, channel).await;
+    assert!(
+        error.to_string().contains("노드 `intake-only-owner` 소유"),
+        "{error}"
+    );
+    let sessions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE channel_id = '648671'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sessions, 0);
+    pool.close().await;
+    db.drop().await;
+}

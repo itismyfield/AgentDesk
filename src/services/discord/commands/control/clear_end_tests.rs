@@ -8,7 +8,7 @@ use serenity::{ChannelId, MessageId, UserId};
 
 use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_channel_session_state;
-use super::clear_persist_failure_tests::{queue_len, seed_backlog, session_state};
+use super::clear_persist_failure_tests::{boundary_rows, queue_len, seed_backlog, session_state};
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
@@ -283,6 +283,104 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
 }
 
 #[tokio::test]
+async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy_pg() {
+    use crate::services::discord::adk_session::finish_provider_reset;
+
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let key = "k06-selector-with-new-turn";
+    sqlx::query("INSERT INTO sessions (session_key, claude_session_id, raw_provider_session_id) VALUES ($1, $2, $2)")
+        .bind(key).bind(OLD_SESSION).execute(&pool).await.unwrap();
+    occupy_session(&pool, key, "different-turn").await;
+
+    assert_eq!(
+        finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(OLD_SESSION)
+    );
+    assert_eq!(stored_selectors(&pool, key).await, (None, None));
+    assert_eq!(
+        occupancy(&pool, key).await,
+        ("turn_active".into(), Some("different-turn".into()))
+    );
+    assert!(
+        finish_provider_reset(
+            shared.pg_pool.as_ref(),
+            shared.api_port,
+            "missing-row",
+            true,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+const HOSTED_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_092_000_000;
+
+#[test]
+fn a_hosted_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
+    use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
+    let path = concat!(
+        module_path!(),
+        "::a_hosted_clear_ends_a_never_attached_pending_with_recorded_evidence_pg"
+    );
+    if !hosted::in_child(path, HOSTED_NEVER_ATTACHED_CHANNEL) {
+        return;
+    }
+    let rig = hosted::P11TerminationRig::boot(HOSTED_NEVER_ATTACHED_CHANNEL);
+    let install = rig.thread_installer();
+    install();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (db, pool) = postgres().await;
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let channel = ChannelId::new(HOSTED_NEVER_ATTACHED_CHANNEL);
+        let provider = ProviderKind::Claude;
+        map_channel(&shared, channel, "p11-clear").await;
+        let key = super::super::super::adk_session::build_adk_session_key;
+        let key = key(&shared, channel, &provider, None)
+            .await
+            .expect("session key");
+        let switches = rig
+            .bind_never_attached(&pool, &shared.token_hash, &key)
+            .await;
+        let pending = (hosted::HostedState::Pending, hosted::EXECUTION.to_string());
+
+        switches.set_terminate(Some(false));
+        seed_backlog(&shared, &provider, channel).await;
+        let reply = clear(&shared, &provider, channel).await;
+        assert!(reply.contains(END_UNCONFIRMED), "{reply}");
+        assert!(rig.writes().is_empty(), "no pane is closed");
+        assert_eq!(hosted::row(&pool, &key).await, Some(pending));
+        assert_eq!(
+            queue_len(&shared, channel).await,
+            0,
+            "the clear drops the queue"
+        );
+
+        switches.set_terminate(Some(true));
+        let reply = clear(&shared, &provider, channel).await;
+        assert_eq!(reply, SESSION_CLEARED_RESPONSE);
+        assert_eq!(rig.writes().len(), 1, "one close reaches the pane");
+        let retired = (hosted::HostedState::Retired, hosted::EXECUTION.to_string());
+        assert_eq!(hosted::row(&pool, &key).await, Some(retired));
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[tokio::test]
 async fn a_held_hosted_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::db::session_transcripts::{
@@ -471,7 +569,61 @@ async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg
 }
 
 #[tokio::test]
+async fn a_clear_leaves_an_adopted_thread_this_process_has_not_restored_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    const SID: &str = "82650000-0000-4000-8000-000000000091";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let transcript = crate::config::runtime_root()
+        .unwrap()
+        .join(format!("{SID}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(826_591);
+    map_channel(&shared, channel, "adopted").await;
+    let owner = test_support::owner(&channel.to_string());
+    let managed = test_support::record(&owner, "adopted-nonce", HostedState::Bound);
+    let record = test_support::externally_owned(&managed, &transcript, SID);
+    test_support::insert_session(&pool, &record).await;
+    seed_backlog(&shared, &provider, channel).await;
+
+    let mut sessions_lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *sessions_lock)
+        .await
+        .unwrap();
+    let http = Arc::new(serenity::Http::new(""));
+    let cleared = {
+        let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
+        tokio::pin!(clear);
+        let held = tokio::time::timeout(std::time::Duration::from_millis(1_200), &mut clear).await;
+        sessions_lock.rollback().await.unwrap();
+        match held {
+            Ok(result) => result,
+            Err(_) => clear.await,
+        }
+    };
+
+    assert_eq!(queue_len(&shared, channel).await, 1, "waiting input stays");
+    assert!(boundary_rows(&pool, channel).await.is_empty());
+    assert!(cleared.is_err());
+    drop(shared);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn a_thread_configured_after_adoption_keeps_its_input_when_pg_is_down_pg() {
+    assert_adopted_input_survives_pg_outage(Some(826_500)).await;
+}
+
+#[tokio::test]
+async fn a_thread_without_parent_keeps_its_input_when_pg_is_down_pg() {
+    assert_adopted_input_survives_pg_outage(None).await;
+}
+
+async fn assert_adopted_input_survives_pg_outage(parent: Option<u64>) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::discord::external_adopt::external_refusal;
     const SID: &str = "82650000-0000-4000-8000-000000000092";
@@ -489,20 +641,22 @@ async fn a_thread_configured_after_adoption_keeps_its_input_when_pg_is_down_pg()
     let record = test_support::externally_owned(&managed, &transcript, SID);
     test_support::insert_session(&pool, &record).await;
     seed_backlog(&shared, &provider, channel).await;
-    let org = crate::runtime_layout::org_schema_path(&root);
-    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
-    std::fs::write(
-        org,
-        format!(
-            "version: 1\nagents: {{ag: {{display_name: ag, provider: claude}}}}\nchannels: {{by_id: {{'{channel}': {{agent: ag}}}}}}\n"
-        ),
-    )
-    .unwrap();
+    if parent.is_some() {
+        let org = crate::runtime_layout::org_schema_path(&root);
+        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+        std::fs::write(
+            org,
+            format!(
+                "version: 1\nagents: {{ag: {{display_name: ag, provider: claude}}}}\nchannels: {{by_id: {{'{channel}': {{agent: ag}}}}}}\n"
+            ),
+        )
+        .unwrap();
+    }
     pool.close().await;
 
     let http = Arc::new(serenity::Http::new(""));
     let mock = discord_mock::DiscordMockState::new();
-    mock.add_thread_kind(channel.get(), Some(826_500), 11);
+    mock.add_thread_kind(channel.get(), parent, 11);
     let (proxy, _, server) = discord_mock::start(mock).await;
     let thread_read = serenity::HttpBuilder::new("test-token")
         .proxy(proxy)

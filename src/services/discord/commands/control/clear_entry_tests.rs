@@ -602,6 +602,1045 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
     );
 }
 
+#[tokio::test]
+async fn slash_clear_spools_a_stalled_audit_insert_and_discards_queue_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::time::Duration;
+
+    await_within(async {
+        let rig = Rig::start().await;
+        let (channel, _) = rig.channel(34, Fault::Clean).await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION delay_clear_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.action = 'reset' THEN PERFORM pg_sleep(15); END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER delay_clear_audit BEFORE INSERT ON audit_logs
+                 FOR EACH ROW EXECUTE FUNCTION delay_clear_audit();",
+        )
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+
+        let replies = await_within(rig.clear(Entry::Slash, channel), Duration::from_secs(8)).await;
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+        let mailbox = rig.shared().mailbox(channel);
+        assert!(mailbox.snapshot().await.v2_queue.is_some_and(|(depth, _)| depth == 0));
+        let restarted = ChannelMailboxRegistry::default().handle(channel);
+        restarted.v2_ensure_channel(&rig.persistence(), channel).await.unwrap();
+        assert!(restarted.snapshot().await.v2_queue.is_some_and(|(depth, _)| depth == 0));
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'reset'")
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("DROP TRIGGER delay_clear_audit ON audit_logs")
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &rig.pool, None).await.unwrap();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT detail->>'channel_id', detail->>'outcome' FROM audit_logs WHERE action = 'reset'",
+        )
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, [(channel.get().to_string(), "cleared".into())]);
+        rig.finish().await;
+    }, WAIT_CAP).await;
+}
+
+#[tokio::test]
+async fn clear_survives_audit_outage_and_transient_lookup_pg() {
+    use std::sync::atomic::AtomicUsize;
+
+    let transient_channel = ChannelId::new(1_479_671_304_508_000_000);
+    let transient_name = format!("adk-clear-transient-{}", uuid::Uuid::new_v4().simple());
+    let seen_lookups = AtomicUsize::new(0);
+    let expected_path = format!("/api/v10/channels/{}", transient_channel.get());
+    let name_for_api = transient_name.clone();
+    let api = Recorder::start_with_status(Arc::new(move |method, uri| {
+        if *method == axum::http::Method::GET && uri.path() == expected_path {
+            let attempt = seen_lookups.fetch_add(1, Ordering::SeqCst);
+            if attempt < 2 {
+                return Some((
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({"message": "transient lookup failure"}),
+                ));
+            }
+            return Some((
+                axum::http::StatusCode::OK,
+                serde_json::json!({
+                    "id": transient_channel.get().to_string(),
+                    "type": 0,
+                    "name": name_for_api,
+                    "guild_id": "1",
+                    "position": 0,
+                    "permission_overwrites": [],
+                    "nsfw": false,
+                    "parent_id": null,
+                }),
+            ));
+        }
+        None
+    }))
+    .await;
+
+    let rig = Rig::start_with_api(api, PROVIDER).await;
+    let outage_channel = ChannelId::new(1_479_671_304_341_000_000);
+    let outage_name = format!("adk-clear-outage-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), outage_channel, &outage_name).await;
+    let outage_key = rig.key(outage_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&outage_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let active = Arc::new(CancelToken::new());
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            rig.shared(),
+            outage_channel,
+            active.clone(),
+            UserId::new(OWNER),
+            MessageId::new(outage_channel.get() + 4),
+        )
+        .await
+    );
+    crate::services::discord::increment_global_active(rig.shared(), "outage clear turn");
+    for (offset, author) in [(1, 7), (2, 8)] {
+        assert!(
+            admit_v2_fixture(
+                &rig.shared().mailbox(outage_channel),
+                outage_channel,
+                input(MessageId::new(outage_channel.get() + offset), author),
+                &rig.persistence()
+            )
+            .await
+            .is_ok()
+        );
+    }
+
+    sqlx::query(
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_stage CHECK (action <> 'reset') NOT VALID",
+    )
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let replies = rig.clear(Entry::Slash, outage_channel).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    let snapshot = rig.shared().mailbox(outage_channel).snapshot().await;
+    assert!(snapshot.v2_queue.is_some_and(|(depth, _)| depth == 0));
+    assert!(snapshot.cancel_token.is_none());
+    assert_eq!(rig.stored_selector(outage_channel).await, None);
+
+    let spool_dir = crate::config::runtime_root()
+        .unwrap()
+        .join("runtime")
+        .join("discord_audit_spool");
+    let spool_file = std::fs::read_dir(&spool_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .expect("outage clear created a durable audit spool");
+    let primary_spool = spool_dir.join(format!(
+        "{}.jsonl",
+        &spool_file.file_name().unwrap().to_str().unwrap()[..16]
+    ));
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&spool_file)
+            .unwrap();
+        write!(f, "{{\"spool_id\":\"truncated-crash\",\"key\":\"broken").unwrap();
+        f.sync_all().unwrap();
+    }
+    let second_outage = ChannelId::new(1_479_671_304_425_000_000);
+    let second_name = format!("adk-clear-outage2-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), second_outage, &second_name).await;
+    let second_key = rig.key(second_outage).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&second_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    let replies = rig.clear(Entry::Slash, second_outage).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset_stage")
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+
+    let transient_key = super::build_fallback_session_key_for_clear(
+        &rig.shared().token_hash,
+        &PROVIDER,
+        &transient_name,
+    );
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&transient_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    assert!(
+        admit_v2_fixture(
+            &rig.shared().mailbox(transient_channel),
+            transient_channel,
+            input(MessageId::new(transient_channel.get() + 1), 9),
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
+    );
+    trap_boundary_writes(&rig.pool, Trap::Every).await;
+    let replies = rig.clear(Entry::Slash, transient_channel).await;
+    trap_boundary_writes(&rig.pool, Trap::Off).await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    assert!(replies[0].contains(FAILED));
+    let transient_selector: Option<String> =
+        sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
+            .bind(&transient_key)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+    assert_eq!(transient_selector, None);
+
+    let locker =
+        crate::db::postgres::connect_test_pool(&rig.db.database_url, "audit lock contention")
+            .await
+            .unwrap();
+    let locked_sessions_channel = ChannelId::new(1_479_671_304_591_000_000);
+    let locked_sessions_name = format!("adk-clear-locked-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), locked_sessions_channel, &locked_sessions_name).await;
+    let locked_sessions_key = rig.key(locked_sessions_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&locked_sessions_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    assert!(
+        admit_v2_fixture(
+            &rig.shared().mailbox(locked_sessions_channel),
+            locked_sessions_channel,
+            input(MessageId::new(locked_sessions_channel.get() + 1), 10),
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
+    );
+    let mut sessions_lock_tx = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *sessions_lock_tx)
+        .await
+        .unwrap();
+    let locked_clear = rig.clear(Entry::Slash, locked_sessions_channel);
+    let verify_discard_while_locked = async {
+        crate::test_support::wait::poll_within(
+            async || {
+                let live = rig.shared().mailbox(locked_sessions_channel);
+                if !matches!(live.snapshot().await.v2_queue, Some((0, _))) {
+                    return Err("live v2 queue not empty or unavailable".into());
+                }
+                let restart = ChannelMailboxRegistry::default().handle(locked_sessions_channel);
+                restart
+                    .v2_ensure_channel(&rig.persistence(), locked_sessions_channel)
+                    .await
+                    .unwrap();
+                matches!(restart.snapshot().await.v2_queue, Some((0, _)))
+                    .then_some(())
+                    .ok_or_else(|| "persisted v2 queue not empty or unavailable".into())
+            },
+            std::time::Duration::from_secs(5),
+            "clear discards both queues while sessions is locked",
+        )
+        .await
+        .unwrap();
+        sessions_lock_tx.rollback().await.unwrap();
+    };
+    let (locked_replies, ()) = tokio::join!(locked_clear, verify_discard_while_locked);
+    assert_eq!(locked_replies.len(), 1);
+    assert!(locked_replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+
+    let row_locked_channel = ChannelId::new(1_479_671_304_675_000_000);
+    let row_locked_name = format!("adk-clear-rowlock-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), row_locked_channel, &row_locked_name).await;
+    let row_locked_key = rig.key(row_locked_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&row_locked_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    assert!(
+        admit_v2_fixture(
+            &rig.shared().mailbox(row_locked_channel),
+            row_locked_channel,
+            input(MessageId::new(row_locked_channel.get() + 1), 11),
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
+    );
+    let mut row_lock_tx = locker.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
+        .bind(&row_locked_key)
+        .fetch_one(&mut *row_lock_tx)
+        .await
+        .unwrap();
+    {
+        let interrupted_clear = rig.clear(Entry::Slash, row_locked_channel);
+        let wait_session_partial = crate::test_support::wait::await_within(
+            async {
+                loop {
+                    let staged: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1::bigint FROM audit_logs
+                         WHERE entity_type = 'session' AND entity_id = $1
+                           AND detail->>'outcome' = 'partial'",
+                    )
+                    .bind(&row_locked_key)
+                    .fetch_optional(&rig.pool)
+                    .await
+                    .unwrap();
+                    if staged.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            },
+            std::time::Duration::from_secs(5),
+        );
+        tokio::select! {
+            _ = interrupted_clear => panic!("clear should still be blocked on selector row lock"),
+            () = wait_session_partial => {}
+        }
+    }
+    row_lock_tx.rollback().await.unwrap();
+
+    let lock_contended_channel = ChannelId::new(1_479_671_304_758_000_000);
+    let lock_contended_name = format!("adk-clear-spoollock-{}", uuid::Uuid::new_v4().simple());
+    map_channel(rig.shared(), lock_contended_channel, &lock_contended_name).await;
+    let lock_contended_key = rig.key(lock_contended_channel).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+         VALUES ($1, $2, 'idle', 'sid')",
+    )
+    .bind(&lock_contended_key)
+    .bind(PROVIDER.as_str())
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    for (offset, author) in [(1, 12), (2, 13)] {
+        assert!(
+            admit_v2_fixture(
+                &rig.shared().mailbox(lock_contended_channel),
+                lock_contended_channel,
+                input(
+                    MessageId::new(lock_contended_channel.get() + offset),
+                    author
+                ),
+                &rig.persistence()
+            )
+            .await
+            .is_ok()
+        );
+    }
+    let mut contended_tx = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *contended_tx)
+        .await
+        .unwrap();
+    let contended_replies = crate::test_support::wait::await_within(
+        rig.clear(Entry::Slash, lock_contended_channel),
+        std::time::Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(contended_replies.len(), 1);
+    assert!(contended_replies[0].starts_with(SESSION_CLEARED_RESPONSE));
+    assert!(
+        rig.shared()
+            .mailbox(lock_contended_channel)
+            .snapshot()
+            .await
+            .v2_queue
+            .is_some_and(|(depth, _)| depth == 0)
+    );
+    let contended_restart = ChannelMailboxRegistry::default().handle(lock_contended_channel);
+    contended_restart
+        .v2_ensure_channel(&rig.persistence(), lock_contended_channel)
+        .await
+        .unwrap();
+    assert!(
+        contended_restart
+            .snapshot()
+            .await
+            .v2_queue
+            .is_some_and(|(depth, _)| depth == 0)
+    );
+    contended_tx.rollback().await.unwrap();
+
+    let mut lock_tx = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock_tx)
+        .await
+        .unwrap();
+    rig.pool.close().await;
+    let restarted =
+        crate::db::postgres::connect_test_pool(&rig.db.database_url, "outage audit recovery")
+            .await
+            .unwrap();
+    let blocked = crate::test_support::wait::await_within(
+        crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None),
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    let err = blocked.expect_err("spool replay must time out under table lock");
+    assert!(
+        matches!(&err, sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
+            || matches!(
+                err.as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref(),
+                Some("55P03" | "57014")
+            ),
+        "expected a client or PostgreSQL timeout, got: {err}"
+    );
+    lock_tx.rollback().await.unwrap();
+
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
+        .await
+        .unwrap();
+    let mut rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor, detail->>'outcome'
+         FROM audit_logs WHERE action = 'reset' ORDER BY entity_id COLLATE \"C\"",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+
+    let mut expected = vec![
+        (
+            "session".into(),
+            outage_key,
+            OWNER.to_string(),
+            "cleared".into(),
+        ),
+        (
+            "session".into(),
+            second_key,
+            OWNER.to_string(),
+            "cleared".into(),
+        ),
+        (
+            "session".into(),
+            transient_key,
+            OWNER.to_string(),
+            "partial".into(),
+        ),
+        (
+            "session".into(),
+            locked_sessions_key,
+            OWNER.to_string(),
+            "cleared".into(),
+        ),
+        (
+            "session".into(),
+            row_locked_key,
+            OWNER.to_string(),
+            "partial".into(),
+        ),
+        (
+            "session".into(),
+            lock_contended_key,
+            OWNER.to_string(),
+            "cleared".into(),
+        ),
+    ];
+    expected.sort_by(|a, b| a.1.cmp(&b.1));
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(rows, expected);
+
+    let owner = OWNER.to_string();
+    let partial = serde_json::json!({"command": "/clear", "outcome": "partial"});
+    let cleared = serde_json::json!({"command": "/clear", "outcome": "cleared"});
+    crate::db::discord_audit::stage(
+        crate::config::runtime_root,
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:partial-published",
+            entity_type: "session",
+            entity_id: "sess-partial-published",
+            action: "reset",
+            actor: &owner,
+            detail: partial.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(
+        crate::config::runtime_root,
+        &restarted,
+        Some("reset:partial-published"),
+    )
+    .await
+    .unwrap();
+    crate::db::discord_audit::stage(
+        crate::config::runtime_root,
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:partial-pending",
+            entity_type: "session",
+            entity_id: "sess-partial-pending",
+            action: "reset",
+            actor: &owner,
+            detail: partial.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&primary_spool)
+            .unwrap();
+        for (spool_id, key, channel_id) in [
+            ("stale-published", "reset:partial-published", "999001"),
+            ("stale-pending", "reset:partial-pending", "999002"),
+        ] {
+            let line = serde_json::json!({
+                "spool_id": spool_id,
+                "key": key,
+                "entity_type": "channel",
+                "entity_id": channel_id,
+                "action": "reset",
+                "actor": owner,
+                "detail": partial,
+                "recorded_at": chrono::Utc::now(),
+            });
+            writeln!(f, "\n{line}").unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
+        .await
+        .unwrap();
+    let kept: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT discord_event_key, entity_type, entity_id, detail->>'outcome'
+         FROM audit_logs
+         WHERE discord_event_key IN ('reset:partial-published', 'reset:partial-pending')
+         ORDER BY discord_event_key",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        [
+            (
+                "reset:partial-pending".into(),
+                "session".into(),
+                "sess-partial-pending".into(),
+                "partial".into(),
+            ),
+            (
+                "reset:partial-published".into(),
+                "session".into(),
+                "sess-partial-published".into(),
+                "partial".into(),
+            ),
+        ],
+    );
+    crate::db::discord_audit::stage(
+        crate::config::runtime_root,
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:partial-published",
+            entity_type: "channel",
+            entity_id: "999001",
+            action: "reset",
+            actor: &owner,
+            detail: cleared,
+        },
+    )
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(
+        crate::config::runtime_root,
+        &restarted,
+        Some("reset:partial-published"),
+    )
+    .await
+    .unwrap();
+    let promoted: (String, String, String) = sqlx::query_as(
+        "SELECT entity_type, entity_id, detail->>'outcome'
+         FROM audit_logs WHERE discord_event_key = 'reset:partial-published'",
+    )
+    .fetch_one(&restarted)
+    .await
+    .unwrap();
+    assert_eq!(
+        promoted,
+        (
+            "session".into(),
+            "sess-partial-published".into(),
+            "cleared".into(),
+        )
+    );
+
+    let mut lock_for_spool = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock_for_spool)
+        .await
+        .unwrap();
+    let spill_limit = std::time::Duration::from_millis(1_900);
+    let spooled_started = std::time::Instant::now();
+    let stage = crate::db::discord_audit::stage(
+        crate::config::runtime_root,
+        &restarted,
+        crate::db::discord_audit::Event {
+            key: "reset:live-spool-on-lock",
+            entity_type: "session",
+            entity_id: "sess-live-spool",
+            action: "reset",
+            actor: &owner,
+            detail: partial,
+        },
+    );
+    let spooled_outcome = crate::test_support::wait::await_within(stage, spill_limit)
+        .await
+        .unwrap();
+    assert_eq!(
+        spooled_outcome,
+        crate::db::discord_audit::StageOutcome::Spooled
+    );
+    assert!(
+        spooled_started.elapsed() < spill_limit,
+        "live stage with writable spool must spill within lock timeout, took {:?}",
+        spooled_started.elapsed()
+    );
+    lock_for_spool.rollback().await.unwrap();
+    crate::db::discord_audit::publish_pending(
+        crate::config::runtime_root,
+        &restarted,
+        Some("reset:live-spool-on-lock"),
+    )
+    .await
+    .unwrap();
+
+    let mut held_lock = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held_lock)
+        .await
+        .unwrap();
+    let inject_buffered = crate::test_support::wait::await_within(
+        crate::db::discord_audit::stage(
+            crate::config::runtime_root,
+            &restarted,
+            crate::db::discord_audit::Event {
+                key: "inject:fail-open-on-lock",
+                entity_type: "channel",
+                entity_id: "999003",
+                action: "inject",
+                actor: "api:server-admin",
+                detail: serde_json::json!({"outcome": "discord_posted"}),
+            },
+        ),
+        std::time::Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        inject_buffered,
+        crate::db::discord_audit::StageOutcome::Spooled
+    );
+    let mut fail_open_audit = super::clear_audit::ClearAudit::new(
+        &restarted,
+        ChannelId::new(999_004),
+        UserId::new(OWNER),
+        "/clear",
+    );
+    let mut clear_report = super::ClearReport::default();
+    clear_report.discarded = Some(std::collections::BTreeSet::new());
+    crate::test_support::wait::await_within(
+        async {
+            fail_open_audit.checkpoint(None).await;
+            fail_open_audit.record_session_key("sess-fail-open").await;
+            fail_open_audit.finish(&clear_report).await;
+        },
+        std::time::Duration::from_secs(6),
+    )
+    .await;
+    held_lock.rollback().await.unwrap();
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
+        .await
+        .unwrap();
+    let recovered_after_unwritable_spool: Vec<(String, String, String, String, String)> =
+        sqlx::query_as(
+            "SELECT entity_type, entity_id, action, actor, detail->>'outcome'
+             FROM audit_logs
+             WHERE discord_event_key = 'inject:fail-open-on-lock' OR entity_id = 'sess-fail-open'
+             ORDER BY action",
+        )
+        .fetch_all(&restarted)
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered_after_unwritable_spool,
+        [
+            (
+                "channel".into(),
+                "999003".into(),
+                "inject".into(),
+                "api:server-admin".into(),
+                "discord_posted".into(),
+            ),
+            (
+                "session".into(),
+                "sess-fail-open".into(),
+                "reset".into(),
+                OWNER.to_string(),
+                "cleared".into(),
+            ),
+        ],
+    );
+
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&primary_spool)
+            .unwrap();
+        for (spool_id, key, sess) in [
+            ("compact-1", "reset:compact-keep-1", "sess-compact-1"),
+            ("compact-2", "reset:compact-keep-2", "sess-compact-2"),
+        ] {
+            let line = serde_json::json!({
+                "spool_id": spool_id,
+                "key": key,
+                "entity_type": "session",
+                "entity_id": sess,
+                "action": "reset",
+                "actor": owner,
+                "detail": {"command": "/clear", "outcome": "cleared"},
+                "recorded_at": chrono::Utc::now(),
+            });
+            writeln!(f, "\n{line}").unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION delay_and_reject_compact_keep2() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.discord_event_key = 'reset:compact-keep-2' THEN
+                 PERFORM pg_sleep(0.4);
+                 RAISE EXCEPTION 'reject compact keep2';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER delay_and_reject_compact_keep2 BEFORE INSERT ON audit_logs
+             FOR EACH ROW EXECUTE FUNCTION delay_and_reject_compact_keep2();",
+    )
+    .execute(&restarted)
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER delay_and_reject_compact_keep2 ON audit_logs;
+         DROP FUNCTION delay_and_reject_compact_keep2();",
+    )
+    .execute(&restarted)
+    .await
+    .unwrap();
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &restarted, None)
+        .await
+        .unwrap();
+    let compact_recovered: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT discord_event_key, entity_id, detail->>'outcome'
+         FROM audit_logs
+         WHERE discord_event_key IN ('reset:compact-keep-1', 'reset:compact-keep-2')
+         ORDER BY discord_event_key",
+    )
+    .fetch_all(&restarted)
+    .await
+    .unwrap();
+    assert_eq!(
+        compact_recovered,
+        [
+            (
+                "reset:compact-keep-1".into(),
+                "sess-compact-1".into(),
+                "cleared".into(),
+            ),
+            (
+                "reset:compact-keep-2".into(),
+                "sess-compact-2".into(),
+                "cleared".into(),
+            ),
+        ],
+    );
+    locker.close().await;
+    restarted.close().await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let owner = OWNER.to_string();
+
+    sqlx::query(
+        "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_utf8 CHECK (action <> 'reset') NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::db::discord_audit::stage(crate::config::runtime_root,
+            &pool,
+            crate::db::discord_audit::Event {
+                key: "reset:utf8-before",
+                entity_type: "session",
+                entity_id: "sess-utf8-before",
+                action: "reset",
+                actor: &owner,
+                detail: serde_json::json!({"channel_id": "1001", "command": "/clear", "outcome": "cleared"}),
+            },
+        )
+        .await
+        .unwrap(),
+        crate::db::discord_audit::StageOutcome::Spooled,
+    );
+    let spool_dir = crate::config::runtime_root()
+        .unwrap()
+        .join("runtime")
+        .join("discord_audit_spool");
+    let spool_file = std::fs::read_dir(&spool_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .expect("spool file created");
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&spool_file)
+            .unwrap();
+        f.write_all(b"{\"spool_id\":\"truncated-utf8\",\"key\":\"\xED")
+            .unwrap();
+        f.sync_all().unwrap();
+    }
+    assert_eq!(
+        crate::db::discord_audit::stage(crate::config::runtime_root,
+            &pool,
+            crate::db::discord_audit::Event {
+                key: "reset:utf8-after",
+                entity_type: "session",
+                entity_id: "sess-utf8-after",
+                action: "reset",
+                actor: &owner,
+                detail: serde_json::json!({"channel_id": "1002", "command": "/clear", "outcome": "cleared"}),
+            },
+        )
+        .await
+        .unwrap(),
+        crate::db::discord_audit::StageOutcome::Spooled,
+    );
+    sqlx::query("ALTER TABLE audit_logs DROP CONSTRAINT reject_reset_utf8")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let alt_opts = {
+        let opts: sqlx::postgres::PgConnectOptions = db.database_url.parse().unwrap();
+        let alt_host = if opts.get_host() == "localhost" {
+            "127.0.0.1"
+        } else {
+            "localhost"
+        };
+        opts.host(alt_host)
+    };
+    let alt_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(alt_opts)
+        .await
+        .unwrap();
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &alt_pool, None)
+        .await
+        .unwrap();
+    let recovered: Vec<String> = sqlx::query_scalar(
+        "SELECT discord_event_key FROM audit_logs
+         WHERE discord_event_key IN ('reset:utf8-before', 'reset:utf8-after')
+         ORDER BY discord_event_key",
+    )
+    .fetch_all(&alt_pool)
+    .await
+    .unwrap();
+    assert_eq!(recovered, ["reset:utf8-after", "reset:utf8-before"]);
+
+    let saturated = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(20))
+        .connect(&db.database_url)
+        .await
+        .unwrap();
+    let held = saturated.acquire().await.unwrap();
+    let started = Instant::now();
+    let outcome = crate::db::discord_audit::stage(crate::config::runtime_root,
+        &saturated,
+        crate::db::discord_audit::Event {
+            key: "reset:pool-saturated",
+            entity_type: "session",
+            entity_id: "sess-pool-saturated",
+            action: "reset",
+            actor: &owner,
+            detail: serde_json::json!({"channel_id": "1003", "command": "/clear", "outcome": "partial"}),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, crate::db::discord_audit::StageOutcome::Spooled);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "saturated pool spilled too slowly: {:?}",
+        started.elapsed()
+    );
+    drop(held);
+    crate::db::discord_audit::publish_pending(crate::config::runtime_root, &saturated, None)
+        .await
+        .unwrap();
+    let sat_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE discord_event_key = 'reset:pool-saturated'",
+    )
+    .fetch_one(&saturated)
+    .await
+    .unwrap();
+    assert_eq!(sat_count, 1);
+
+    saturated.close().await;
+    alt_pool.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
+    use crate::db::discord_audit::{self, Event};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
+
+    await_within(
+        async {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let admin = db.connect_and_migrate().await;
+            let mut url = url::Url::parse(&db.database_url).unwrap();
+            let role = url.path().trim_start_matches('/').to_owned();
+            let password = uuid::Uuid::new_v4().simple().to_string();
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "CREATE ROLE {role} LOGIN PASSWORD '{password}';
+             GRANT USAGE ON SCHEMA public TO {role};
+             GRANT USAGE ON SEQUENCE audit_logs_id_seq TO {role};
+             GRANT SELECT, INSERT, UPDATE ON audit_logs TO {role};"
+            )))
+            .execute(&admin)
+            .await
+            .unwrap();
+            url.set_username(&role).unwrap();
+            url.set_password(Some(&password)).unwrap();
+            let explicit = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(url.as_str())
+                .await
+                .unwrap();
+            url.set_path("");
+            let implicit_options = {
+                let _database =
+                    crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("PGDATABASE");
+                url.as_str()
+                    .parse::<sqlx::postgres::PgConnectOptions>()
+                    .unwrap()
+            };
+            let implicit = PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(implicit_options)
+                .await
+                .unwrap();
+            for (writer, reader, key) in [
+                (&implicit, &explicit, "inject:implicit-db"),
+                (&explicit, &implicit, "inject:explicit-db"),
+            ] {
+                let intent = discord_audit::record_intent(crate::config::runtime_root, writer, Event {
+                key,
+                entity_type: "channel",
+                entity_id: "1001",
+                action: "inject",
+                actor: "api:loopback",
+                detail: serde_json::json!({"channel_id": "1001", "outcome": "post_attempted"}),
+            }).await.unwrap();
+                drop(intent);
+                discord_audit::publish_pending(crate::config::runtime_root, reader, None).await.unwrap();
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM audit_logs WHERE discord_event_key = $1",
+                )
+                .bind(key)
+                .fetch_one(reader)
+                .await
+                .unwrap();
+                assert_eq!(count, 1, "recovered {key}");
+            }
+
+            implicit.close().await;
+            explicit.close().await;
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "DROP OWNED BY {role}; DROP ROLE {role}"
+            )))
+            .execute(&admin)
+            .await
+            .unwrap();
+            admin.close().await;
+            db.drop().await;
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 fn v2_snapshot(channel: ChannelId) -> Value {
     let item = |offset: u64| {
         let id = channel.get() + offset;
@@ -680,6 +1719,35 @@ async fn slash_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
     for entry in [Entry::Slash, Entry::Text] {
         run_v2_clear(entry).await;
     }
+}
+
+#[tokio::test]
+async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
+    let rig = Rig::start().await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared.settings.write().await.owner_user_id = Some(OWNER);
+    shared.settings.write().await.provider = PROVIDER;
+    let data = Data {
+        shared,
+        token: rig.data.token.clone(),
+        provider: PROVIDER,
+    };
+    let rig = Rig { data, ..rig };
+    for (n, entry) in [Entry::Slash, Entry::Text].into_iter().enumerate() {
+        let (channel, _) = rig.channel(20 + n as u64, Fault::Clean).await;
+        let replies = rig.clear(entry, channel).await;
+        let expected = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.\n{FAILED}");
+        assert_eq!(replies, [expected], "{entry:?}");
+        assert!(
+            rig.shared()
+                .mailbox(channel)
+                .snapshot()
+                .await
+                .v2_queue
+                .is_some_and(|(depth, _)| depth == 0)
+        );
+    }
+    rig.finish().await;
 }
 
 mod safety_refusal_choice {
@@ -876,6 +1944,23 @@ mod safety_refusal_choice {
         }));
         assert_eq!(posts[2]["components"][0]["type"], 17);
     }
+
+    #[tokio::test]
+    async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
+        let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+        let hosting = ForcedHosting::non_terminal("claude");
+        for (n, fault, forgets) in [(48, Fault::Clean, true), (49, Fault::Publish(2), false)] {
+            let (channel, _) = rig.channel(n, fault).await;
+            let [_, proceed] = card(&rig, channel).await;
+            let replies = rig.clear(Entry::Slash, channel).await;
+            assert_eq!(!replies[0].contains(FAILED), forgets, "{replies:?}");
+            let reply = click(&rig, channel, &proceed, OWNER).await;
+            assert_eq!(reply.contains("만료"), forgets, "{reply}");
+            assert!(refused(channel.get(), "after", Some(rig.api.http.clone())).is_none());
+        }
+        drop(hosting);
+        rig.finish().await;
+    }
 }
 
 #[tokio::test]
@@ -923,6 +2008,23 @@ async fn invoke_text_stop(rig: &Rig, channel: ChannelId) {
         .await
         .unwrap()
     );
+}
+
+#[tokio::test]
+async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
+    let rig = Rig::start().await;
+    let channel = ChannelId::new(104_571);
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, instance_id, last_heartbeat) VALUES ('remote-stop-fixture', $1, 'turn_active', $2, 'unavailable-stop-owner', NOW())")
+        .bind(rig.data.provider.as_str()).bind(channel.to_string()).execute(&rig.pool).await.unwrap();
+    invoke_text_stop(&rig, channel).await;
+    let calls = rig.api.take();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains("owner에 전달하지 못했어요")),
+        "{calls:?}"
+    );
+    rig.finish().await;
 }
 
 #[tokio::test]
@@ -1098,5 +2200,35 @@ async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
         );
         assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("sid"));
     }
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn clear_does_not_discard_on_durable_owner_query_failure_pg() {
+    let rig = Rig::start().await;
+    let (channel, _) = rig.channel(104, Fault::Clean).await;
+    let mailbox = rig.shared().mailbox(channel);
+    let before = mailbox.snapshot().await;
+    rig.pool.close().await;
+    let replies = rig.clear(Entry::Slash, channel).await;
+    assert_eq!(replies.len(), 1);
+    assert!(
+        replies[0].contains("소유 노드를 확인하지 못했어요"),
+        "{replies:?}"
+    );
+    assert_eq!(
+        mailbox
+            .snapshot()
+            .await
+            .v2_queue
+            .map_or(0, |(depth, _)| depth),
+        before.v2_queue.map_or(0, |(depth, _)| depth)
+    );
+    assert_eq!(
+        rig.shared().core.lock().await.sessions[&channel]
+            .session_id
+            .as_deref(),
+        Some("sid")
+    );
     rig.finish().await;
 }

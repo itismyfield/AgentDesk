@@ -2,6 +2,22 @@ use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
 use serde_json::json;
 
+#[tokio::test]
+async fn owner_cleanup_missing_hosted_execution_needs_operator_pg() {
+    let channel = 73369304;
+    let binding = json!({"host":"herdr_core","endpoint":"local","owner":"cleanup-hosted-fixture","root":"fixture","execution_nonce":"0123456789abcdef0123456789abcdef"});
+    let fx = Fixture::with_native(channel, Some(binding)).await;
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let row = cleanup::claim(&fx.pool, &fx.row().await)
+        .await
+        .unwrap()
+        .unwrap();
+    let response = run(&shared, &row).await;
+    assert_eq!(response, Response::NeedsOperator);
+    assert!(cleanup::respond(&fx.pool, &row, response).await.unwrap());
+    assert_eq!(fx.row().await.routing_cleanup_state, "needs_operator");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {

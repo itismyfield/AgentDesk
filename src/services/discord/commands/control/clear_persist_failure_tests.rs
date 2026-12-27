@@ -201,6 +201,50 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_
     });
 }
 
+#[test]
+fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
+    for (channel, failed_writes) in [(6_233_102, 0), (6_233_101, 2)] {
+        let root = tempfile::tempdir().expect("scratch runtime root");
+        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let provider = ProviderKind::Antigravity;
+        let channel_id = ChannelId::new(channel);
+        paused_runtime().block_on(async {
+            let shared = make_shared_data_for_tests();
+            seed_session(&shared, channel_id).await;
+            seed_backlog(&shared, &provider, channel_id).await;
+
+            let _watch = (failed_writes > 0).then(|| fail_queue_writes(&provider, &shared.token_hash, channel_id));
+            let report = clear(&shared, &provider, channel_id)
+                .await
+                .expect("a clear always commits");
+            if failed_writes > 0 {
+                assert_eq!(
+                    report.reply(),
+                    format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
+                );
+            }
+            assert_eq!(
+                queue_len(&shared, channel_id).await,
+                usize::from(failed_writes > 0),
+                "the backlog is discarded only by a committed V2 write"
+            );
+            assert_eq!(
+                session_state(&shared, channel_id).await,
+                (None, true),
+                "the provider session is reset"
+            );
+            if failed_writes == 0 {
+                assert_eq!(report.discarded_count(), Some(1));
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                admit_v2_fixture(&shared.mailbox(channel_id), channel_id, queued(channel + 2), &persistence).await.unwrap();
+                let repeated = clear(&shared, &provider, channel_id).await.unwrap();
+                assert_eq!(repeated.discarded_count(), Some(1));
+                assert!(!repeated.reply().contains("기다리지 않고"));
+            }
+        });
+    }
+}
+
 pub(super) async fn boundary_rows(pool: &sqlx::PgPool, channel_id: ChannelId) -> Vec<i64> {
     sqlx::query_scalar(
         "SELECT clear_generation::BIGINT FROM channel_session_clear_boundaries WHERE channel_id = $1",
@@ -209,6 +253,48 @@ pub(super) async fn boundary_rows(pool: &sqlx::PgPool, channel_id: ChannelId) ->
     .fetch_all(pool)
     .await
     .expect("read clear boundaries")
+}
+
+#[test]
+fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
+    let root = tempfile::tempdir().expect("scratch runtime root");
+    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let provider = ProviderKind::Antigravity;
+    let channel_id = ChannelId::new(6_233_105);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_clear_boundary_6233",
+            "clear transcript boundary",
+        )
+        .await;
+        let pool = db.connect_and_migrate_with_max_connections(4).await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        seed_session(&shared, channel_id).await;
+        seed_backlog(&shared, &provider, channel_id).await;
+        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
+        let http = Arc::new(serenity::Http::new(""));
+
+        let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")
+            .await
+            .expect("a clear always commits");
+
+        assert_eq!(report.failed, ["queue_publish"]);
+        assert_eq!(
+            boundary_rows(&pool, channel_id).await,
+            [1],
+            "the boundary is independent"
+        );
+        assert_eq!(session_state(&shared, channel_id).await, (None, true));
+
+        pool.close().await;
+        db.drop().await;
+    });
 }
 
 async fn soft_clear_notifications(pool: &sqlx::PgPool, channel_id: ChannelId) -> i64 {

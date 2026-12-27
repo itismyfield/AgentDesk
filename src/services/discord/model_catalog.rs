@@ -211,6 +211,8 @@ pub(in crate::services::discord) fn record_current_claude_model_answer(
         claude::record_claude_model_observation(selector, answer);
     }
 }
+#[cfg(test)]
+pub(in crate::services::discord) use claude::with_test_claude_catalog_sources;
 
 fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static str)] {
     match provider {

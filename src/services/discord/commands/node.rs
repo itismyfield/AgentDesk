@@ -445,6 +445,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_choice_checks_current_status_and_endpoint_before_write() {
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some("node-a"), &[(723399, "node-a")]);
+        let mut node = node_choice_from_json(&serde_json::json!({
+            "instance_id": "node-a", "status": "offline", "session_api_routable": true,
+        }))
+        .unwrap();
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
+        node.status = "online".into();
+        node.session_api_routable = false;
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
+        node.session_api_routable = true;
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_none());
+        node.instance_id = "node-b".into();
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
+    }
+
+    #[test]
     fn node_picker_respects_a_home_on_the_preferred_gateway() {
         use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
 
@@ -477,3 +495,7 @@ mod tests {
 
 #[cfg(test)]
 mod home_pg_tests;
+
+#[cfg(test)]
+#[path = "node_snapshot_tests.rs"]
+mod snapshot_tests;

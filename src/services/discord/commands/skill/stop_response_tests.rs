@@ -1,6 +1,51 @@
 use super::*;
 use crate::services::discord::Data;
+use crate::services::discord::commands::cancel_backstop_tests::{
+    ActionTransport, invoke_real_stop_action,
+};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+
+#[tokio::test]
+async fn stop_alias_matches_the_stop_owner_failure_reply() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    shared.settings.write().await.owner_user_id = Some(1);
+    let data = Data {
+        shared,
+        token: "stop-alias-test".into(),
+        provider: ProviderKind::Antigravity,
+    };
+    let mut replies = Vec::new();
+    for alias in [false, true] {
+        let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+        assert!(
+            invoke_real_stop_action(
+                &transport.ctx,
+                &data,
+                serenity::ChannelId::new(648_502),
+                serenity::UserId::new(1),
+                alias
+            )
+            .await
+            .unwrap()
+        );
+        let messages = transport.followup_contents();
+        assert_eq!(messages.len(), 1);
+        replies.push(messages);
+    }
+    assert_eq!(replies[0], replies[1]);
+    assert!(replies[0][0].contains("owner"));
+}
+
+#[test]
+fn discovered_agy_skill_remains_an_ordinary_slash_input() {
+    for (args, expected) in [("", "/demo"), ("user text", "/demo user text")] {
+        assert_eq!(
+            build_provider_skill_prompt(&ProviderKind::Antigravity, "demo", args).unwrap(),
+            expected
+        );
+    }
+}
 
 #[tokio::test]
 async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() {

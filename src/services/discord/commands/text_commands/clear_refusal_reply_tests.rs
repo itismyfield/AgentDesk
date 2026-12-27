@@ -17,6 +17,7 @@ use crate::services::discord::host_teardown_gate::test_support::{Stored, channel
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::provider_hosting::ForcedHosting;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 const NODE: &str = "mac-mini";
@@ -201,6 +202,34 @@ async fn a_text_clear_of_an_unsettled_hosted_channel_runs_and_warns_pg() {
         channel.core.untouched(),
         "an execution of another node is left alone"
     );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg() {
+    let rig = Rig::start().await;
+    let channel = rig.channel(1_479_671_304_091_000_000, Stored::Future).await;
+
+    let cleared = rig.text_clear(&channel).await;
+
+    let unconfirmed = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
+    assert_cleared(&rig, &channel, cleared, Some(unconfirmed)).await;
+    assert!(
+        channel.core.untouched(),
+        "an execution it cannot verify is left alone"
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_text_clear_that_runs_answers_only_the_cleared_notice_pg() {
+    let rig = Rig::start().await;
+    let _hosting = ForcedHosting::non_terminal("claude");
+    let channel = rig.channel(1_479_671_304_174_000_000, Stored::Legacy).await;
+
+    let cleared = rig.text_clear(&channel).await;
+
+    assert_cleared(&rig, &channel, cleared, None).await;
     rig.finish().await;
 }
 

@@ -601,6 +601,20 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
 }
 
 #[cfg(test)]
+mod soft_clear_notify_tests {
+    use poise::serenity_prelude::MessageId;
+
+    use super::parse_queued_message_id;
+
+    #[test]
+    fn queued_cancel_parser_accepts_exact_nonzero_ids_only() {
+        assert_eq!(parse_queued_message_id(" 42 "), Some(MessageId::new(42)));
+        assert_eq!(parse_queued_message_id("0"), None);
+        assert_eq!(parse_queued_message_id("stale"), None);
+    }
+}
+
+#[cfg(test)]
 mod clear_end_tests;
 #[cfg(test)]
 mod clear_entry_tests;

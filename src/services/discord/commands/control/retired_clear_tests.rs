@@ -1,6 +1,103 @@
 use super::*;
 use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 
+#[tokio::test]
+async fn early_hourglass_retired_clear_discard_removes_hourglass() {
+    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
+    use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
+    use crate::services::discord::{
+        host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue_io::input_owner::ingress,
+        runtime_store::allocate_and_publish_process_generation_for_tests,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _generation = allocate_and_publish_process_generation_for_tests(true);
+    await_within(
+        async {
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            shared
+                .restart
+                .reconcile_done
+                .store(true, std::sync::atomic::Ordering::Release);
+            let mut marks = Vec::new();
+            for (case, started, hosted) in [(0, false, true), (1, true, true), (2, true, false)] {
+                let (channel, message) = (
+                    ChannelId::new(7_340_504 + case),
+                    poise::serenity_prelude::MessageId::new(100_000_000_839_804 + case),
+                );
+                let mailbox = shared.mailbox(channel);
+                let persistence =
+                    QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
+                mailbox
+                    .v2_ensure_channel(&persistence, channel)
+                    .await
+                    .unwrap();
+                let (_wake, _seen) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+                let request = IntakeRequest {
+                    intake_outbox_id: None,
+                    channel_id: channel,
+                    user_msg_id: message,
+                    source_message_ids: vec![],
+                    request_owner: poise::serenity_prelude::UserId::new(7),
+                    request_owner_name: "author".into(),
+                    user_text: "waiting for the owner".into(),
+                    reply_to_user_message: false,
+                    defer_watcher_resume: false,
+                    wait_for_completion: false,
+                    merge_consecutive: false,
+                    reply_context: None,
+                    has_reply_boundary: false,
+                    dm_hint: None,
+                    turn_kind: TurnKind::Foreground,
+                    prompt_origin:
+                        crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
+                    preserve_on_cancel: true,
+                };
+                assert_eq!(
+                    ingress::intake(
+                        &shared,
+                        &shared.provider,
+                        &request,
+                        vec![],
+                        ingress::IntakeSource::Live,
+                    )
+                    .await,
+                    Some(ingress::Intake::Accepted),
+                );
+                if started {
+                    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
+                    assert!(
+                        note_intake_turn_started_current(&shared, &http, channel, message, "test")
+                            .await
+                    );
+                }
+                if hosted {
+                    let mut report = ClearReport::default();
+                    discard_waiting(&shared, &shared.provider, channel, &mut report).await;
+                } else {
+                    let provider = &shared.provider;
+                    crate::services::discord::mailbox_clear_channel(&shared, provider, channel)
+                        .await;
+                }
+                marks.extend(
+                    shared
+                        .turn_view_reconciler
+                        .ops()
+                        .into_iter()
+                        .filter_map(|op| {
+                            (op.target.message_id == message).then_some((case, op.emoji, op.add))
+                        }),
+                );
+            }
+            let settled = [0, 1, 2].map(|case| [(case, '⏳', true), (case, '⏳', false)]);
+            assert_eq!(marks, settled.concat());
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn the_recovery_discard_settles_each_removed_origin_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -40,6 +137,7 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
 
 mod retired_selector {
     use super::*;
+    use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
     };
@@ -49,7 +147,9 @@ mod retired_selector {
 
     const SELECTOR: &str = "pre-clear-sid";
     const LIVE: u64 = 5_340_221;
+    const REPLACED: u64 = 5_340_222;
     const HELD: u64 = 5_340_223;
+    const EXACT: u64 = 5_340_224;
     const KEPT: u64 = 5_340_225;
     const GENERAL: u64 = 5_340_226;
 
@@ -242,6 +342,56 @@ mod retired_selector {
             assert_eq!(report.failed, ["session_selector"], "{report:?}");
             assert!(!reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
             assert!(!reply.contains("재시도"), "{reply}");
+            seeded.done().await;
+        });
+    }
+
+    #[test]
+    fn replaced_root_clear_forgets_the_retired_selector_pg() {
+        let path = concat!(
+            module_path!(),
+            "::replaced_root_clear_forgets_the_retired_selector_pg"
+        );
+        if !hosted::in_child(path, REPLACED) {
+            return;
+        }
+        let rig = hosted::P11TerminationRig::boot(REPLACED);
+        runtime(&rig).block_on(async {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let seeded = seeded(&rig, REPLACED, hosted::HostedState::Bound).await;
+            let _host = seeded.bind_source().await;
+            seeded
+                .shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get_mut(&seeded.channel)
+                .unwrap()
+                .session_id = Some("stale-memory-selector".into());
+            rig.end();
+
+            let report = seeded.clear().await;
+
+            assert_eq!(report.reply(), SESSION_CLEARED_RESPONSE, "{report:?}");
+            seeded.assert_ends(&["confirmed_clear"]);
+            assert!(rig.writes().is_empty(), "the restored shell is not closed");
+            assert_eq!(hosted::row(&seeded.pool, &seeded.key).await, retired());
+            assert!(seeded.take_clear_flag().await, "the clear set its flag");
+            assert_eq!(seeded.selected().await, None, "the next input starts fresh");
+            let (_, boundary) =
+                crate::db::session_transcripts::fetch_recent_channel_prompt_context(
+                    &seeded.pool,
+                    &seeded.channel.get().to_string(),
+                    3,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                boundary.unwrap().previous_session.unwrap().session_id,
+                SELECTOR
+            );
+            assert!(!report.reply().contains(SELECTOR));
             seeded.done().await;
         });
     }
@@ -450,6 +600,64 @@ mod retired_selector {
         });
     }
 
+    #[test]
+    fn retired_selector_clear_requires_the_exact_retired_record_pg() {
+        let path = concat!(
+            module_path!(),
+            "::retired_selector_clear_requires_the_exact_retired_record_pg"
+        );
+        if !hosted::in_child(path, EXACT) {
+            return;
+        }
+        let rig = hosted::P11TerminationRig::boot(EXACT);
+        runtime(&rig).block_on(async {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let seeded = seeded(&rig, EXACT, hosted::HostedState::Retired).await;
+            let (id, record) = seeded.record().await;
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'k06-clear-retired', tokens = 70 WHERE id = $1")
+                .bind(id).execute(&seeded.pool).await.unwrap();
+            sqlx::query(
+                "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_retired_clear CHECK (
+                    hosted_execution->>'state' IS DISTINCT FROM 'retired' OR claude_session_id IS NOT NULL
+                    OR (status = 'disconnected' AND active_dispatch_id IS NULL AND tokens = 0)
+                 )",
+            )
+            .execute(&seeded.pool).await.unwrap();
+            let mut other_nonce = record.clone();
+            other_nonce.execution_nonce = "another-execution".into();
+            let mut other_owner = record.clone();
+            other_owner.owner.logical_key = "AgentDesk-claude-another".into();
+            for other in [&other_nonce, &other_owner] {
+                let cleared = clear_after_retirement_pg(&seeded.pool, id, other).await;
+                assert_eq!(cleared, Ok(false), "{other:?}");
+                let mut report = ClearReport::default();
+                super::super::super::clear_teardown::note_retired_selector(cleared, &mut report);
+                assert_eq!(report.failed, ["session_selector"]);
+                assert_eq!(seeded.selected().await.as_deref(), Some(SELECTOR));
+            }
+            sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', '\"bound\"') WHERE id = $1")
+                .bind(id).execute(&seeded.pool).await.unwrap();
+            let live = clear_after_retirement_pg(&seeded.pool, id, &record).await;
+            assert_eq!(live, Ok(false), "a live execution keeps its selector");
+            assert_eq!(seeded.selected().await.as_deref(), Some(SELECTOR));
+            sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(hosted_execution, '{state}', '\"retired\"') WHERE id = $1")
+                .bind(id).execute(&seeded.pool).await.unwrap();
+
+            let exact = clear_after_retirement_pg(&seeded.pool, id, &record).await;
+
+            assert_eq!(exact, Ok(true));
+            let mut report = ClearReport::default();
+            super::super::super::clear_teardown::note_retired_selector(exact, &mut report);
+            assert!(report.failed.is_empty());
+            assert_eq!(seeded.selected().await, None);
+            let state: (String, Option<String>, i64) = sqlx::query_as(
+                "SELECT status, active_dispatch_id, tokens FROM sessions WHERE id = $1",
+            ).bind(id).fetch_one(&seeded.pool).await.unwrap();
+            assert_eq!(state, ("disconnected".into(), None, 0));
+            seeded.done().await;
+        });
+    }
+
     fn start_clear(seeded: &Seeded) -> tokio::task::JoinHandle<ClearReport> {
         let (shared, channel) = (seeded.shared.clone(), seeded.channel);
         tokio::spawn(async move {
@@ -566,6 +774,77 @@ mod retired_selector {
                 rig.writes(),
                 writes,
                 "confirmation sends no additional effects"
+            );
+            seeded.done().await;
+        });
+    }
+
+    #[test]
+    fn clear_startup_overlap_stays_sticky_after_submit_returns_pg() {
+        const CHANNEL: u64 = 5_340_227;
+        let path = concat!(
+            module_path!(),
+            "::clear_startup_overlap_stays_sticky_after_submit_returns_pg"
+        );
+        if !hosted::in_child(path, CHANNEL) {
+            return;
+        }
+        let rig = hosted::P11TerminationRig::boot(CHANNEL);
+        runtime(&rig).block_on(async {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let seeded = seeded(&rig, CHANNEL, hosted::HostedState::Retired).await;
+            let _host = seeded.bind_source().await;
+            let (_, record) = seeded.record().await;
+            crate::services::tui_prompt_dedupe::admit_hosted_execution(
+                &record.owner.logical_key,
+                &record.execution_nonce,
+            );
+            let startup =
+                crate::services::hosted_launch::clear_epoch::Launching::for_launch(&record.owner)
+                    .unwrap();
+            let transition = seeded
+                .shared
+                .session_transition_locks
+                .lock(seeded.channel)
+                .lock_owned()
+                .await;
+            let contender = async {
+                while crate::services::hosted_launch::clear_epoch::Launching::for_launch(
+                    &record.owner,
+                )
+                .is_ok()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                drop(startup);
+                drop(transition);
+                let _guard = seeded
+                    .shared
+                    .session_transition_locks
+                    .lock(seeded.channel)
+                    .lock_owned()
+                    .await;
+                tokio::task::yield_now().await;
+            };
+            let report = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let (report, ()) = tokio::join!(biased; seeded.clear(), contender);
+                report
+            })
+            .await
+            .unwrap();
+            seeded.assert_ends(&["confirmed_clear"]);
+            assert!(
+                seeded.take_clear_flag().await,
+                "a launching clear must use the ordinary clear: {report:?}"
+            );
+            assert!(
+                matches!(&report.execution, Some(ExecutionCleanup::Retired)),
+                "{report:?}"
+            );
+            assert_eq!(
+                seeded.selected().await,
+                None,
+                "drained startup must not restore the Held exception"
             );
             seeded.done().await;
         });

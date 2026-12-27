@@ -481,6 +481,64 @@ fn build_queue_report_sync(
 #[cfg(test)]
 mod queue_report_tests {
     use super::*;
+    use crate::services::discord::commands::control::parse_queued_message_id;
+    use crate::services::discord::health::test_support::queued_at_generation;
+    use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
+    use poise::serenity_prelude::{MessageId, UserId};
+
+    fn queued_intervention(message_id: u64) -> Intervention {
+        Intervention {
+            author_id: UserId::new(2),
+            source_message_queued_generations: vec![SourceMessageQueuedGeneration::new(
+                MessageId::new(message_id),
+                1,
+            )],
+            text: "queued prompt".to_string(),
+            ..queued_at_generation(message_id, 1)
+        }
+    }
+
+    #[test]
+    fn queue_report_exposes_all_primary_ids_as_cancel_queued_inputs() {
+        let channel_id = ChannelId::new(7);
+        let expected_ids = (1_000..1_030).collect::<Vec<_>>();
+        let mut queues = std::collections::HashMap::new();
+        queues.insert(
+            channel_id,
+            expected_ids
+                .iter()
+                .copied()
+                .map(queued_intervention)
+                .collect::<Vec<_>>(),
+        );
+
+        let report = build_queue_report_sync(
+            &queues,
+            &ProviderKind::Claude,
+            "queue-report-test-token",
+            channel_id,
+            false,
+        );
+        let rendered_ids = report
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered_ids.len(), expected_ids.len());
+        assert_eq!(rendered_ids.last().map(String::as_str), Some("1029"));
+        assert!(
+            rendered_ids.iter().all(|id| parse_queued_message_id(id)
+                .is_some_and(|parsed| parsed.get().to_string() == *id)),
+            "every rendered primary ID must be accepted by /cancel-queued"
+        );
+        assert!(
+            report.len() <= 2_000,
+            "a maximum-size queue report must fit Discord's message limit"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn queue_report_shows_waiting_v2_items_in_memory_and_on_disk() {

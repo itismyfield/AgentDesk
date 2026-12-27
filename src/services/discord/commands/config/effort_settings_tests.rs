@@ -11,6 +11,90 @@ const ASTRA: &str = "gpt-6-astra";
 const SOL: &str = "gpt-6.1-sol";
 const LUNA: &str = "gpt-6-luna";
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::internal_api::with_scoped_for_tests;
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+
+    let _root = TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let public = db.connect_and_migrate().await;
+    let local = db.connect_and_migrate_with_max_connections(1).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(public.clone()));
+    let fallback = make_shared_data_for_tests_with_storage(Some(local.clone()));
+    let [path, missing, blank, stale] =
+        [819101, 819102, 819103, 819104].map(serenity::ChannelId::new);
+    let key = |channel: serenity::ChannelId| {
+        format!(
+            "discord:last_session:{}:{}",
+            shared.token_hash,
+            channel.get()
+        )
+    };
+    sqlx::query(
+        "INSERT INTO public.kv_meta (key, value)
+         VALUES ($1, '/public'), ($2, '/public'), ($3, '/public'), ($4, '/public')",
+    )
+    .bind(key(path))
+    .bind(key(missing))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&public)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
+        .execute(&local)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW())",
+    )
+    .bind(key(path))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&local)
+    .await
+    .unwrap();
+
+    let read = |channel| {
+        with_scoped_for_tests(
+            0,
+            Some(local.clone()),
+            current_working_dir(&shared, channel),
+        )
+    };
+    let scoped = read(path).await;
+    let absent = [read(missing).await, read(blank).await, read(stale).await];
+    let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
+    let expired = {
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(Instant::now());
+        read(path).await
+    };
+    map_channel(&shared, path, "saved-path").await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&path)
+        .unwrap()
+        .current_path = Some("/memory".into());
+    let memory = read(path).await;
+    local.close().await;
+    public.close().await;
+    db.drop().await;
+
+    assert_eq!(scoped.as_deref(), Some(" /local "));
+    assert_eq!(absent, [None, None, None]);
+    assert_eq!(explicit.as_deref(), Some("/stale"));
+    assert_eq!(expired, None);
+    assert_eq!(memory.as_deref(), Some("/memory"));
+}
+
 fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
@@ -48,11 +132,151 @@ fn on_hosted(channel: serenity::ChannelId) -> impl Sized {
     ),)
 }
 
+#[test]
+fn capability_false_or_unknown_has_zero_save_stop() {
+    fixture(|shared, channel, home| {
+        let _hosted = on_hosted(channel);
+        runtime().block_on(async {
+            for (provider, model) in [
+                (ProviderKind::Claude, "claude-opus-4-8"),
+                (ProviderKind::Codex, LUNA),
+                (ProviderKind::Codex, "unlisted-model"),
+            ] {
+                shared
+                    .overrides
+                    .model_overrides
+                    .insert(channel, model.into());
+                let result =
+                    update_channel_effort(shared, TOKEN, channel, &provider, "ultra").await;
+                assert!(result.is_err(), "{provider:?}/{model}: {result:?}");
+                let settings = shared.settings.read().await;
+                assert!(
+                    !settings
+                        .channel_effort_levels
+                        .contains_key(&channel.to_string())
+                );
+                assert!(
+                    !settings
+                        .channel_relaunch_pending
+                        .contains(&channel.to_string())
+                );
+            }
+            assert!(
+                !crate::services::discord::runtime_store::bot_settings_path()
+                    .unwrap()
+                    .exists()
+            );
+            assert!(home.join("models_cache.json").is_file());
+        })
+    });
+}
+
 fn codex_channel(channel: serenity::ChannelId, model: &str, effort: &str) {
     let yaml = format!(
         "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
     );
     std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
+}
+
+#[test]
+fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+
+    fixture(|shared, channel, _| {
+        codex_channel(channel, LUNA, "low");
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let binding = direct_role_binding(channel, None);
+            let launch = turn_launch_settings(shared, channel, binding.as_ref()).await;
+            let model = launch.model_for_turn(&provider);
+            codex_channel(channel, ASTRA, "ultra");
+            let reload = crate::config_live_reload::reload_from_path(
+                &crate::config::resolved_config_path(),
+                crate::services::tui_o::channel_policy::writer_boot,
+            );
+            assert!(
+                matches!(
+                    reload,
+                    crate::config_live_reload::ReloadOutcome::Applied { .. }
+                ),
+                "{reload:?}"
+            );
+            let effort = channel_effort_level(launch, &provider, model.as_deref()).await;
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (Some(ASTRA.into()), Some("ultra".into()))
+            );
+            let options = CodexLaunchOptions::new("hello")
+                .with_model(model.as_deref())
+                .with_reasoning_effort(effort.as_deref());
+            let args = build_codex_tui_args(&options);
+            assert!(args.windows(2).any(|pair| pair == ["-m", LUNA]), "{args:?}");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", "model_reasoning_effort=\"low\""]),
+                "{args:?}"
+            );
+        })
+    });
+}
+
+#[test]
+fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
+    use crate::services::discord::e2e_control::TestControlGuard;
+
+    fixture(|shared, channel, _| {
+        let _hosted = on_hosted(channel);
+        let _ordinary = TestControlGuard::set(false, []);
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        codex_channel(channel, LUNA, "low");
+        let (config, _) = crate::config::config_path::load_runtime_config_file().unwrap();
+        crate::config_live_reload::install(config);
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            assert!(
+                update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(ASTRA.into())
+                )
+                .await
+                .unwrap()
+                .is_some()
+            );
+            assert!(
+                update_channel_effort(shared, TOKEN, channel, &provider, "ultra")
+                    .await
+                    .unwrap()
+            );
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let key = channel.to_string();
+            assert_eq!(
+                saved.channel_model_overrides.get(&key).map(String::as_str),
+                Some(ASTRA)
+            );
+            assert_eq!(
+                saved.channel_effort_levels.get(&key).map(String::as_str),
+                Some("ultra")
+            );
+
+            let binding = direct_role_binding(channel, None).unwrap();
+            let launch = || async {
+                turn_launch_settings(shared, channel, Some(&binding))
+                    .await
+                    .model_and_effort(&provider)
+                    .await
+            };
+            assert_eq!(launch().await, (Some(ASTRA.into()), Some("ultra".into())));
+            {
+                let _e2e = TestControlGuard::set(true, [channel.get()]);
+                assert_eq!(launch().await, (Some(LUNA.into()), Some("low".into())));
+            }
+            assert_eq!(launch().await, (Some(ASTRA.into()), Some("ultra".into())));
+        });
+    });
 }
 
 #[test]
@@ -197,6 +421,156 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
 }
 
 #[test]
+fn invalid_raw_effort_cannot_be_saved_or_promoted() {
+    fixture(|shared, channel, _| {
+        runtime().block_on(async {
+            for raw in ["ultracode", "ULTRA", "invalid"] {
+                assert!(
+                    update_channel_effort(shared, TOKEN, channel, &ProviderKind::Claude, raw)
+                        .await
+                        .is_err(),
+                    "{raw}"
+                );
+                assert!(
+                    !shared
+                        .settings
+                        .read()
+                        .await
+                        .channel_effort_levels
+                        .contains_key(&channel.to_string())
+                );
+            }
+        })
+    });
+}
+
+#[test]
+fn ultra_saved_model_change_rejects_unsupported_model() {
+    for (level, model, supported) in [
+        ("ultra", LUNA, false),
+        ("ultra", SOL, true),
+        ("max", "gpt-5.5", false),
+        ("high", "gpt-5.5", true),
+    ] {
+        fixture(|shared, channel, _| {
+            runtime().block_on(async {
+                let key = channel.to_string();
+                shared
+                    .overrides
+                    .model_overrides
+                    .insert(channel, ASTRA.into());
+                shared
+                    .settings
+                    .write()
+                    .await
+                    .channel_effort_levels
+                    .insert(key.clone(), level.into());
+                let result = update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &ProviderKind::Codex,
+                    Some(model.into()),
+                )
+                .await;
+                if supported {
+                    assert!(result.unwrap().is_some(), "{level} on {model}");
+                } else {
+                    let error = result.expect_err("unsupported effort must prevent a model change");
+                    if level == "ultra" {
+                        assert!(error.to_string().contains("ultra"));
+                    }
+                }
+                assert_eq!(
+                    shared
+                        .overrides
+                        .model_overrides
+                        .get(&channel)
+                        .unwrap()
+                        .as_str(),
+                    if supported { model } else { ASTRA },
+                    "{level} on {model}",
+                );
+                let settings = shared.settings.read().await;
+                assert_eq!(settings.channel_effort_levels[&key], level);
+                if level == "ultra" {
+                    assert!(!settings.channel_relaunch_pending.contains(&key));
+                    if !supported {
+                        assert!(!settings.channel_model_overrides.contains_key(&key));
+                    }
+                }
+                let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+                assert_eq!(
+                    saved.channel_model_overrides.get(&key).map(String::as_str),
+                    supported.then_some(model)
+                );
+            })
+        });
+    }
+}
+
+#[test]
+fn effort_rechecks_the_role_after_waiting_for_settings() {
+    fixture(|shared, channel, _| {
+        let _hosted = on_hosted(channel);
+        runtime().block_on(async {
+            codex_channel(channel, ASTRA, "ultra");
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            assert_eq!(
+                resolve_role_binding(&SettingsChannel::of(channel, None))
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some(ASTRA)
+            );
+            let lock = shared.settings.write().await;
+            let change =
+                update_channel_effort(shared, TOKEN, channel, &ProviderKind::Codex, "ultra");
+            tokio::pin!(change);
+            let pending = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(change.as_mut(), cx).is_pending())
+            })
+            .await;
+            assert!(pending, "the settings writer must be waiting for its lock");
+            codex_channel(channel, LUNA, "low");
+            let reload = crate::config_live_reload::reload_from_path(
+                &crate::config::resolved_config_path(),
+                crate::services::tui_o::channel_policy::writer_boot,
+            );
+            assert!(
+                matches!(
+                    reload,
+                    crate::config_live_reload::ReloadOutcome::Applied { .. }
+                ),
+                "{reload:?}"
+            );
+            assert_eq!(
+                resolve_role_binding(&SettingsChannel::of(channel, None))
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some(LUNA)
+            );
+            drop(lock);
+            assert!(
+                change.await.is_err(),
+                "the current Luna role must reject ultra"
+            );
+            assert!(
+                !shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_effort_levels
+                    .contains_key(&channel.to_string())
+            );
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            assert!(saved.channel_effort_levels.is_empty());
+        })
+    });
+}
+
+#[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     fixture(|shared, channel, _| {
         let _hosted = on_hosted(channel);
@@ -232,6 +606,93 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
             let saved = shared.settings.read().await;
             let level = saved.channel_effort_levels.get(&key);
             assert_eq!(level.map(String::as_str), Some("ultra"));
+        })
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    fixture(|_, _, _| {
+        runtime().block_on(async {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+            let (parent, thread, tmux) = (8_118_490, 8_118_491, "AgentDesk-codex-s2a1-effort");
+            let node =
+                crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+            let hosts = [(parent, node.as_str())];
+            let rig = crate::services::session_host::session_fixture_tests::SessionFixture::start();
+            let _hosts = crate::config::session_hosts::force_at_for_test(
+                Some(&node),
+                &hosts,
+                rig.socket(),
+                None,
+            );
+            let _thread = force_relation_for_test(thread, Relation::Child { parent });
+            let mut owner = test_support::owner(&thread.to_string());
+            (owner.provider, owner.logical_key) = ("codex".into(), tmux.into());
+            (owner.discord_token_hash, owner.owner_node) =
+                (shared.token_hash.clone(), node.clone());
+            owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+            let mut bound = test_support::record(&owner, "nonce-effort", HostedState::Bound);
+            let mut expected = rig.expected(&bound.execution_nonce);
+            expected.binding_provider = "codex".into();
+            bound.expected = Some(expected);
+            let at = bound.location.as_mut().unwrap();
+            (at.execution_node, at.endpoint_config_key) =
+                (node.clone(), format!("{node}-endpoint"));
+            at.host = rig.core.kind().as_str().into();
+            at.named_session = crate::domain::provider::naming::build_hosted_session_name(thread);
+            at.pane_id = crate::services::session_host::session_fixture_tests::PANE.into();
+            at.socket_addr = rig.socket().display().to_string();
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                       discord_token_hash, channel_id, hosted_execution)
+                 VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)",
+            )
+            .bind(
+                crate::services::discord::adk_session::build_namespaced_session_key(
+                    &shared.token_hash,
+                    &ProviderKind::Codex,
+                    tmux,
+                ),
+            )
+            .bind(&shared.token_hash)
+            .bind(thread.to_string())
+            .bind(test_support::wire(&bound))
+            .execute(&pool)
+            .await
+            .unwrap();
+            let (codex, channel) = (ProviderKind::Codex, serenity::ChannelId::new(thread));
+            shared
+                .overrides
+                .model_overrides
+                .insert(channel, ASTRA.into());
+
+            let level = validate_effort_entry(&shared, &codex, channel, "ultra")
+                .await
+                .unwrap();
+            assert_eq!(level, "ultra");
+            assert!(
+                update_channel_effort(&shared, TOKEN, channel, &codex, level)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_effort_levels
+                    .contains_key(&thread.to_string())
+            );
+            pool.close().await;
+            db.drop().await;
         })
     });
 }
@@ -381,4 +842,69 @@ fn default_settings_round_trip_without_a_session() {
             });
         });
     }
+}
+
+#[test]
+fn default_settings_codex_uses_launch_home_on_reset() {
+    fixture(|shared, channel, home| {
+        let _hosted = on_hosted(channel);
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let model =
+                |next| update_channel_model_override(shared, TOKEN, channel, &provider, next);
+            let config = |slug| {
+                std::fs::write(home.join("config.toml"), format!("model = '{slug}'")).unwrap()
+            };
+            config(ASTRA);
+            model(Some(SOL.into())).await.unwrap().unwrap();
+            update_channel_effort(shared, TOKEN, channel, &provider, "ultra")
+                .await
+                .unwrap();
+            assert!(!model(None).await.unwrap().unwrap().effort_reset);
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (None, Some("ultra".into()))
+            );
+            assert_eq!(
+                effort_entry_choices(shared, &provider, channel, "u").await,
+                ["ultra"]
+            );
+            model(Some(SOL.into())).await.unwrap().unwrap();
+            config(LUNA);
+            let notice =
+                crate::services::discord::model_picker_interaction::persist_model_picker_notice(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(None),
+                )
+                .await
+                .unwrap();
+            assert!(notice.contains("effort도 기본값"), "{notice}");
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            assert!(
+                !saved
+                    .channel_model_overrides
+                    .contains_key(&channel.to_string())
+            );
+            assert!(
+                !saved
+                    .channel_effort_levels
+                    .contains_key(&channel.to_string())
+            );
+            assert!(
+                validate_effort_entry(shared, &provider, channel, "ultra")
+                    .await
+                    .is_err()
+            );
+            update_channel_effort(shared, TOKEN, channel, &provider, "high")
+                .await
+                .unwrap();
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (None, Some("high".into()))
+            );
+        });
+    });
 }

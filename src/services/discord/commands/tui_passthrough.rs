@@ -288,6 +288,13 @@ pub(in crate::services::discord) async fn cmd_effort(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn compact_preflight_allows_codex_and_claude() {
+        assert_eq!(provider_preflight_notice(&ProviderKind::Codex), None);
+        assert_eq!(provider_preflight_notice(&ProviderKind::Claude), None);
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -320,6 +327,105 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn compact_readiness_timeout_explains_how_to_retry() {
+        let notice = prompt_ready_timeout_notice(&ProviderKind::Claude);
+        assert!(
+            notice.contains("/compact 명령을 전달하지 않았습니다."),
+            "{notice}"
+        );
+        assert!(notice.contains("자동 재시도하지 않으니"), "{notice}");
+        assert!(
+            notice.contains("현재 작업이 끝난 뒤 /compact 명령을 다시 실행해 주세요."),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn local_only_whitelist_matches_passthrough_command_set() {
+        use crate::services::tui_prompt_control::{
+            LOCAL_ONLY_SLASH_COMMANDS, OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS,
+            is_local_only_slash_command_kind,
+        };
+        let variant_names = BTreeSet::from([COMPACT, "/cost", "/context"]);
+        let whitelist: BTreeSet<&str> = LOCAL_ONLY_SLASH_COMMANDS.iter().copied().collect();
+        assert_eq!(
+            variant_names, whitelist,
+            "LOCAL_ONLY_SLASH_COMMANDS must equal the local-completing command set; \
+             a new pass-through needs an explicit local-vs-model-turn lifecycle decision",
+        );
+        for name in &whitelist {
+            assert!(is_local_only_slash_command_kind(name));
+        }
+        assert!(!is_local_only_slash_command_kind("/loop"));
+        for name in ["/effort", "/fast", "/model"] {
+            assert!(is_local_only_slash_command_kind(name));
+            assert!(OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&name));
+            assert!(!LOCAL_ONLY_SLASH_COMMANDS.contains(&name));
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod host_guard_tests {
+    use super::*;
+    use crate::services::discord::host_defer_gate::tests::{Case, postgres};
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::channel_key;
+
+    #[tokio::test]
+    async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
+        use poise::serenity_prelude::ChannelId;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts = crate::config::session_hosts::force_for_test(Some(&local), &[]);
+        let scratch = tempfile::tempdir().unwrap();
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &scratch.path().join("missing.yaml"),
+        );
+        let (db, pool) = postgres().await;
+        let shared = shared_on(&pool).await;
+        let provider = ProviderKind::Claude;
+        for (n, case) in Case::ALL.into_iter().enumerate() {
+            let channel = 1_479_671_302_756_000_000 + n as u64;
+            let name = provider.build_tmux_session_name(&format!("p4c2-passthrough-{n}"));
+            case.seed(&pool, &channel_key(&shared, &name), &name, channel)
+                .await;
+            sqlx::query("UPDATE sessions SET instance_id = $1 WHERE channel_id = $2")
+                .bind(&local)
+                .bind(channel.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            let notice = compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
+            assert!(
+                notice.starts_with("/compact를 전달하지 않았어요"),
+                "{case:?}: {notice}"
+            );
+        }
+        let remote_channel = 1_479_671_302_839_000_000;
+        let _remote = crate::config::session_hosts::force_for_test(
+            Some(&local),
+            &[(remote_channel, "remote-node")],
+        );
+        let notice = compact::notice(
+            &shared,
+            &provider,
+            ChannelId::new(remote_channel),
+            "foreign-pane",
+        )
+        .await;
+        assert!(
+            notice.starts_with("/compact를 전달하지 않았어요"),
+            "{notice}"
+        );
+        assert!(notice.contains("노드 `remote-node` 소유"), "{notice}");
+        db.drop().await;
     }
 }
 
