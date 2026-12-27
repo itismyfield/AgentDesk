@@ -23,8 +23,8 @@ impl Case {
         Self::Stored(Stored::Hosted),
         Self::Stored(Stored::Future),
         Self::Stored(Stored::Missing),
-        Self::Stored(Stored::MissingHerdrMarker),
-        Self::Stored(Stored::LegacyHerdrMarker),
+        Self::Stored(Stored::MissingHostedMarker),
+        Self::Stored(Stored::LegacyHostedMarker),
         Self::Conflict,
     ];
 
@@ -152,7 +152,7 @@ pub enum Nameless {
     Hosted,
     Future,
     Missing,
-    LegacyHerdrMarker,
+    LegacyHostedMarker,
     TwoRows,
     HostedKeyOnly,
 }
@@ -163,7 +163,7 @@ impl Nameless {
         Self::Hosted,
         Self::Future,
         Self::Missing,
-        Self::LegacyHerdrMarker,
+        Self::LegacyHostedMarker,
         Self::TwoRows,
     ];
 
@@ -190,10 +190,10 @@ impl Nameless {
         if self == Self::TwoRows {
             seed_row(pool, "claude", Some(other), &key(other), channel, None).await;
         }
-        if self == Self::LegacyHerdrMarker {
+        if self == Self::LegacyHostedMarker {
             let marker = session_host::session_temp_path(tmux_name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(marker, "herdr").unwrap();
+            std::fs::write(marker, "herdr_core").unwrap();
         }
     }
 }

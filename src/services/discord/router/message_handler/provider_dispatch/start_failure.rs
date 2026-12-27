@@ -2,7 +2,7 @@ use super::super::turn_lifecycle::token_released;
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
+use crate::services::claude::hosted_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
@@ -13,35 +13,35 @@ use crate::services::discord::queue_io::input_owner::refusal::{
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 pub(in crate::services::discord) use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
-pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
+pub(in crate::services::discord) fn confirmed(refusal: &HostedRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match refusal {
-        HerdrRefusal::ProviderUnsupported { .. } => Some(Kind::ProviderUnsupported),
-        HerdrRefusal::EndpointNotLocal { .. } => Some(Kind::EndpointNotLocal),
-        HerdrRefusal::ExecutorNotWired => Some(Kind::ExecutorNotWired),
-        HerdrRefusal::HostUnconfigured => Some(Kind::HostedHerdrUnconfigured),
-        HerdrRefusal::HostedHerdrUnconfigured {
+        HostedRefusal::ProviderUnsupported { .. } => Some(Kind::ProviderUnsupported),
+        HostedRefusal::EndpointNotLocal { .. } => Some(Kind::EndpointNotLocal),
+        HostedRefusal::ExecutorNotWired => Some(Kind::ExecutorNotWired),
+        HostedRefusal::HostUnconfigured => Some(Kind::HostedUnconfigured),
+        HostedRefusal::HostedUnconfigured {
             state: Some(HostedState::Pending | HostedState::Bound),
-        } => Some(Kind::HostedHerdrUnconfigured),
+        } => Some(Kind::HostedUnconfigured),
         _ => None,
     }
 }
 type Shared = Arc<crate::services::discord::SharedData>;
 
 pub(super) async fn confirmed_front(
-    refusal: &HerdrRefusal,
+    refusal: &HostedRefusal,
     shared: &Shared,
     channel: poise::serenity_prelude::ChannelId,
     origin: InputOrigin,
 ) -> Option<Kind> {
     use crate::services::discord::session_locator::current_row;
-    use crate::services::session_host::thread_host::herdr_parent;
+    use crate::services::session_host::thread_host::hosted_parent;
     if origin != InputOrigin::Discord
-        || !matches!(refusal, HerdrRefusal::HostedRowUnreadable { .. })
+        || !matches!(refusal, HostedRefusal::HostedRowUnreadable { .. })
     {
         return confirmed(refusal);
     }
-    herdr_parent(channel.get()).ok()??;
+    hosted_parent(channel.get()).ok()??;
     let pool = shared.pg_pool.as_ref()?;
     if current_row(pool, &shared.token_hash, &shared.provider, channel.get())
         .await
@@ -103,8 +103,8 @@ impl Failure {
         channel: poise::serenity_prelude::ChannelId,
         context: &serde_json::Value,
     ) -> Attempt {
-        use crate::services::discord::commands::{SeedBlocked, herdr_seed_permit};
-        let reason = match herdr_seed_permit(shared, channel, context).await {
+        use crate::services::discord::commands::{SeedBlocked, hosted_seed_permit};
+        let reason = match hosted_seed_permit(shared, channel, context).await {
             Ok(()) => return Ok(()),
             Err(SeedBlocked::Unsettled(reason)) => {
                 super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
@@ -232,7 +232,7 @@ impl Failure {
             let front = front.clone();
             let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
             let rewinding = unsent
-                && crate::services::provider::herdr_before_start::awaits_unsent_rewind(&token);
+                && crate::services::provider::hosted_before_start::awaits_unsent_rewind(&token);
             let before_input = result.is_err()
                 && (rewinding
                     || tokio::runtime::Handle::current()
@@ -340,7 +340,7 @@ impl Failure {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
         let Err(error) = result else { return Ok(()) };
-        let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
+        let bound = crate::services::claude::hosted_turn::take_owner_bound_failure();
         let cancelled = turn
             .cancel
             .cancelled
@@ -349,7 +349,7 @@ impl Failure {
         let stopped = cancelled || before_key;
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
-        if self.herdr_seed_stopped(&turn.cancel) {
+        if self.hosted_seed_stopped(&turn.cancel) {
             return Err(error);
         }
         if pre_key_hold && unsent && !stopped && proof == Refusal::BeforeKey(Cause::InvalidPrompt) {
@@ -374,7 +374,7 @@ impl Failure {
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                crate::services::provider::herdr_before_start::ended_untouched_without_stop(
+                crate::services::provider::hosted_before_start::ended_untouched_without_stop(
                     &turn.cancel,
                 );
             }
@@ -402,8 +402,8 @@ impl Failure {
     }
 }
 impl Failure {
-    fn herdr_seed_stopped(&self, cancel: &crate::services::provider::CancelToken) -> bool {
-        let stop = cancel.herdr_interrupt_state();
+    fn hosted_seed_stopped(&self, cancel: &crate::services::provider::CancelToken) -> bool {
+        let stop = cancel.hosted_interrupt_state();
         if !stop.is_some_and(|s| s.user_stop.load(std::sync::atomic::Ordering::Acquire)) {
             return false;
         }
@@ -470,7 +470,7 @@ pub(super) fn run(
     if failure.is_none() {
         return super::execute_inner(turn, sender, owner).map_err(String::from);
     }
-    crate::services::claude::herdr_turn::take_owner_bound_failure();
+    crate::services::claude::hosted_turn::take_owner_bound_failure();
     let context = turn.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         super::execute_inner(turn, sender, owner)

@@ -231,7 +231,7 @@ async fn bind_codex(
         source.clone()
     } else {
         let (startup, offset) =
-            crate::services::codex::herdr_turn::verified_start(channel, logical, nonce)?;
+            crate::services::codex::hosted_turn::verified_start(channel, logical, nonce)?;
         if startup != *bound {
             return Err("Codex startup binding changed".into());
         }

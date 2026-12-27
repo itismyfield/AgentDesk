@@ -2165,7 +2165,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let ready = {
             use crate::services::discord::host_defer_gate::tests::map_channel;
             map_channel(&rig.shared, serenity::ChannelId::new(CHANNEL), "asker").await;
-            crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL)
+            crate::services::discord::health::HostedReadyChannel::claude(CHANNEL)
         };
         rig.allow(&[RECIPIENT, LISTED]).await;
         let named = json!({"recipient": RECIPIENT.to_string(), "target": {"channel_id": target.to_string()}});

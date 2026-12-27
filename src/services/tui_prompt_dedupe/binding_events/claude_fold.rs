@@ -23,7 +23,7 @@ impl BindingContext {
     pub(crate) fn thread_parent_policy(provider: &str, parent: u64) -> String {
         format!("{provider}_thread_writer:{parent}")
     }
-    pub fn codex_herdr_source(&self) -> bool {
+    pub fn codex_hosted_source(&self) -> bool {
         self.provider == "codex" && (self.source_policy.is_none() || self.thread_parent().is_some())
     }
 

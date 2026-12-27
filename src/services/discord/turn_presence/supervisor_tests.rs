@@ -619,7 +619,7 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
         output::RecordedPrompt,
     };
     use crate::services::discord::turn_presence::supervisor::{snapshot, turn_busy};
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::hosted_launch::HostedLaunchEndpoint;
     use crate::services::provider::CancelToken;
     use crate::services::session_host::ServerWitness;
     use crate::services::tui_o::ownership::OwnershipGate;
@@ -660,11 +660,11 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
         owner.runtime_root = root.path().display().to_string();
         let plan = RecordedStdio {
             logical_channel: parent,
-            endpoint: HerdrLaunchEndpoint {
+            endpoint: HostedLaunchEndpoint {
                 execution_node: owner.owner_node.clone(),
                 config_key: "fixture".into(),
                 socket_addr: root.path().join("absent").display().to_string(),
-                herdr_session: "fixture".into(),
+                session_name: "fixture".into(),
             },
             owner,
             identity: SessionIdentityKind::DiscordChannel,

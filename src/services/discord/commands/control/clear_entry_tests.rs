@@ -56,7 +56,7 @@ impl Fault {
             Self::Boundary(Trap::First) => Some(LANDED),
             Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
             Self::UnreadableSnapshot | Self::CorruptSnapshot | Self::ExternalMeta => Some(FAILED),
-            Self::ActiveMarker("herdr") => None,
+            Self::ActiveMarker("herdr_core") => None,
             Self::ActiveMarker(_) => Some(STOP),
             Self::Clean | Self::CorruptMarker => None,
         }
@@ -75,7 +75,7 @@ const FAULTS: [Fault; 12] = [
     Fault::Boundary(Trap::Every),
     Fault::ActiveMarker("unknown"),
     Fault::ActiveMarker("tmux"),
-    Fault::ActiveMarker("herdr"),
+    Fault::ActiveMarker("herdr_core"),
 ];
 
 struct Rig {
@@ -2156,12 +2156,12 @@ async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
     let mailbox = rig.shared().mailbox(channel);
     let before = mailbox.snapshot().await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    for (relation, direct_herdr) in [
+    for (relation, direct_hosted) in [
         (Relation::Unresolved, false),
         (Relation::NotChild, false),
         (Relation::NotChild, true),
     ] {
-        let configured = direct_herdr
+        let configured = direct_hosted
             .then_some((channel.get(), local.as_str()))
             .into_iter()
             .collect::<Vec<_>>();
@@ -2171,7 +2171,7 @@ async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
         assert_eq!(replies.len(), 1);
         assert!(
             replies[0].contains("held-foreign-owner"),
-            "{relation:?}/{direct_herdr}: {replies:?}"
+            "{relation:?}/{direct_hosted}: {replies:?}"
         );
         assert_eq!(
             mailbox

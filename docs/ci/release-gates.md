@@ -340,9 +340,8 @@ from the release worktree after the build is ready. [Relay continuity runbook](.
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py \
-  --cell claude-herdr \
-  --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
-  --herdr-isolated-server \
+  --cell claude-hc \
+  --hc-isolated-server \
   --confirm-live \
   --deploy-command 'AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1 scripts/deploy-release.sh'
 ```

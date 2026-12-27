@@ -544,7 +544,7 @@ fn launched(source: &SourceId, executions: Vec<Launch>) {
     p5::forget_channel_for_tests(CHANNEL);
 }
 
-fn on_herdr() -> impl Sized {
+fn on_hosted() -> impl Sized {
     crate::config::session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")])
 }
 
@@ -574,7 +574,7 @@ fn running(nonce: &str) {
     let location = stored.location.as_mut().unwrap();
     location.execution_node = "node".into();
     location.endpoint_config_key = "node-endpoint".into();
-    location.socket_addr = "/adk/herdr/agentdesk.sock".into();
+    location.socket_addr = "/adk/hosted/agentdesk.sock".into();
     assert!(session_host::restore_execution_fence(&stored));
 }
 
@@ -635,7 +635,7 @@ async fn an_undelivered_notice_of_an_ended_source_closes_at_seven_days_without_a
 #[tokio::test(start_paused = true)]
 async fn a_withheld_notice_stops_pinning_its_ended_source_at_seven_days() {
     let _turns = TURNS.lock().await;
-    let _hosts = on_herdr();
+    let _hosts = on_hosted();
     assert_eq!(left_behind(6, 0).await, (Vec::new(), None, [1, 1]));
     let closed = Some(EXPIRED.to_owned());
     assert_eq!(left_behind(8, 0).await, (Vec::new(), closed, [0, 1]));
@@ -681,7 +681,7 @@ async fn announced(
     let (o, _binding) = begin(runtime, &path, PANE);
     let source = source_of(&path);
     launched(&source, executions(&source));
-    let _hosts = on_herdr();
+    let _hosts = on_hosted();
     running(RUNNING);
     let _confirmed = TestConfirmation::new(CHANNEL);
     let port = Arc::new(Port::default());

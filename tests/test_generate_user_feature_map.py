@@ -44,7 +44,7 @@ def host_row(feature_id, **fields):
 
 def applicable():
     return {
-        "host": "herdr", "provider": "claude", "surface": "channel", "state": "idle",
+        "host": "hc", "provider": "claude", "surface": "channel", "state": "idle",
         "qualifiers": {
             "turn_origin": "managed", "output_path": "legacy",
             "input_source": "legacy_automation",
@@ -85,7 +85,7 @@ class FeatureMapTests(unittest.TestCase):
         app.pop("required_assertion_ids")
         self.scenario = {
             "id": "E-900", "agent_mode": "real_live", "coverage_class": "live",
-            "cells": ["claude-herdr"], "steps": [{"send_discord_prompt": "marker"}],
+            "cells": ["claude-hc"], "steps": [{"send_discord_prompt": "marker"}],
             "assertions": [{"provider_text_present": "marker"}],
             "feature_coverage": {
                 "schema": 1,
@@ -742,8 +742,8 @@ class FeatureMapTests(unittest.TestCase):
         removed = [gen.applicable_key(feature["feature_id"], app)]
         removed += [gen.required_key(feature["feature_id"], app, op) for op in app["required_assertion_ids"]]
         self.rows["removal_reasons"] = [{"key": key, "reason": f"제거 {key}"} for key in removed]
-        app["host"] = claim["host"] = "herdr"
-        self.scenario["cells"] = ["claude-herdr"]
+        app["host"] = claim["host"] = "hc"
+        self.scenario["cells"] = ["claude-hc"]
         self.save()
         head = self.commit_snapshot("supported host")
         user_feature_map_report.report(self.root, self.root / "push", head, self.push_event(base))
