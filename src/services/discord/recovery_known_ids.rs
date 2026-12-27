@@ -24,13 +24,6 @@ fn recovery_known_id_arms(
     arms
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn recovery_known_message_ids(
-    snapshot: &ChannelMailboxSnapshot,
-) -> std::collections::HashSet<u64> {
-    recovery_known_id_arms(snapshot).into_keys().collect()
-}
-
 pub fn recovery_known_arms_and_ids(
     snapshot: &ChannelMailboxSnapshot,
 ) -> (
