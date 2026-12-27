@@ -12,14 +12,15 @@ pub(super) const TEXT_STOP: &str = "!stop";
 pub(super) async fn forward_cancel(
     forward: &ForwardCallerContext,
     channel: ChannelId,
-) -> crate::error::AppResult<Option<String>> {
+) -> Result<Option<String>, (axum::http::StatusCode, String)> {
     let answer = forward_remote_cancel_if_needed(
         forward,
         &axum::http::HeaderMap::new(),
         &channel.to_string(),
         &serde_json::json!({"force": false}),
     )
-    .await?;
+    .await
+    .map_err(|error| (error.status(), error.to_string()))?;
     Ok(answer.as_ref().map(remote_cancel_reply))
 }
 

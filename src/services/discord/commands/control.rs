@@ -459,11 +459,11 @@ pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
             return Ok(());
         }
         Ok(None) => {}
-        Err(error) if error.status() == axum::http::StatusCode::NOT_FOUND => {
+        Err((axum::http::StatusCode::NOT_FOUND, _)) => {
             text_reply::say(ctx, super::NO_ACTIVE_TURN_RESPONSE).await?;
             return Ok(());
         }
-        Err(error) => {
+        Err((_, error)) => {
             tracing::error!(channel_id = channel_id.get(), error = %error, "/stop remote cancel failed closed");
             text_reply::say(ctx, stop::FORWARD_FAILED).await?;
             return Ok(());

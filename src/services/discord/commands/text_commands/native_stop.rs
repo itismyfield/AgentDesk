@@ -21,7 +21,7 @@ pub(super) async fn handle(
         let forward = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
         match stop::forward_cancel(&forward, channel_id).await {
             Ok(reply) => reply,
-            Err(error) => {
+            Err((_, error)) => {
                 tracing::warn!(channel_id = channel_id.get(), %error, "!stop remote cancel failed");
                 Some(stop::FORWARD_FAILED.into())
             }
