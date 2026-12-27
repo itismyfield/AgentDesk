@@ -38,6 +38,14 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
+    pub(in crate::services::discord) fn native_preparation_refused(reason: NoKey) -> Self {
+        if reason.as_str() == "native source ownership changed" {
+            Self::Held(reason)
+        } else {
+            Self::NotSent(reason)
+        }
+    }
+
     fn frame_mismatch() -> Self {
         owner_input::vetoed("frame_mismatch");
         Self::NotSent(NoKey::new(Cause::FrameMismatch, "frame_mismatch"))
