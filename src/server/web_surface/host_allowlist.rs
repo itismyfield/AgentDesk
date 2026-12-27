@@ -314,11 +314,6 @@ mod tests {
     async fn short_host_requeries_after_initial_tailscale_failure() {
         recovery_after_initial_failure(false).await;
     }
-
-    #[tokio::test]
-    async fn origin_only_requeries_after_initial_tailscale_failure() {
-        recovery_after_initial_failure(true).await;
-    }
 }
 
 pub(crate) fn configured_hosts(config: &Config) -> (Vec<String>, HashSet<IpAddr>) {

@@ -137,3 +137,72 @@ fn superseded_logs_power_of_two_info_and_complete_debug_per_reason() {
         repeated.len()
     );
 }
+
+#[test]
+fn unresolved_hold_leaf_is_logged_once_per_transition() {
+    use super::{HoldLeaf, rearm, settle};
+
+    let sink = LogSink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || writer.clone())
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let channel = 69_183_105;
+    let blocked = HoldLeaf {
+        leaf: "owner_unresolved",
+        candidates: 1,
+        current: false,
+        conflict: false,
+        exact: "missing",
+        canonical: "missing",
+        exact_matches_canonical: true,
+        unresolved_owners: vec!["candidate".into()],
+    };
+    let mismatch = HoldLeaf {
+        leaf: "exact_canonical_mismatch",
+        canonical: "found",
+        exact_matches_canonical: false,
+        unresolved_owners: vec![],
+        ..blocked.clone()
+    };
+    let hold = |leaf: &HoldLeaf| settle(channel, "session_identity_unresolved", Some(leaf));
+    tracing::subscriber::with_default(subscriber, || {
+        hold(&blocked);
+        hold(&blocked);
+        settle(channel, "superseded", None);
+        hold(&blocked);
+        settle(channel, "no_session", None);
+        hold(&blocked);
+        rearm(channel);
+        hold(&blocked);
+        hold(&mismatch);
+        hold(&mismatch);
+    });
+    rearm(channel);
+
+    let logs = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    let events: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("unbound hold leaf"))
+        .collect();
+    assert_eq!(events.len(), 4, "{logs}");
+    assert!(
+        events[..3].iter().all(|line| {
+            line.contains(r#"leaf="owner_unresolved""#)
+                && line.contains(r#"unresolved_owners=["candidate"]"#)
+                && line.contains("unresolved_owner_count=1")
+        }),
+        "{logs}"
+    );
+    let last = events[3];
+    assert!(
+        last.contains(r#"leaf="exact_canonical_mismatch""#),
+        "{last}"
+    );
+    assert!(last.contains(r#"canonical="found""#), "{last}");
+    assert!(last.contains("exact_matches_canonical=false"), "{last}");
+}

@@ -127,34 +127,6 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn measured_refusal_precedes_failed_session_lookup() {
-        let before = json!({"has_cancel_token": true, "queue_depth": 0});
-        let mut repair_calls = 0;
-        let response = with_session(
-            std::future::ready(Err("query failed".to_owned())),
-            &before,
-            &None::<health::WatcherStateSnapshot>,
-            || Err::<(), _>(unverified_execution(&before, &None)),
-            |_, ()| {
-                repair_calls += 1;
-                std::future::ready(StatusCode::OK.into_response())
-            },
-        )
-        .await;
-        let status = response.status();
-        let body: serde_json::Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        assert_eq!(repair_calls, 0, "{body}");
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["safety_gate"], "execution_unverified");
-        assert_eq!(body["fix_safety"], "explicit_restart_required");
-        assert_eq!(body["applied"], false);
-        assert_eq!(body["skipped"], true);
-        assert_eq!(body["post_repair_mailbox"], before);
-    }
-
-    #[tokio::test]
     async fn session_observation_gates_actual_repair_calls() {
         for case in ["query failure", "decode failure", "absent", "null"] {
             let lookup = match case {

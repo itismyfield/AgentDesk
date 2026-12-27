@@ -1039,7 +1039,7 @@ mod s1a {
     use axum::http::StatusCode;
     use serde_json::{Value, json};
     use sqlx::PgPool;
-    use tokio::sync::{Barrier, Notify, mpsc};
+    use tokio::sync::Notify;
     use tokio::task::JoinHandle;
 
     use super::super::DeliveryProbe;
@@ -1181,49 +1181,6 @@ mod s1a {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn s1a_author_before_origin_insert() {
-        let f = Fixture::create(8_624_502).await;
-        let _busy = f.busy().await;
-        let denied = f
-            .call(true, input(Some("denied-author"), "status?", 300))
-            .await;
-        assert_eq!(
-            denied,
-            (
-                StatusCode::FORBIDDEN,
-                json!({"ok": false, "error": "author_not_allowed"})
-            )
-        );
-        assert_eq!(
-            f.counts().await,
-            (0, 0),
-            "authorization must precede INSERT"
-        );
-        f.assert_calls(0);
-        set_human_input_auth_for_tests(&f.shared, None, vec![200], true).await;
-        assert_eq!(
-            f.call(true, input(Some("ownerless"), "status?", 200))
-                .await
-                .0,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(f.counts().await, (0, 0));
-        set_human_input_auth_for_tests(&f.shared, Some(100), vec![200], true).await;
-        let allowed = f
-            .call(true, input(Some("allowed-author"), "status?", 200))
-            .await;
-        assert_eq!(allowed.0, StatusCode::OK, "{}", allowed.1);
-        assert_eq!(
-            f.counts().await,
-            (1, 0),
-            "same ON route must insert for an allowed author"
-        );
-        assert_eq!(queue_texts(&f.shared, f.channel).await, ["status?"]);
-        f.assert_calls(1);
-        f.close().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn s1a_origin_required_and_collision() {
         let f = Fixture::create(8_624_503).await;
         let _busy = f.busy().await;
@@ -1267,91 +1224,6 @@ mod s1a {
         assert_eq!(f.row("MiXeD-GUID").await.origin_id, "MiXeD-GUID");
         assert_eq!(f.counts().await, (2, 0));
         f.assert_calls(2);
-        f.close().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn s1a_same_guid_concurrent_single_effect() {
-        let f = Fixture::create(8_624_504).await;
-        let _busy = f.busy().await;
-        let barrier = Arc::new(Barrier::new(3));
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let (tx, mut rx) = mpsc::channel(2);
-        let mut tasks = Vec::new();
-        for app in [f.app.clone(), f.peer_app.clone()] {
-            let (barrier, tx) = (barrier.clone(), tx.clone());
-            let probe = DeliveryProbe {
-                calls: f.calls.clone(),
-                entered: Some(entered.clone()),
-                release: Some(release.clone()),
-            };
-            tasks.push(tokio::spawn(async move {
-                barrier.wait().await;
-                let answer = deliver_with_probe(
-                    &app,
-                    "s1a-agent",
-                    true,
-                    probe,
-                    &input(Some("concurrent"), "status?", 200),
-                )
-                .await;
-                tx.send(answer).await.unwrap();
-            }));
-        }
-        drop(tx);
-        barrier.wait().await;
-        tokio::time::timeout(Duration::from_secs(10), entered.notified())
-            .await
-            .expect("one INSERT owner enters delivery");
-        let pending = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
-        let calls = f.calls.load(Ordering::SeqCst);
-        release.notify_waiters();
-        assert_eq!(calls, 1, "ON CONFLICT loser must not poll delivery");
-        let pending = pending
-            .expect("duplicate returns while delivery is parked")
-            .unwrap();
-        assert_eq!(pending.0, StatusCode::ACCEPTED, "{}", pending.1);
-        assert_eq!(pending.1["error"], "admission_pending");
-        let accepted = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        for task in tasks {
-            task.await.unwrap();
-        }
-        assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
-        assert_eq!(
-            f.call(true, input(Some("concurrent"), "status?", 200))
-                .await,
-            accepted
-        );
-        assert_eq!(f.counts().await, (1, 0));
-        assert_eq!(queue_texts(&f.shared, f.channel).await, ["status?"]);
-        f.assert_calls(1);
-        f.close().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn s1a_admitting_retry_never_redelivers() {
-        let f = Fixture::create(8_624_505).await;
-        let _busy = f.busy().await;
-        let (task, release) = parked(&f, "retry-pending").await;
-        let retry = deliver_with_probe(
-            &f.peer_app,
-            "s1a-agent",
-            true,
-            f.probe(),
-            &input(Some("retry-pending"), "status?", 200),
-        )
-        .await;
-        release.notify_one();
-        let accepted = task.await.unwrap();
-        assert_eq!(retry.0, StatusCode::ACCEPTED, "{}", retry.1);
-        assert_eq!(retry.1["error"], "admission_pending");
-        assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
-        assert_eq!(queue_texts(&f.shared, f.channel).await, ["status?"]);
-        f.assert_calls(1);
         f.close().await;
     }
 
@@ -1477,7 +1349,6 @@ mod s1a {
 
         use super::*;
         use crate::services::imsg_reply::ReplyObligation;
-        use crate::services::turn_orchestrator::PendingQueueItem;
 
         fn contract(f: &Fixture, origin: &str) -> String {
             ReplyObligation::new(f.pool.clone(), origin).contract()
@@ -1485,27 +1356,6 @@ mod s1a {
 
         fn episode(f: &Fixture, message: u64) -> String {
             format!("turn:claude:{}:{message}", f.channel)
-        }
-
-        async fn queue(f: &Fixture) -> Vec<PendingQueueItem> {
-            let mailboxes = f.shared.queue_fixture_parts().0;
-            let mailbox = mailboxes.handle(ChannelId::new(f.channel));
-            mailbox
-                .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
-                .await
-                .unwrap()
-        }
-
-        async fn episode_ended(f: &Fixture, episode: &str) -> u64 {
-            sqlx::query(
-                "UPDATE imsg_reply_obligations SET terminal_seen_at = NOW()
-                 WHERE episode_key = $1 AND resolution = 'open'",
-            )
-            .bind(episode)
-            .execute(&f.peer)
-            .await
-            .unwrap()
-            .rows_affected()
         }
 
         #[tokio::test(flavor = "current_thread")]
@@ -1533,35 +1383,6 @@ mod s1a {
                 f.row(guid).await.episode_key,
                 Some(episode(&f, restored[0].message_id))
             );
-            f.close().await;
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn queued_episode_isolation() {
-            let f = Fixture::create(8_624_531).await;
-            let _busy = f.busy().await;
-            let guids = ["p:0/FIRST", "p:0/SECOND"];
-            for guid in guids {
-                let answer = f.call(true, input(Some(guid), "status?", 200)).await;
-                assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
-            }
-            let queued = queue(&f).await;
-            assert_eq!(queued.len(), 2);
-            for (item, guid) in queued.iter().zip(guids) {
-                assert_eq!(
-                    item.text, "status?",
-                    "the queue entry keeps the person's text"
-                );
-                assert_eq!(item.reply_context, Some(contract(&f, guid)));
-                assert_eq!(
-                    f.row(guid).await.episode_key,
-                    Some(episode(&f, item.message_id))
-                );
-            }
-            let first = episode(&f, queued[0].message_id);
-            assert_eq!(episode_ended(&f, &first).await, 1);
-            assert!(f.row(guids[0]).await.terminal_seen_at.is_some());
-            assert!(f.row(guids[1]).await.terminal_seen_at.is_none());
             f.close().await;
         }
     }

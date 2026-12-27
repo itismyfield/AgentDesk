@@ -491,6 +491,24 @@ fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text()
 }
 
 #[test]
+fn process_watcher_lines_strips_leading_tui_no_response_before_result() {
+    for (text, expected) in [
+        ("No response requested.\n\nreal answer", "real answer"),
+        ("No response requested.", ""),
+    ] {
+        let assistant = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": text}]},
+            "sessionId": "sess-tui",
+        });
+        let result =
+            r#"{"type":"result","subtype":"success","result":"done","session_id":"sess-tui"}"#;
+        let (response, _, state) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(state.final_result.is_some());
+        assert_eq!(response, expected);
+    }
+}
+
+#[test]
 fn claude_output_counts_one_latest_snapshot_per_request() {
     let row = |id: &str, message_id: &str, count: u64| {
         let mut row = serde_json::json!({"type":"assistant","message":{"model":"fixture","usage":{
@@ -530,6 +548,143 @@ fn claude_output_counts_one_latest_snapshot_per_request() {
         ),
         (3, 2)
     );
+}
+
+#[test]
+fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
+    let buffer = concat!(
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"assistant reply\"}]}}\n",
+        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"assistant reply\",\"session_id\":\"session-fixture\",\"duration_ms\":7,\"cost_usd\":0.15,\"total_cost_usd\":2.99,\"queued_ms\":0,\"waiting_ms\":2,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
+    )
+    .to_string();
+    let mut state = StreamLineState::new();
+    let mut full_response = String::new();
+    let mut tool_state = WatcherToolState::new();
+
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
+
+    assert!(state.final_result.is_some());
+    assert!(!state.saw_per_message_usage);
+    assert_eq!(state.accum_input_tokens, 1200);
+    assert_eq!(state.accum_cache_read_tokens, 300);
+    assert_eq!(state.accum_cache_create_tokens, 80);
+    assert_eq!(state.accum_output_tokens, 256);
+    let result = serde_json::to_value(tool_state.transcript_events.last().unwrap()).unwrap();
+    assert_eq!(result["cost_usd"], 0.15);
+    assert_eq!(result["queued_ms"], 0);
+    assert_eq!(result["waiting_ms"], 2);
+}
+
+#[test]
+fn process_watcher_lines_strips_tui_no_response_before_stop_hook_summary() {
+    let buffer = concat!(
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\\n\\nssh direct answer\"}]},\"sessionId\":\"sess-tui\"}\n",
+        "{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"sessionId\":\"sess-tui\",\"hookCount\":1,\"hasOutput\":true}\n",
+    )
+    .to_string();
+    let mut state = StreamLineState::new();
+    let mut full_response = String::new();
+    let mut tool_state = WatcherToolState::new();
+
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
+
+    assert_eq!(full_response, "ssh direct answer");
+}
+
+fn assistant_text_line(text: &str) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "message": {"content": [{"type": "text", "text": text}]},
+        "sessionId": "sess-4275",
+    })
+    .to_string()
+        + "\n"
+}
+
+fn assistant_tool_use_line(name: &str) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "message": {"content": [{
+            "type": "tool_use",
+            "name": name,
+            "input": {"command": "timeout 5 sleep 10"},
+        }]},
+        "sessionId": "sess-4275",
+    })
+    .to_string()
+        + "\n"
+}
+
+fn watcher_full_response_for_two_segments(first: &str, second: &str) -> String {
+    let mut buffer = String::new();
+    buffer.push_str(&assistant_text_line(first));
+    buffer.push_str(&assistant_text_line(second));
+    let mut state = StreamLineState::new();
+    let mut full_response = String::new();
+    let mut tool_state = WatcherToolState::new();
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
+    full_response
+}
+
+#[test]
+fn process_watcher_lines_inserts_boundary_between_tool_split_assistant_segments() {
+    let mut buffer = String::new();
+    buffer.push_str(&assistant_text_line("필요한 명령어를 정리합니다."));
+    buffer.push_str(&assistant_tool_use_line("Bash"));
+    buffer.push_str(&assistant_text_line("macOS엔 timeout이 없네요."));
+
+    let mut state = StreamLineState::new();
+    let mut full_response = String::new();
+    let mut tool_state = WatcherToolState::new();
+
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
+
+    assert!(
+        full_response.contains("정리합니다.\n\nmacOS"),
+        "split assistant segments must gain a blank-line boundary, got: {full_response:?}"
+    );
+}
+
+#[test]
+fn process_watcher_lines_keeps_decimal_across_split_segments() {
+    for (first, second, join, separated) in [
+        ("버전은 1.", "2로 올렸습니다.", Some("1.2"), false),
+        (
+            "설정은 config.",
+            "yaml에 있습니다.",
+            Some("config.yaml"),
+            false,
+        ),
+        ("- 첫 항목.", "- 다음 항목", None, false),
+        (
+            "```bash\necho complete.",
+            "echo two\n```",
+            Some("complete.echo two"),
+            false,
+        ),
+        (
+            "```bash\necho hi\n```\n실행을 완료했습니다.",
+            "다음 단계로 넘어갑니다.",
+            Some("완료했습니다.\n\n다음"),
+            true,
+        ),
+        (
+            "이 작업은 계속",
+            "진행됩니다.",
+            Some("계속진행됩니다"),
+            false,
+        ),
+    ] {
+        let full = watcher_full_response_for_two_segments(first, second);
+        assert_eq!(
+            full.contains("\n\n"),
+            separated,
+            "{first:?} + {second:?}: {full:?}"
+        );
+        if let Some(join) = join {
+            assert!(full.contains(join), "{join:?}: {full:?}");
+        }
+    }
 }
 
 #[test]

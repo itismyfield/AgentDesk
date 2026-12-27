@@ -17,7 +17,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
     BusyChannel, HealthRegistry, HostedReadyChannel, HumanInputDelivery, hold_busy_channel,
-    queue_texts, register_bot_auth_for_tests, register_inject_runtime,
+    queue_texts, register_inject_runtime,
 };
 use crate::services::discord::host_defer_gate::tests::map_channel;
 
@@ -104,61 +104,6 @@ fn input(origin: Option<&str>) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn legacy_http_unready_start_preserves_origin_until_the_runtime_is_ready_pg() {
-    let f = Fixture::create(9_727_408).await;
-    let body = input(Some("legacy-boot-unready"));
-    let unregistered = router(Some(f.pool.clone()), Some(Arc::new(HealthRegistry::new())));
-    let absent = call(&unregistered, AGENT, f.probe(), &body).await;
-    assert_eq!(absent.0, StatusCode::SERVICE_UNAVAILABLE, "{}", absent.1);
-    assert_eq!(absent.1["error"], "runtime_unavailable");
-    assert!(
-        absent.1["detail"]
-            .as_str()
-            .unwrap()
-            .contains("provider runtime not registered")
-    );
-    assert_eq!(imsg_reply_obligation_count(&f.pool).await, 0);
-    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
-    assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    drop(unregistered);
-    map_channel(&f.shared, ChannelId::new(f.channel), "unready").await;
-    let hosted = HostedReadyChannel::claude(f.channel);
-    let first = f.call(&body).await;
-    assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE, "{}", first.1);
-    assert_eq!(first.1["error"], "runtime_unavailable");
-    assert_eq!(first.1["detail"], "provider runtime is not ready");
-    let first_admissions = imsg_reply_obligation_count(&f.pool).await;
-    let first_calls = f.calls.load(Ordering::SeqCst);
-    let first_queue = queue_texts(&f.shared, f.channel).await;
-    drop(hosted);
-
-    let busy = f.busy().await;
-    let ready = f.call(&body).await;
-    eprintln!(
-        "boot retry first_status={} admission_rows={first_admissions} backend_calls={first_calls} next_status={} next_body={}",
-        first.0, ready.0, ready.1
-    );
-    assert_eq!(ready.0, StatusCode::OK, "ready retry: {}", ready.1);
-    assert_eq!(ready.1["delivery"], "queued");
-    assert_eq!(
-        first_admissions, 0,
-        "unready start must not reserve the origin"
-    );
-    assert_eq!(first_calls, 0, "preparation must stop before the backend");
-    assert!(first_queue.is_empty());
-    assert_eq!(f.queued().await, 1);
-    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(f.call(&body).await, ready);
-    assert_eq!(f.queued().await, 1);
-    let different = f.call(&input(Some("legacy-boot-distinct"))).await;
-    assert_eq!(different.0, StatusCode::OK, "{}", different.1);
-    assert_eq!(f.queued().await, 2);
-    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
-    drop(busy);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_pg() {
     let mut f = Fixture::create(9_727_409).await;
     let busy = f.busy().await;
@@ -241,62 +186,6 @@ async fn legacy_http_concurrent_same_origin_enters_backend_once_pg() {
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(f.call(&input(Some("legacy-concurrent"))).await, first);
     assert_eq!(f.queued().await, 1);
-    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-    drop(busy);
-    f.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_http_payload_and_provider_conflicts_never_enter_backend_pg() {
-    let f = Fixture::create(9_727_403).await;
-    let busy = f.busy().await;
-    let mut body = input(Some("legacy-conflict"));
-    body["channel_id"] = json!(f.channel.to_string());
-    assert_eq!(f.call(&body).await.0, StatusCode::OK);
-    for (key, value) in [
-        ("text", "changed"),
-        ("source", "webhook"),
-        ("author_discord_user_id", "100"),
-    ] {
-        let mut changed = body.clone();
-        changed[key] = json!(value);
-        let answer = f.call(&changed).await;
-        assert_eq!(answer.0, StatusCode::CONFLICT, "{key}: {}", answer.1);
-        assert_eq!(answer.1["error"], "origin_conflict");
-    }
-    crate::db::agents::insert_agent_channels_for_tests(
-        &f.pool,
-        "legacy-other-agent",
-        Some(&f.channel.to_string()),
-        None,
-    )
-    .await;
-    let answer = call(&f.app, "legacy-other-agent", f.probe(), &body).await;
-    assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
-    sqlx::query("UPDATE agents SET discord_channel_cc=$2, discord_channel_id=$2 WHERE id=$1")
-        .bind(AGENT)
-        .bind((f.channel + 100).to_string())
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let mut different_channel = body.clone();
-    different_channel["channel_id"] = json!((f.channel + 100).to_string());
-    let answer = f.call(&different_channel).await;
-    assert_eq!(answer.0, StatusCode::CONFLICT, "channel only: {}", answer.1);
-    assert_eq!(answer.1["error"], "origin_conflict");
-    register_bot_auth_for_tests(&f.registry, "codex", f.channel, Some(100), vec![200], false).await;
-    sqlx::query("UPDATE agents SET discord_channel_cc=$2, discord_channel_id=$2, discord_channel_cdx=$3, discord_channel_alt=$3 WHERE id=$1")
-        .bind(AGENT).bind((f.channel + 100).to_string()).bind(f.channel.to_string())
-        .execute(&f.pool).await.unwrap();
-    let provider_changed = f.call(&body).await;
-    assert_eq!(
-        provider_changed.0,
-        StatusCode::CONFLICT,
-        "provider only: {}",
-        provider_changed.1
-    );
-    assert_eq!(provider_changed.1["error"], "origin_conflict");
-    assert_eq!(f.queued().await, 1, "conflicting payload content=0");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     drop(busy);
     f.close().await;

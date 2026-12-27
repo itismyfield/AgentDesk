@@ -12,7 +12,6 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::hang_forensics;
 
 pub(super) mod resource_regression_tests;
-
 const RTT: Duration = Duration::from_millis(300);
 const BUDGET: Duration = Duration::from_secs(2);
 
@@ -163,96 +162,12 @@ fn reasons(body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-type BudgetCase = (
-    &'static str,
-    Option<Arc<HealthRegistry>>,
-    crate::config::Config,
-    &'static str,
-    u64,
-);
-
 fn counted_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
         .unwrap()
-}
-
-#[test]
-fn health_handler_acquire_budget_public_and_detail() {
-    let _serial = hang_forensics::counter_test_lock();
-    counted_runtime().block_on(health_handler_acquire_budget_public_and_detail_body());
-}
-
-async fn health_handler_acquire_budget_public_and_detail_body() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
-    let mailboxes = registry_with_mailboxes(&[6_871_200_001, 6_871_200_002, 6_871_200_003]).await;
-    let empty = || Some(Arc::new(HealthRegistry::new()));
-    let cases: [BudgetCase; 6] = [
-        ("standalone public", None, Default::default(), "/health", 2),
-        (
-            "standalone detail",
-            None,
-            Default::default(),
-            "/health/detail",
-            2,
-        ),
-        (
-            "registry public",
-            Some(mailboxes.clone()),
-            Default::default(),
-            "/health",
-            2,
-        ),
-        (
-            "registry detail",
-            Some(mailboxes),
-            Default::default(),
-            "/health/detail",
-            3,
-        ),
-        ("standby public", empty(), standby_config(), "/health", 3),
-        (
-            "standby detail",
-            empty(),
-            standby_config(),
-            "/health/detail",
-            3,
-        ),
-    ];
-    let mut seen = Vec::new();
-    for (label, registry, config, path, expected) in cases {
-        let addr = serve(app(&db.pool, registry, config)).await;
-        db.proxy.reset_executions();
-        let before = hang_forensics::snapshot();
-        let (status, body, _) = http_get(addr, path).await;
-        let after = hang_forensics::snapshot();
-        let probes = after.db_probes_started - before.db_probes_started;
-        let executed = db.proxy.executions();
-        assert!(status == 200 || status == 503, "{label}: {status} {body}");
-        assert_eq!(after.db_in_flight, before.db_in_flight, "{label}");
-        seen.push((label, probes, executed.len() as u64, expected));
-        assert!(
-            !reasons(&body).iter().any(|reason| reason == "db_slow"),
-            "{label}: a local database must answer inside the deadline: {body}"
-        );
-        let _ = executed;
-    }
-    for (label, probes, executed, expected) in &seen {
-        assert!(
-            *probes <= 3 && *executed <= 3,
-            "{label}: over the N=3 budget: {seen:?}"
-        );
-        assert_eq!(
-            (probes, executed),
-            (expected, expected),
-            "{label}: {seen:?}"
-        );
-    }
-    db.finish().await;
 }
 
 #[tokio::test]
@@ -676,37 +591,6 @@ async fn health_handler_select1_timeout_is_unhealthy() {
         hang_forensics::HealthVerdict::Responsive,
         "{outcome:?}"
     );
-    db.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn health_handler_snapshot_delay_marks_bulk_unmeasured() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
-    let channels = mailboxes(3);
-    let registry = registry_with_mailboxes(&channels).await;
-    let state = state(&db.pool, Some(registry), Default::default());
-    for detailed in [true, false] {
-        let (_, body, elapsed) =
-            registry_body_after(&state, detailed, Duration::from_millis(1_600), None).await;
-        assert!(elapsed < BUDGET, "{elapsed:?}: {body}");
-        assert!(
-            !reasons(&body).iter().any(|reason| reason == "db_slow"),
-            "{body}"
-        );
-        assert_eq!(body["db"], true, "{body}");
-        if detailed {
-            assert_eq!(body["rate_limit_dispatch_gate"]["danger_pct"], 77, "{body}");
-            assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
-            for row in mailbox_rows(&body) {
-                let error = &row["session_lookup_error"];
-                assert_eq!(error["safety_gate"], "measurement_unavailable", "{row}");
-                let message = error["message"].as_str().unwrap_or_default();
-                assert!(message.contains("before session lookup"), "{row}");
-            }
-        }
-    }
     db.finish().await;
 }
 

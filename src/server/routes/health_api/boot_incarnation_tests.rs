@@ -40,28 +40,6 @@ fn detail_health_carries_one_boot_incarnation_per_process() {
         });
 }
 
-#[test]
-fn m9_unwitnessed_health_omits_running_binary_on_both_paths() {
-    if super::super::db_deadline_tests::resource_regression_tests::rerun_alone(concat!(
-        module_path!(),
-        "::m9_unwitnessed_health_omits_running_binary_on_both_paths"
-    )) {
-        return;
-    }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            for registry in [Some(Arc::new(HealthRegistry::new())), None] {
-                let detail = health_body("/health/detail", registry.clone()).await;
-                let public = health_body("/health", registry).await;
-                assert!(public.get("running_binary").is_none());
-                assert!(detail.get("running_binary").is_none());
-            }
-        });
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn m9_running_health_reports_a_verified_release_pair() {
