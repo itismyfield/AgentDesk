@@ -565,7 +565,7 @@ class ClaudeLoginTests(TestCase):
         code, blocked = invoke(up)
         self.assertEqual((code, blocked['status'], blocked['login']), (4, 'BLOCKED', []))
         self.assertNotIn('codex login', json.dumps(blocked))
-        self.assertEqual({p.name for p in (root / 'runtime').iterdir()}, {'tmux', 'herdr'})
+        self.assertEqual({p.name for p in (root / 'runtime').iterdir()}, {'tmux', 'hc'})
         self.assertEqual({p.name for p in self.fixture.base.iterdir()}, {root.name})
         self.assertEqual(invoke(['down', '--instance', root.name])[0], 0)
         self.assertFalse(root.exists())
