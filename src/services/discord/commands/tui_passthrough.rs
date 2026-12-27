@@ -213,13 +213,7 @@ fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
 #[doc = "/compact — Compact the conversation in the current provider session."]
 #[poise::command(slash_command, rename = "compact")]
 pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, COMPACT);
+    authorize_command!(ctx, COMPACT);
 
     let (effective_provider, channel_name) = feature_target(ctx).await;
     if let Some(notice) = provider_preflight_notice(&effective_provider) {
