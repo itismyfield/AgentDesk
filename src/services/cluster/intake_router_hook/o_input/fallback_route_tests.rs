@@ -144,57 +144,59 @@ async fn input_fallback_queued_followers_resume_in_order_without_new_input_pg() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_fallback_cleanup_heads_never_promote_plan_less_custody_pg() {
+async fn input_fallback_plan_failure_rolls_back_custody_and_retry_admits_once_pg() {
     const CHANNEL: &str = "73369409";
     let _config = install(active(CHANNEL));
     let f = Fixture::new(CHANNEL).await;
     offline(&f, "mac-a").await;
     let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, CHANNEL);
     ctx.leader_instance_id = "mac-b";
-    let first = forwarded(&f, &ctx).await;
-    done(&f, first).await;
-    sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW() WHERE instance_id='mac-a'")
+    sqlx::query(
+        "ALTER TABLE intake_outbox ADD CONSTRAINT reject_plan CHECK (routing_plan IS NULL)",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let decision = try_route_intake(&f.pool, &ctx).await;
+    assert!(
+        matches!(
+            &decision,
+            IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::RoutingDependencyFailed { detail }
+            } if detail.contains("reject_plan")
+        ),
+        "{decision:?}"
+    );
+    sqlx::query("ALTER TABLE intake_outbox DROP CONSTRAINT reject_plan")
         .execute(&f.pool)
         .await
         .unwrap();
-    ctx.user_msg_id = "10000";
-    let second = forwarded(&f, &ctx).await;
-    sqlx::query("UPDATE intake_session_owners SET routing_cleanup_deadline=NOW()-INTERVAL '1 second' WHERE generation=0")
-        .execute(&f.pool).await.unwrap();
-    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE channel_id=$1")
+            .bind(CHANNEL)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
     assert_eq!(
-        row(&f, second).await,
-        ("admitted".into(), "mac-a".into(), Some(1))
+        remaining, 0,
+        "failed plan left a receipt or delivery behind"
     );
-    let payload = owner_record::output::tests::payload(CHANNEL, "7336940902", "mac-a");
-    let bare = owner_record::custody::stage(
-        &f.pool,
-        owner_record::custody::StageRequest {
-            payload: &payload,
-            home_revision: 0,
-            wait_generation: Some(1),
-            grace_seconds: 0,
-        },
+
+    let retried = forwarded(&f, &ctx).await;
+    let deliveries: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id,routing_state,target_instance_id FROM intake_outbox WHERE channel_id=$1 AND NOT replay_only",
     )
+    .bind(CHANNEL)
+    .fetch_all(&f.pool)
     .await
     .unwrap();
-    done(&f, second).await;
-    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
     assert_eq!(
-        (row(&f, bare).await.0, planned_target(&f, bare).await),
-        ("admitted".into(), Some("mac-a".into())),
-        "custody without a saved plan is planned before cleanup history promotes it"
+        deliveries,
+        vec![(retried, "admitted".into(), "mac-b".into())]
     );
     f.finish().await;
 }
 
-async fn planned_target(f: &Fixture, id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT routing_plan->>'target' FROM intake_outbox WHERE id=$1")
-        .bind(id)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
-}
 async fn expire_cleanup(f: &Fixture, generation: i64) {
     sqlx::query("UPDATE intake_session_owners SET routing_cleanup_deadline=NOW()-INTERVAL '1 second' WHERE generation=$1")
         .bind(generation).execute(&f.pool).await.unwrap();
