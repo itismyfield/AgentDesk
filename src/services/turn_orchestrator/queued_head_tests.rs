@@ -1,4 +1,4 @@
-use super::root_test_support::{human, hydrate, plant_head, queue, root, run as block_on};
+use super::root_test_support::{human, hydrate, plant_head, queue, run as block_on};
 use super::*;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
@@ -32,7 +32,6 @@ async fn starts(handle: &ChannelMailboxHandle, id: u64, order: TurnAdmissionOrde
 
 #[test]
 fn a_possibly_sent_head_found_by_a_restart_is_unknown_and_never_resubmitted() {
-    let _root = root();
     block_on(async {
         for (channel, id, phase) in [
             (6_813_012, 12, HeadPhase::Reserved),
@@ -81,7 +80,6 @@ fn a_possibly_sent_head_found_by_a_restart_is_unknown_and_never_resubmitted() {
 #[test]
 fn a_clear_keeps_an_unknown_head_until_its_write_commits() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    let _root = root();
     block_on(async {
         let channel = ChannelId::new(6_995_001);
         let done = human(30, 6, "done");
@@ -129,7 +127,6 @@ mod clear_trust;
 
 #[test]
 fn agy_queue_never_confirms_a_memory_only_or_different_persisted_head() {
-    let _root = root();
     block_on(async {
         let channel = ChannelId::new(8_339_305);
         let provider = ProviderKind::Antigravity;
@@ -184,7 +181,6 @@ fn agy_queue_never_confirms_a_memory_only_or_different_persisted_head() {
 #[test]
 fn an_agy_turn_ends_on_a_queue_nobody_wrote_while_the_next_turn_runs() {
     use crate::services::tui_o::store::agy_delivery::QueueEvidence::CheckedEmpty;
-    let _root = root();
     block_on(async {
         let channel = ChannelId::new(8_339_306);
         let context = QueuePersistenceContext::new(&ProviderKind::Antigravity, TOKEN, None);
@@ -208,7 +204,6 @@ fn an_agy_turn_ends_on_a_queue_nobody_wrote_while_the_next_turn_runs() {
 
 #[test]
 fn explicit_v2_queue_cancel_matches_only_primary_and_keeps_blocked_head_in_order() {
-    let _root = root();
     block_on(async {
         let channel = ChannelId::new(4_797_101);
         let handle = ChannelMailboxRegistry::default().handle(channel);
