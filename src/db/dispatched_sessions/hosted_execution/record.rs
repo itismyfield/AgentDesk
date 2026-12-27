@@ -5,7 +5,7 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::domain::host_observation::hosts_sessions;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
-pub const HERDR_HOST: &str = "herdr";
+pub const RETIRED_HOST: &str = "herdr";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,11 +39,14 @@ pub struct HostedLocation {
 
 impl HostedLocation {
     pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
+        self.on_endpoint(endpoint) && self.named_session == endpoint.session_name
+    }
+
+    pub(crate) fn on_endpoint(&self, endpoint: &ChannelEndpoint) -> bool {
         self.host == endpoint.host.as_str()
             && self.execution_node == endpoint.execution_node
             && self.endpoint_config_key == endpoint.key
             && self.socket_addr == endpoint.socket_path.to_string_lossy()
-            && self.named_session == endpoint.herdr_session
     }
 }
 
@@ -175,6 +178,16 @@ pub(super) fn filled(values: &[&str]) -> bool {
 }
 
 impl HostedExecution {
+    pub fn on_retired_host(&self) -> bool {
+        let at = self.location.as_ref().map(|at| at.host.as_str());
+        let launch = self.launch.as_ref().map(|launch| launch.host.as_str());
+        self.external().is_none()
+            && at
+                .into_iter()
+                .chain(launch)
+                .all(|host| host == RETIRED_HOST)
+    }
+
     pub fn bound_as(&self, current: &Self) -> bool {
         if self.state != HostedState::Pending || current.state != HostedState::Bound {
             return false;
@@ -212,7 +225,7 @@ impl HostedExecution {
             .as_ref()
             .map(|at| at.host.as_str())
             .or_else(|| self.launch.as_ref().map(|launch| launch.host.as_str()))
-            .unwrap_or(HERDR_HOST)
+            .unwrap_or(RETIRED_HOST)
     }
 
     pub fn ended_on_another_host(&self, host: &str) -> bool {
@@ -287,12 +300,16 @@ impl HostedRecord {
         let Some(raw) = raw else {
             return Self::Legacy;
         };
-        let known = raw
-            .is_object()
-            .then(|| serde_json::from_value::<Box<HostedExecution>>(raw.clone()).ok())
-            .flatten()
-            .filter(|record| record.is_consistent());
-        known.map_or_else(|| Self::Unknown(raw.clone()), Self::Known)
+        let Ok(mut record) = serde_json::from_value::<Box<HostedExecution>>(raw.clone()) else {
+            return Self::Unknown(raw.clone());
+        };
+        if !raw.is_object() || !record.is_consistent() {
+            return Self::Unknown(raw.clone());
+        }
+        if record.on_retired_host() {
+            record.state = HostedState::Retired;
+        }
+        Self::Known(record)
     }
 
     pub(crate) fn deletable(&self) -> bool {

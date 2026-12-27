@@ -22,7 +22,7 @@ pub async fn record(
         .await
 }
 
-pub async fn record_herdr(
+pub async fn record_hosted(
     shared: &SharedData,
     channel: ChannelId,
     execution: &HostedExecution,
@@ -39,7 +39,7 @@ pub async fn record_herdr(
         cut: Some(Cut {
             tmux: execution.owner.logical_key.clone(),
             bind_nonce: Some(nonce.clone()),
-            herdr: Some(nonce.clone()),
+            hosted: Some(nonce.clone()),
         }),
     };
     Ok(record(shared, channel, request).await?.operation)
