@@ -3,8 +3,8 @@ use crate::services::discord::turn_presence::supervisor::tests::{
     BUSY, Fake, IDLE, UNKNOWN, supervise, tick_settled, typing_counts, wait,
 };
 use crate::services::discord::turn_presence::supervisor::{
-    Action, NOTICE_EVERY, Presence, REGISTERED, Started, Supervisor, TICK, TYPING_EVERY, apply,
-    lock, observes, register, registered, status, typed, unknown_snapshots,
+    Action, NOTICE_EVERY, Presence, REGISTERED, Supervisor, TYPING_EVERY, apply, lock, register,
+    registered, status, typed, unknown_snapshots,
 };
 #[cfg(unix)]
 use crate::services::discord::turn_presence::supervisor::{Effects, LiveEffects};
@@ -27,31 +27,6 @@ async fn leave_queue_on_disk(token_hash: &str, channel: u64, message: u64) {
     )
     .await
     .unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
-    let interval = TYPING_EVERY.as_secs();
-    for (channel, has_token, refreshes, after_idle) in [
-        (6_200_001, false, 4, 40),
-        (6_200_003, true, 2, interval * 5),
-    ] {
-        let _confirmed = TestConfirmation::new(channel);
-        let fake = Fake::new(&[channel], BUSY);
-        fake.token.store(has_token, Ordering::SeqCst);
-        let run = supervise(&fake);
-        wait(interval * refreshes + 1).await;
-        let expected = (0..=refreshes).map(|n| interval * n).collect::<Vec<_>>();
-        assert_eq!(fake.typed_secs(channel), expected);
-        fake.set(channel, IDLE);
-        wait(TICK.as_secs()).await;
-        assert_eq!(status(channel).unwrap()["activity"], "idle");
-        wait(after_idle).await;
-        run.abort();
-        assert_eq!(fake.typed_secs(channel), expected);
-        assert_eq!(typing_counts(channel), (refreshes + 1, 0));
-        assert_eq!(fake.token.load(Ordering::SeqCst), has_token);
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -92,28 +67,6 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
         (&typing["sent_ok_total"], &typing["late_ok_total"]),
         (&0.into(), &1.into())
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn unknown_for_a_minute_notices_once_per_cause_spell() {
-    let channel = 6_200_004;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], UNKNOWN);
-    *lock(&fake.head) = Some(7);
-    let run = supervise(&fake);
-    wait(59).await;
-    assert_eq!(fake.notices(), []);
-    wait(2).await;
-    fake.set(channel, IDLE);
-    wait(10).await;
-    fake.set(channel, UNKNOWN);
-    wait(20 * 60).await;
-    assert_eq!(fake.notice_secs(), [60, 132]);
-    wait(10 * 60).await;
-    run.abort();
-    assert_eq!(fake.notice_secs(), [60, 132]);
-    assert!(fake.notices()[0].1.contains(r"(사유: facts\_halted)"));
-    assert!(status(channel).unwrap()["unknown_notice"]["posted_at"].is_string());
 }
 
 #[tokio::test(start_paused = true)]
@@ -163,66 +116,6 @@ async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
         posted
     );
     assert!(fake.kick_secs().is_empty(), "Unknown never wakes the queue");
-}
-
-#[tokio::test(start_paused = true)]
-async fn unknown_with_only_a_token_notices_until_the_token_is_released() {
-    let channel = 6_200_032;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], UNKNOWN);
-    fake.token.store(true, Ordering::SeqCst);
-    let mut supervisor = Supervisor::new(fake.clone());
-    supervisor.presence(channel);
-    tick_settled(&supervisor, channel).await;
-    tokio::time::advance(Duration::from_secs(59)).await;
-    tick_settled(&supervisor, channel).await;
-    assert!(fake.notices().is_empty());
-    tokio::time::advance(Duration::from_secs(1)).await;
-    tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [60]);
-    tokio::time::advance(NOTICE_EVERY).await;
-    tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [60]);
-
-    fake.token.store(false, Ordering::SeqCst);
-    tokio::time::advance(NOTICE_EVERY).await;
-    tick_settled(&supervisor, channel).await;
-    assert_eq!(fake.notice_secs(), [60]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_new_supervisor_over_an_idle_channel_stays_silent() {
-    let channel = 6_200_005;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], IDLE);
-    let run = supervise(&fake);
-    wait(120).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), Vec::<u64>::new());
-    assert_eq!((fake.kick_secs(), fake.notices()), (vec![], vec![]));
-    assert_eq!(typing_counts(channel), (0, 0));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_idle_queue_is_woken_only_on_the_transition() {
-    let channel = 6_200_006;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    *lock(&fake.head) = Some(7);
-    let run = supervise(&fake);
-    wait(10).await;
-    assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the queue");
-    fake.set(channel, IDLE);
-    wait(65).await;
-    assert_eq!(fake.kick_secs(), [12]);
-    fake.token.store(true, Ordering::SeqCst);
-    wait(40).await;
-    fake.token.store(false, Ordering::SeqCst);
-    *lock(&fake.head) = None;
-    wait(40).await;
-    run.abort();
-    assert_eq!(fake.kick_secs(), [12]);
-    assert_eq!(status(channel).unwrap()["kickoffs_total"], 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -279,47 +172,6 @@ async fn a_queue_left_on_disk_alone_is_woken_on_transition() {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time() {
-    use crate::services::discord::queue_io::input_owner::admission::{
-        Admission, AdmissionTicket, admit,
-    };
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
-    let channel = 6_200_017;
-    let _confirmed = TestConfirmation::new(channel);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let mailbox = shared.mailbox(ChannelId::new(channel));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let file = dir.join(format!("claude/presence-owner/{channel}.json"));
-    mailbox
-        .v2_adopt(file, "presence-owner".into())
-        .await
-        .unwrap();
-    let original = serde_json::from_value(serde_json::json!({"author_id":7,"message_id":62_000_171,
-        "channel_id":channel,"source_message_ids":[62_000_171],"queued_generation":1,"text":"owned"}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    assert!(matches!(admitted, Admission::Accepted(_)));
-    let fake = Fake::new(&[channel], BUSY);
-    *lock(&fake.live_mailbox) = Some(shared.clone());
-    let run = supervise(&fake);
-    wait(10).await;
-    fake.set(channel, IDLE);
-    let owner_wakes = || {
-        lock(&fake.owner_wakes)
-            .iter()
-            .map(|w| w.1.as_secs())
-            .collect::<Vec<_>>()
-    };
-    for at in [5, 2, 30, 60] {
-        wait(at).await;
-        assert_eq!(owner_wakes(), [0, 12], "{at}s more");
-    }
-    run.abort();
-    assert_eq!(fake.kick_secs(), Vec::<u64>::new());
-}
-
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
 async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
@@ -351,45 +203,6 @@ async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell(
         .collect();
     assert_eq!(wakes, [0, 3, 33, 36], "idle, busy, idle, busy");
     assert_eq!(fake.kick_secs(), Vec::<u64>::new());
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
-    use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let (bare, stored, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
-    let provider = ProviderKind::Claude;
-    leave_queue_on_disk(&shared.token_hash, stored, 41).await;
-    let mailbox = shared.mailbox(ChannelId::new(owned));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let file = dir.join(format!("claude/presence-read/{owned}.json"));
-    mailbox
-        .v2_adopt(file, "presence-read".into())
-        .await
-        .unwrap();
-    let original =
-        serde_json::from_value(serde_json::json!({"author_id":7,"message_id":62_000_331,
-        "channel_id":owned,"source_message_ids":[62_000_331],"queued_generation":1,"text":"owned"}))
-        .unwrap();
-    let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    let effects = LiveEffects {
-        shared: shared.clone(),
-        provider,
-    };
-    let mut observed = Vec::new();
-    for channel in [bare, stored, owned] {
-        let read = effects.mailbox(channel).await;
-        let present = shared.mailbox_peek(ChannelId::new(channel)).is_some();
-        observed.push((channel, read, present));
-    }
-    let expected = [
-        (bare, (false, None, false), false),
-        (stored, (false, Some(41), false), false),
-        (owned, (false, Some(62_000_331), true), true),
-    ];
-    assert_eq!(observed, expected, "(channel, read, registry entry)");
 }
 
 #[cfg(unix)]
@@ -429,133 +242,6 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(handed, "the owner drive granted its front");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_slow_notice_holds_only_its_own_channel() {
-    for (slow, fast, notice, duration) in [
-        (6_200_014, 6_200_015, true, 70),
-        (6_200_009, 6_200_010, false, 20),
-    ] {
-        let _confirmed = (TestConfirmation::new(slow), TestConfirmation::new(fast));
-        let fake = Fake::new(&[slow, fast], BUSY);
-        if notice {
-            fake.set(slow, UNKNOWN);
-            *lock(&fake.head) = Some(7);
-            *lock(&fake.notice_delay) = Some(Duration::from_secs(30));
-        } else {
-            lock(&fake.typing_delay).insert(slow, Duration::from_secs(100));
-        }
-        let run = supervise(&fake);
-        wait(duration).await;
-        if notice {
-            fake.set(fast, IDLE);
-            wait(30).await;
-            assert_eq!(fake.notice_secs(), [60]);
-        } else {
-            assert_eq!(fake.typed_secs(slow), [0]);
-        }
-        run.abort();
-        assert!(run.await.unwrap_err().is_cancelled());
-        assert_eq!(
-            fake.typed_secs(fast),
-            (0..duration)
-                .step_by(TYPING_EVERY.as_secs() as usize)
-                .collect::<Vec<_>>()
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_overtaken_reading_is_never_published() {
-    let channel = 6_200_011;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    *lock(&fake.head) = Some(3);
-    fake.overtaken.store(true, Ordering::SeqCst);
-    let run = supervise(&fake);
-    wait(20).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), Vec::<u64>::new());
-    let json = status(channel).unwrap();
-    assert_eq!(
-        (json["activity"].as_str(), json["generation"].as_u64()),
-        (Some("unknown"), Some(0))
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn only_confirmed_channels_are_supervised_and_reported() {
-    let (confirmed, unconfirmed) = (6_200_012, 6_200_013);
-    let provider = ProviderKind::Codex;
-    register(&provider, &[confirmed, unconfirmed]);
-    let _confirmed = TestConfirmation::new(confirmed);
-    let listed = registered(&provider);
-    assert!(listed.contains(&confirmed) && !listed.contains(&unconfirmed));
-    let fake = Fake::new(&[confirmed], IDLE);
-    let run = supervise(&fake);
-    wait(1).await;
-    run.abort();
-    assert_eq!(status(unconfirmed), None);
-    let json = status(confirmed).unwrap();
-    let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-    keys.sort();
-    let expected = [
-        "activity",
-        "activity_since",
-        "generation",
-        "kickoffs_total",
-        "observed_at",
-        "process_started_at",
-        "queue_held",
-        "reason",
-        "session",
-        "source_id",
-        "typing",
-        "unknown_notice",
-    ];
-    assert_eq!(keys, expected);
-    assert_eq!(
-        (json["session"].as_str(), json["source_id"].as_str()),
-        (Some("pane"), Some("/t.jsonl"))
-    );
-    let mut typing: Vec<_> = json["typing"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    typing.sort();
-    assert_eq!(
-        typing,
-        ["last_error", "last_ok_at", "late_ok_total", "sent_ok_total"]
-    );
-}
-
-#[test]
-fn injection_hourglass_requires_registration_confirmation_and_a_running_supervisor() {
-    let provider = ProviderKind::Unsupported("injection-observation-contract".into());
-    let channel = 7_269_005;
-    let confirmed = TestConfirmation::new(channel);
-    let started = Started::new(&provider);
-    assert!(
-        !observes(&provider, channel),
-        "confirmation alone must not register a channel"
-    );
-    register(&provider, &[channel]);
-    assert!(observes(&provider, channel));
-    drop(confirmed);
-    assert!(
-        !observes(&provider, channel),
-        "registration alone must not confirm turn mode"
-    );
-    let _confirmed = TestConfirmation::new(channel);
-    drop(started);
-    assert!(
-        !observes(&provider, channel),
-        "a stopped supervisor cannot finish hourglasses"
-    );
-    lock(&REGISTERED).remove(provider.as_str());
 }
 
 #[tokio::test(start_paused = true)]

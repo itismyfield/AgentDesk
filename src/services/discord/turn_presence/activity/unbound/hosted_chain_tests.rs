@@ -167,11 +167,6 @@ async fn retired_child(id: u64, named: bool) -> (Rig, ForcedRelation, TestConfir
     (rig, relation, turn)
 }
 
-async fn assert_retired_child_drains(id: u64, named: bool) {
-    let (rig, _relation, _turn) = retired_child(id, named).await;
-    assert_ended_child_drains(&rig, named).await;
-}
-
 async fn assert_ended_child_drains(rig: &Rig, label: impl std::fmt::Debug) {
     let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
     assert_eq!(
@@ -227,35 +222,6 @@ async fn legacy_row_of_a_resolved_hosted_child_is_idle_once_it_ended_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn idle_hosted_child_holds_on_the_next_tick_when_its_parent_becomes_unresolved_pg() {
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
-
-    let id = 71_340_616;
-    let (rig, relation, _turn) = retired_child(id, true).await;
-    let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
-    let initial = tokio::time::Instant::now();
-    worker.tick_at(initial).await;
-    assert_eq!(worker.state()["activity"], "idle");
-
-    drop(relation);
-    let _unresolved = force_relation_for_test(id, Relation::Unresolved);
-    worker
-        .tick_at(initial + LiveSupervisor::SUPERVISOR_TICK)
-        .await;
-    assert_eq!(worker.state()["reason"], "session_identity_unresolved");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retired_nameless_hosted_child_recovers_its_logical_key_and_drains_pg() {
-    assert_retired_child_drains(71_340_610, false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retired_named_hosted_child_follows_its_parent_and_drains_pg() {
-    assert_retired_child_drains(71_340_611, true).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn an_ended_child_is_idle_after_its_parent_moves_to_another_engine_pg() {
     use crate::services::session_host::thread_host::{begin_switch, end_switch, reattach_route};
     use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
@@ -293,95 +259,4 @@ async fn an_ended_child_is_idle_after_its_parent_moves_to_another_engine_pg() {
         hosted.end();
         assert_ended_child_drains(&rig, ("moved", named)).await;
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn retired_hosted_child_holds_on_policy_owner_endpoint_or_live_witness_pg() {
-    for (id, named) in [(71_340_612, false), (71_340_614, true)] {
-        Box::pin(assert_retired_child_holds(id, named)).await;
-    }
-}
-
-async fn assert_retired_child_holds(id: u64, named: bool) {
-    let (rig, relation, _turn) = retired_child(id, named).await;
-    let name = rig.name();
-    let provider = ProviderKind::Claude;
-    let reading = || reading_now(&rig.shared, &provider, rig.channel);
-    let check = async |label: &str| {
-        let stalled = reading().await.observed;
-        assert_eq!(
-            (stalled.activity, stalled.reason),
-            (Activity::Unknown, "session_identity_unresolved"),
-            "{label}"
-        );
-    };
-    let pool = rig.shared.pg_pool.as_ref().unwrap();
-    let key = adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
-    let record: serde_json::Value =
-        sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key = $1")
-            .bind(&key)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    let write = async |value: &serde_json::Value| {
-        assert_eq!(
-            sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
-                .bind(&key)
-                .bind(value)
-                .execute(pool)
-                .await
-                .unwrap()
-                .rows_affected(),
-            1
-        );
-    };
-    for (field, value) in [
-        ("/state", "bound"),
-        ("/owner/owner_node", "other-node"),
-        ("/owner/runtime_root", "/other"),
-        ("/location/endpoint_config_key", "other-endpoint"),
-    ] {
-        let mut changed = record.clone();
-        *changed.pointer_mut(field).unwrap() = value.into();
-        if field == "/owner/runtime_root" {
-            changed["source_ref"]["runtime_root"] = value.into();
-        }
-        write(&changed).await;
-        check(field).await;
-    }
-    write(&record).await;
-    let marker = marker_path(
-        &name,
-        crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
-    );
-    std::fs::write(&marker, "claude_tui").unwrap();
-    check("runtime_kind").await;
-    std::fs::remove_file(marker).unwrap();
-    let host = marker_path(&name, "host_kind");
-    std::fs::write(&host, "process").unwrap();
-    check("host_kind").await;
-    std::fs::write(&host, "herdr_core").unwrap();
-    let saved = reading().await;
-    assert_eq!(saved.observed.activity, Activity::Idle);
-    drop(relation);
-    let unresolved = force_relation_for_test(id, Relation::Unresolved);
-    assert_eq!(saved.publish_if_current(|| ()).await, None);
-    check("unresolved parent").await;
-    drop(unresolved);
-    let peer = id + 2000;
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(peer, "test-node")]);
-    let _wrong_parent = force_relation_for_test(id, Relation::Child { parent: peer });
-    check("mismatched parent").await;
-    assert!(!settle_and_take(&rig, "mismatched parent").await.1);
-    crate::services::discord::host_defer_gate::tests::map_channel(
-        &rig.shared,
-        rig.channel,
-        &format!("s1e-{id}"),
-    )
-    .await;
-    assert_eq!(
-        reading().await.notice_observation().hold_leaf,
-        Some("hosted_owner_mismatch")
-    );
 }

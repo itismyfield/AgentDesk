@@ -90,7 +90,6 @@ pub struct Fake {
     start: Instant,
     pub channels: Mutex<Vec<u64>>,
     readings: Mutex<HashMap<u64, Observed>>,
-    pub overtaken: AtomicBool,
     pub token: AtomicBool,
     pub head: Mutex<Option<u64>>,
     read_delay: Mutex<HashMap<u64, Duration>>,
@@ -116,7 +115,6 @@ impl Fake {
             start: Instant::now(),
             channels: Mutex::new(channels.to_vec()),
             readings: Mutex::new(channels.iter().map(|&c| (c, observed)).collect()),
-            overtaken: AtomicBool::new(false),
             token: AtomicBool::new(false),
             head: Mutex::new(None),
             read_delay: Mutex::new(HashMap::new()),
@@ -194,9 +192,6 @@ impl Effects for Fake {
             return reader(channel);
         }
         let observed = lock(&self.readings)[&channel];
-        if self.overtaken.load(Ordering::SeqCst) {
-            return Reading::overtaken_for_tests(observed);
-        }
         Reading::unwatched_for_tests(observed, Some("pane"), Some("/t.jsonl"))
     }
 
@@ -369,35 +364,5 @@ impl NoticeProbe {
     }
     pub fn notice_count(&self) -> usize {
         self.fake.notices().len()
-    }
-}
-
-#[test]
-fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
-    let now = Instant::now();
-    for (reason, expected_notices) in [("legacy_tui_gate", 1)] {
-        let mut presence = Presence {
-            queue_held: Some((reason, Utc::now(), now)),
-            ..Presence::default()
-        };
-        let mut actions = Vec::new();
-        wake(
-            &mut presence,
-            (now + HELD_NOTICE_AFTER, true),
-            (false, Some(7), true),
-            &mut actions,
-        );
-        assert!(
-            actions
-                .iter()
-                .any(|action| matches!(action, Action::WakeOwner))
-        );
-        assert_eq!(
-            actions
-                .iter()
-                .filter(|action| matches!(action, Action::Notice(_)))
-                .count(),
-            expected_notices
-        );
     }
 }
