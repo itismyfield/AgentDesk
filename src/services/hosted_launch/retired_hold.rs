@@ -23,7 +23,7 @@ pub(super) async fn before_fresh(
     let result = checked_before_fresh(owner, retired).await;
     if let Err(error) = &result {
         tracing::warn!(
-            event = "herdr_retired_hold_not_durable",
+            event = "hosted_retired_hold_not_durable",
             nonce = %retired.execution_nonce,
             ?error,
             "retired input hold is not durable"

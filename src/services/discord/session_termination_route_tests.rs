@@ -604,9 +604,12 @@ mod session_core_tests {
                 close_expired_bound(&node.shared, channel, &row, &transition, holds).await
             };
             node._switches.set_terminate(Some(false));
-            assert_eq!(close(true).await, Err("expired_herdr_termination_disabled"));
+            assert_eq!(
+                close(true).await,
+                Err("expired_hosted_termination_disabled")
+            );
             node._switches.set_terminate(None);
-            assert_eq!(close(false).await, Err("expired_herdr_not_closed"));
+            assert_eq!(close(false).await, Err("expired_hosted_not_closed"));
             assert_eq!((node.row().await, live(core)), (node.bound(), true));
             assert!(takes_input(record), "{:?}", core.kind());
             assert_eq!(close(true).await, Ok(()), "{:?}", core.kind());
