@@ -104,7 +104,7 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 There is no checked-in lib-test manifest. Adding or renaming a Rust lib test needs only the
 standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and,
 in the PR `base_compare` job, `scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. In
-`scripts/ci/test-removal-justifications.txt`, removals accept exact IDs or name prefixes ending in `*`.
+`scripts/ci/test-removals/<slice-name>.txt`, removals accept exact IDs or name prefixes ending in `*`.
 Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every planned test ran.
 
 ## Surface Map (by feature)
@@ -565,7 +565,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/agy_acp/relay/tests/streams.rs`
-- `src/services/claude/hosted_turn/handoff.rs`
+- `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/discord/commands/restart/hosted.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`

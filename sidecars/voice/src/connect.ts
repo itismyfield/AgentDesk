@@ -1,20 +1,20 @@
 import { randomBytes } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
 import { answer } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
 import { classify, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
 import { listen, type Turn } from './listen.ts'
-import { modelConfig, type VoiceTransport } from './model_config.ts'
+import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { voicePlayer } from './player.ts'
 import { results, snowflake, type Api, type Target } from './results.ts'
+import { voiceTransport } from './transport.ts'
 import { synthesize } from './tts.ts'
 
 interface Binding extends Target {
   callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
 }
 interface Ports {
-  db: DatabaseSync; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
+  config?: ModelConfig; split?: boolean; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
   authorized(binding: Readonly<Binding>): boolean
   failed(): void
   models?: Parameters<typeof listen>[2]
@@ -35,12 +35,17 @@ const unknown = '음성 요청을 보냈는지 확인하지 못했어요. 글방
 export function connectVoice(input: Binding, ports: Ports) {
   const binding = Object.freeze({ ...input })
   const { ownerId, generation, channelId, parentId, agentId, guildId, callId } = binding
-  const { db, call, failed } = ports
+  const { call, failed } = ports
+  const { db } = ports.budget
   if (!callId || !agentId || ![ownerId, channelId, guildId, parentId ?? channelId].every(snowflake)) throw new Error('invalid voice binding')
   const scope = new VoiceScope(binding, ports.budget)
   const capability = randomBytes(32).toString('hex')
-  const player = voicePlayer(call, () => undefined)
-  const config = modelConfig()
+  let clip = 0
+  const log = db.prepare('INSERT INTO voice_log(ref,speaker,transcript,confidence) VALUES(?,?,?,?)')
+  const player = voicePlayer(call, () => undefined, 1500, text => {
+    log.run(`voice-${callId}-${generation}-reply-${++clip}`, 'assistant', text, null)
+  })
+  const config = modelConfig(ports.config)
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
@@ -50,26 +55,20 @@ export function connectVoice(input: Binding, ports: Ports) {
   let joined = false, left = false, polling = false, clarifying = false
   let speech = Promise.resolve(), noticeAudio: Buffer | undefined
   let conversation: AbortController | undefined
-  db.exec(`CREATE TABLE IF NOT EXISTS voice_log(
-    ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (unixepoch()));
-    CREATE TABLE IF NOT EXISTS voice_requests(
-    ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
-    state TEXT, message TEXT, created INTEGER DEFAULT (unixepoch()))`)
-  function prune() {
-    db.exec(`DELETE FROM voice_requests WHERE created <= unixepoch() - 2592000;
-      DELETE FROM voice_log WHERE created <= unixepoch() - 2592000`)
-  }
-  prune()
-  const hourly = setInterval(() => {
-    try { prune() } catch { failed(); void leave() }
-  }, 3600000).unref()
-
-  async function read<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-    if (!path.endsWith('/close') && !valid()) throw new Error('expired call')
+  function request(path: string, body?: unknown, signal?: AbortSignal) {
+    const signals = [AbortSignal.timeout(10_000)]
+    if (!path.endsWith('/close')) {
+      if (!valid()) throw new Error('expired call')
+      signals.push(scope.signal)
+    }
+    if (signal) signals.push(signal)
     const headers = new Headers({ 'content-type': 'application/json' })
     if (path.startsWith('/api/decisions')) headers.set('x-agentdesk-decision-owner', capability)
-    const response = await ports.api(path, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
-      redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]) })
+    return ports.api(path, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
+      redirect: 'error', signal: AbortSignal.any(signals) })
+  }
+  async function read<T>(path: string, body?: object): Promise<T> {
+    const response = await request(path, body)
     if (!response.ok) {
       if (!body && response.status === 404) return null as T
       throw new Error('voice API unavailable')
@@ -77,13 +76,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     return JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
   }
-  const io: VoiceTransport = {
-    interaction: ports.interaction,
-    async decision(path, body, signal) {
-      signal.throwIfAborted()
-      return { status: 200, body: await read(path, body as object, signal) }
-    },
-  }
+  const io: VoiceTransport = { interaction: ports.interaction, decision: voiceTransport(request).decision }
   function say(text: string) {
     speech = speech.then(async () => {
       if (!valid()) return
@@ -151,7 +144,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (result.route === 'conversation') {
       conversation = new AbortController()
       await answer(scope, u, config, io, clip => { if (valid()) player.say(clip, generation, ownerId) },
-        true, conversation.signal, player.history())
+        ports.split, conversation.signal, player.history())
       return
     }
     const draft = turnRequest(scope, u, result)
@@ -187,13 +180,21 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
   const receiveAudio = listen<Instruction | 'clarify' | undefined>(ownerId, {
-    playing: player.playing, speech() {}, failed,
+    playing: player.playing, failed,
+    speech(userId) {
+      if (userId !== ownerId) return
+      const id = player.observe({ type: 'speechStart', userId, generation })
+      if (id === undefined) return
+      return (text?: string) => {
+        const resume = !text?.trim() || /^\s*(응|네|그래|음|어)[,.!\s]*$/.test(text)
+        player.speechDecision(generation, userId, id, resume ? 'backchannel' : 'continued')
+      }
+    },
     record(turn) {
-      db.prepare('INSERT INTO voice_log(ref,speaker,transcript,confidence) VALUES(?,?,?,?)')
-        .run(reference(turn), turn.userId, turn.text, turn.confidence)
+      log.run(reference(turn), turn.userId, turn.text, turn.confidence)
     },
     async classify(_, turn) {
-      if (!valid() || /^\s*(응|네|그래|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
+      if (!valid() || /^\s*(응|네|그래|음|어|승인|좋아|해)[\s,.!]*(해|진행해|해줘)?[.!\s]*$/.test(turn.text)) return
       if ((turn.confidence ?? 0) < 0.9) return 'clarify' as const
       const awaitingApproval = !!pending
       const active = work.watcher().catch(() => undefined)
@@ -219,7 +220,6 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (left) return
     left = true
     clearInterval(timer)
-    clearInterval(hourly)
     scope.leave()
     const event = { type: 'left', generation } as const
     player.observe(event)
@@ -232,11 +232,15 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (event.type === 'joined' && !joined) {
       joined = true
       if (!valid()) return leave()
+      player.observe(event)
+      if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
+      if (!valid()) return leave()
       say(notice)
       timer = setInterval(poll, 3000).unref()
-      const debts = db.prepare("SELECT ref FROM voice_requests WHERE state='sending' AND owner=? AND channel=? AND created>unixepoch()-2592000")
+      const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=?")
       for (const { ref } of debts.all(ownerId, channelId))
         void send('notify', unknown).then(() => db.prepare("UPDATE voice_requests SET state='unknown' WHERE ref=?").run(ref)).catch(failed)
+      return
     }
     if (!valid()) return leave()
     if (event.type === 'participant') {

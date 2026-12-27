@@ -145,42 +145,27 @@ impl ClearProgress {
                 || self.memory_applied && (self.fence.episode.is_none() || self.effects_finished))
     }
 
-    pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
+    fn owns_episode(&self, attempt: &AttemptId) -> bool {
         self.fence
             .episode
             .as_ref()
             .is_some_and(|owner| &owner.attempt == attempt)
-            || self.fence.targets.reservations.contains(attempt)
+    }
+
+    pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
+        self.owns_episode(attempt) || self.fence.targets.reservations.contains(attempt)
     }
 
     pub(super) fn cancellation_won(&self, attempt: &AttemptId) -> bool {
-        self.cancelled
-            && self
-                .fence
-                .episode
-                .as_ref()
-                .is_some_and(|owner| &owner.attempt == attempt)
+        self.cancelled && self.owns_episode(attempt)
     }
 
     pub(super) fn holds_cancel_effect(&self, attempt: &AttemptId) -> bool {
-        self.fence.queue.is_some()
-            && !self.memory_applied
-            && self
-                .fence
-                .episode
-                .as_ref()
-                .is_some_and(|episode| &episode.attempt == attempt)
+        self.fence.queue.is_some() && !self.memory_applied && self.owns_episode(attempt)
     }
 
     pub(super) fn finished_effects(&mut self, attempt: &AttemptId) {
-        if self
-            .fence
-            .episode
-            .as_ref()
-            .is_some_and(|episode| &episode.attempt == attempt)
-        {
-            self.effects_finished = true;
-        }
+        self.effects_finished |= self.owns_episode(attempt);
     }
 
     pub(super) fn withholds_wake(&self, attempt: &AttemptId) -> bool {
@@ -518,7 +503,7 @@ mod stop_contract {
         attempt: AttemptId,
         ticket: Ticket,
         binding: AttemptRef,
-        episode: Episode,
+        episode: Option<Episode>,
     }
 
     impl ControlFence {
@@ -526,8 +511,8 @@ mod stop_contract {
             &self.binding.attempt.target.execution_nonce
         }
 
-        pub fn episode(&self) -> &Episode {
-            &self.episode
+        pub fn episode(&self) -> Option<&Episode> {
+            self.episode.as_ref()
         }
 
         fn actor<'a>(
@@ -537,11 +522,12 @@ mod stop_contract {
             let Some(actor) = snapshot.cancel_token.as_ref() else {
                 return snapshot.active_user_message_id.is_none().then_some(None);
             };
-            (snapshot.active_user_message_id.map(|id| id.get())
-                == Some(self.episode.user_message_id)
-                && snapshot.active_turn_nonce.as_deref() == Some(self.episode.turn_nonce.as_str())
-                && actor.turn_nonce() == Some(self.episode.turn_nonce.as_str()))
-            .then_some(Some(actor))
+            let episode = self.episode()?;
+            let nonce = Some(episode.turn_nonce.as_str());
+            (snapshot.active_user_message_id.map(|id| id.get()) == Some(episode.user_message_id)
+                && snapshot.active_turn_nonce.as_deref() == nonce
+                && actor.turn_nonce() == nonce)
+                .then_some(Some(actor))
         }
     }
 
@@ -673,7 +659,7 @@ mod stop_contract {
             observed: &ControlFence,
             current: &ChannelMailboxSnapshot,
         ) -> bool {
-            owner.clear_fence().is_none_or(|clear| clear.confirmed())
+            owner.unconfirmed_clear().is_none()
                 && *observed == self.fence
                 && self
                     .fence
@@ -737,13 +723,8 @@ mod stop_contract {
             let refused = || StoreError::Refused(Refusal::ForeignSource);
             let owner = self.settlement();
             let actor = fence.actor(current).ok_or_else(refused)?.cloned();
-            let kind = owner
-                .committed
-                .controls
-                .active
-                .get(&fence.attempt)
-                .ok_or_else(refused)?
-                .kind;
+            let active = &owner.committed.controls.active;
+            let kind = active.get(&fence.attempt).ok_or_else(refused)?.kind;
             let epoch = owner.epoch();
             let event = NativeControlEvent(Transition::Claim {
                 fence: fence.clone(),
@@ -762,6 +743,10 @@ mod stop_contract {
 
     impl ChannelSettlement {
         pub fn control_fence(&self, id: &AttemptId) -> Option<ControlFence> {
+            self.stop_fence(id).filter(|fence| fence.episode.is_some())
+        }
+
+        pub fn stop_fence(&self, id: &AttemptId) -> Option<ControlFence> {
             self.fence_in(&self.committed, id)
         }
 
@@ -771,11 +756,14 @@ mod stop_contract {
 
         fn fence_of(&self, state: &State, id: &AttemptId) -> Option<ControlFence> {
             let attempt = state.attempts.get(id)?;
-            let attribution = attempt.attribution.as_ref()?;
-            let episode = attribution.owning_episode.as_ref()?;
-            let target = &attribution.key.attempt.target;
-            (attempt.phase.may_have_sent()
-                && !episode.turn_nonce.is_empty()
+            let attr = attempt.attribution.as_ref()?;
+            let target = &attr.key.attempt.target;
+            let owned = match &attr.owning_episode {
+                Some(e) => !e.turn_nonce.is_empty(),
+                None => attr.key.attempt.provider == "codex" && !attr.receipts.is_empty(),
+            };
+            (owned
+                && attempt.phase.may_have_sent()
                 && !target.host.is_empty()
                 && !target.owner.is_empty()
                 && !target.root.is_empty()
@@ -784,8 +772,8 @@ mod stop_contract {
                 channel: self.channel,
                 attempt: id.clone(),
                 ticket: attempt.ticket,
-                binding: attribution.key.clone(),
-                episode: episode.clone(),
+                binding: attr.key.clone(),
+                episode: attr.owning_episode.clone(),
             })
         }
 
@@ -839,17 +827,14 @@ mod stop_contract {
         }
 
         pub fn native_control_ends(&self, id: &AttemptId) -> bool {
-            self.committed
-                .controls
-                .active
-                .get(id)
-                .is_some_and(|held| match held.result {
-                    Some(result) => result == NativeControlResult::Ended,
-                    None => {
-                        held.kind == NativeControlKind::Terminate
-                            && held.claim.is_some_and(|(epoch, _)| epoch == self.epoch())
-                    }
-                })
+            let active = &self.committed.controls.active;
+            active.get(id).is_some_and(|held| match held.result {
+                Some(result) => result == NativeControlResult::Ended,
+                None => {
+                    held.kind == NativeControlKind::Terminate
+                        && held.claim.is_some_and(|(epoch, _)| epoch == self.epoch())
+                }
+            })
         }
 
         pub(in crate::services::turn_orchestrator::native_settlement) fn apply_native_control(
@@ -924,6 +909,7 @@ mod stop_contract {
                     }
                     if self.fence_in(next, &fence.attempt).as_ref() != Some(&fence)
                         || revision != next.revision
+                        || (fence.episode.is_none() && kind != Stop)
                     {
                         return Err(Refusal::ForeignSource);
                     }
@@ -945,10 +931,7 @@ mod stop_contract {
                     {
                         return Err(Refusal::ForeignSource);
                     }
-                    let held = next
-                        .controls
-                        .active
-                        .get_mut(&fence.attempt)
+                    let held = (next.controls.active.get_mut(&fence.attempt))
                         .ok_or(Refusal::UnknownAttempt)?;
                     if held.fence != fence
                         || held.kind == Cancel

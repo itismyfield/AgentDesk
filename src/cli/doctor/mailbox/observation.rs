@@ -28,31 +28,19 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
     let watcher = boolean(snapshot, "watcher_attached")?;
-    let legacy_host =
-        if snapshot.get("tmux_present").is_some() || snapshot.get("process_present").is_some() {
-            Some((
-                boolean(snapshot, "tmux_present")?,
-                boolean(snapshot, "process_present")?,
-            ))
-        } else {
-            None
-        };
-    let live = if let Some((tmux, process)) = legacy_host {
-        Ok(tmux || process)
-    } else {
-        Err(FieldIssue::new(
-            "herdr_execution_liveness",
-            None,
-            "measured per-mailbox liveness",
-        ))
-    };
-    let (id, detail) = if cancel && live == Ok(false) {
+    if snapshot.get("tmux_present").is_none() && snapshot.get("process_present").is_none() {
+        return Ok(None);
+    }
+    let tmux = boolean(snapshot, "tmux_present")?;
+    let process = boolean(snapshot, "process_present")?;
+    let live = tmux || process;
+    let (id, detail) = if cancel && !live {
         (
             "mailbox_busy_without_active_turn",
             "mailbox cancel token without live tmux/process evidence",
         )
     } else if queue == 0
-        && legacy_host.is_some_and(|(tmux, _)| !tmux)
+        && !tmux
         && boolean(snapshot, "session_record_present")?
         && matches!(
             read(snapshot, "session_status", "string", Value::as_str)?,
@@ -66,8 +54,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     } else {
         return Ok(None);
     };
-    let (tmux, process) = legacy_host.unzip();
-    let mut evidence = json!({
+    let evidence = json!({
         "mailbox": snapshot, "frontier_provenance": frontier_provenance_evidence(snapshot),
         "turn_state_sources": {
             "agent_turn_status": snapshot["agent_turn_status"], "queue_depth": queue,
@@ -76,18 +63,15 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         },
         "session": {"record_present": snapshot["session_record_present"], "status": snapshot["session_status"]}
     });
-    if let Err(issue) = &live {
-        evidence["measurement_issue"] = json!(issue);
-    }
     Ok(Some(MailboxFinding {
         id,
         detail: format!("channel {channel_id} has {detail}"),
         evidence,
-        request: live.is_ok().then_some(RepairRequest {
+        request: Some(RepairRequest {
             channel_id,
             expected_has_cancel_token: cancel,
         }),
-        live_work_present: live,
+        live_work_present: Ok(live),
     }))
 }
 

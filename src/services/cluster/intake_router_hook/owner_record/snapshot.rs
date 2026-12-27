@@ -1,7 +1,7 @@
 use super::{OwnerIdentity, OwnerRecordSnapshot, fallback};
 use crate::db::channel_custody_lock;
 use crate::services::cluster::{execution_requirements::ExecutionRequirements, readiness};
-use fallback::{Availability, Home, Target};
+use fallback::{Availability, Held, Target};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
@@ -32,18 +32,18 @@ impl Shared {
     }
 
     pub(crate) fn target(&self) -> Target<'_> {
-        let home = if self.conflict {
-            Home::Conflict
-        } else {
-            self.home.as_deref().map_or(Home::Unknown, Home::Known)
-        };
-        fallback::choose_target(&fallback::Snapshot {
-            fixed: self.context.fixed,
-            home,
-            pair: [&self.context.pair[0], &self.context.pair[1]],
-            availability: self.availability,
-            gateway: self.context.gateway.as_deref(),
-        })
+        if self.context.gateway.is_none() {
+            return Target::Held(Held::NoGateway);
+        }
+        if self.context.fixed {
+            return Target::Selected(&self.context.pair[0]);
+        }
+        fallback::choose_target(
+            self.home.as_deref(),
+            self.conflict,
+            &self.context.pair,
+            self.availability,
+        )
     }
 }
 
@@ -90,34 +90,29 @@ pub(crate) async fn read_without_custody(
     id: &OwnerIdentity,
     context: &Context,
 ) -> Result<Shared, sqlx::Error> {
-    let home = home_rows(tx, id, &context.policy_channel).await?;
+    let mut proof = home_rows(tx, id, &context.policy_channel).await?;
     let (now, nodes): (i64, Value) = sqlx::query_as(
         "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object('instance_id',instance_id,'status',CASE WHEN last_heartbeat_at IS NULL THEN NULL WHEN last_heartbeat_at<NOW()-make_interval(secs=>$1::DOUBLE PRECISION) THEN 'offline' ELSE status END,'capabilities',capabilities)),'[]'::jsonb) FROM worker_nodes WHERE instance_id=ANY($2))",
     )
     .bind(context.lease_seconds.max(1) as f64).bind(context.pair.to_vec())
     .fetch_one(&mut **tx).await?;
-    let mut data = home;
-    data["nodes"] = nodes;
-    let agents = data["agents"].as_array().cloned().unwrap_or_default();
-    let defaults: std::collections::BTreeSet<Option<String>> = agents
-        .iter()
-        .map(|agent| agent["home"].as_str().map(str::to_owned))
-        .collect();
-    let explicit = override_home(&data["raw"]).or_else(|| override_home(&data["parent"]));
-    let conflict = explicit.is_none() && defaults.len() > 1;
-    let home = explicit.or_else(|| {
-        (!conflict)
-            .then(|| defaults.into_iter().next().flatten())
-            .flatten()
-    });
+    let agents = proof["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut defaults = agents.iter().map(|agent| agent["home"].as_str());
+    let default = defaults.next().flatten();
+    let explicit = override_home(&proof["raw"]).or_else(|| override_home(&proof["parent"]));
+    let conflict = explicit.is_none() && defaults.any(|node| node != default);
+    let home = explicit.or_else(|| default.filter(|_| !conflict).map(str::to_owned));
     let requirements: Result<Vec<_>, _> = agents
         .iter()
         .map(|agent| ExecutionRequirements::parse(agent["requirements"].clone()))
         .collect();
     let mut availability = [Availability::Unknown; 2];
     for (index, instance) in context.pair.iter().enumerate() {
-        let node = data["nodes"]
+        let node = nodes
             .as_array()
             .and_then(|nodes| nodes.iter().find(|n| n["instance_id"] == *instance));
         let Some(node) = node else { continue };
@@ -125,15 +120,14 @@ pub(crate) async fn read_without_custody(
             availability[index] = Availability::Unavailable;
             continue;
         }
+        let Ok(requirements) = &requirements else {
+            continue;
+        };
         if node["status"] != "online"
             || readiness::evidence(node, now).is_err()
-            || requirements.is_err()
-        {
-            continue;
-        }
-        if node["capabilities"]["execution_readiness"]["providers"]
-            .get(id.provider())
-            .is_none()
+            || node["capabilities"]["execution_readiness"]["providers"]
+                .get(id.provider())
+                .is_none()
         {
             continue;
         }
@@ -144,9 +138,7 @@ pub(crate) async fn read_without_custody(
         );
         let ready = readiness::evaluate(node, id.provider(), context.auth_profile.as_deref(), now)
             .eligible
-            && requirements
-                .as_ref()
-                .is_ok_and(|items| items.iter().all(|r| r.explain(node, now).is_empty()));
+            && requirements.iter().all(|r| r.explain(node, now).is_empty());
         let owner = [
             published(node, "control", id.provider()),
             published(node, "rest", id.provider()),
@@ -161,8 +153,8 @@ pub(crate) async fn read_without_custody(
             Availability::Available
         };
     }
-    let mut proof = json!({"raw":data["raw"],"parent":data["parent"],"agents":data["agents"],
-        "policy_channel":context.policy_channel,"auth_profile":context.auth_profile});
+    proof["policy_channel"] = context.policy_channel.clone().into();
+    proof["auth_profile"] = json!(context.auth_profile);
     let home = if context.fixed {
         proof["o_home"] = context.pair[0].clone().into();
         Some(context.pair[0].clone())
@@ -170,7 +162,7 @@ pub(crate) async fn read_without_custody(
         home
     };
     Ok(Shared {
-        raw_revision: data["raw"]["revision"].as_i64().unwrap_or(0),
+        raw_revision: proof["raw"]["revision"].as_i64().unwrap_or(0),
         context: context.clone(),
         home,
         conflict,

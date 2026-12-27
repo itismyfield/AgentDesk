@@ -70,18 +70,7 @@ fn codex_hosted_prepare_rejects_resume_before_launch_effects() {
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let mut prepared =
         PreparedIncarnation::prepare_at("codex", "fresh-argv", Some(1), None, false, None).unwrap();
-    let launchable = CodexHostedLaunchable {
-        codex_bin: "/must-not-execute".into(),
-        resolution: crate::services::platform::BinaryResolution {
-            resolved_path: Some("/must-not-execute".into()),
-            requested_binary: "codex".into(),
-            canonical_path: None,
-            source: None,
-            attempts: vec![],
-            failure_kind: None,
-            exec_path: None,
-        },
-    };
+    let launchable = CodexHostedLaunchable::for_tests("/must-not-execute");
     let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
         ProviderKind::Codex,
     );
@@ -101,57 +90,6 @@ fn codex_hosted_prepare_rejects_resume_before_launch_effects() {
         assert!(
             !std::path::Path::new(&script).exists(),
             "resume refusal precedes script publication"
-        );
-    }
-}
-
-#[test]
-fn native_hosted_launch_does_not_promote_the_retired_tmux_canary() {
-    use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-    use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
-    use std::os::unix::fs::PermissionsExt;
-
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
-    let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
-        "http://127.0.0.1:9".into(),
-    );
-    let stub = root.path().join("test-provider");
-    std::fs::write(&stub, "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.157.1';;\nresume) echo '--no-daemon --dangerously-bypass-hook-trust';;\n*) exit 88;;\nesac\n").unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _binary = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &stub);
-    let _hooks = Guard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-        std::ffi::OsStr::new("1"),
-    );
-    let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-        ProviderKind::Codex,
-    );
-    let options = CodexLaunchOptions::new("").with_cwd(root.path().to_str());
-    for (logical, channel) in [
-        (CANARY_TMUX, CANARY_CHANNEL),
-        ("ordinary-hosted-native", CANARY_CHANNEL + 1),
-    ] {
-        let admitted = codex_hosted_launch_admissible().unwrap();
-        let prepared = PreparedIncarnation::prepare_at(
-            "codex",
-            logical,
-            Some(channel),
-            None,
-            false,
-            Some(root.path().join("sessions")),
-        )
-        .unwrap();
-        let before = std::fs::read(&prepared.path).unwrap();
-        prepare_codex_hosted_launch(&prepared, &admitted, &options, &overlay, root.path()).unwrap();
-        assert_eq!(std::fs::read(&prepared.path).unwrap(), before);
-        assert_eq!(
-            binding_context::execution_context("codex", &prepared.context.execution_nonce).unwrap(),
-            prepared.context,
         );
     }
 }

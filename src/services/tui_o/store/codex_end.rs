@@ -1,5 +1,3 @@
-use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -9,19 +7,6 @@ use serde::{Deserialize, Serialize};
 use super::{ChannelStore, durable};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
-
-fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
-    use serde_json::Value::{Array, Object};
-    match (read, model) {
-        (Object(read), Object(model)) => read.iter().all(|(key, value)| {
-            model
-                .get(key)
-                .is_some_and(|expected| known_fields(value, expected))
-        }),
-        (Array(read), Array(model)) => read.iter().zip(model).all(|(a, b)| known_fields(a, b)),
-        _ => true,
-    }
-}
 
 pub const DIR_NAME: &str = "o_codex_ends";
 const MAX_RECORDS: usize = 16;
@@ -124,13 +109,6 @@ pub struct CodexEnd {
     pub successor: Option<SuccessorSeal>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Records {
-    schema: u32,
-    records: Vec<CodexEnd>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Appended {
     Durable,
@@ -139,6 +117,25 @@ pub enum Appended {
 
 fn path(root: &Path, channel: u64) -> PathBuf {
     root.join(DIR_NAME).join(format!("{channel}.json"))
+}
+
+fn valid_binding(
+    record: &CodexEnd,
+    context: &ContextSnapshot,
+    nonce: &str,
+    source: &SourceId,
+) -> bool {
+    super::is_hex(nonce, 32)
+        && !source.session_id.trim().is_empty()
+        && source.path.is_absolute()
+        && source.path.starts_with(&record.provider_root)
+        && context.schema == 1
+        && context.provider == record.provider
+        && context.channel_id == Some(record.channel)
+        && context.tmux_session == record.tmux_session
+        && context.execution_nonce == nonce
+        && context.host.as_deref() == Some(record.host.as_str())
+        && context.owner_runtime_root == record.owner_runtime_root
 }
 
 fn valid(record: &CodexEnd, channel: u64) -> bool {
@@ -156,22 +153,8 @@ fn valid(record: &CodexEnd, channel: u64) -> bool {
         && record.channel == channel
         && record.binding_seq != 0
         && record.provider == "codex"
-        && record.execution_nonce.len() == 32
-        && record
-            .execution_nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-        && !record.source.session_id.trim().is_empty()
         && record.provider_root.is_absolute()
-        && record.source.path.is_absolute()
-        && record.source.path.starts_with(&record.provider_root)
-        && context.schema == 1
-        && context.provider == record.provider
-        && context.channel_id == Some(channel)
-        && context.tmux_session == record.tmux_session
-        && context.execution_nonce == record.execution_nonce
-        && context.host.as_deref() == Some(record.host.as_str())
-        && context.owner_runtime_root == record.owner_runtime_root
+        && valid_binding(record, context, &record.execution_nonce, &record.source)
         && context.provider_root.is_some()
         && context
             .expected_native_session_id
@@ -187,21 +170,7 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
     let context = &seal.context;
     seal.binding_seq > record.binding_seq
         && seal.execution_nonce != record.execution_nonce
-        && seal.execution_nonce.len() == 32
-        && seal
-            .execution_nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-        && !seal.source.session_id.trim().is_empty()
-        && seal.source.path.is_absolute()
-        && seal.source.path.starts_with(&record.provider_root)
-        && context.schema == 1
-        && context.provider == record.provider
-        && context.channel_id == Some(record.channel)
-        && context.tmux_session == record.tmux_session
-        && context.execution_nonce == seal.execution_nonce
-        && context.host.as_deref() == Some(record.host.as_str())
-        && context.owner_runtime_root == record.owner_runtime_root
+        && valid_binding(record, context, &seal.execution_nonce, &seal.source)
         && context
             .provider_root
             .as_ref()
@@ -227,36 +196,29 @@ pub fn read(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
 pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let (records, bytes) = read_records(root, channel)?;
-    if records.iter().any(|record| record.successor.is_some()) {
-        match publish(root, channel, &bytes)? {
-            Appended::Durable => {}
-            Appended::PublishedUnsynced(error) => return Err(error),
-        }
+    if records.iter().any(|record| record.successor.is_some())
+        && let Appended::PublishedUnsynced(error) = publish(root, channel, &bytes)?
+    {
+        return Err(error);
     }
     Ok(records)
 }
 
 fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), String> {
-    let file = match fs::File::open(path(root, channel)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        Err(error) => return Err(error.to_string()),
+    let Some(bytes) = durable::read_limited(
+        &path(root, channel),
+        MAX_BYTES,
+        "Codex ends exceed their size limit",
+    )?
+    else {
+        return Ok((Vec::new(), Vec::new()));
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("Codex ends exceed their size limit".into());
-    }
     let raw: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let records: Records =
+    let records: super::EndRecords<Vec<CodexEnd>> =
         serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
     if records.schema != SCHEMA
-        || !known_fields(
+        || !durable::known_fields(
             &raw,
             &serde_json::to_value(&records).map_err(|error| error.to_string())?,
         )
@@ -277,9 +239,9 @@ fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), S
 }
 
 fn encode(records: &[CodexEnd]) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&Records {
+    serde_json::to_vec(&super::EndRecords {
         schema: SCHEMA,
-        records: records.to_vec(),
+        records,
     })
     .map_err(|error| error.to_string())
 }
@@ -307,13 +269,7 @@ pub fn append(root: &Path, record: &CodexEnd) -> Result<Appended, String> {
     }
     let excess = records.len().saturating_sub(MAX_RECORDS);
     records.drain(..excess);
-    let bytes = loop {
-        let bytes = encode(&records)?;
-        if bytes.len() as u64 <= MAX_BYTES {
-            break bytes;
-        }
-        records.remove(0);
-    };
+    let bytes = encode_fitting(&records, None)?;
     publish(root, record.channel, &bytes)
 }
 
@@ -342,17 +298,21 @@ pub(crate) fn seal(
     if encode(std::slice::from_ref(record))?.len() as u64 > MAX_BYTES {
         return Err("Codex successor seal exceeds its size limit".into());
     }
-    let bytes = loop {
-        let bytes = encode(&records)?;
+    let bytes = encode_fitting(&records, Some(end_id))?;
+    publish(root, channel, &bytes)
+}
+
+fn encode_fitting(mut records: &[CodexEnd], protected: Option<&str>) -> Result<Vec<u8>, String> {
+    loop {
+        let bytes = encode(records)?;
         if bytes.len() as u64 <= MAX_BYTES {
-            break bytes;
+            return Ok(bytes);
         }
-        if records[0].end_id == end_id {
+        if protected == Some(records[0].end_id.as_str()) {
             return Err("Codex successor seal would evict its End".into());
         }
-        records.remove(0);
-    };
-    publish(root, channel, &bytes)
+        records = &records[1..];
+    }
 }
 
 fn publish(root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> {
@@ -360,13 +320,8 @@ fn publish(root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> 
     durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
     durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;
     let target = path(root, channel);
-    let appended = match durable::replace(&target, bytes) {
-        Ok(()) => Appended::Durable,
-        Err(error) if fs::read(&target).is_ok_and(|now| now.as_slice() == bytes) => {
-            Appended::PublishedUnsynced(error.to_string())
-        }
-        Err(error) => return Err(error.to_string()),
-    };
+    let appended = durable::replace_checked(&target, bytes)?
+        .map_or(Appended::Durable, Appended::PublishedUnsynced);
     super::wake::wake(channel);
     Ok(appended)
 }

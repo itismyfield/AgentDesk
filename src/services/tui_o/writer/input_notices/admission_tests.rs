@@ -18,24 +18,6 @@ pub(crate) fn bind(
     logical: &str,
     nonce: &str,
 ) -> BindingRoot {
-    bind_as(
-        runtime,
-        channel,
-        source,
-        logical,
-        nonce,
-        p5::BindingCause::Startup,
-    )
-}
-
-fn bind_as(
-    runtime: &Path,
-    channel: u64,
-    source: &SourceId,
-    logical: &str,
-    nonce: &str,
-    cause: p5::BindingCause,
-) -> BindingRoot {
     let previous = p5::test_root();
     p5::set_test_root(Some(runtime));
     let marker = PathBuf::from(session_host::session_temp_path(logical, "spawn_nonce"));
@@ -48,7 +30,7 @@ fn bind_as(
         session_id: Some(&source.session_id),
         path: source.path.to_str().unwrap(),
         replaced: None,
-        cause: p5::CauseSource::Hook(cause),
+        cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
         hook: None,
     };
     assert_eq!(

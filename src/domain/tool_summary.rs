@@ -64,6 +64,8 @@ fn field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 
 const WORD: &str = r#"(?:'[^']*'|"[^"]*"|[^\s'"\\;&|<>])+"#;
 
+static SHELL_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(WORD).expect("shell words"));
+
 fn credential_command(input: &str) -> bool {
     credential_command_mode(input, true)
 }
@@ -71,9 +73,6 @@ fn credential_command(input: &str) -> bool {
 fn credential_command_mode(input: &str, strict: bool) -> bool {
     static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?:'[^']*'|"[^"]*"|[^\s'"\\;&|<>()])+|[;&|()\r\n]"#).expect("command words")
-    });
-    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^[(\{]*[A-Za-z_][A-Za-z0-9_]*\+?=").expect("command environment assignment")
     });
     if input
         .replace(['\'', '"'], "")
@@ -100,7 +99,7 @@ fn credential_command_mode(input: &str, strict: bool) -> bool {
             continue;
         }
         let word = raw_word.replace(['\'', '"'], "").to_ascii_lowercase();
-        if ASSIGNMENT.is_match(&word)
+        if shell_assignment_key(&word).is_some()
             || (*raw_word == "Bash" && index > 0 && words[index - 1] == "└")
             || matches!(
                 word.as_str(),
@@ -201,12 +200,19 @@ fn short_reference(reference: &str) -> bool {
     reference.trim_matches(['$', '{', '}']).len() <= 31
 }
 
-fn credential_env_key(input: &str) -> Option<usize> {
-    static KEY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)\b[a-z0-9_]*(?:pass|pwd|auth|cred)[a-z0-9_]*['"]?[ \t]*=[ \t]*"#)
-            .expect("credential environment names")
-    });
-    KEY.find(input).map(|key| key.end())
+const ENV_KEY: &str = r#"\b[a-z0-9_]*(?:pass|pwd|auth|cred)[a-z0-9_]*['"]?[ \t]*=[ \t]*"#;
+static CREDENTIAL_ENV_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){ENV_KEY}")).expect("credential environment names"));
+
+fn mask_assigned_words<'a>(input: &'a str, key: &Regex) -> std::borrow::Cow<'a, str> {
+    SHELL_WORDS.replace_all(input, |captures: &regex::Captures<'_>| {
+        let word = &captures[0];
+        if key.find(word).is_some_and(|key| key.end() < word.len()) {
+            "***".to_string()
+        } else {
+            word.to_string()
+        }
+    })
 }
 
 fn redact_userpass(input: &str) -> String {
@@ -228,21 +234,11 @@ fn redact_userpass(input: &str) -> String {
 }
 
 fn redact_env(input: &str) -> String {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(WORD).expect("shell words"));
     static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r#"(?i)(\b[a-z0-9_]*(?:pass|pwd|auth|cred)[a-z0-9_]*['"]?[ \t]*=[ \t]*)({WORD})"#
-        ))
-        .expect("credential environment assignments")
+        Regex::new(&format!(r"(?i)({ENV_KEY})({WORD})"))
+            .expect("credential environment assignments")
     });
-    let masked = WORDS.replace_all(input, |captures: &regex::Captures<'_>| {
-        let word = &captures[0];
-        if credential_env_key(word).is_some_and(|end| end < word.len()) {
-            "***".to_string()
-        } else {
-            word.to_string()
-        }
-    });
+    let masked = mask_assigned_words(input, &CREDENTIAL_ENV_KEY);
     ASSIGNMENT.replace_all(&masked, "${1}***").into_owned()
 }
 
@@ -268,7 +264,6 @@ fn suppress_links(input: &str) -> String {
 }
 
 fn redact_credentials(input: &str) -> String {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(WORD).expect("shell words"));
     static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:password|passwd|token|secret|[a-z0-9_-]+[_-]key|api[_-]?key|private[_-]?key)['"]?[ \t]*[:=][ \t]*"#).expect("assigned credential word")
     });
@@ -300,17 +295,7 @@ fn redact_credentials(input: &str) -> String {
         ))
         .expect("credential words")
     });
-    let masked = WORDS.replace_all(input, |captures: &regex::Captures<'_>| {
-        let word = captures.get(0).expect("whole word").as_str();
-        if ASSIGNED
-            .find(word)
-            .is_some_and(|key| key.end() < word.len())
-        {
-            "***".to_string()
-        } else {
-            word.to_string()
-        }
-    });
+    let masked = mask_assigned_words(input, &ASSIGNED);
     let masked = crate::utils::redact::redact_sensitive_headers(&masked, "***");
     let masked = FLAGS.replace_all(&masked, "${1}***");
     let masked = ASSIGNMENTS.replace_all(&masked, "${1}***");
@@ -458,7 +443,7 @@ fn anonymize_accounts(input: &str) -> String {
 fn sanitized(raw: &str) -> Option<String> {
     let probe = raw.replace('\\', "");
     let lower = probe.to_ascii_lowercase();
-    let env_key = credential_env_key(&probe);
+    let env_key = CREDENTIAL_ENV_KEY.find(&probe);
     let credential_syntax = [
         "password",
         "passwd",
@@ -476,7 +461,7 @@ fn sanitized(raw: &str) -> Option<String> {
         bytes[0] == b'%' && bytes[1].is_ascii_hexdigit() && bytes[2].is_ascii_hexdigit()
     }) || raw.contains('\0')
         || lower.contains("--password-stdin")
-        || env_key.is_some_and(|end| probe[end..].trim().is_empty())
+        || env_key.is_some_and(|key| probe[key.end()..].trim().is_empty())
         || (credential_syntax && (!balanced_quotes(raw) || raw.contains(['$', '`'])))
         || (raw.contains('\\')
             && (credential_syntax
@@ -609,15 +594,14 @@ fn shell_assignment_key(word: &str) -> Option<&str> {
 }
 
 fn mask_shell_assignments(input: &str) -> Option<String> {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(WORD).expect("shell words"));
-    if WORDS.find_iter(input).any(|word| {
+    if SHELL_WORDS.find_iter(input).any(|word| {
         shell_assignment_key(word.as_str())
             .is_some_and(|key| word.as_str()[key.len()..].starts_with('('))
     }) {
         return None;
     }
     Some(
-        WORDS
+        SHELL_WORDS
             .replace_all(input, |captures: &regex::Captures<'_>| {
                 let word = &captures[0];
                 match shell_assignment_key(word) {
@@ -630,15 +614,14 @@ fn mask_shell_assignments(input: &str) -> Option<String> {
 }
 
 fn credential_assignment(input: &str) -> bool {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(WORD).expect("shell words"));
     static KEY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)\b(?:[a-z0-9_]*(?:token|secret)[a-z0-9_]*|[a-z0-9_]+_key|api_?key|private_?key)['"]?[ \t]*="#)
             .expect("secret shell assignment")
     });
-    WORDS.find_iter(input).any(|word| {
+    SHELL_WORDS.find_iter(input).any(|word| {
         shell_assignment_key(word.as_str()).is_some_and(|key| {
             let key = key.trim_start_matches(['(', '{']).replace("+=", "=");
-            credential_env_key(&key).is_some() || KEY.is_match(&key)
+            CREDENTIAL_ENV_KEY.is_match(&key) || KEY.is_match(&key)
         })
     })
 }

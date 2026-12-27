@@ -224,7 +224,7 @@ impl HostedExecution {
             .as_ref()
             .map(|at| at.host.as_str())
             .or_else(|| self.launch.as_ref().map(|launch| launch.host.as_str()))
-            .unwrap_or_default()
+            .unwrap_or(RETIRED_HOST)
     }
 
     pub fn ended_on_another_host(&self, host: &str) -> bool {

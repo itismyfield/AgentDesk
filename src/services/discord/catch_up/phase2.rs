@@ -70,18 +70,14 @@ pub(super) enum Phase2EnqueueCommit {
     Deferred,
 }
 
-pub(super) fn catch_up_enqueue_accepted(outcome: &MailboxEnqueueOutcome) -> bool {
-    outcome.enqueued && outcome.persistence_error.is_none()
-}
-
 pub(super) fn classify_phase2_enqueue_commit(
     outcome: &MailboxEnqueueOutcome,
 ) -> Phase2EnqueueCommit {
-    if catch_up_enqueue_accepted(outcome) {
-        return Phase2EnqueueCommit::Accepted;
-    }
     if outcome.persistence_error.is_some() {
         return Phase2EnqueueCommit::Deferred;
+    }
+    if outcome.enqueued {
+        return Phase2EnqueueCommit::Accepted;
     }
     match outcome.refusal_reason {
         Some(EnqueueRefusalReason::RecoveryQueueFull) => Phase2EnqueueCommit::Capacity,

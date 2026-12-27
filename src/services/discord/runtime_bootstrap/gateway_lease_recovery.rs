@@ -76,38 +76,14 @@ fn runtime_is_idle(shared: &SharedData) -> bool {
             == 0
 }
 
-fn unfence_runtimes(runtimes: &[Arc<SharedData>]) {
-    for runtime in runtimes {
-        runtime.restart.intake_worker_lifecycle.unfence_admission();
-        runtime.restart.legacy_promotion_unfence();
-    }
-}
-
 pub(super) fn restart_file_nonce(root: &std::path::Path, name: &str) -> Option<String> {
     crate::cli::restart_terminal_proof::file_nonce(&root.join(name))
 }
 
-pub(super) use crate::cli::restart_terminal_proof::TerminalProof;
-
-pub(super) fn restart_request_artifact_path(
-    root: &std::path::Path,
-    name: &str,
-    nonce: &str,
-) -> Option<std::path::PathBuf> {
-    crate::cli::restart_terminal_proof::request_artifact_path(root, name, nonce)
-}
-
-pub(super) fn restart_artifact_proof(
-    root: &std::path::Path,
-    name: &str,
-    nonce: &str,
-) -> TerminalProof {
-    crate::cli::restart_terminal_proof::artifact_proof(root, name, nonce)
-}
-
-pub(super) fn terminal_proof(root: &std::path::Path, nonce: &str) -> TerminalProof {
-    crate::cli::restart_terminal_proof::persisted_proof(root, nonce)
-}
+pub(super) use crate::cli::restart_terminal_proof::{
+    TerminalProof, artifact_proof as restart_artifact_proof, persisted_proof as terminal_proof,
+    request_artifact_path as restart_request_artifact_path,
+};
 
 pub(super) fn try_create_restart_marker(
     root: &std::path::Path,
@@ -277,7 +253,10 @@ pub(super) async fn follow_promotion_handoff_chain(
 }
 
 pub(super) fn recover_cancelled_promotion(runtimes: &[Arc<SharedData>]) {
-    unfence_runtimes(runtimes);
+    for runtime in runtimes {
+        runtime.restart.intake_worker_lifecycle.unfence_admission();
+        runtime.restart.legacy_promotion_unfence();
+    }
     STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
 }
 
@@ -325,8 +304,8 @@ pub(super) async fn attempt_clean_standby_promotion(
     }
 
     let runtimes = crate::services::discord::health::registry_for(shared)
-        .map(|registry| async move { registry.provider_runtimes().await })
         .expect("registered standby keeps the process health registry alive")
+        .provider_runtimes()
         .await;
     for runtime in &runtimes {
         runtime.restart.intake_worker_lifecycle.fence_admission();
@@ -347,8 +326,7 @@ pub(super) async fn attempt_clean_standby_promotion(
     }
 
     for runtime in &runtimes {
-        let runtime_provider = runtime.provider.clone();
-        let drain = mailbox_restart_drain_all(runtime, &runtime_provider).await;
+        let drain = mailbox_restart_drain_all(runtime, &runtime.provider).await;
         if drain.queued_count > 0 || !drain.persistence_errors.is_empty() {
             release_observed_lease(shared, lease).await;
             recover_cancelled_promotion(&runtimes);

@@ -532,11 +532,7 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),
-                    match (local, engine) {
-                        (Some(_), _) => "agentdesk doctor",
-                        (_, "hc") => "hc ls",
-                        _ => "rex --autostart=false ls",
-                    },
+                    local.map_or(found.list, |_| "agentdesk doctor".into()),
                 ),
             }
         })

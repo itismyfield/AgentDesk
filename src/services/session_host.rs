@@ -8,8 +8,6 @@ pub mod hosted {
     pub mod provenance;
     #[cfg(unix)]
     pub mod server_env;
-    #[cfg(unix)]
-    pub mod transport;
 }
 pub mod adopted;
 pub use adopted::EXTERNAL_OWNED;
@@ -48,7 +46,7 @@ mod resolve;
 #[cfg(unix)]
 mod rex;
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub mod session_fixture_tests;
+pub use registry::session_core_rig_tests::session_fixture_tests;
 mod session_record;
 mod source_fence;
 #[cfg(unix)]
@@ -70,7 +68,7 @@ pub use hosted::observe::RestoreUnverified;
 pub use hosted::pane_probe::START_SLACK;
 pub use hosted::policy;
 #[cfg(unix)]
-pub use hosted::provenance::{StartIdentity, boot_time};
+pub use hosted::provenance::StartIdentity;
 pub use idle_cleanup::IdleWorkspaceSweep;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,

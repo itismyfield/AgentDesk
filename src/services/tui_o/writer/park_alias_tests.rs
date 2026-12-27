@@ -6,7 +6,7 @@ use crate::services::tui_o::writer::host::{
     self, Custody, HostIo, HostParts, ManagedWriterHandle, Readiness,
 };
 use crate::services::tui_o::writer::pieces::UnitDeriver;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 
 const REPLY: &str = "first reply after a parked empty-session alias";
@@ -83,7 +83,7 @@ impl HostIo for AliasIo {
     }
 }
 
-fn aliases(confirmed: bool) -> (Harness, SourceId, SourceId, Arc<FakeBindings>) {
+fn aliases() -> (Harness, SourceId, SourceId, Arc<FakeBindings>) {
     let (h, path, empty, bindings) = started_empty(b"");
     let filled = named(&empty, "A");
     let mut writer = h.writer();
@@ -103,46 +103,15 @@ fn aliases(confirmed: bool) -> (Harness, SourceId, SourceId, Arc<FakeBindings>) 
     sources
         .capture(&mut writer, &mut deriver, &mut owed)
         .unwrap();
-    if confirmed {
-        bindings.commit(resume(2, &empty, &filled));
-        sources.follow(&mut writer).unwrap();
-    }
+    bindings.commit(resume(2, &empty, &filled));
+    sources.follow(&mut writer).unwrap();
     assert!(owed.is_empty() && h.port.posts().is_empty());
     assert_eq!(writer.store().cursors().count(), 1);
     assert!(writer.store().cursor(&empty).is_some());
     assert!(writer.store().cursor(&filled).is_none());
-    assert_eq!(
-        writer.store().binding_checkpoint().unwrap(),
-        Some(if confirmed { 2 } else { 1 })
-    );
+    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(2));
     drop((sources, writer, deriver, owed));
     (h, empty, filled, bindings)
-}
-
-fn retained(h: &Harness, source: &SourceId) -> BTreeMap<PathBuf, Vec<u8>> {
-    let base = h._runtime.path().join("o_store").join(CHANNEL.to_string());
-    let key = source_key(source);
-    let mut files = BTreeMap::new();
-    for directory in ["cursor", "spool"] {
-        for entry in std::fs::read_dir(base.join(directory)).unwrap() {
-            let path = entry.unwrap().path();
-            if path
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with(&key)
-            {
-                files.insert(path.clone(), std::fs::read(path).unwrap());
-            }
-        }
-    }
-    assert!(files.values().any(|bytes| {
-        bytes
-            .windows(23)
-            .any(|part| part == b"alias-retained-evidence")
-    }));
-    files
 }
 
 fn halts(h: &Harness) -> usize {
@@ -199,7 +168,7 @@ async fn a_source_cleared_in_after_ready_and_lost_releases_the_absent_claim() {
     )) {
         return;
     }
-    let (h, empty, filled, bindings) = aliases(true);
+    let (h, empty, filled, bindings) = aliases();
     std::fs::remove_file(&empty.path).unwrap();
     let _selected = cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
@@ -249,7 +218,7 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
     )) {
         return;
     }
-    let (h, empty, filled, bindings) = aliases(true);
+    let (h, empty, filled, bindings) = aliases();
     let _selected = cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
     let io = Arc::new(AliasIo {

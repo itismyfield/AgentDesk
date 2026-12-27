@@ -174,39 +174,21 @@ impl OwnerInputs {
     }
 
     pub(super) fn admits(&self, name: &str, target: u64) -> bool {
-        self.admission_guard(name, target).is_ok()
-    }
-
-    pub(super) fn admission_guard(&self, name: &str, target: u64) -> Result<(), &'static str> {
-        let routines = self.routines.as_ref().map_err(|_| "routine_read")?;
+        let Ok(routines) = &self.routines else {
+            return false;
+        };
         let mut receipts = routines.for_name(name).peekable();
-        if receipts.peek().is_none() {
-            return Err("routine_name_unqueried");
-        }
-        for receipt in receipts {
-            if receipt.invalid() {
-                return Err("routine_invalid");
-            }
-            if receipt.channels().iter().any(|c| *c != target) {
-                return Err("routine_foreign");
-            }
-        }
-        if !matches!(self.nonces.get(name), Some(Ok(_))) {
-            return Err("nonce_read");
-        }
-        Ok(())
+        receipts.peek().is_some()
+            && receipts.all(|receipt| {
+                !receipt.invalid() && receipt.channels().iter().all(|c| *c == target)
+            })
+            && matches!(self.nonces.get(name), Some(Ok(_)))
     }
 
-    pub(super) fn changed_field(&self, other: &Self) -> Option<&'static str> {
-        if !self.membership.same(&other.membership) {
-            Some("owner.membership")
-        } else if self.routines != other.routines {
-            Some("owner.evidence")
-        } else if self.nonces != other.nonces {
-            Some("spawn_nonce")
-        } else {
-            None
-        }
+    pub(super) fn same(&self, other: &Self) -> bool {
+        self.membership.same(&other.membership)
+            && self.routines == other.routines
+            && self.nonces == other.nonces
     }
 
     pub(super) fn matches_historical_nonce(&self, name: &str, binding: Option<&str>) -> bool {
@@ -225,24 +207,10 @@ impl OwnerInputs {
         self.membership.with_current(publish)
     }
 
-    pub(super) fn poll_current(&self) -> Result<(), &'static str> {
-        self.with_current(|| ())
-    }
-
     pub fn files_current(&self) -> bool {
-        self.files_changed_field().is_none()
-    }
-
-    pub(super) fn files_changed_field(&self) -> Option<&'static str> {
-        if self
-            .nonces
+        self.nonces
             .iter()
-            .any(|(name, observed)| nonce(name) != *observed)
-        {
-            Some("spawn_nonce")
-        } else {
-            None
-        }
+            .all(|(name, observed)| nonce(name) == *observed)
     }
 
     pub(super) fn recovery_reads_valid<'a>(

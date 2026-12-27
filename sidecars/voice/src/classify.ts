@@ -13,7 +13,6 @@ export class VoiceScope {
   private allowed: boolean
   private consent = new AbortController()
   private budget: VoiceBudget
-  synthesisRateLimits = 0
   constructor(binding: { ownerId: string; generation: number; ownerVerified: boolean; externalConsent: boolean }, budget: VoiceBudget) {
     this.owner = binding.ownerId
     this.generation = binding.generation
@@ -33,6 +32,7 @@ export class VoiceScope {
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request expired')
     return { settle, signal: AbortSignal.any([this.consent.signal, AbortSignal.timeout(this.budget.remaining()), ...(requestSignal ? [requestSignal] : [])]) }
   }
+  get signal() { return this.consent.signal }
   leave() { this.consent.abort() }
 }
 
@@ -46,8 +46,9 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
   if (!scope.accepts(u)) return
   try {
     const request = { format: 'choice', question: '발화의 의도 분류', options, state: u.text }
-    const { signal } = scope.begin(u, 'gemini-decision-2', request)
+    const { signal, settle } = scope.begin(u, 'gemini-decision-2', request)
     const response = await io.decision('/api/decision', request, signal)
+    settle(undefined, response.status)
     if (signal.aborted || !scope.accepts(u)) return
     const value = response.body as { answer?: Intent; confidence?: number } | null
     if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)

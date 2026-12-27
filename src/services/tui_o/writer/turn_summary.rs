@@ -38,7 +38,6 @@ pub(super) struct TurnSummaryRun {
     channel: u64,
     provider: ShadowProvider,
     open: Option<Turn>,
-    source: Option<PathBuf>,
     parked: HashMap<PathBuf, Turn>,
     current_source: Option<PathBuf>,
     pending_codex_model: Option<(String, summary_context::CodexModel)>,
@@ -110,7 +109,6 @@ impl TurnSummaryRun {
             channel,
             provider,
             open: None,
-            source: None,
             parked: HashMap::new(),
             current_source: None,
             pending_codex_model: None,
@@ -118,14 +116,14 @@ impl TurnSummaryRun {
     }
 
     pub(super) fn enter(&mut self, path: &Path) {
-        if self.current_source.as_deref() != Some(path) {
-            self.pending_codex_model = None;
-        }
-        self.current_source = Some(path.to_owned());
-        if self.provider != ShadowProvider::Claude || self.source.as_deref() == Some(path) {
+        if self.current_source.as_deref() == Some(path) {
             return;
         }
-        if let Some(previous) = self.source.replace(path.to_owned()) {
+        self.pending_codex_model = None;
+        let previous = self.current_source.replace(path.to_owned());
+        if self.provider == ShadowProvider::Claude
+            && let Some(previous) = previous
+        {
             let resumed = self.parked.remove(path);
             if let Some(turn) = std::mem::replace(&mut self.open, resumed) {
                 self.parked.insert(previous, turn);
@@ -202,7 +200,7 @@ impl TurnSummaryRun {
 
     pub(super) fn start(&mut self, value: &Value, id: Option<String>, source: Option<&SourceId>) {
         if self.provider == ShadowProvider::Codex
-            && (self.open.is_none() || self.open.as_ref().is_some_and(|turn| turn.id != id))
+            && self.open.as_ref().is_none_or(|turn| turn.id != id)
         {
             self.open(value, id, source);
         }
@@ -377,6 +375,16 @@ impl TurnSummaryRun {
             return Vec::new();
         };
         let mut work = Vec::new();
+        let piece = |unit_key, payload| {
+            Derived::Piece(PieceWork {
+                tool_card_members: Vec::new(),
+                unit_key,
+                index: 0,
+                payload,
+                notice_origin: None,
+                reply: None,
+            })
+        };
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
             && let Some(((error, cause, _), id)) = error.as_ref().zip(id)
         {
@@ -389,19 +397,13 @@ impl TurnSummaryRun {
                     let profile = (self.codex_profile_for_sessions)(&root)?;
                     quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
                 });
-            work.push(Derived::Piece(PieceWork {
-                tool_card_members: Vec::new(),
-                unit_key: UnitKey {
-                    channel_id: self.channel,
-                    provider: self.provider,
-                    native_key: format!("{id}#terminal_error"),
-                    kind: UnitKind::Body,
-                },
-                index: 0,
-                payload,
-                notice_origin: None,
-                reply: None,
-            }));
+            let key = UnitKey {
+                channel_id: self.channel,
+                provider: self.provider,
+                native_key: format!("{id}#terminal_error"),
+                kind: UnitKind::Body,
+            };
+            work.push(piece(key, payload));
             if version < CODEX_ERROR_FOOTER_VERSION {
                 return work;
             }
@@ -542,14 +544,7 @@ impl TurnSummaryRun {
         if let Some(pairs) = restored_pairs {
             payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
         }
-        work.push(Derived::Piece(PieceWork {
-            tool_card_members: Vec::new(),
-            unit_key: key,
-            index: 0,
-            payload,
-            notice_origin: None,
-            reply: None,
-        }));
+        work.push(piece(key, payload));
         work
     }
 }

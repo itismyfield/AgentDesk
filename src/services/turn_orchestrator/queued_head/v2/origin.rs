@@ -12,9 +12,7 @@ pub(super) fn now_ms() -> u64 {
 
 fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
     let metadata = bind
-        .context
-        .as_ref()
-        .and_then(|context| context.execution.as_ref())
+        .execution()
         .and_then(|execution| execution.get("metadata"));
     metadata_receipt_origins(metadata)
 }
@@ -65,7 +63,7 @@ impl SnapshotV2 {
             return;
         };
         let origins = (self.admission_binds.iter())
-            .filter(|b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt))
+            .filter(|bind| bind.for_attempt(attempt))
             .flat_map(origins_of)
             .collect();
         let message_id = input.original.message_id;
@@ -118,8 +116,7 @@ impl Owner {
     #[cfg(unix)]
     pub fn front_waits_for_turn(&self) -> bool {
         self.snapshot.queued_binds(0).any(|bind| {
-            let context = bind.context.as_ref().and_then(|c| c.execution.as_ref());
-            InterruptPolicy::waits_for_turn(context.and_then(|kept| kept.get("metadata")))
+            InterruptPolicy::waits_for_turn(bind.execution().and_then(|kept| kept.get("metadata")))
         })
     }
 
@@ -150,10 +147,9 @@ pub fn waiting_origin(
     origin: &str,
 ) -> Result<Option<Waiting>, String> {
     for path in kept_files(provider, channel)? {
-        let Some(kept) = read(&path)? else {
+        let Some(snapshot) = read(&path)? else {
             continue;
         };
-        let snapshot = kept;
         let names = |origins: &[String]| origins.iter().any(|o| o == origin);
         let mut owed = snapshot.owed_drop_receipts.iter();
         if let Some(owed) = owed.find(|owed| names(&owed.origins)) {

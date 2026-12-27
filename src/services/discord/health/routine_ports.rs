@@ -139,9 +139,9 @@ async fn routine_bot_hash(
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<String> {
-    let bots = super::runtime_resolve::collect_provider_runtimes(registry, provider.as_str()).await;
+    let bots = registry.all_shared_for_provider(provider).await;
     let mut bot = None;
-    for (_, runtime) in &bots {
+    for runtime in &bots {
         let settings = runtime.settings.read().await;
         let candidate = settings.allowed_channel_ids.contains(&channel)
             || (bots.len() == 1 && settings.allowed_channel_ids.is_empty());

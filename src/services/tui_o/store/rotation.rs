@@ -668,15 +668,9 @@ impl OStore {
         let init = self.read_init(channel)?;
         for source in init.map_or_else(Vec::new, |init| init.sources) {
             let key = source_key(&source.source_id);
-            let stored = |cursor: &super::spool::Cursor| source_key(&cursor.source) == key;
+            let stored = |cursor: &Cursor| source_key(&cursor.source) == key;
             if !cursors.iter().any(stored) {
-                cursors.push(super::spool::Cursor {
-                    source: source.source_id,
-                    captured_through: source.delivery_start,
-                    prefix_hash: source.prefix_hash,
-                    retired: false,
-                    transition_cleanup: None,
-                });
+                cursors.push(Cursor::from(&source));
             }
         }
         Ok(cursors)

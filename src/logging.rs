@@ -107,59 +107,6 @@ pub mod tests {
         tracing::subscriber::with_default(subscriber, emit);
         String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
     }
-
-    #[test]
-    fn trace_context_builder_fields_are_recorded_and_inherited_by_a_nested_child_event() {
-        let logs = capture_logs_with_default_filter(|| {
-            let span = session_span(
-                "builder-consumer",
-                None,
-                Some(Cow::Borrowed("builder-channel")),
-                Some("builder-session"),
-            );
-            span.in_scope(|| {
-                tracing::info!("parent scope marker");
-                let child = tracing::info_span!("nested_child_operation");
-                child.in_scope(|| tracing::info!("nested child marker"));
-            });
-            tracing::info!("outside any span marker");
-        });
-
-        let parent_line = logs
-            .lines()
-            .find(|line| line.contains("parent scope marker"))
-            .expect("parent-scope event logged");
-        assert!(
-            parent_line.contains("channel_id=Some(\"builder-channel\")"),
-            "{parent_line}"
-        );
-        assert!(
-            parent_line.contains("session_key=Some(\"builder-session\")"),
-            "{parent_line}"
-        );
-
-        let child_line = logs
-            .lines()
-            .find(|line| line.contains("nested child marker"))
-            .expect("nested child event logged");
-        assert!(
-            child_line.contains("channel_id=Some(\"builder-channel\")"),
-            "child event must inherit the ancestor span's field: {child_line}"
-        );
-        assert!(
-            child_line.contains("session_key=Some(\"builder-session\")"),
-            "child event must inherit the ancestor span's field: {child_line}"
-        );
-
-        let outside_line = logs
-            .lines()
-            .find(|line| line.contains("outside any span marker"))
-            .expect("post-span event logged");
-        assert!(
-            !outside_line.contains("channel_id=Some(\"builder-channel\")"),
-            "field must not leak once the span has closed: {outside_line}"
-        );
-    }
 }
 
 fn init_tracing_once() -> Result<()> {

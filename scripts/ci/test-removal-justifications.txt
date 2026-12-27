@@ -34,7 +34,6 @@ adk-discord services::discord::krx_session_host_test_host::unplaced_rig::* | rem
 adk-discord services::discord::krx_tui_o_test_host::host_start::first_init::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::krx_tui_o_test_host::host_start::herdr_resume::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::krx_tui_o_test_host::host_start::reclaim::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-discord services::discord::outbound::completed_turn_ledger::tests::prune_drops_entries_past_the_retention_window | removed | #9307 #11789 만료한 취소 기록만 제거하는 조건은 prune_only_removes_evidence_t_s6_6035가 별칭 상한과 함께 확인한다.
 adk-discord services::discord::previous_provider_session::expiry_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-discord services::discord::queue_io::input_owner::effect::codex::herdr_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 adk-discord services::discord::queue_io::input_owner::effect::herdr::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
@@ -137,7 +136,6 @@ adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::codex
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 adk-runtime services::turn_host::tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
-adk-runtime services::turn_summary_line::quota::* | removed | #9307 #11789 푸터 문구와 시각 배치만 대조하는 세 시험을 지운다. 세션별 사용량 전달, 계정 분리, 만료와 재시작 검증은 남긴다.
 agentdesk cli::doctor::orchestrator::health_snapshot::tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk cli::doctor::orchestrator::herdr_policy::tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk cli::doctor::startup::herdr_checker_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
@@ -169,7 +167,6 @@ agentdesk services::discord::commands::control::model_catalog_observation_tests:
 agentdesk services::discord::commands::control::relaunch_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename
 agentdesk services::discord::commands::diagnostics::recovery_command_tests::* | removed | i7583-herdr-retire: the tests only drove the removed Herdr host
 agentdesk services::discord::commands::text_commands::clear_refusal_reply_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
-agentdesk services::discord::commands::tool_call::tests::* | removed | #9307 가짜 명령 문맥을 없앴다. 권한 거절·비대상 채널·공개와 비공개 응답은 cancel_backstop_tests::tool_call_tests에서 실제 명령으로 확인한다.
 agentdesk services::discord::commands::tui_passthrough::herdr_settings_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::commands::tui_passthrough::host_guard_tests::* | removed | i7583-herdr-retire: part moved with the herdr to hosted rename, the rest only drove the removed Herdr host
 agentdesk services::discord::dl_herdr_terminate_test_host::exit_tests::* | removed | i7583-herdr-retire: the same tests moved with the herdr to hosted rename

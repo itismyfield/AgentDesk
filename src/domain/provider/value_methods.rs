@@ -6,18 +6,18 @@ use super::{
 
 impl ProviderKind {
     fn catalog_entry(&self) -> Option<&'static ProviderDescriptor> {
+        if !self.is_supported() {
+            return None;
+        }
         provider_catalog()
             .iter()
-            .find(|entry| entry.id == self.as_str() && !matches!(self, Self::Unsupported(_)))
+            .find(|entry| entry.id == self.as_str())
     }
 
     pub fn display_name(&self) -> &str {
         self.catalog_entry()
             .map(|entry| entry.display_name)
-            .unwrap_or_else(|| match self {
-                Self::Unsupported(s) => s.as_str(),
-                _ => self.as_str(),
-            })
+            .unwrap_or_else(|| self.as_str())
     }
 
     pub fn preferred_counterparts(&self) -> Vec<Self> {
@@ -90,9 +90,7 @@ impl ProviderKind {
     }
 
     pub fn provider_for_cli_init_index(index: usize) -> Option<Self> {
-        provider_catalog()
-            .get(index)
-            .and_then(|entry| Self::from_str(entry.id))
+        provider_catalog().get(index)?.kind()
     }
 
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {
@@ -111,20 +109,14 @@ impl ProviderKind {
     }
 
     pub fn compact_cli_config(&self, percent: u64, context_window: u64) -> Vec<(String, String)> {
-        let Some(adapter) = self.compaction_adapter() else {
+        if self.compaction_adapter() != Some(ProviderCompactionAdapter::CodexCli) {
             return Vec::new();
-        };
-        match adapter {
-            ProviderCompactionAdapter::CodexCli => {
-                let token_limit = context_window * percent / 100;
-                vec![(
-                    "model_auto_compact_token_limit".to_string(),
-                    token_limit.to_string(),
-                )]
-            }
-            ProviderCompactionAdapter::ClaudeEnvironment
-            | ProviderCompactionAdapter::AgyRecorded => Vec::new(),
         }
+        let token_limit = context_window * percent / 100;
+        vec![(
+            "model_auto_compact_token_limit".to_string(),
+            token_limit.to_string(),
+        )]
     }
 
     pub fn supports_tui_hosting(&self) -> bool {
