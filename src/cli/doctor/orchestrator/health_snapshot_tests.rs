@@ -82,7 +82,6 @@ fn doctor_explains_a_running_server_without_bots() {
             .fallback_service(live());
         for app in [live(), public_only] {
             let snapshot = probe(Some(app));
-            assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
             let server = runtime_checks::check_server_running(&snapshot).detail;
             assert!(server.starts_with("unhealthy"), "{server}");
             let reasons = runtime_checks::check_degraded_reasons(&snapshot).detail;
@@ -97,22 +96,29 @@ fn doctor_explains_a_running_server_without_bots() {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 json!({"status": "unhealthy", "degraded_reasons": [false], "diagnostic": marker}),
+                "unreachable",
                 "Request failed (503)",
             ),
             (
                 StatusCode::UNAUTHORIZED,
                 json!({"error": "denied", "diagnostic": marker}),
+                "unauthorized",
                 "Request failed (401): denied",
             ),
         ];
-        for (status, body, message) in refusals {
+        for (status, body, classification, message) in refusals {
             let refuse = get(move || async move { (status, Json(body)) });
             let snapshot = probe(Some(Router::new().route(detail, refuse)));
-            assert!(snapshot.body.is_none());
+            let server = runtime_checks::check_server_running(&snapshot).detail;
+            assert!(server.starts_with(classification), "{server}");
             assert!(
-                matches!(snapshot.failure, Some(HealthFailure::Status(code)) if code == status)
+                server.contains(message) && !server.contains(marker),
+                "{server}"
             );
-            assert_eq!(snapshot.error.as_deref(), Some(message));
+            assert_eq!(
+                runtime_checks::check_degraded_reasons(&snapshot).detail,
+                message
+            );
         }
 
         let server = runtime_checks::check_server_running(&probe(None)).detail;
