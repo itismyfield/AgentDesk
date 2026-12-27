@@ -4090,6 +4090,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
 
 pub(in crate::services::discord) mod restarted_stop_tests {
     use super::*;
+    use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     use crate::services::claude_tui::activity;
     use crate::services::discord::admin_host_guard::tests::start_writer_session;
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
@@ -4127,6 +4128,19 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         Permission,
         BackgroundPermission,
         OtherQuestion,
+        AfterCompact,
+        AfterCompactThread,
+    }
+
+    #[test]
+    fn slash_stop_reaches_the_codex_input_sent_during_compaction_once_pg() {
+        check_stops(
+            109730,
+            &[
+                (Rex, Codex, Reply::AfterCompact),
+                (HerdrCore, Codex, Reply::AfterCompactThread),
+            ],
+        );
     }
 
     #[test]
@@ -4218,7 +4232,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             let core = FakeCore::start(kind);
             let mut record = case.record.clone();
             let hosts = runtime.block_on(core.take_over_stored(&pool, &mut record, &[]));
-            let _scope = if matches!(reply, Reply::Thread) {
+            let _scope = if matches!(reply, Reply::Thread | Reply::AfterCompactThread) {
                 drop(hosts);
                 let parent = channel + 100;
                 let config = boot_config(
@@ -4258,6 +4272,10 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 _ => 4,
             };
             runtime.block_on(record_reply(&before, &case, dir, &record, count));
+            let compact = matches!(reply, Reply::AfterCompact | Reply::AfterCompactThread);
+            if compact {
+                runtime.block_on(input_during_compact(&before, &case, dir, &record));
+            }
             let shared = runtime.block_on(stored.restart(before));
             activity::forget_for_tests(&case.owner.logical_key);
             if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
@@ -4310,12 +4328,28 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             }
             let (logs, _capture) = capture_stop_events();
             let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
-            let events = logs.lock().unwrap();
-            let keys = core.world().sessions[0].keys.clone();
             let sent = matches!(
                 stop,
                 CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
             );
+            if compact && sent {
+                assert_eq!(core.world().sessions[0].keys.len(), 1);
+                let again = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+                assert!(matches!(
+                    again.0,
+                    CommandStop::Hosted(HostedStop::AlreadyRequested)
+                ));
+                case.append_claude_row(codex_event("task_complete", "turn-b"));
+                case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg",
+                    "payload":{"type":"task_started","turn_id":"direct"}}));
+                for row in codex_input("direct", "from the terminal") {
+                    case.append_claude_row(row);
+                }
+                let direct = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+                assert!(matches!(direct.0, CommandStop::HostRefused));
+            }
+            let events = logs.lock().unwrap();
+            let keys = core.world().sessions[0].keys.clone();
             let ok = match reply {
                 Reply::Direct | Reply::OtherQuestion | Reply::Blocked => {
                     let reason = if matches!(reply, Reply::Blocked) {
@@ -4356,21 +4390,17 @@ pub(in crate::services::discord) mod restarted_stop_tests {
         "stop_reason":null,"content":[{"type":"text","text":format!("part {i}")}]}})
     }
 
-    pub(in crate::services::discord) async fn record_reply(
-        shared: &Arc<SharedData>,
+    fn reply_source(
         case: &Case,
-        dir: &Path,
-        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        count: usize,
-    ) {
+        record: &HostedExecution,
+    ) -> crate::domain::human_input::native_source::Source {
         let location = record.location.as_ref().unwrap();
         let target = json!({"host":location.host, "owner":record.owner.logical_key,
             "root":location.socket_addr, "execution_nonce":record.execution_nonce});
 
-        let channel = case.channel.get();
         let (dev, ino) =
             crate::services::tui_o::shadow::capture::file_identity(&case.path.metadata().unwrap());
-        let source = crate::domain::human_input::native_source::Source {
+        crate::domain::human_input::native_source::Source {
             target,
             provider: case.provider.as_str().into(),
             session_id: "parent".into(),
@@ -4378,7 +4408,54 @@ pub(in crate::services::discord) mod restarted_stop_tests {
             file: [dev, ino],
             offset: 0,
             binding_watermark: None,
-        };
+        }
+    }
+
+    async fn input_during_compact(
+        shared: &Arc<SharedData>,
+        case: &Case,
+        dir: &Path,
+        record: &HostedExecution,
+    ) {
+        let channel = case.channel.get();
+        case.append_claude_row(json!({"type":"event_msg","payload":{"type":"item_started",
+            "turn_id":"turn-a","item":{"type":"ContextCompaction"}}}));
+        let mut source = reply_source(case, record);
+        source.offset = case.path.metadata().unwrap().len();
+        let frame = crate::services::claude_tui::busy_inject::frame(
+            "discord", "7", "tester", "ab12cd34", FRAME,
+        );
+        let (id, key) = reserve_receipt(shared, channel, channel + 2, &source, &frame, false).await;
+        r3_keyed(shared, channel, &id, &key).await;
+        case.append_claude_row(json!({"type":"compacted","payload":{"turn_id":"turn-a"}}));
+        for row in codex_reply("turn-a", "done", "final_answer") {
+            case.append_claude_row(row);
+        }
+        let owner = active_owner(shared, channel).await;
+        let f = receipt_fixture(&owner, &id, &dir.join("next-frames.json")).await;
+        let mut capture = SupplyCapture::new(&f, &dir.join("next-writer"), true);
+        case.next_codex_turn()();
+        for row in codex_input("turn-b", &frame).into_iter().chain(codex_reply(
+            "turn-b",
+            "working",
+            "commentary",
+        )) {
+            case.append_claude_row(row);
+        }
+        native_poll(&mut capture, shared).await;
+        native_poll(&mut capture, shared).await;
+        assert!(!owned_receipts(&owner, &id).await.is_empty());
+    }
+
+    pub(in crate::services::discord) async fn record_reply(
+        shared: &Arc<SharedData>,
+        case: &Case,
+        dir: &Path,
+        record: &HostedExecution,
+        count: usize,
+    ) {
+        let channel = case.channel.get();
+        let source = reply_source(case, record);
         let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, "go", true).await;
         r3_keyed(shared, channel, &id, &key).await;
         let owner = active_owner(shared, channel).await;
