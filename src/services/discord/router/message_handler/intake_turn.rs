@@ -474,7 +474,7 @@ pub(super) async fn handle_text_message(
             return Err(reason.into());
         }
         #[cfg(unix)]
-        let (owner, _) = match super::provider_dispatch::OwnerTurn::early(
+        let owner = match super::provider_dispatch::OwnerTurn::early(
             shared, &provider, channel_id, session.tmux.as_deref(),
             session.key.as_deref(), owner,
             (session.expired, intake_runtime_transition.guard()),
