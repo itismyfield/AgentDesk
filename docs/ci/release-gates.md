@@ -18,7 +18,7 @@
 
 기준 SHA의 후보를 소진하면 재컴파일 없이 첫 부모를 따라 최대 30개 조상을 살핀다. 처음 다운로드한 조상 계획으로 한 번만 비교한다. 그 계획이 호환되지 않거나 아티팩트를 하나도 받지 못하면 실패한다. 경고와 단계 요약에 조상 SHA와 거리를 기록하고 요약에 run ID와 비교 시간을 남긴다.
 
-기준 소스에 누락된 모듈 파일이 없으면 조상 계획의 정적 Linux 시험을 기준 소스의 시험 ID와 ignore 상태로 갱신한다. 이미 착지한 이동·삭제·ignore 전환은 후속 PR의 손실로 세지 않는다. 소스에서 찾을 수 없는 조상 계획의 시험은 계속 비교한다. 기준 소스에 파일이 빠진 경우에는 조상 계획을 유지한다. 두 경우 모두 기준→head 소스에서 확인한 Linux 삭제·runnable→ignored도 손실로 센다. 조상 비교는 조상 계획이나 base 소스 인벤토리에 나타나지 않는 시험(조상 이후 추가되었거나 다시 runnable이 된 매크로 생성 시험 등)의 삭제·ignore 전환을 놓칠 수 있다. base 소스 판독은 head를 먼저 엄격히 읽고, base에서는 없는 `mod`·`include!` 대상 파일만 허용한다. 그때도 `src/` 아래 시험 파일이 crate root에서 도달 불가능해지면 비교하지 않고 실패한다(누락된 부모 아래 시험 파일이 남은 정상 복원도 자동 통과 범위에서 빠진다). 단계가 실패하면 summary 끝에 멈춘 단계(`sources`·`main-baseline`·`ancestor-baseline`·`diff`)를 적어, base 탓과 head 쪽 손실을 구분한다. 시험 worker는 이 job을 기다리지 않고, `CI required`가 N의 하나로 그 성공을 요구한다. 기준 SHA의 계획을 쓸 때 Linux 삭제·runnable→ignored는 두 계획으로 판정한다. macOS·Windows의 삭제와 runnable→ignored(`#[ignore]`, `#[ignore = "…"]`, `#[cfg_attr(<cfg>, ignore)]`를 플랫폼별로 판정)는 `rust_test_sources.py removed`로 base·head 소스를 비교해 찾는다. 판정할 수 없는 cfg나 ignore는 실패한다. 소스의 ignore 판정은 각 플랫폼 `compare`가 실제 nextest 목록의 ignored 표시와 대조한다(`ignore_mismatch`). 삭제 사유는 `scripts/ci/test-removal-justifications.txt`에 `<binary-id> <test> | removed | <이유>`로 쓴다. 같은 이유로 지우는 시험은 `mod::tests::*`나 `mod::tests::old_*`처럼 이름 접두사로 묶어도 된다. 일부 시험이 남아도 삭제된 시험에 적용한다. `runnable->ignored`는 정확한 시험 ID가 필요하다. 사유가 없는 손실은 실패하고, 손실이나 지속 중인 플랫폼 제외에 해당하지 않는 행은 경고한다. 보고 전용 모드는 없다. 매크로가 만든 시험은 소스 대조가 보지 못한다.
+기준 소스에 누락된 모듈 파일이 없으면 조상 계획의 정적 Linux 시험을 기준 소스의 시험 ID와 ignore 상태로 갱신한다. 이미 착지한 이동·삭제·ignore 전환은 후속 PR의 손실로 세지 않는다. 소스에서 찾을 수 없는 조상 계획의 시험은 계속 비교한다. 기준 소스에 파일이 빠진 경우에는 조상 계획을 유지한다. 두 경우 모두 기준→head 소스에서 확인한 Linux 삭제·runnable→ignored도 손실로 센다. 조상 비교는 조상 계획이나 base 소스 인벤토리에 나타나지 않는 시험(조상 이후 추가되었거나 다시 runnable이 된 매크로 생성 시험 등)의 삭제·ignore 전환을 놓칠 수 있다. base 소스 판독은 head를 먼저 엄격히 읽고, base에서는 없는 `mod`·`include!` 대상 파일만 허용한다. 그때도 `src/` 아래 시험 파일이 crate root에서 도달 불가능해지면 비교하지 않고 실패한다(누락된 부모 아래 시험 파일이 남은 정상 복원도 자동 통과 범위에서 빠진다). 단계가 실패하면 summary 끝에 멈춘 단계(`sources`·`main-baseline`·`ancestor-baseline`·`diff`)를 적어, base 탓과 head 쪽 손실을 구분한다. 시험 worker는 이 job을 기다리지 않고, `CI required`가 N의 하나로 그 성공을 요구한다. 기준 SHA의 계획을 쓸 때 Linux 삭제·runnable→ignored는 두 계획으로 판정한다. macOS·Windows의 삭제와 runnable→ignored(`#[ignore]`, `#[ignore = "…"]`, `#[cfg_attr(<cfg>, ignore)]`를 플랫폼별로 판정)는 `rust_test_sources.py removed`로 base·head 소스를 비교해 찾는다. 판정할 수 없는 cfg나 ignore는 실패한다. 소스의 ignore 판정은 각 플랫폼 `compare`가 실제 nextest 목록의 ignored 표시와 대조한다(`ignore_mismatch`). 삭제 사유는 `scripts/ci/test-removals/<조각 이름>.txt`에 `<binary-id> <test> | removed | <이유>`로 쓴다. 같은 이유로 지우는 시험은 `mod::tests::*`나 `mod::tests::old_*`처럼 이름 접두사로 묶어도 된다. 일부 시험이 남아도 삭제된 시험에 적용한다. `runnable->ignored`는 정확한 시험 ID가 필요하다. 사유가 없는 손실은 실패하고, 손실이나 지속 중인 플랫폼 제외에 해당하지 않는 행은 경고한다. 보고 전용 모드는 없다. 매크로가 만든 시험은 소스 대조가 보지 못한다.
 
 **주석 전용 PR.** `ci-pr.yml`의 `changes` job은 `scripts/ci/comment_only_gate.py`로
 PR이 주석만 바꾼 `.rs`(+ 어떤 path filter도 고르지 않는 `*.md`)인지 판정한다. 참이면
@@ -170,7 +170,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 (`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. Main의
 12개 worker의 실행 의존성은 `rust_build` 하나다. 소스 배선은 병렬 `scripts_contracts`에서
 검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 Main은 `test_inventory`, PR은 `base_compare`에서 실행한다. 시험 삭제나
-`#[ignore]` 전환은 `scripts/ci/test-removal-justifications.txt`에 종류에 맞는 사유가 있어야 통과한다.
+`#[ignore]` 전환은 `scripts/ci/test-removals/<조각 이름>.txt`에 종류에 맞는 사유가 있어야 통과한다.
 
 ### Gate ↔ 실제 커맨드
 
