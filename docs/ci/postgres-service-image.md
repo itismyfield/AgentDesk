@@ -29,9 +29,9 @@ above, so the PR workflow adds one exact proof lane on the floor version:
 - Job `pg15_owner_proof` (`PostgreSQL 15 owner proof`) overrides
   `POSTGRES_SERVICE_IMAGE` to `postgres:15` at job level and fails unless
   `SHOW server_version_num` reports a `15xxxx` server.
-- It runs the ids in `scripts/ci/pg15_required_runtime_ids.txt` for `adk-runtime`
-  with `--exact`. The `scripts/run_test_lane.py --expected-ids` check ensures a
-  missing, extra, ignored or unexecuted id, or an empty list, is red. The
+- It runs each id in `scripts/ci/pg15_required_runtime_ids.txt` for `adk-runtime`
+  as its own `cargo nextest run --no-tests fail` against the archived build, so a
+  missing, ignored or failed id, or an empty list, is red. The
   SQL PREPARE test applies every migration on PostgreSQL 15 and asks PostgreSQL
   to prepare all inventoried production SQL literals without running them.
   It requires at least one literal from each of `src/db/`,
@@ -41,5 +41,4 @@ above, so the PR workflow adds one exact proof lane on the floor version:
 - Its `needs` and `if` match `test_fast` (`pg_db` or the full-run kill switch),
   and the required `Fast targeted tests (ubuntu-latest)` context mirrors its
   result with the same `pg_db` filter. Branch protection is unchanged.
-- The listed ids also stay in the canonical PostgreSQL shards and never appear
-  in `scripts/known_test_failures.txt`.
+- The listed ids also stay in the canonical PostgreSQL shards.

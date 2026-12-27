@@ -5,7 +5,7 @@
 저장소 루트에서 다음 명령으로 계약을 갱신한다.
 
 ```sh
-WRITE_DASHBOARD_TYPES=1 cargo test -p agentdesk --lib dashboard_response_types_match_rust
+WRITE_DASHBOARD_TYPES=1 cargo nextest run -p agentdesk --lib dashboard_response_types_match_rust
 ```
 
 `dashboard/src/api/generated/dashboardResponses.ts`의 변경을 확인하고 응답 코드와 함께 커밋한다. 쓰기 환경 변수 없이 같은 시험을 실행하면 파일과 생성 결과를 비교한다.

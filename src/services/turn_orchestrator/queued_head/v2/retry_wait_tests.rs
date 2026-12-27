@@ -2,7 +2,6 @@ use super::retry_wait::{RetryCause, RetryWait};
 use super::retry_wait_test_support::assert_original_and_ticket_kept;
 use super::source_admission::Custody;
 use super::*;
-use crate::config::TestRuntimeRootGuard;
 use serde_json::json;
 
 fn item(id: u64) -> PendingQueueItem {
@@ -52,7 +51,6 @@ fn wait(owner: &Owner) -> RetryWait {
 
 #[test]
 fn restored_wait_keeps_attempts_and_consumes_overdue_once() {
-    let _root = TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut owner = adopt(&dir);
     admit(&mut owner, 10);
@@ -79,7 +77,6 @@ fn restored_wait_keeps_attempts_and_consumes_overdue_once() {
 
 #[test]
 fn stale_claim_cannot_request_auto_terminate() {
-    let _root = TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut owner = adopt(&dir);
     admit(&mut owner, 21);
@@ -128,7 +125,6 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
     let alarms = Arc::new(AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(Warnings(alarms.clone()));
     tracing::subscriber::with_default(subscriber, || {
-        let _root = TestRuntimeRootGuard::new();
         let dir = queue_dir();
         let mut owner = adopt(&dir);
         admit(&mut owner, 31);
@@ -200,7 +196,6 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
 
 #[test]
 fn a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay() {
-    let _root = TestRuntimeRootGuard::new();
     let unproven = |nonce: &str| RetryCause::PendingUnproven {
         nonce: nonce.into(),
     };

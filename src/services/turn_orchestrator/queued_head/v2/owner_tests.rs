@@ -1,4 +1,3 @@
-use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::{HeadPhase, v2::Owner, v2_types::*};
 use crate::services::turn_orchestrator::{
@@ -59,7 +58,6 @@ async fn snapshot(handle: &ChannelMailboxHandle) -> Value {
 
 #[test]
 fn v2_restart_adopts_reserved_and_unknown_without_reset_or_resend() {
-    let _root = TestRuntimeRootGuard::new();
     for (index, phase) in [
         HeadPhase::Reserved,
         HeadPhase::MayHaveSent,

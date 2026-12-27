@@ -428,7 +428,7 @@ build_issue_body() {
     repro="_job-level failure; see failing workflow job_"
     background="main 의 \`CI Main\` 에서 동일 실패가 2회 연속 관측되어 자동 생성된 ci-red 이슈입니다."
   else
-    repro="cargo test -p agentdesk $identifier -- --exact --nocapture"
+    repro="cargo nextest run --workspace --lib -E 'test(=$identifier)' --no-capture"
     background="main 의 \`CI Main\` 에서 동일 실패가 2회 연속 관측되어 자동 생성된 ci-red 이슈입니다."
   fi
 
@@ -1619,9 +1619,9 @@ EOF
   assert_contains "scenario_160_1_outbox_batch_delivers_exactly_once" "$scenario_dir/issue-create.log"
 
   # Distinct repro lines (one per identifier) — verifies owner/repro/followup per gate.
-  assert_contains "cargo test -p agentdesk pipeline::tests::full_suite_regression -- --exact --nocapture" "$scenario_dir/issue-create.log"
-  assert_contains "cargo test -p agentdesk server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state -- --exact --nocapture" "$scenario_dir/issue-create.log"
-  assert_contains "cargo test -p agentdesk integration_tests::tests::high_risk_recovery::outbox_boundary::scenario_160_1_outbox_batch_delivers_exactly_once -- --exact --nocapture" "$scenario_dir/issue-create.log"
+  assert_contains "cargo nextest run --workspace --lib -E 'test(=pipeline::tests::full_suite_regression)' --no-capture" "$scenario_dir/issue-create.log"
+  assert_contains "cargo nextest run --workspace --lib -E 'test(=server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state)' --no-capture" "$scenario_dir/issue-create.log"
+  assert_contains "cargo nextest run --workspace --lib -E 'test(=integration_tests::tests::high_risk_recovery::outbox_boundary::scenario_160_1_outbox_batch_delivers_exactly_once)' --no-capture" "$scenario_dir/issue-create.log"
 
   local followup_count
   followup_count="$(grep -c -- "--label agent:fixture-ci-agent" "$scenario_dir/gh.log" || true)"
