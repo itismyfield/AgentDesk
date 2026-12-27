@@ -14,10 +14,11 @@ pub fn write_claude_launch_settings(
             .map_err(|error| format!("create hook settings dir {}: {error}", parent.display()))?;
     }
     let mut settings = render_claude_hook_settings(config);
-    if let Some(object) = settings.as_object_mut() {
-        object.insert("fastMode".into(), Value::Bool(fast_mode.unwrap_or(false)));
-        if let Some(ultracode) = ultracode {
-            object.insert("ultracode".into(), Value::Bool(ultracode));
+    settings["fastMode"] = Value::Bool(fast_mode.unwrap_or(false));
+    if let Some(enabled) = ultracode {
+        settings["ultracode"] = Value::Bool(enabled);
+        if enabled && let Value::String(command) = &mut settings["statusLine"]["command"] {
+            command.push_str(" ultracode");
         }
     }
     settings["env"][session_state::RELAY_ENV] =

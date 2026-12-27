@@ -332,7 +332,9 @@ impl Open {
             files_available,
             load: seat.load,
         });
-        if self.item.pipeline_revision_id.is_none() && !self.case.runs.is_empty() {
+        let stages = &self.case.definition.stages;
+        let empty = plan.status == ItemStatus::Done && stages.iter().any(|s| s.level.is_some());
+        if self.item.pipeline_revision_id.is_none() && (empty || !self.case.runs.is_empty()) {
             self.pin();
         }
         if self.item.pipeline_revision_id.is_some() {
