@@ -1275,7 +1275,7 @@ mod native_redesign_red {
         (id, key)
     }
 
-    pub(super) async fn r3_keyed(
+    pub(super) async fn r3_authorized(
         shared: &Arc<SharedData>,
         channel: u64,
         id: &R3Attempt,
@@ -1294,6 +1294,18 @@ mod native_redesign_red {
         let owner = r3_channel(shared, channel).await;
         let mut state = owner.lock().await;
         state.authorize_first_key(id).await.unwrap();
+    }
+
+    pub(super) async fn r3_keyed(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        id: &R3Attempt,
+        key: &R3Key,
+    ) {
+        r3_authorized(shared, channel, id, key).await;
+        let mailbox = shared.mailbox(ChannelId::new(channel));
+        let owner = r3_channel(shared, channel).await;
+        let mut state = owner.lock().await;
         state.retain_native_custody(&mailbox, id).await.unwrap();
     }
 

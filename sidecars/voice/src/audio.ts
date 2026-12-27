@@ -1,6 +1,7 @@
 import type { AudioPacket, AudioReceiveStream, VoiceReceiver } from '@discordjs/voice'
 import { Decoder, Encoder } from '@evan/opus'
 import type { PlaybackEnd, VoiceEvent, VoiceFrame } from './events.ts'
+import { ttsSampleRate } from './model_config.ts'
 
 const silence = Buffer.from([0xf8, 0xff, 0xfe])
 
@@ -11,24 +12,24 @@ export interface AudioLink {
   destroy(): void
 }
 
-function* encode(pcm16: Buffer) {
-  const encoder = new Encoder({ sample_rate: 48000, channels: 2 })
+function* encode(pcm16: Buffer, rate: number, tail: boolean, encoder: Encoder) {
+  const samples = rate / 50, factor = 48000 / rate
   const stereo = Buffer.alloc(960 * 4)
-  for (let offset = 0; offset < pcm16.length; offset += 640) {
+  for (let offset = 0; offset < pcm16.length; offset += samples * 2) {
     stereo.fill(0)
-    for (let i = 0; i < 320 && offset + i * 2 < pcm16.length; i++) {
+    for (let i = 0; i < samples && offset + i * 2 < pcm16.length; i++) {
       const pos = offset + i * 2
       const a = pcm16.readInt16LE(pos)
       const b = pos + 2 < pcm16.length ? pcm16.readInt16LE(pos + 2) : a
-      for (let k = 0; k < 3; k++) {
-        const sample = Math.round(a + (b - a) * k / 3)
-        stereo.writeInt16LE(sample, (i * 3 + k) * 4)
-        stereo.writeInt16LE(sample, (i * 3 + k) * 4 + 2)
+      for (let k = 0; k < factor; k++) {
+        const sample = Math.round(a + (b - a) * k / factor)
+        stereo.writeInt16LE(sample, (i * factor + k) * 4)
+        stereo.writeInt16LE(sample, (i * factor + k) * 4 + 2)
       }
     }
     yield Buffer.from(encoder.encode(stereo))
   }
-  for (let i = 0; i < 5; i++) yield silence
+  if (tail) for (let i = 0; i < 5; i++) yield silence
 }
 
 export function connectAudio(
@@ -42,6 +43,7 @@ export function connectAudio(
     decoded: boolean
   }>()
   let playback: { userId: string; timer: NodeJS.Timeout } | undefined
+  let encoder: Encoder | undefined
 
   const watch = () => setTimeout(stalled, 6000)
 
@@ -90,35 +92,40 @@ export function connectAudio(
     emit({ type: 'speechEnd', generation, userId })
   }
 
-  function stop(reason: PlaybackEnd = 'interrupted') {
-    if (!playback) return
-    const { userId, timer } = playback
+  function stop(reason: PlaybackEnd = 'interrupted', keep = false) {
+    if (!encoder) return
+    const stopped = playback
     playback = undefined
-    clearInterval(timer)
-    link.stop()
-    emit({ type: 'playbackStopped', generation, userId, reason })
+    clearInterval(stopped?.timer)
+    if (!keep) { encoder = undefined; link.stop() }
+    if (stopped) emit({ type: 'playbackStopped', generation, userId: stopped.userId, reason })
   }
 
-  function play({ userId, pcm16, generation: source }: VoiceFrame) {
-    if (source !== generation || playback || !pcm16.length || pcm16.length % 2) return false
-    const packets = encode(pcm16)
+  function play({ userId, pcm16, generation: source, microphone, stream }: VoiceFrame) {
+    const rate = microphone ? 16000 : ttsSampleRate, frameBytes = rate * 2 / 50
+    if (source !== generation || playback || (!pcm16.length && stream !== 'end') || pcm16.length % 2
+        || (stream === 'chunk' && pcm16.length % frameBytes)) return false
+    encoder ??= new Encoder({ sample_rate: 48000, channels: 2 })
+    const packets = encode(pcm16, rate, stream !== 'chunk', encoder)
     let first = true
     let acceptedBytes = 0
     const timer = setInterval(() => {
+      let packet
       try {
-        const packet = packets.next()
-        if (packet.done) return stop('finished')
-        if (!link.send(packet.value)) throw new Error()
+        packet = packets.next()
+        if (!packet.done && !link.send(packet.value)) throw new Error()
       } catch {
         emit({ type: 'error', generation, stage: 'send', fatal: false })
         return stop('failed')
       }
+      if (packet.done) return stop('finished')
       if (first) emit({ type: 'sent', generation, userId })
       first = false
       if (acceptedBytes < pcm16.length) {
-        acceptedBytes = Math.min(pcm16.length, acceptedBytes + 640)
+        acceptedBytes = Math.min(pcm16.length, acceptedBytes + frameBytes)
         emit({ type: 'playbackProgress', generation, userId, acceptedBytes })
       }
+      if (stream === 'chunk' && acceptedBytes === pcm16.length) stop('finished', true)
     }, 20)
     playback = { userId, timer }
     return true

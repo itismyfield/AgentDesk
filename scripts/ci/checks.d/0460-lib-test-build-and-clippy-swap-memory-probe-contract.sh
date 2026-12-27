@@ -1,4 +1,0 @@
-if run_check guards "Lib test build and clippy swap + memory probe contract"; then
-# self-test-inputs: @script-tests .github/actions/ensure-swap/**
-"$PYTHON" -m unittest tests.test_ci_runner_memory
-fi

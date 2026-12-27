@@ -37,7 +37,7 @@ fn verify_failed(report: &mut ConfigAuditReport, error: String) {
 }
 
 pub(super) async fn audit_with_pool(audit: &mut AuditRunOutcome, pool: &PgPool) {
-    if !crate::db::postgres::database_enabled(&audit.config) {
+    if !crate::services::settings::startup::database_enabled(&audit.config) {
         return skip_roster(&mut audit.report);
     }
     audit_roster(
@@ -83,7 +83,7 @@ async fn audit_roster(
         return;
     }
 
-    let sync = crate::db::postgres::sync_agents_from_config_pg(pool, &config.agents);
+    let sync = crate::services::settings::startup::sync_agents_from_config_pg(pool, &config.agents);
     match before(deadline, sync).await {
         Ok(count) => {
             report.storage.synced_agents = Some(count);

@@ -1,10 +1,9 @@
 import type { VoiceCall, VoiceEvent } from './events.ts'
 import { fillerCycle, type Classification } from './fillers.ts'
 import { spokenHistory } from './spoken_history.ts'
-
-export interface SpokenClip { text: string; pcm16: Buffer }
+import type { SpokenClip } from './tts.ts'
 export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
-interface Clip extends SpokenClip { userId: string; offset: number; filler: boolean }
+interface Clip extends SpokenClip { userId: string; offset: number; filler: boolean; sequence?: number; done?: boolean }
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: (text: string) => void) {
   const history = spokenHistory()
@@ -14,23 +13,28 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   let generation: number | undefined
   let lastGeneration = -1
   let request: { id: number; userId: string } | undefined
-  let serial = 0
+  let serial = 0, revision = 0, sequence: number | undefined
   let active: Clip | undefined
+  let last: Clip | undefined
   let paused: Clip | undefined
   let base = 0
   let timer: NodeJS.Timeout | undefined
   let late = 0
   let waiting: string | undefined
 
+  const current = () => active ?? paused ?? (sequence === undefined ? undefined : last)
+
   function cancelTimer() { clearTimeout(timer); timer = undefined }
 
   function discard() {
     cancelTimer()
+    if (active || sequence !== undefined) { active = undefined; call.stopPlayback() }
+    revision++
+    sequence = undefined
     waiting = undefined
     request = undefined
     queue.length = 0
     paused = undefined
-    if (active) { active = undefined; call.stopPlayback() }
   }
 
   function schedule() {
@@ -45,20 +49,23 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   }
 
   function finish(clip: Clip) {
-    if (clip.filler || clip.offset !== clip.pcm16.length) return
+    if (clip.filler || clip.stream === 'chunk' || clip.offset !== clip.pcm16.length) return
     history.confirm(clip.text)
     heard?.(clip.text)
   }
 
   function pump() {
     if (generation === undefined || active || pending.size) return
-    const clip = paused ?? queue.shift()
+    const index = sequence === undefined ? 0 : queue.findIndex(clip => clip.sequence === sequence)
+    const clip = paused ?? (index < 0 ? undefined : queue.splice(index, 1)[0])
     paused = undefined
     if (!clip) return schedule()
-    if (clip.offset === clip.pcm16.length) { finish(clip); return pump() }
+    sequence = clip.sequence
+    if (clip.done) { sequence = undefined; call.stopPlayback(); return pump() }
+    if (clip.offset === clip.pcm16.length && clip.stream !== 'end') { finish(clip); return pump() }
     base = clip.offset
-    active = clip
-    if (!call.play({ generation, userId: clip.userId, pcm16: clip.pcm16.subarray(base) })) {
+    last = active = clip
+    if (!call.play({ generation, userId: clip.userId, pcm16: clip.pcm16.subarray(base), stream: clip.stream })) {
       active = undefined
       discard()
     }
@@ -87,7 +94,8 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       const id = ++serial
       pending.set(event.userId, id)
       cancelTimer()
-      if (active) { paused = active; active = undefined; call.stopPlayback() }
+      if (active) { paused = active; active = undefined }
+      call.stopPlayback()
       return id
     } else if (event.type === 'playbackProgress' && active?.userId === event.userId) {
       if (Number.isSafeInteger(event.acceptedBytes) && event.acceptedBytes % 2 === 0
@@ -97,23 +105,34 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     } else if (event.type === 'playbackStopped' && active?.userId === event.userId) {
       const clip = active
       active = undefined
-      if (event.reason !== 'finished') { discard(); return }
+      if (event.reason !== 'finished' || (clip.stream === 'chunk' && clip.offset !== clip.pcm16.length)) { discard(); return }
       finish(clip)
+      if (clip.stream === 'end') sequence = undefined
       pump()
     }
   }
 
-  function say(clip: SpokenClip, source: number, userId: string) {
-    if (source !== generation || !clip.pcm16.length || clip.pcm16.length % 2) return
+  function say(clip: SpokenClip, source: number, userId: string, sequence?: number, done = false) {
+    if (source !== generation || (!clip.pcm16.length && clip.stream !== 'end' && !done) || clip.pcm16.length % 2) return
     cancelTimer()
     waiting = undefined
-    queue.push({ ...clip, userId, offset: 0, filler: false })
+    queue.push({ ...clip, userId, offset: 0, filler: false, sequence, done })
     pump()
   }
 
   return {
     observe, say,
-    playing: () => (active ?? paused)?.text ?? '',
+    stream(source: number, userId: string) {
+      const current = revision
+      let id = ++serial, open = false, closed = false
+      const enqueue = (clip: SpokenClip, done = false) => { if (!closed && revision === current) say(clip, source, userId, id, done) }
+      return Object.assign((clip: SpokenClip) => {
+        enqueue(clip)
+        open = clip.stream !== 'end'
+        if (!open) id = ++serial
+      }, { close() { if (open) enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); open = false; closed = true } })
+    },
+    playing: () => current()?.text ?? '',
     speechDecision(source: number, userId: string, id: number, decision: SpeechDecision) {
       if (source !== generation || pending.get(userId) !== id) return
       pending.delete(userId)
@@ -135,7 +154,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       if (request?.id === id && request.userId === userId) say(clip, source, userId)
     },
     echoCandidate(text: string) {
-      const clip = active ?? paused
+      const clip = current()
       const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
       const probe = normalize(text)
       if (!clip || probe.length < 8) return false

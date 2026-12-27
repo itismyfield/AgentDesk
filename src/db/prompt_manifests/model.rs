@@ -2,8 +2,6 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
-
 use super::redaction::{
     apply_byte_cap, normalized_opt_owned, redacted_preview, sha256_hex, usize_to_i64,
 };
@@ -25,16 +23,9 @@ enum_labels!(
 );
 
 impl PromptContentVisibility {
-    pub fn kind(self) -> PromptManifestVisibilityKind {
-        match self {
-            Self::AdkProvided => PromptManifestVisibilityKind::AdkProvided,
-            Self::UserDerived => PromptManifestVisibilityKind::UserDerived,
-        }
-    }
-
     pub(super) fn apply_retention(
         self,
-        retention: Option<&PromptManifestRetentionConfig>,
+        cap: Option<usize>,
         full_content: &mut Option<String>,
         redacted_preview: &mut Option<String>,
     ) -> bool {
@@ -42,10 +33,7 @@ impl PromptContentVisibility {
             Self::AdkProvided => full_content,
             Self::UserDerived => redacted_preview,
         };
-        retention
-            .filter(|cfg| cfg.enabled)
-            .and_then(|cfg| cfg.cap_for(self.kind()))
-            .is_some_and(|cap| apply_byte_cap(body, cap))
+        cap.is_some_and(|cap| apply_byte_cap(body, cap))
     }
 }
 
@@ -151,7 +139,7 @@ impl PromptManifestLayer {
         reason: Option<impl Into<String>>,
         content_visibility: PromptContentVisibility,
         content: impl Into<String>,
-        retention: Option<&PromptManifestRetentionConfig>,
+        cap: Option<usize>,
     ) -> Self {
         let content = content.into();
         let chars = usize_to_i64(content.chars().count());
@@ -163,7 +151,7 @@ impl PromptManifestLayer {
             PromptContentVisibility::UserDerived => (None, redacted_preview(&content)),
         };
         let is_truncated =
-            content_visibility.apply_retention(retention, &mut full_content, &mut redacted_preview);
+            content_visibility.apply_retention(cap, &mut full_content, &mut redacted_preview);
 
         Self {
             id: None,

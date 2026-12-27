@@ -43,7 +43,7 @@ PR reused an earlier result. Changes to CI paths do not block the main
 reuse because the matched tree already contains them.
 
 CI Main independently audits the first-attempt worker records as data. It
-checks the landed user feature map and publishes one `nextest-reused` bundle
+publishes one `nextest-reused` bundle
 before skipping the normal sweep, fake E2E included. The bundle records the original execution
 identity, binds the inventory baseline to the landed SHA, and keeps the
 original JUnit timings. The baseline is retained for 14 days, and timing

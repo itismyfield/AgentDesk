@@ -1,8 +1,10 @@
 use super::super::super::writer_turn;
 use super::*;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
-use crate::services::discord::turn_finalizer::{TurnKey, native_prepare};
+use crate::services::discord::queue_io::input_owner::{early_pending, notice, recovery};
+use crate::services::discord::turn_finalizer::{TurnKey, active_supply, native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
+use adk_discord::services::discord::native_owners::ChannelOwner;
 use std::sync::Arc;
 
 pub(super) struct Producer {
@@ -76,7 +78,7 @@ impl Producer {
     fn wrap_channel(
         self: &Arc<Self>,
         leaf: effect::Leaf,
-        owner: Arc<adk_discord::services::discord::native_owners::ChannelOwner>,
+        owner: Arc<ChannelOwner>,
     ) -> effect::Leaf {
         let producer = self.clone();
         Box::new(move |frame| {
@@ -198,43 +200,52 @@ pub(super) fn submit(
 #[cfg(test)]
 pub(super) mod tests;
 
-async fn owes_restart_notice(mailbox: &ChannelMailboxHandle) -> Result<bool, String> {
-    mailbox
-        .v2_request(|slot| {
-            Ok(slot
-                .as_ref()
-                .is_some_and(|owner| owner.owes_restart_notice()))
-        })
-        .await
-}
-
-async fn settle_restart_notices(
+async fn drain_notices(
     shared: &Shared,
     channel: ChannelId,
-    owner: &adk_discord::services::discord::native_owners::ChannelOwner,
+    owner: Option<&ChannelOwner>,
     mailbox: &ChannelMailboxHandle,
+    retry: bool,
 ) -> Result<bool, String> {
-    use crate::services::discord::turn_finalizer::active_supply::recover_ended;
-    if let Err(detail) = Box::pin(recover_ended(shared, channel, owner, None)).await {
-        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
-        if crate::services::session_host::thread_host::switching(channel.get()).is_some() {
-            return owes_restart_notice(mailbox).await;
+    let Some(pool) = &shared.pg_pool else {
+        return Ok(false);
+    };
+    if let Some(owner) = owner {
+        let ended = active_supply::recover_ended(shared, channel, owner, None, None);
+        let recovery = Box::pin(ended).await;
+        if let Err(detail) = &recovery {
+            tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+        }
+        if recovery.is_ok()
+            || crate::services::session_host::thread_host::switching(channel.get()).is_none()
+        {
+            let result = owner.lock().await.refresh_restart_notices(mailbox).await;
+            result.map_err(|e| format!("{e:?}"))?;
         }
     }
-    owner
-        .lock()
-        .await
-        .refresh_restart_notices(mailbox)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    owes_restart_notice(mailbox).await
+    let owed =
+        || mailbox.v2_request(|slot| Ok(slot.as_ref().is_some_and(|q| q.owes_restart_notice())));
+    if retry && !owed().await? {
+        return Ok(false);
+    }
+    let http = || shared.serenity_http_or_token_fallback();
+    let provider = shared.provider.as_str();
+    let result = notice::drain(pool, mailbox, provider, channel.get(), Some(&http)).await;
+    let owed = owner.is_some() && owed().await?;
+    if let Err(error) = result {
+        if !owed {
+            return Err(error);
+        }
+        tracing::warn!(channel_id = channel.get(), %error, "restart notice retained for retry");
+    }
+    Ok(owed)
 }
 
 fn retry_restart_notice(
     shared: &Shared,
     channel: ChannelId,
     mailbox: ChannelMailboxHandle,
-    owner: &Arc<adk_discord::services::discord::native_owners::ChannelOwner>,
+    owner: &Arc<ChannelOwner>,
 ) {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -263,29 +274,9 @@ fn retry_restart_notice(
             if shared.restart.shutting_down.load(Ordering::SeqCst) {
                 continue;
             }
-            let Some(pool) = &shared.pg_pool else { return };
-            let result = async {
-                if !settle_restart_notices(&shared, channel, &owner, &mailbox).await? {
-                    return Ok(false);
-                }
-                let http = || shared.serenity_http_or_token_fallback();
-                crate::services::discord::queue_io::input_owner::notice::drain(
-                    pool,
-                    &mailbox,
-                    shared.provider.as_str(),
-                    channel.get(),
-                    Some(&http),
-                )
-                .await?;
-                owes_restart_notice(&mailbox).await
-            }
-            .await;
-            match result {
+            match drain_notices(&shared, channel, Some(&owner), &mailbox, true).await {
                 Ok(false) => {
-                    crate::services::discord::queue_io::input_owner::early_pending::sweep_boot(
-                        &shared, channel,
-                    )
-                    .await;
+                    early_pending::sweep_boot(&shared, channel).await;
                     return;
                 }
                 Err(error) => {
@@ -299,7 +290,6 @@ fn retry_restart_notice(
 }
 
 pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
-    use crate::services::discord::queue_io::input_owner::{notice, recovery};
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);
@@ -316,43 +306,30 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
         let mailbox = shared.mailbox(channel);
         let pool = shared.pg_pool.as_ref();
         recovery::prepare_owner(&mailbox, queue, pool, channel.get(), now).await?;
-        let mut recovered_owner = None;
-        if let Some(owners) = owners {
+        let recovered_owner = if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;
-            owner.lock().await.recover_no_first_keys(&mailbox).await.map_err(|error| format!("{error:?}"))?;
-            recovered_owner = Some(owner);
-        }
-        if let Some(pool) = pool {
-            if let Some(owner) = &recovered_owner {
-                settle_restart_notices(shared, channel, owner, &mailbox).await?;
-            }
-            let http = || shared.serenity_http_or_token_fallback();
-            let result = notice::drain(pool, &mailbox, shared.provider.as_str(), channel.get(), Some(&http)).await;
-            if let Some(owner) = recovered_owner && owes_restart_notice(&mailbox).await? {
-                if let Err(error) = result {
-                    tracing::warn!(channel_id = channel.get(), %error, "restart notice retained for retry");
-                }
-                retry_restart_notice(shared, channel, mailbox, &owner);
-            } else {
-                result?;
-            }
+            Box::pin(active_supply::recover_head(shared, channel, &owner, now)).await?;
+            let result = owner.lock().await.recover_no_first_keys(&mailbox).await;
+            result.map_err(|error| format!("{error:?}"))?;
+            Some(owner)
+        } else {
+            None
+        };
+        if drain_notices(shared, channel, recovered_owner.as_deref(), &mailbox, false).await?
+            && let Some(owner) = recovered_owner
+        {
+            retry_restart_notice(shared, channel, mailbox, &owner);
         }
         Ok::<(), String>(())
     }
     .await;
     match recovered {
         Ok(()) => {
-            crate::services::discord::queue_io::input_owner::early_pending::sweep_boot(
-                shared, channel,
-            )
-            .await;
+            early_pending::sweep_boot(shared, channel).await;
             crate::services::discord::commands::effort_restart::resume_owed(shared, channel).await;
             if native {
-                crate::services::discord::turn_finalizer::active_supply::resume_at_boot(
-                    shared.clone(),
-                    channel.get(),
-                );
+                active_supply::resume_at_boot(shared.clone(), channel.get());
             }
             wake(shared, channel);
             true

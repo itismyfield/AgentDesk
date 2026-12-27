@@ -27,6 +27,8 @@ export interface Usage {
 export type MeteredModel = ModelConfig['model'] | ModelConfig['tts'] | 'gemini-decision-2'
 
 export const answerOutputLimit = 8192
+export const ttsSampleRate = 24000
+export const ttsFrameBytes = ttsSampleRate * 2 / 50
 
 export function price(model: MeteredModel, now: number): { input: number; output: number; maxOutput: number } {
   switch (model) {
@@ -60,7 +62,7 @@ export interface InteractionRequest {
   system_instruction?: string
   stream: true
   generation_config: { thinking_level?: Effort; max_output_tokens?: number; speech_config?: { voice: string }[] }
-  response_format: { type: 'text' } | { type: 'audio'; mime_type: 'audio/l16'; sample_rate: 16000 }
+  response_format: { type: 'text' } | { type: 'audio'; mime_type: 'audio/l16'; sample_rate: typeof ttsSampleRate }
 }
 export type InteractionEvent =
   | { type: 'text'; text: string }

@@ -1,5 +1,23 @@
 use super::*;
 
+pub(super) fn publish_released(shared: &SharedData, key: TurnKey) {
+    super::super::turn_completion_events::publish_turn_completion_event(
+        shared,
+        super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+            key.channel_id,
+            Some(key.user_msg_id),
+        ),
+    );
+}
+
+pub(super) fn publish_queue_eligible(shared: &SharedData, key: TurnKey) {
+    super::super::turn_completion_events::publish_queue_eligible_completion_event(
+        shared,
+        key.channel_id,
+        Some(key.user_msg_id),
+    );
+}
+
 pub(super) async fn claim(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

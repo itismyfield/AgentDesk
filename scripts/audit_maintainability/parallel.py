@@ -26,7 +26,7 @@ from .common import Finding
 # Checks sharing an expensive scan, heaviest first; in-group order follows check order.
 SHARED_SCAN_GROUPS = (
     ("giant_files", "giant_file_ratchet", "parent_test_residue"),
-    ("low_level_accessors", "duplicate_conditions"),
+    ("low_level_accessors",),
     ("module_layers",),
 )
 
@@ -45,9 +45,7 @@ def can_run(specs: Sequence[CheckSpec]) -> bool:
     """Workers re-import checks by module, so in-process patches would be lost."""
 
     default_root = Path(common.__file__).resolve().parent.parent.parent
-    if (common.REPO_ROOT, common.SRC_ROOT, common.SCRIPTS_ROOT) != (
-        default_root, default_root / "src", default_root / "scripts"
-    ):
+    if (common.REPO_ROOT, common.SRC_ROOT) != (default_root, default_root / "src"):
         return False
     for spec in specs:
         module = importlib.import_module(spec.runner.__module__)

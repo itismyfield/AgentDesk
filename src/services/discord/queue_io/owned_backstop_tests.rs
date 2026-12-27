@@ -41,16 +41,13 @@ async fn expect_grant(mailbox: &ChannelMailboxHandle, what: &str) {
 }
 
 async fn backlog(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, message: u64) {
+    use crate::services::turn_orchestrator::test_support::queue_item;
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
         .await
         .unwrap();
-    let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
-        "author_id":7,"message_id":message,"channel_id":channel.get(),
-        "source_message_ids":[message],"queued_generation":1,"text":"owned front"
-    }))
-    .unwrap();
+    let original: PendingQueueItem = queue_item(channel.get(), message, 7, 1, "owned front");
     assert!(matches!(
         admit(&mailbox, &original, AdmissionTicket::new()).await,
         crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)

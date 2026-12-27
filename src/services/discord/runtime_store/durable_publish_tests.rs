@@ -79,11 +79,8 @@ fn persistence() -> QueuePersistenceContext {
 }
 
 fn intervention(channel: ChannelId, id: u64) -> PendingQueueItem {
-    serde_json::from_value(serde_json::json!({
-        "author_id": 1, "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
-        "queued_generation": 5, "text": format!("msg-{id}"),
-    }))
-    .unwrap()
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    queue_item(channel.get(), id, 1, 5, format!("msg-{id}"))
 }
 
 async fn adopt(handle: &ChannelMailboxHandle, channel: ChannelId) {

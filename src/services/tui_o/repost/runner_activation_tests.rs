@@ -218,12 +218,12 @@ impl BoundedTransport for Io {
                 return WireOutcome::Unsent(reason);
             }
             posts.fetch_add(1, Ordering::SeqCst);
-            WireOutcome::Created(CreatedMessage {
-                id: 7_000,
-                author_id: BOT,
-                content: String::new(),
-                footers: vec![footer],
-            })
+            WireOutcome::Created(CreatedMessage::for_test(
+                7_000,
+                BOT,
+                String::new(),
+                vec![footer],
+            ))
         }
     }
 }

@@ -175,24 +175,8 @@ pub(in crate::services::discord) mod test_fixture {
         id: u64,
         text: impl Into<String>,
     ) -> crate::services::turn_orchestrator::Intervention {
-        use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-        use serenity::all::{MessageId, UserId};
-        Intervention {
-            author_id: UserId::new(7),
-            author_is_bot: false,
-            message_id: MessageId::new(id),
-            queued_generation: 1,
-            source_message_ids: vec![MessageId::new(id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.into(),
-            mode: InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+        use crate::services::turn_orchestrator::test_support::queue_input;
+        queue_input(id, 7, 1, text, std::time::Instant::now)
     }
 
     pub(crate) fn make_shared_data_for_tests() -> Arc<SharedData> {

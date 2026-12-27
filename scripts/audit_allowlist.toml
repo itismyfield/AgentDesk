@@ -21,10 +21,6 @@ giant_files = [
 namespace_size_caps = [
 ]
 
-# Route SRP: temporary tolerated mixed-concerns route handlers.
-route_srp_violations = [
-]
-
 # Direct Discord sends: current baseline captured for #1436 outbound v3
 # extraction. Entries use line-independent stable keys so mechanical refactors
 # do not fail CI when they only shift existing callsites. New callsites still
@@ -38,27 +34,6 @@ direct_discord_sends = [
   "src/services/issue_announcements.rs#direct_discord_sends:a3617f8ec5ac540f",
 ]
 
-# Manual JSON row mapping: legacy mapping callsites pending typed migration.
-manual_json_row_mapping = [
-]
-
-# limit/days clamp duplication: helper introduction TBD.
-limit_clamp_duplication = [
-]
-
 # Git subprocess callsites tolerated outside services::git.
 git_subprocess_callsites = [
-]
-
-# Legacy SQLite references: cli/migrate, compat, and db/legacy_sqlite are
-# exempt by path rule already. Baseline cleared in #1440 - new violations
-# should be removed from production sources rather than allowlisted.
-legacy_sqlite_refs = [
-    # Read-only queries of the external agy CLI's own session database, not AgentDesk storage.
-    "src/services/agy_acp/session_files.rs",
-    "src/services/agy_acp/turn_outcome.rs",
-]
-
-# Source-of-truth alias writes: runtime_layout is already exempt.
-source_of_truth_alias_writes = [
 ]

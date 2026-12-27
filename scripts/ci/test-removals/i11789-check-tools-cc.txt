@@ -1,0 +1,19 @@
+# #11789 0005 Large file guard, 0720 Scratch file guard, 0730 Path integrity: 2026-09-27~12-27 실패 기록이 없다.
+# #11789 0015 Python source quality: 실패 7건이 모두 ruff·mypy 기준선이나 시험 파일 정리로 끝났다.
+# #11789 0080 PG audit guard, 0140 Directory fsync, 0150 TUI output shadow census: 실패 3건이 허용 목록·위치 등록으로 끝나 막은 동작 결함이 없다.
+# #11789 0100 Test wait cap과 rust_test_sources.py의 끝없는 대기 검사: 실패 7건이 허용 목록과 시험 파일만 고쳤다.
+# #11789 0290 Durable frontier writer, 0300 Input thread mapping, 0350 Intake-outbox writer와 건너뛰기 핀 장부: 실패 18건이 핀·시험 파일 등록으로 끝났다.
+# #11789 0370 Comment-only change, 0450 infra rerun classifier, 0460 swap·memory probe, 0441 CI Main wait 시험: CI 도구 자신의 시험만 고친 기록뿐이다.
+# #11789 0406 Retired PostgreSQL bridge, 0407 Retired pipe runtime: 지운 이름을 다시 막는 검사이고 실패 기록이 없다.
+# #11789 0440 Hardening guard의 두 번째 호출, 0560·0570·0580 script check 배선 시험, 0550 Fast compile 배선 시험: 실패가 배선 목록 갱신으로만 끝났다. hardening 본체는 CI required 작업이 계속 돈다.
+# #11789 0480·0520 Relay authority 검사기와 시험: 실패 1건도 이름 목록 갱신이고 변이가 살아남은 기록이 없다.
+# #11789 0530·0540 User feature map: 실패가 생성물 재작성으로만 끝났다. 생성기는 남긴다.
+# #11789 0620 Nested libtest, 0630 Unfiltered cargo test, 0640 Shared lib artifact 배선, 0710 High-risk filter: 실패 5건이 선언 목록만 고쳤거나 기록이 없다.
+# #11789 0660 D4-B manifest, 0690 Test ROOT reference: 0660은 기록이 없고 0690은 검사기가 읽는 표기로만 바꿨다.
+# #11789 0830 env·CLI 참조, 0980 Generated documentation: 문서 재생성으로만 통과했다. 생성기는 남긴다.
+# #11789 0870 Contract symbol-ref, 0880·0910 Maintenance freshness, 0890의 doc path refs: 문서 문구와 기준선만 고쳤다.
+# #11789 0920 Audit tests, 0940 Repeated condition, 0960 Landing regeneration 시험: 검사기 자신의 시험이고 제품 결함 기록이 없다.
+# #11789 감사 하위검사 route_srp, service_server_backflow, direct_discord_reactions, manual_json_mapping, limit_clamp, legacy_sqlite, source_of_truth_alias, duplicate_conditions: 제품을 고치게 한 기록이 없다.
+# #11789 State/lint hardening의 새 *_tests.rs 금지: 20건 넘는 실패가 모두 시험 파일을 옮기는 것으로 끝났다.
+# #11789 e2e continuous 카탈로그 시험과 manifest 시험: 생성한 계획 목록과 문서의 일치만 보며 CI 이력은 세지 않았다. 배포 훅과 릴리스 호스트를 실행하는 runner·release_host·agy_daily 시험 3개는 남긴다.
+# #11789 tests/*.sh 6개: CI에서 목록·문구만 고쳤고 배포 셸 시험은 남긴다.

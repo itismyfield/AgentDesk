@@ -1,10 +1,18 @@
 use super::*;
-use crate::services::tui_o::writer::actor::native_input::{
-    EvidencePort, NativePort, Snapshot, spawn_native,
+use crate::services::session_host::terminal_choice::{Range, install_ranges};
+use crate::services::tui_input::human_frame::history::v2::{
+    Source,
+    native::{Disposition, EvidenceRegistration, Ticket, frame_hashes},
 };
-use crate::services::tui_o::writer::input_facts::native::Observation;
+use crate::services::tui_o::writer::actor::native_input::{
+    EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, spawn_native,
+};
+use crate::services::tui_o::writer::input_facts::native::{
+    Observation, Registration, exact_hashes,
+};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::test_support::wait::{WAIT_CAP, await_within};
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -74,8 +82,9 @@ impl EvidencePort for Unregistered {
 
 fn spawn_bound(
     writer: ChannelWriter<FakePort, Arc<FakeLease>, impl AlarmSink + 'static>,
+    provider: ShadowProvider,
     bindings: Arc<impl BindingEvents>,
-    port: &Arc<Unregistered>,
+    port: &Arc<impl EvidencePort + 'static>,
 ) -> (watch::Sender<bool>, Actor) {
     let (stop, stopped) = watch::channel(false);
     let config = crate::services::tui_o::writer::WriterConfig {
@@ -90,7 +99,6 @@ fn spawn_bound(
     );
     let inner = port.clone() as Arc<dyn EvidencePort>;
     let native = Some(NativePort { inner });
-    let provider = ShadowProvider::Claude;
     let task = spawn_native(
         &config,
         None,
@@ -179,7 +187,7 @@ async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
         harness.lease.clone(),
         alarms,
     );
-    let (stop, task) = spawn_bound(writer, bindings.clone(), &port);
+    let (stop, task) = spawn_bound(writer, ShadowProvider::Claude, bindings.clone(), &port);
     polls(6).await;
     assert!(port.offers.load(Ordering::SeqCst) > 0);
     assert_eq!(port.snapshots.load(Ordering::SeqCst), 0);
@@ -329,7 +337,7 @@ async fn expired_spool_waits_for_initial_and_changed_native_observations() {
             port.blocked.store(true, Ordering::SeqCst);
             bind_next();
         }
-        let (stop, task) = spawn_bound(h.writer(), bindings.clone(), &port);
+        let (stop, task) = spawn_bound(h.writer(), ShadowProvider::Claude, bindings.clone(), &port);
         polls(3).await;
         if !first_pending {
             assert!(port.snapshots.load(Ordering::SeqCst) > 0);
@@ -424,7 +432,7 @@ async fn a_full_spool_collects_the_ended_source_so_the_next_answer_posts() {
     let cap = writer.store().spool_bytes();
     writer.store().set_limits_for_test(u64::MAX, cap);
     let port = Arc::new(Unregistered::default());
-    let (stop, task) = spawn_bound(writer, bindings, &port);
+    let (stop, task) = spawn_bound(writer, ShadowProvider::Claude, bindings, &port);
     polls(6).await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     polls(6).await;
@@ -439,4 +447,259 @@ async fn a_full_spool_collects_the_ended_source_so_the_next_answer_posts() {
         [old_posts, vec!["next answer".into()]].concat()
     );
     halt(stop, task).await;
+}
+
+#[derive(Default)]
+struct Inputs {
+    registered: std::sync::Mutex<Vec<Registration>>,
+    finished: std::sync::Mutex<Vec<(u64, Disposition)>>,
+    direct_runs: std::sync::Mutex<Vec<(u64, u64)>>,
+}
+
+impl Inputs {
+    fn update(&self, ticket: &Ticket, change: impl FnOnce(&mut EvidenceRegistration)) {
+        let mut registered = self.registered.lock().unwrap();
+        let mut owners = registered.iter_mut();
+        let owner = owners.find(|owner| owner.ticket == *ticket).unwrap();
+        change(Arc::make_mut(owner));
+    }
+}
+
+impl EvidencePort for Inputs {
+    fn notice_owner(
+        &self,
+        _: &NoticeOrigin,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<NoticeOwner, String> {
+        Ok(NoticeOwner::Injected)
+    }
+
+    fn snapshot(&self, _: NoticeOrigin) -> Held<'_, Result<Snapshot, String>> {
+        let registrations = self.registered.lock().unwrap().clone().into();
+        Box::pin(async move {
+            Ok(Snapshot {
+                generation: 1,
+                registrations,
+                registry_revisions: Vec::new(),
+                has_open_barrier: false,
+            })
+        })
+    }
+
+    fn receipt(
+        &self,
+        observed: Observation,
+        _: Observation,
+        _: NoticeOrigin,
+    ) -> Held<'_, Result<ReceiptReply, String>> {
+        let receipt = &observed.receipts[0];
+        let row = receipt.record().1.to_owned();
+        self.update(receipt.identity().1, |owner| owner.receipts.push(row));
+        Box::pin(async { Ok(ReceiptReply::Recorded) })
+    }
+
+    fn offer(
+        &self,
+        observed: Observation,
+        _: Observation,
+        index: usize,
+        _: NoticeOrigin,
+    ) -> Held<'_, Result<bool, String>> {
+        let evidence = &observed.evidence[index];
+        let message = evidence.ticket.key.primary().unwrap();
+        let ended = (message, evidence.disposition.clone());
+        self.finished.lock().unwrap().push(ended);
+        self.update(&evidence.ticket, |owner| owner.candidate = false);
+        Box::pin(async { Ok(true) })
+    }
+
+    fn save_ticketless(
+        &self,
+        _: &NoticeOrigin,
+        runs: Vec<crate::domain::human_input::native_source::TranscriptRange>,
+        _: &Arc<tokio::sync::Mutex<u64>>,
+    ) -> bool {
+        let direct = runs.iter().filter(|run| run.discord.is_none());
+        let direct = direct.map(|run| (run.start, run.end));
+        self.direct_runs.lock().unwrap().extend(direct);
+        true
+    }
+
+    fn retry(&self) -> Held<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+fn input(
+    (channel, provider): (u64, ShadowProvider),
+    source: &SourceId,
+    message: u64,
+    text: &str,
+) -> Registration {
+    let name = match provider {
+        ShadowProvider::Claude => "claude",
+        ShadowProvider::Codex => "codex",
+    };
+    let native = Source {
+        target: json!({"host": "herdr_core", "owner": "tmux", "execution_nonce": "nonce"}),
+        provider: name.into(),
+        session_id: source.session_id.clone(),
+        transcript: source.path.clone(),
+        file: [source.dev, source.ino],
+        offset: source.path.metadata().unwrap().len(),
+        binding_watermark: None,
+    };
+    let key = json!({
+        "identity": {"primary": message, "sources": [{"message_id": message, "queued_generation": 1}]},
+        "attempt": {"nonce": format!("attempt-{message}"), "provider": name, "target": native.target,
+            "source": {"kind": "existing", "session_id": native.session_id,
+                "transcript": native.transcript, "file": native.file, "offset": native.offset}}});
+    Arc::new(EvidenceRegistration {
+        namespace: "official-range".into(),
+        ticket: Ticket {
+            key: key.into(),
+            channel_id: channel,
+            source: Some(native),
+            owning_episode: None,
+            extra: Default::default(),
+        },
+        frame_hash: frame_hashes(text).remove(0),
+        devices: Vec::new(),
+        exact_frame_hash: exact_hashes(text).remove(0),
+        receipts: Vec::new(),
+        candidate: true,
+        absorbed_membership: None,
+        not_sent: false,
+        barrier: None,
+    })
+}
+
+fn turn(provider: ShadowProvider, id: &str, official: bool) -> Vec<u8> {
+    let at = Utc::now().to_rfc3339();
+    if provider == ShadowProvider::Claude {
+        let prompt = json!({"type": "user", "uuid": format!("in-{id}"), "sessionId": "s1",
+            "timestamp": at, "message": {"role": "user", "content": format!("ask {id}")}});
+        let mut rows = line(prompt);
+        rows.extend(row(id, &format!("answer {id}")));
+        if !official {
+            let end = json!({"type": "system", "subtype": "turn_duration", "timestamp": at});
+            rows.extend(line(end));
+        }
+        return rows;
+    }
+    let event = |kind: &str| {
+        line(json!({"type": "event_msg", "timestamp": at,
+            "payload": {"type": kind, "turn_id": id}}))
+    };
+    let message = |role: &str, kind: &str, text: String| {
+        let content = json!([{"type": kind, "text": text}]);
+        let payload = json!({"type": "message", "role": role, "id": format!("{role}-{id}"),
+            "content": content, "internal_chat_message_metadata_passthrough": {"turn_id": id}});
+        line(json!({"type": "response_item", "timestamp": at, "payload": payload}))
+    };
+    [
+        event("task_started"),
+        message("user", "input_text", format!("ask {id}")),
+        message("assistant", "output_text", format!("answer {id}")),
+        event("task_complete"),
+    ]
+    .concat()
+}
+
+fn line(value: serde_json::Value) -> Vec<u8> {
+    format!("{value}\n").into_bytes()
+}
+
+fn anchored_answers(h: &Harness) -> Vec<(String, Option<u64>)> {
+    let replies = h.port.reply_to.lock().unwrap().clone();
+    let posts = h.port.posts();
+    assert_eq!(posts.len(), replies.len());
+    let posts = posts.into_iter().zip(replies);
+    posts
+        .filter(|(post, _)| post.starts_with("answer"))
+        .collect()
+}
+
+async fn official_round_trips(channel: u64, provider: ShadowProvider) {
+    const FIRST: u64 = 1_585_470_000_000_000_001;
+    let (h, path, source) = switched_over_on(channel, b"");
+    h.gate.acquired();
+    let bindings = Arc::new(FakeBindings::new());
+    let target = BindingTarget::Source(source.clone());
+    let mut startup = bound(1, None, target, BindingCause::Startup, None);
+    (startup.channel_id, startup.provider) = (channel, provider);
+    bindings.commit(startup);
+    if provider == ShadowProvider::Codex {
+        let meta = json!({"type": "session_meta", "payload": {"id": "s1"}});
+        append(&path, &line(meta));
+    }
+    let end = || path.metadata().unwrap().len();
+    let inputs = Arc::new(Inputs::default());
+    let (stop, task) = spawn_bound(h.writer(), provider, bindings.clone(), &inputs);
+    let (mut ranges, mut sent) = (Vec::<Range>::new(), Vec::new());
+    for round in 0..3 {
+        if round > 0 {
+            ranges.push(Range {
+                conversation: source.session_id.clone(),
+                file: Some(path.canonicalize().unwrap()),
+                from: end(),
+                to: None,
+            });
+            install_ranges(channel, ranges.clone());
+            append(&path, &turn(provider, &format!("official-{round}"), true));
+            polls(5).await;
+            ranges.last_mut().unwrap().to = Some(end());
+            install_ranges(channel, ranges.clone());
+        }
+        for _ in 0..2 {
+            let message = FIRST + sent.len() as u64;
+            let registration = input(
+                (channel, provider),
+                &source,
+                message,
+                &format!("ask {message}"),
+            );
+            inputs.registered.lock().unwrap().push(registration);
+            append(&path, &turn(provider, &message.to_string(), false));
+            sent.push(message);
+            polls(5).await;
+            let closed: Vec<_> = sent.iter().map(|id| (*id, Disposition::Executed)).collect();
+            assert_eq!(*inputs.finished.lock().unwrap(), closed, "round={round}");
+            let answers: Vec<_> = sent
+                .iter()
+                .map(|id| (format!("answer {id}"), Some(*id)))
+                .collect();
+            assert_eq!(anchored_answers(&h), answers, "round={round}");
+            assert_eq!(*inputs.direct_runs.lock().unwrap(), [], "round={round}");
+            assert_eq!(h.alarms.taken(), [], "round={round}");
+        }
+    }
+    halt(stop, task).await;
+
+    let answers = anchored_answers(&h);
+    inputs.finished.lock().unwrap().clear();
+    let stuck = inputs.registered.lock().unwrap().last().unwrap().clone();
+    inputs.update(&stuck.ticket, |owner| {
+        (owner.candidate, owner.receipts) = (true, Vec::new());
+    });
+    let (stop, task) = spawn_bound(h.writer(), provider, bindings, &inputs);
+    polls(5).await;
+    let released = [(*sent.last().unwrap(), Disposition::Executed)];
+    assert_eq!(*inputs.finished.lock().unwrap(), released);
+    assert_eq!(anchored_answers(&h), answers);
+    assert_eq!(*inputs.direct_runs.lock().unwrap(), []);
+    halt(stop, task).await;
+    install_ranges(channel, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn claude_inputs_after_each_return_from_the_official_mode_close_their_own_turn() {
+    official_round_trips(88340001, ShadowProvider::Claude).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_inputs_after_each_return_from_the_official_mode_close_their_own_turn() {
+    official_round_trips(88340002, ShadowProvider::Codex).await;
 }

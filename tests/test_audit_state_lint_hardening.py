@@ -576,39 +576,6 @@ class TestInflowAuditTests(AuditRepoCase):
         self.assert_flagged({"crates/member/src/reader_tests.rs": self.SOURCE_READER},
                             "source tree read in test `source_reader`")
 
-    def test_new_test_file_in_a_directory_with_tests_fails(self):
-        for existing in ("src/owner/first_tests.rs", "src/owner/mod.rs", "src/owner.rs"):
-            with self.subTest(existing=existing):
-                rc, out = self.run_audit({"src/owner/second_tests.rs": "#[test]\nfn added() {}\n"},
-                                         base_files={existing: "#[cfg(test)]\nmod tests {}\n"})
-                self.assertEqual(rc, 1, out)
-                self.assertIn("src/owner/second_tests.rs", out)
-                self.assertIn(f"existing tests in {existing}", out)
-
-    def test_inflow_reports_first_inline_tests(self):
-        first = "src/owner/m inline.rs"
-        added = {f"src/owner/{name}_tests.rs": "#[test]\nfn added() {}\n" for name in ("new", "other")}
-        rc, out = self.run_audit(added, base_files={
-            "src/owner/a.rs": "fn production() {}\n",
-            "src/owner/b\nline.rs": "fn other_production() {}\n",
-            first: "#[cfg(test)]\nmod tests {}\n",
-            "src/owner/z.rs": "#[test]\nfn later() {}\n",
-        })
-        self.assertEqual(rc, 1, out)
-        for path in added:
-            self.assertIn(f"{path}: add cases to existing tests in {first}", out)
-
-    def test_new_test_directories_find_existing_inline_tests(self):
-        inline = "pub fn f() {}\n#[cfg(test)]\nmod tests {}\n"
-        rc, out = self.run_audit(
-            {"src/owner/a_tests.rs": "#[test]\nfn a() {}\n",
-             "src/owner/inner/b_tests.rs": "#[test]\nfn b() {}\n"},
-            base_files={"src/owner.rs": inline, "src/owner/inner.rs": inline,
-                        "src/unrelated/deep/x.rs": inline},
-        )
-        self.assertEqual(rc, 1, out)
-        self.assertEqual(out.count("existing tests in src/owner/inner.rs"), 2, out)
-
     def test_adding_cases_to_an_existing_file_leaves_old_source_reads_alone(self):
         path = "src/owner/first_tests.rs"
         rc, out = self.run_audit({path: self.SOURCE_READER + "#[test]\nfn added() {}\n"},

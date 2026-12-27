@@ -2,15 +2,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::error::{Result as ProjectResult, read_unavailable};
 use super::phases::listed;
-use super::{Activity, Control, ProjectStatus, StopMode};
+use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::domain::pipeline::{ItemStatus, Owner};
+use crate::domain::pipeline::{ItemStatus, Owner, Priority, ProjectStatus, StopMode};
 
 pub const TODO: &str = "$todo";
 pub const DONE: &str = "$done";
@@ -223,7 +225,7 @@ pub struct ProjectItemCard {
     revision: i64,
     status: ItemStatus,
     title: String,
-    priority: Option<super::items::Priority>,
+    priority: Option<Priority>,
     issue: Option<Issue>,
     board_stage: String,
     stage_entered_at: DateTime<Utc>,
@@ -369,14 +371,15 @@ pub async fn project(
     conn: &mut PgConnection,
     id: &str,
     sync_minutes: u64,
-) -> super::error::Result<Option<ProjectCard>> {
+) -> ProjectResult<ProjectCard> {
     let by = ProjectFilter {
         id: Some(id),
         ..ProjectFilter::default()
     };
-    let Some(mut card) = projects(conn, by, None, 1, sync_minutes).await?.pop() else {
-        return Ok(None);
-    };
+    let mut card = projects(conn, by, None, 1, sync_minutes)
+        .await?
+        .pop()
+        .ok_or_else(|| missing("project", id))?;
     let (description, Json(stages)): (String, Json<Vec<Column>>) = sqlx::query_as(
         "SELECT p.description, r.definition->'stages' FROM projects p
          JOIN project_pipeline_revisions r ON r.project_id = p.id AND r.revision = p.pipeline_revision
@@ -400,7 +403,7 @@ pub async fn project(
         }
     }
     (card.description, card.board) = (Some(description), Some(board));
-    Ok(Some(card))
+    Ok(card)
 }
 
 async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<ProjectControls> {
@@ -460,7 +463,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
     })
 }
 
-pub async fn sources(
+async fn sources(
     conn: &mut PgConnection,
     project: &str,
     sync_minutes: u64,
@@ -528,6 +531,56 @@ pub async fn items(
         .collect();
     mark_working(conn, &mut cards).await?;
     Ok(cards)
+}
+
+pub async fn item_page(
+    conn: &mut PgConnection,
+    project: &str,
+    board_stage: Option<&str>,
+    waiting: bool,
+    before: Option<i64>,
+    limit: i64,
+    sync_minutes: u64,
+) -> ProjectResult<(Vec<(i64, ProjectItemCard)>, Sources)> {
+    let sources = sources(conn, project, sync_minutes)
+        .await
+        .map_err(read_unavailable)?
+        .ok_or_else(|| missing("project", project))?;
+    let by = ItemFilter {
+        id: None,
+        board_stage,
+        waiting,
+    };
+    let rows = items(conn, project, by, before, limit)
+        .await
+        .map_err(read_unavailable)?;
+    Ok((rows, sources))
+}
+
+pub async fn item_detail(
+    conn: &mut PgConnection,
+    project: &str,
+    item: &str,
+    workspaces: &Workspaces,
+) -> ProjectResult<Value> {
+    let mut view = json!(
+        runs::views(conn, project, Some(item), workspaces)
+            .await?
+            .remove(0)
+    );
+    let by = ItemFilter {
+        id: Some(item),
+        ..ItemFilter::default()
+    };
+    let (_, card) = items(conn, project, by, None, 1)
+        .await
+        .map_err(read_unavailable)?
+        .pop()
+        .ok_or_else(|| missing("item", item))?;
+    if let (Value::Object(view), Value::Object(card)) = (&mut view, json!(card)) {
+        view.extend(card);
+    }
+    Ok(view)
 }
 
 async fn mark_working(conn: &mut PgConnection, cards: &mut [(i64, ProjectItemCard)]) -> Read<()> {

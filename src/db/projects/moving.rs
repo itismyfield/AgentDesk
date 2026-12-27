@@ -1,6 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
 
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -9,32 +8,8 @@ use super::events::record;
 use super::items::{self, Item};
 use super::runs::open;
 use super::{Control, Workspaces, conflict, fresh, invalid, lock, write};
+use crate::domain::pipeline::{Move, Moved};
 use crate::utils::dag;
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Move {
-    pub to_project: String,
-    #[serde(default)]
-    pub with: Vec<String>,
-    #[serde(default)]
-    pub depends_on: Vec<String>,
-    pub expected_revision: Option<i64>,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemMove"))]
-pub struct Moved {
-    pub project_id: String,
-    pub items: Vec<String>,
-    pub detached: Vec<(String, String)>,
-    pub dry_run: bool,
-}
 
 fn split(
     edges: &HashMap<String, Vec<String>>,

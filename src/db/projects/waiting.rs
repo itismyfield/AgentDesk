@@ -1,5 +1,3 @@
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -7,24 +5,7 @@ use uuid::Uuid;
 use super::error::Result;
 use super::events::{Place, record};
 use super::invalid;
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Condition {
-    After { at: DateTime<Utc> },
-    OwnerDevice {},
-    ItemReleased { uid: Uuid },
-    Deployment { run_id: Uuid },
-    Decision { request_id: Uuid, option: String },
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Hold {
-    pub reason: String,
-    pub text: String,
-    pub condition: Option<Condition>,
-}
+use crate::domain::pipeline::Condition;
 
 pub(super) enum Progress {
     Pending,

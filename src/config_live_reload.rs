@@ -7,6 +7,7 @@ use notify::{EventKind, PollWatcher, RecursiveMode, Watcher};
 
 use crate::config::Config;
 use crate::config::reload_classes::ReloadClass;
+use crate::config::runtime_settings::BootWriterReader;
 
 #[cfg(test)]
 #[path = "config/poll_watcher_tests.rs"]
@@ -83,8 +84,12 @@ fn store(config: Arc<Config>) {
         .send_replace(Some(config));
 }
 
-pub fn restart_required_changes(old: &Config, new: &Config) -> Vec<&'static str> {
-    crate::config::reload_classes::changed_non_live(old, new)
+pub fn restart_required_changes(
+    old: &Config,
+    new: &Config,
+    boot: BootWriterReader,
+) -> Vec<&'static str> {
+    crate::config::reload_classes::changed_non_live(old, new, boot)
         .into_iter()
         .map(|field| field.path)
         .collect()
@@ -111,11 +116,11 @@ fn log_applied(path: &Path, restart_required: &[&'static str]) {
     );
 }
 
-pub fn reload_from_path(path: &Path) -> ReloadOutcome {
+pub fn reload_from_path(path: &Path, boot: BootWriterReader) -> ReloadOutcome {
     match crate::config::load_from_path(path) {
         Ok(new_config) => {
             let restart_required = current()
-                .map(|old| restart_required_changes(&old, &new_config))
+                .map(|old| restart_required_changes(&old, &new_config, boot))
                 .unwrap_or_default();
             store(Arc::new(new_config));
             ReloadOutcome::Applied { restart_required }
@@ -141,7 +146,7 @@ impl Drop for ConfigHotReloadGuard {
     }
 }
 
-pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
+pub fn start(path: PathBuf, enabled: bool, boot: BootWriterReader) -> Option<ConfigHotReloadGuard> {
     if !enabled {
         return None;
     }
@@ -224,7 +229,7 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                         }
                         while rx.try_recv().is_ok() {}
                         last_reload = Some(Instant::now());
-                        match reload_from_path(&path) {
+                        match reload_from_path(&path, boot) {
                             ReloadOutcome::Applied { restart_required } => {
                                 log_applied(&path, &restart_required);
                             }
@@ -302,6 +307,7 @@ pub fn test_live_guard_after_shared_test_env_lock() -> TestLiveGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_o::channel_policy::writer_boot;
 
     fn global_test_guard() -> TestLiveGuard {
         test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock())
@@ -363,7 +369,7 @@ mod tests {
         install(crate::config::load_from_path(&path).unwrap());
 
         write(&path, "server:\n  port: 8799\n");
-        let outcome = reload_from_path(&path);
+        let outcome = reload_from_path(&path, writer_boot);
         assert!(matches!(outcome, ReloadOutcome::Applied { .. }));
         assert_eq!(current().unwrap().server.port, 8799);
     }
@@ -378,7 +384,7 @@ mod tests {
         let before = current().unwrap().server.port;
 
         write(&path, "server:\n  port: : not valid yaml :::\n");
-        let outcome = reload_from_path(&path);
+        let outcome = reload_from_path(&path, writer_boot);
         assert!(matches!(outcome, ReloadOutcome::Rejected { .. }));
         assert_eq!(
             current().unwrap().server.port,
@@ -413,14 +419,20 @@ mod tests {
         old.server.port = 8791;
         let mut new = old.clone();
 
-        assert!(restart_required_changes(&old, &new).is_empty());
+        assert!(restart_required_changes(&old, &new, writer_boot).is_empty());
 
         new.server.port = 9000;
-        assert_eq!(restart_required_changes(&old, &new), vec!["server.port"]);
+        assert_eq!(
+            restart_required_changes(&old, &new, writer_boot),
+            vec!["server.port"]
+        );
 
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
-        assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
+        assert_eq!(
+            restart_required_changes(&old, &new, writer_boot),
+            vec!["data.dir"]
+        );
     }
 
     #[test]
@@ -433,7 +445,7 @@ mod tests {
         new.discord.bots.get_mut("notify").unwrap().token = Some("new".to_string());
 
         assert_eq!(
-            restart_required_changes(&old, &new),
+            restart_required_changes(&old, &new, writer_boot),
             vec!["discord.bots.*.token"]
         );
     }
@@ -446,18 +458,18 @@ mod tests {
         new.server.auth_token = None;
 
         assert_eq!(
-            restart_required_changes(&old, &new),
+            restart_required_changes(&old, &new, writer_boot),
             vec!["server.auth_token"]
         );
         assert_eq!(
-            restart_required_changes(&new, &old),
+            restart_required_changes(&new, &old, writer_boot),
             vec!["server.auth_token"]
         );
 
         let mut rotated = old.clone();
         rotated.server.auth_token = Some("rotated-secret-token".to_string());
         assert_eq!(
-            restart_required_changes(&old, &rotated),
+            restart_required_changes(&old, &rotated, writer_boot),
             vec!["server.auth_token"]
         );
     }

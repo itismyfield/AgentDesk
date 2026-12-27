@@ -202,19 +202,17 @@ fn admitted(
         activate()
     };
     #[cfg(any(test, feature = "test-support"))]
+    if let Err(detail) =
+        activation::test_hook::run(_channel, activation::test_hook::Step::BeforeAdmit)
     {
-        use activation::test_hook::{Step, note_refused, run};
-        if let Err(detail) = run(_channel, Step::BeforeAdmit) {
-            return Some(Err(detail));
-        }
-        let admitted = gate.admit(activate);
-        if admitted.is_none() {
-            note_refused(_channel);
-        }
-        admitted
+        return Some(Err(detail));
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    gate.admit(activate)
+    let admitted = gate.admit(activate);
+    #[cfg(any(test, feature = "test-support"))]
+    if admitted.is_none() {
+        activation::test_hook::note_refused(_channel);
+    }
+    admitted
 }
 
 pub(super) fn codex_sources<B: BindingEvents>(

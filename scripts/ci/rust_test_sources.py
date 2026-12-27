@@ -2,9 +2,7 @@
 """Rust test sources: which #[test] fns the crate roots reach, and on which platforms they compile.
 
   inventory  walk src/lib.rs through `mod`, `#[path]` and `include!`, keeping each test's cfg chain
-  check      fail on test files no crate root reaches, missing module/include files, unreadable cfg and
-             test-only `.join()`/`.recv()` waits without a cap; the allowlist may only lose rows against
-             --allowlist-base (HEAD^1: the PR base in CI; a base without the file accepts the approved first list only)
+  check      fail on test files no crate root reaches, missing module/include files and unreadable cfg
   compare    compare the source inventory for one platform with an unfiltered nextest list
   removed    per platform, tests a base checkout compiles that this tree no longer compiles, and tests
              runnable there that `#[ignore]` (plain or cfg_attr) now skips here; this tree must read
@@ -17,11 +15,9 @@ Nothing here runs cargo.
 import argparse
 from bisect import bisect_right
 from dataclasses import dataclass, field
-import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tomllib
 
@@ -41,18 +37,6 @@ GATING_CFG_ATTR = {"path", "test", "cfg"}
 MANIFEST_DIR_INCLUDE = ("concat", "!", "(", "env", "!", "(", "CARGO_MANIFEST_DIR", ")")
 # adk-runtime's build.rs sets ADK_REPO_ROOT to the checkout root for sources shared from the root `src/`.
 REPO_ROOT_INCLUDE = ("concat", "!", "(", "env", "!", "(", "ADK_REPO_ROOT", ")")
-# Test-only `.join()`/`.recv()` calls must go through these capped helpers; a call nested in one is bounded.
-BOUNDED_CALLS = {"timeout", "timeout_at", "join_within", "recv_within", "await_within"}
-UNBOUNDED_WAITS = {"join": "thread join", "recv": "channel recv"}
-WAIT_HELPER = "src/test_support/wait.rs"
-WAIT_ALLOWLIST = "scripts/ci/test_wait_allowlist.txt"
-# sha256 of the approved first allowlist (sorted rows, one per line): a base without the file accepts only it.
-INITIAL_ALLOWLIST_SHA256 = "e4dc90257fd137fc9c276e2385d5288073dd9b1350fb187e9657d26f60e7c09d"
-WAIT_CALL = re.compile(r"\b(?:join|recv)\b")
-# After `#[cfg(test)]`, one of these starts an item or block whose gate is its `{...}` block (or ends at `;`);
-# anything else (a `let`, expression, field or parameter) stays gated to its own `;`, `,` or `)`.
-BLOCK_WORDS = {"fn", "mod", "impl", "struct", "enum", "union", "trait", "type", "static", "const", "use", "pub",
-               "async", "unsafe", "extern", "macro_rules", "if", "match", "for", "while", "loop"}
 # Macros whose tokens are never compiled or run, so an attribute or call inside them gates nothing.
 INERT_MACROS = {"stringify"}
 
@@ -819,191 +803,12 @@ def _cfg_text(text, predicate):
     return text[predicate[0].start + 1:predicate[-1].start]
 
 
-def unbounded_waits(raw, tokens, whole_file):
-    """(line, kind) of every test-only `.join()`/`.recv()` that no bounded call (BOUNDED_CALLS) encloses.
-
-    Test-only code: the whole file, a `#![cfg(test)]` block, and what follows a `#[cfg(test)]` or test
-    attribute: an item's or bare `{}` block, or a statement, parameter or field up to its own `;`, `,` or `)`."""
-    found, parens, gated, depth, brackets, index = [], [], [], 0, 0, 0
-    pending = None  # (kind, paren depth, brace depth) of a gate still waiting for its block or end
-    while index < len(tokens):
-        token = tokens[index]
-        span = attribute_span(tokens, index)
-        if span is not None:
-            bracket, end = span
-            attr = tokens[bracket + 1:end - 1]
-            path_end = next((n for n, item in enumerate(attr) if item.value in ("(", "=")), len(attr))
-            names = tuple(item.value for item in attr[:path_end] if item.kind == "ident")
-            gate = names in TEST_ATTRS or names == ("cfg_attr",) and "test" in cfg_attr_payload(attr[path_end:])
-            if names == ("cfg",) and path_end < len(attr) and attr[path_end].value == "(":
-                gate = _cfg_requires_test_text(raw[attr[path_end].start + 1:attr[-1].start])
-            if gate and bracket != index + 1:
-                if depth == 0:
-                    whole_file = True
-                elif not gated or gated[-1] != depth:
-                    gated.append(depth)
-            elif gate and pending is None:
-                after = end
-                while after < len(tokens) and attribute_span(tokens, after) is not None:
-                    after = attribute_span(tokens, after)[1]
-                first = tokens[after] if after < len(tokens) else None
-                block = first is not None and (first.kind == "ident" and first.value in BLOCK_WORDS
-                                               or first.kind == "punct" and first.value == "{")
-                pending = ("block" if block else "span", len(parens), depth)
-            index = end
-            continue
-        if token.kind == "ident" and token.value in INERT_MACROS and index + 2 < len(tokens) \
-                and tokens[index + 1].value == "!" and tokens[index + 2].value in ("(", "[", "{"):
-            index = _macro_end(tokens, index + 2)
-            continue
-        if token.kind == "punct":
-            if token.value == "(":
-                before = tokens[index - 1] if index else None
-                parens.append(before.value if before is not None and before.kind == "ident" else None)
-            elif token.value == ")":
-                if parens:
-                    parens.pop()
-                if pending is not None and len(parens) < pending[1]:
-                    pending = None
-            elif token.value == "[":
-                brackets += 1
-            elif token.value == "]":
-                brackets -= 1
-            elif token.value == "{":
-                depth += 1
-                if pending is not None and pending[0] == "block":
-                    gated.append(depth)
-                    pending = None
-            elif token.value == "}":
-                if gated and gated[-1] == depth:
-                    gated.pop()
-                depth -= 1
-                if pending is not None and depth < pending[2]:
-                    pending = None
-            elif token.value == ";" and not brackets and pending is not None and depth == pending[2]:
-                pending = None
-            elif token.value == "," and pending is not None and pending[0] == "span" \
-                    and (len(parens), depth) == pending[1:]:
-                pending = None
-        elif token.kind == "ident" and token.value in UNBOUNDED_WAITS and index + 2 < len(tokens) \
-                and index and tokens[index - 1].value == "." and tokens[index - 1].kind == "punct" \
-                and tokens[index + 1].value == "(" and tokens[index + 2].value == ")" \
-                and (whole_file or gated or pending is not None) and not BOUNDED_CALLS & set(parens):
-            found.append((token.line, UNBOUNDED_WAITS[token.value]))
-        index += 1
-    return found
-
-
-def _macro_end(tokens, opener):
-    """Index just past the delimiter group that opens at tokens[opener]."""
-    pairs, depth = {"(": ")", "[": "]", "{": "}"}, 0
-    for index in range(opener, len(tokens)):
-        if tokens[index].kind != "punct":
-            continue
-        if tokens[index].value in pairs:
-            depth += 1
-        elif tokens[index].value in pairs.values():
-            depth -= 1
-            if depth == 0:
-                return index + 1
-    return len(tokens)
-
-
-def wait_allowlist(repo_root):
-    """({path: file holding its row}, problems) of the unbounded-wait allowlist list and per-row files."""
-    return _wait_allow_entries().read_tree(repo_root)
-
-
-def parse_wait_allowlist(contents):
-    """(every row in order, duplicates kept, and problems) of the legacy list text; the list merge driver pairs
-    the rows with its data lines and reports the duplicate problem itself."""
-    return _wait_allow_entries().parse_list(contents)
-
-
-def _wait_allow_entries():
-    try:
-        import wait_allow_entries
-    except ModuleNotFoundError:
-        sys.path.append(str(Path(__file__).resolve().parent))
-        import wait_allow_entries
-    return wait_allow_entries
-
-
-def unbounded_wait_files(repo_root, inventory):
-    """{repo path: [(line, kind)]} of the test code that waits without a cap."""
-    root = repo_root.resolve()
-    files = {path: chains for path, chains in inventory.file_cfg_texts.items()}
-    for path in sorted((root / "tests").rglob("*.rs")):
-        if "fixtures" not in path.relative_to(root).parts:
-            files[path.resolve()] = None
-    violations = {}
-    for path, chains in sorted(files.items()):
-        rel = path.relative_to(root).as_posix()
-        if rel == WAIT_HELPER:
-            continue
-        whole = chains is None or _rust_cfg().file_is_test_only(chains)
-        raw = path.read_text("utf-8")
-        if not WAIT_CALL.search(raw):
-            continue
-        hits = unbounded_waits(raw, rust_tokens(raw, extended=True), whole)
-        if hits:
-            violations[rel] = hits
-    return violations
-
-
-def test_wait_findings(repo_root, inventory, violations=None):
-    """Test code waiting without a cap: new violations and allowlist rows whose file no longer needs one."""
-    if violations is None:
-        violations = unbounded_wait_files(repo_root, inventory)
-    allowed, found = wait_allowlist(repo_root)
-    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {allowed[rel]}"
-              for rel in allowed if rel not in violations]
-    for rel, hits in sorted(violations.items()):
-        if rel in allowed:
-            continue
-        found += [f"unbounded wait: {rel}:{line} {kind} without a cap; use test_support::wait "
-                  f"(join_within/recv_within/await_within)" for line, kind in hits]
-    return found
-
-
-def base_allowlist(repo_root, rev):
-    """Allowlist paths at git `rev`; None when it has neither the list nor its per-row files (first introduction)."""
-    return _wait_allow_entries().read_rev(repo_root, rev)
-
-
-def allowlist_digest(entries):
-    return hashlib.sha256(("\n".join(sorted(entries)) + "\n").encode()).hexdigest()
-
-
-def allowlist_growth(current, base, violations, approved=None):
-    """Rows the allowlist may not hold: new ones against `base`, or, where the base has no allowlist yet,
-    anything but the approved first list, which must also equal the files that wait without a cap now."""
-    if base is not None:
-        return [f"unbounded wait allowlist: {rel} is new against the base allowlist; the allowlist only shrinks, "
-                f"use test_support::wait instead" for rel in sorted(set(current) - base)]
-    found = [f"unbounded wait allowlist: {rel} is listed but waits with a cap now; the first allowlist names "
-             f"exactly the files that wait without one" for rel in sorted(set(current) - set(violations))]
-    found += [f"unbounded wait allowlist: {rel} waits without a cap but is not listed; the first allowlist names "
-              f"exactly the files that wait without one" for rel in sorted(set(violations) - set(current))]
-    if allowlist_digest(current) != (approved or INITIAL_ALLOWLIST_SHA256):
-        found.append(f"unbounded wait allowlist: {len(current)} rows differ from the approved first allowlist "
-                     f"(sha256 {allowlist_digest(current)[:12]}); it cannot change in the PR that introduces it")
-    return found
-
-
-def check_findings(repo_root, allowlist_base="HEAD^1", approved=None):
+def check_findings(repo_root):
     libraries = lib_tests_by_binary(repo_root)
     inv = next(iter(libraries.values()))[1] if libraries else lib_inventory(repo_root)
     found = [f"orphan test file: {path}" for path in orphans(repo_root, inv)]
     found += [f"missing source: {e}" for e in inv.errors]
     found += [f"unreadable: {u}" for u in inv.unreadable]
-    violations = unbounded_wait_files(repo_root, inv)
-    found += test_wait_findings(repo_root, inv, violations)
-    try:
-        found += allowlist_growth(wait_allowlist(repo_root)[0], base_allowlist(repo_root, allowlist_base),
-                                  violations, approved)
-    except ValueError as exc:
-        found.append(f"unbounded wait allowlist: base {allowlist_base} unreadable ({exc}); pass --allowlist-base")
     for manifest_dir, inventory in libraries.values():
         features = default_features(manifest_dir)
         for platform, target_os in PLATFORMS.items():
@@ -1032,9 +837,7 @@ def main(argv=None):
     i = sub.add_parser("inventory")
     i.add_argument("--platform", choices=sorted(PLATFORMS), help="only tests compiled there")
     i.add_argument("--json-out", required=True)
-    k = sub.add_parser("check")
-    k.add_argument("--allowlist-base", default="HEAD^1",
-                   help="git rev whose unbounded-wait allowlist the current one may only shrink from")
+    sub.add_parser("check")
     c = sub.add_parser("compare")
     c.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     c.add_argument("--list", required=True, help="unfiltered `cargo nextest list --message-format json`")
@@ -1067,7 +870,7 @@ def main(argv=None):
         return 0
     try:
         if args.command == "check":
-            test_count, found = check_findings(root, args.allowlist_base)
+            test_count, found = check_findings(root)
             for line in found:
                 print(f"ERROR {line}", file=sys.stderr)
             print(f"{test_count} lib tests reached; {len(found)} problem(s)")

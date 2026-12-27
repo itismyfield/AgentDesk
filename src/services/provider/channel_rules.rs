@@ -1,52 +1,7 @@
-use super::ProviderKind;
-use crate::config::OnboardingConfig;
-
-pub(crate) fn warnings(config: &OnboardingConfig) -> Vec<String> {
-    let mut warnings = Vec::new();
-    let mut normalized = std::collections::BTreeMap::new();
-    for (suffix, provider) in &config.provider_suffix_map {
-        let key = suffix.trim().trim_start_matches('-').to_ascii_lowercase();
-        if key.is_empty() {
-            warnings.push(format!(
-                "provider_suffix_map has an empty suffix {suffix:?}; ignored"
-            ));
-        }
-        if let Some(previous) = normalized.insert(key, suffix) {
-            warnings.push(format!(
-                "provider_suffix_map keys {previous:?} and {suffix:?} normalize to the same suffix"
-            ));
-        }
-        if let Some(provider) = provider {
-            if ProviderKind::from_str_or_retired(provider).is_none() {
-                warnings.push(format!(
-                    "provider_suffix_map[{suffix:?}] has unknown provider {provider:?}; ignored"
-                ));
-            }
-        }
-    }
-    if let Some(provider) = config.default_provider.as_deref().filter(|provider| {
-        !provider.trim().is_empty() && ProviderKind::from_str_or_retired(provider).is_none()
-    }) {
-        warnings.push(format!(
-            "default_provider has unknown provider {provider:?}; using registry default"
-        ));
-    }
-    let merged = config.merged_provider_suffix_map();
-    let suffixes: Vec<_> = merged.keys().collect();
-    for (index, left) in suffixes.iter().enumerate() {
-        for right in &suffixes[index + 1..] {
-            if left.ends_with(right.as_str()) || right.ends_with(left.as_str()) {
-                warnings.push(format!("provider_suffix_map suffixes {left:?} and {right:?} overlap; longest exact suffix wins"));
-            }
-        }
-    }
-    warnings
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ProviderKind, warnings};
     use crate::config::{Config, OnboardingConfig};
+    use crate::domain::provider::ProviderKind;
     use crate::services::provider::ProviderRuntimeExt;
 
     fn parse(yaml: &str) -> OnboardingConfig {
@@ -153,7 +108,7 @@ mod tests {
             config.effective_default_provider(),
             Some(ProviderKind::Claude)
         );
-        assert!(warnings(&config).is_empty());
+        assert!(config.rule_warnings().is_empty());
     }
 
     #[test]
@@ -186,7 +141,8 @@ mod tests {
             serde_yaml::from_str(&serde_yaml::to_string(&config).unwrap()).unwrap();
         assert_eq!(roundtrip, config);
         assert!(
-            warnings(&config)
+            config
+                .rule_warnings()
                 .iter()
                 .any(|line| line.contains("longest exact suffix"))
         );
