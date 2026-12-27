@@ -3,16 +3,12 @@ use std::env::VarError;
 use std::sync::{LazyLock, Mutex};
 
 pub fn env_flag(name: &str, default: bool) -> bool {
-    read_env_flag(name, default).0
-}
-
-pub(crate) fn read_env_flag(name: &str, default: bool) -> (bool, bool) {
     match std::env::var(name) {
-        Ok(value) => (parse_value(name, &value, default), true),
-        Err(VarError::NotPresent) => (default, false),
+        Ok(value) => parse_value(name, &value, default),
+        Err(VarError::NotPresent) => default,
         Err(VarError::NotUnicode(_)) => {
             warn_invalid(name);
-            (default, false)
+            default
         }
     }
 }

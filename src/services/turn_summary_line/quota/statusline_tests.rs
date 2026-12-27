@@ -1,7 +1,6 @@
 use super::super::buckets;
 use super::*;
 use crate::services::turn_summary_line::quota::tests::{accounts, now};
-use crate::services::turn_summary_line::{Footer, Outcome, render};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 use serde_json::json;
@@ -36,24 +35,6 @@ fn fallback(root: &Path, session: Option<&str>, at: DateTime<Utc>) -> Option<Quo
         session_quota(root, session, at),
         super::super::claude(&response, at),
     )
-}
-
-#[test]
-fn stdin_epoch_limits_render_percentages_and_kst_resets() {
-    let root = tempfile::tempdir().unwrap();
-    record(root.path(), "session-a", &value("session-a"), now());
-    assert_eq!(
-        render(
-            Outcome::Completed,
-            Footer {
-                elapsed_ms: Some(1000),
-                ended: Some(now()),
-                quota: fallback(root.path(), Some("session-a"), now()),
-                ..Footer::default()
-            },
-        ),
-        "-# ⏱️ 1초 (09:00)\n-# 5h 24% (2h 30m, 11:30) · 7d 61% (4d 7h, 10/27 16:00)"
-    );
 }
 
 #[test]

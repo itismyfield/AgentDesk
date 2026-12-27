@@ -100,24 +100,6 @@ impl MementoBackend {
             .header("Content-Type", "application/json")
     }
 
-    fn resolve_workspace(
-        &self,
-        role_id: &str,
-        channel_id: u64,
-        channel_name: Option<&str>,
-        config: &MementoRuntimeConfig,
-    ) -> String {
-        resolve_memento_workspace_for_channel(
-            role_id,
-            channel_id,
-            channel_name,
-            config
-                .workspace_override
-                .as_deref()
-                .or(self.settings.memory_group.as_deref()),
-        )
-    }
-
     fn session_slot(&self) -> std::sync::MutexGuard<'_, Option<CachedMcpSession>> {
         self.mcp_session
             .lock()
@@ -241,7 +223,7 @@ impl MementoBackend {
                 .remember_guarded(config, arguments, &root.join("state/memento-writer"))
                 .await;
         }
-        self.call_tool_transport(config, tool_name, arguments, tool_name == "context")
+        self.call_tool_transport(config, tool_name, arguments)
             .await
             .map_err(|error| error.message)
     }
@@ -264,12 +246,8 @@ impl MementoBackend {
                 token_usage: TokenUsage::default(),
             });
         };
-        if let Err(error) = self.ensure_session(config).await {
-            claim.release_before_send()?;
-            return Err(error);
-        }
         match self
-            .call_tool_transport(config, "remember", arguments, false)
+            .call_tool_transport(config, "remember", arguments)
             .await
         {
             Ok(result) => {
@@ -290,7 +268,6 @@ impl MementoBackend {
         config: &MementoRuntimeConfig,
         tool_name: &str,
         arguments: Value,
-        retry_session: bool,
     ) -> Result<ToolCallResult, ToolCallFailure> {
         let mut session_id =
             self.ensure_session(config)
@@ -300,7 +277,8 @@ impl MementoBackend {
                     definitely_not_written: true,
                 })?;
 
-        for attempt in 0..2 {
+        let mut retry_session = tool_name == "context";
+        loop {
             let response = self
                 .mcp_request(config)
                 .header("MCP-Session-Id", session_id.as_str())
@@ -310,7 +288,7 @@ impl MementoBackend {
                     "method": "tools/call",
                     "params": {
                         "name": tool_name,
-                        "arguments": arguments.clone(),
+                        "arguments": arguments,
                     }
                 }))
                 .send()
@@ -328,18 +306,25 @@ impl MementoBackend {
                 .await
                 .map_err(|err| format!("memento {tool_name} response read failed: {err}"))?;
 
-            if !status.is_success() {
-                let session_rejected =
+            let (session_rejected, failure) = if status.is_success() {
+                let payload: Value = serde_json::from_str(&text)
+                    .map_err(|err| format!("memento {tool_name} response decode failed: {err}"))?;
+                let Some(error) = payload.get("error") else {
+                    return extract_tool_result(&payload, tool_name).map_err(Into::into);
+                };
+                let detail = error["message"].as_str().unwrap_or_default();
+                let failure = ToolCallFailure {
+                    message: format!("memento {tool_name} rpc failed"),
+                    definitely_not_written: matches!(
+                        error.get("code").and_then(Value::as_i64),
+                        Some(-32600 | -32601 | -32602 | -32003)
+                    ),
+                };
+                (is_session_error(detail), failure)
+            } else {
+                let rejected =
                     status == reqwest::StatusCode::UNAUTHORIZED || is_session_error(&text);
-                if retry_session && attempt == 0 && session_rejected {
-                    self.clear_session_id(&config.endpoint);
-                    session_id = self.initialize_session(config).await?;
-                    continue;
-                }
-                if session_rejected {
-                    self.clear_session_id(&config.endpoint);
-                }
-                return Err(ToolCallFailure {
+                let failure = ToolCallFailure {
                     message: format!("memento {tool_name} failed with {status}"),
                     definitely_not_written: matches!(
                         status,
@@ -347,34 +332,19 @@ impl MementoBackend {
                             | reqwest::StatusCode::FORBIDDEN
                             | reqwest::StatusCode::TOO_MANY_REQUESTS
                     ),
-                });
-            }
-
-            let payload: Value = serde_json::from_str(&text)
-                .map_err(|err| format!("memento {tool_name} response decode failed: {err}"))?;
-
-            if let Some(error) = payload.get("error") {
-                let detail = error["message"].as_str().unwrap_or_default();
-                if is_session_error(detail) {
-                    self.clear_session_id(&config.endpoint);
-                    if retry_session && attempt == 0 {
-                        session_id = self.initialize_session(config).await?;
-                        continue;
-                    }
+                };
+                (rejected, failure)
+            };
+            if session_rejected {
+                self.clear_session_id(&config.endpoint);
+                if retry_session {
+                    retry_session = false;
+                    session_id = self.initialize_session(config).await?;
+                    continue;
                 }
-                return Err(ToolCallFailure {
-                    message: format!("memento {tool_name} rpc failed"),
-                    definitely_not_written: matches!(
-                        error.get("code").and_then(Value::as_i64),
-                        Some(-32600 | -32601 | -32602 | -32003)
-                    ),
-                });
             }
-
-            return extract_tool_result(&payload, tool_name).map_err(Into::into);
+            return Err(failure);
         }
-
-        Err(format!("memento {tool_name} failed after retrying session initialization").into())
     }
 
     pub async fn remember(&self, request: MementoRememberRequest) -> Result<TokenUsage, String> {
@@ -416,21 +386,19 @@ impl MementoBackend {
             channel_id,
             channel_name,
         );
-        let workspace = if request.global {
-            None
-        } else {
-            request.workspace.or_else(|| {
-                channel_id
-                    .map(|channel_id| {
-                        self.resolve_workspace(
-                            UNBOUND_MEMORY_ROLE_ID,
-                            channel_id,
-                            channel_name,
-                            &config,
-                        )
-                    })
-                    .or_else(|| config.workspace_override.clone())
-            })
+        let workspace = match (request.global, request.workspace, channel_id) {
+            (true, _, _) => None,
+            (_, Some(workspace), _) => Some(workspace),
+            (_, None, Some(id)) => Some(resolve_memento_workspace_for_channel(
+                UNBOUND_MEMORY_ROLE_ID,
+                id,
+                channel_name,
+                config
+                    .workspace_override
+                    .as_deref()
+                    .or(self.settings.memory_group.as_deref()),
+            )),
+            (_, None, None) => config.workspace_override.clone(),
         };
 
         let mut args = Map::new();

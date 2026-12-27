@@ -144,17 +144,17 @@ impl RoutineStore {
         else {
             return Ok(None);
         };
-        let claim: Option<ClaimedRoutineRun> = sqlx::query_as(
+        let claim: Option<ClaimedRoutineRun> = sqlx::query_as(concat!(
             "UPDATE routine_runs rr SET status='running', action=NULL, lease_expires_at=clock_timestamp()+($2::bigint * interval '1 second'),
                  screen_state=NULL, screen_expires_at=NULL, screen_ref=NULL, screen_checkpoint=NULL, screen_quiet_until=NULL,
                  updated_at=clock_timestamp()
-             FROM routines r WHERE rr.id=$1 AND r.id=rr.routine_id AND r.in_flight_run_id=rr.id
+             FROM routines r", display_join!(), "WHERE rr.id=$1 AND r.id=rr.routine_id AND r.in_flight_run_id=rr.id
                  AND rr.screen_state='ready' AND rr.screen_generation=$3 AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
              RETURNING rr.id AS run_id, rr.routine_id, rr.run_spec->>'agent_id' AS agent_id,
-                 r.fallback_agent_id, r.max_retries, COALESCE(r.script_ref,'') AS script_ref, r.name, r.execution_strategy,
+                 r.fallback_agent_id, r.max_retries, COALESCE(r.script_ref,'') AS script_ref, r.name, ", display_name!(), " AS display_name, r.execution_strategy,
                  NULL::jsonb AS checkpoint, rr.run_spec->>'discord_thread_id' AS discord_thread_id,
                  r.timeout_secs, rr.lease_expires_at, rr.screen_generation"
-        ).bind(run).bind(RUN_LEASE_SECS).bind(generation).fetch_optional(&mut **tx).await?;
+        )).bind(run).bind(RUN_LEASE_SECS).bind(generation).fetch_optional(&mut **tx).await?;
         let Some(mut claim) = claim else {
             return Ok(None);
         };

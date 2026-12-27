@@ -92,7 +92,14 @@ export function formatCurrency(value: number): string {
   return `$${value.toFixed(4)}`;
 }
 
-export function plainSkillDescription(text: string): string {
+function skillDescription(
+  row: SkillRankingResponse["overall"][number],
+  entry: SkillCatalogEntry | undefined,
+  language: CompanySettings["language"],
+): string {
+  const text = language === "ko"
+    ? entry?.description_ko || row.skill_desc_ko || entry?.description || row.skill_name
+    : entry?.description || entry?.description_ko || row.skill_desc_ko || row.skill_name;
   const firstLine = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
   return firstLine
     .replace(/^#+\s*/, "")
@@ -129,7 +136,6 @@ export function buildWindowDelta(
   const midpoint = Math.floor(daily.length / 2);
   const previousWindow = daily.slice(0, midpoint);
   const recentWindow = daily.slice(midpoint);
-  if (previousWindow.length === 0 || recentWindow.length === 0) return null;
 
   const previousAverage =
     previousWindow.reduce((sum, day) => sum + day.total_tokens, 0) /
@@ -177,22 +183,10 @@ export function buildSkillRows(
   const catalogMap = new Map(catalog.map((entry) => [entry.name, entry]));
 
   return ranking.overall.slice(0, 8).map((row) => {
-    const catalogEntry = catalogMap.get(row.skill_name);
-    const description =
-      language === "ko"
-        ? catalogEntry?.description_ko ||
-          row.skill_desc_ko ||
-          catalogEntry?.description ||
-          row.skill_name
-        : catalogEntry?.description ||
-          catalogEntry?.description_ko ||
-          row.skill_desc_ko ||
-          row.skill_name;
-
     return {
       id: row.skill_name,
       name: row.skill_name,
-      description: plainSkillDescription(description),
+      description: skillDescription(row, catalogMap.get(row.skill_name), language),
       windowCalls: row.calls,
     };
   });
@@ -207,24 +201,12 @@ export function buildAgentSkillRows(
   const catalogMap = new Map(catalog.map((entry) => [entry.name, entry]));
 
   return ranking.byAgent.map((row, index) => {
-    const catalogEntry = catalogMap.get(row.skill_name);
-    const description =
-      language === "ko"
-        ? catalogEntry?.description_ko ||
-          row.skill_desc_ko ||
-          catalogEntry?.description ||
-          row.skill_name
-        : catalogEntry?.description ||
-          catalogEntry?.description_ko ||
-          row.skill_desc_ko ||
-          row.skill_name;
-
     return {
       id: `${row.agent_role_id}-${row.skill_name}-${index}`,
       agentId: row.agent_role_id,
       agentName: row.agent_name,
       skillName: row.skill_name,
-      description: plainSkillDescription(description),
+      description: skillDescription(row, catalogMap.get(row.skill_name), language),
       calls: row.calls,
     };
   });

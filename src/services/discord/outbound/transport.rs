@@ -209,43 +209,42 @@ impl OutboundDeduper {
         }
     }
 
-    pub(crate) fn reserve(&self, key: &str) -> OutboundDedupClaim {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        self.claim(key, guard.entry(key.to_owned()).or_default())
-    }
-
-    pub(super) fn reserve_plan(
-        &self,
-        key: &str,
-        plan: Option<[u8; 32]>,
-    ) -> Option<OutboundDedupClaim> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let row = guard
-            .entry(key.to_owned())
-            .or_insert_with(|| OutboundDedupState {
-                plan,
-                ..Default::default()
-            });
-        (row.plan == plan).then(|| self.claim(key, row))
-    }
-
-    fn claim(&self, key: &str, row: &mut OutboundDedupState) -> OutboundDedupClaim {
-        if let Some(message_id) = &row.delivered {
-            OutboundDedupClaim::Duplicate(message_id.clone())
-        } else if let Some(notify) = &row.active {
-            OutboundDedupClaim::InFlight(OutboundDedupInFlight {
-                key: key.to_owned(),
-                dedup: self.clone(),
-                notify: notify.clone(),
-            })
-        } else {
-            row.active = Some(Arc::new(Notify::new()));
-            OutboundDedupClaim::Reserved(OutboundDedupReservation {
-                key: key.to_owned(),
-                dedup: self.clone(),
-                completed: false,
-                confirmed: row.confirmed,
-            })
+    pub(super) async fn reserve(&self, key: &str, plan: Option<[u8; 32]>) -> OutboundDedupClaim {
+        loop {
+            let notified = {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let row = guard
+                    .entry(key.to_owned())
+                    .or_insert_with(|| OutboundDedupState {
+                        plan,
+                        ..Default::default()
+                    });
+                if row.plan != plan {
+                    return OutboundDedupClaim::Conflict;
+                }
+                if let Some(id) = &row.delivered {
+                    return OutboundDedupClaim::Duplicate(id.clone());
+                }
+                let Some(active) = &row.active else {
+                    row.active = Some(Arc::new(Notify::new()));
+                    return OutboundDedupClaim::Reserved(OutboundDedupReservation {
+                        key: key.to_owned(),
+                        dedup: self.clone(),
+                        completed: false,
+                        confirmed: row.confirmed,
+                    });
+                };
+                active.clone().notified_owned()
+            };
+            if tokio::time::timeout(Duration::from_secs(5), notified)
+                .await
+                .is_err()
+            {
+                return self
+                    .lookup(key)
+                    .map(OutboundDedupClaim::Duplicate)
+                    .unwrap_or(OutboundDedupClaim::TimedOut);
+            }
         }
     }
 
@@ -260,16 +259,6 @@ impl OutboundDeduper {
             notify.notify_waiters();
         }
     }
-
-    fn inflight_matches(&self, key: &str, expected: &Arc<Notify>) -> Option<bool> {
-        let guard = self.inner.lock().ok()?;
-        Some(
-            guard
-                .get(key)
-                .and_then(|row| row.active.as_ref())
-                .is_some_and(|active| Arc::ptr_eq(active, expected)),
-        )
-    }
 }
 
 #[derive(Default)]
@@ -283,12 +272,7 @@ struct OutboundDedupState {
 pub enum OutboundDedupClaim {
     Reserved(OutboundDedupReservation),
     Duplicate(String),
-    InFlight(OutboundDedupInFlight),
-}
-
-pub enum OutboundDedupWait {
-    Delivered(String),
-    Released,
+    Conflict,
     TimedOut,
 }
 
@@ -323,46 +307,6 @@ impl OutboundDedupReservation {
 impl Drop for OutboundDedupReservation {
     fn drop(&mut self) {
         self.release();
-    }
-}
-
-pub struct OutboundDedupInFlight {
-    key: String,
-    dedup: OutboundDeduper,
-    notify: Arc<Notify>,
-}
-
-impl OutboundDedupInFlight {
-    pub(crate) async fn wait_for_delivery(self, timeout: Duration) -> OutboundDedupWait {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(message_id) = self.dedup.lookup(&self.key) {
-                return OutboundDedupWait::Delivered(message_id);
-            }
-            match self.dedup.inflight_matches(&self.key, &self.notify) {
-                Some(true) => {}
-                Some(false) => return OutboundDedupWait::Released,
-                None => return OutboundDedupWait::TimedOut,
-            }
-            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
-            else {
-                return self
-                    .dedup
-                    .lookup(&self.key)
-                    .map(OutboundDedupWait::Delivered)
-                    .unwrap_or(OutboundDedupWait::TimedOut);
-            };
-            if tokio::time::timeout(remaining, notified).await.is_err() {
-                return self
-                    .dedup
-                    .lookup(&self.key)
-                    .map(OutboundDedupWait::Delivered)
-                    .unwrap_or(OutboundDedupWait::TimedOut);
-            }
-        }
     }
 }
 
